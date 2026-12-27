@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { voicePlayer } from '@/modules/chat/utils/voicePlayer';
 import { api } from '@/shared/api';
 import { AUTH_SESSION_EXPIRED_EVENT, AUTH_TOKEN_REFRESHED_EVENT, getAuthTokenAccountScope } from '@/shared/authToken';
 import { AUTH_ACCOUNT_CHANGED_EVENT, VOICE_WAVE_HISTORY_SIZE } from '@/shared/constants';
 import { recordVoiceDiagnostic } from '@/shared/diagnostics/voiceDiagnostics';
-import { IS_PLATFORM } from '@/shared/utils';
+import { closeNotificationAudioContext, IS_PLATFORM, setVoiceCaptureActive } from '@/shared/utils';
 import { getChatDraftSessionGeneration, subscribeToChatDrafts } from '@/shared/chatDrafts';
 import { clearVoiceReceipts, forgetVoiceReceipt, readVoiceReceipt, rememberVoiceReceipt } from '@/shared/voiceReceipts';
 import type { VoiceInputState, VoiceTurnTarget } from '@/shared/types';
@@ -13,6 +14,7 @@ import type { VoiceServerMessage } from '@shared/protocol/voice';
 
 type Turn = {
   requestId: string;
+  replaceRequestId?: string;
   account: string;
   scope: string;
   target?: VoiceTurnTarget;
@@ -26,12 +28,17 @@ type Turn = {
   startedAt: number;
   seq: number;
   preBuffer: Int16Array[];
+  hasNonZeroAudio?: boolean;
+  silentFrames: number;
+  captureRebuilt?: boolean;
   flushed?: boolean;
   flushedPendingReady?: boolean;
   intent: 'record' | 'flush' | 'finished';
   segments: Map<number, { revision: number; text: string; final: boolean }>;
   timer?: ReturnType<typeof setTimeout>;
   firstFrameTimer?: ReturnType<typeof setTimeout>;
+  captureRebuildTimer?: ReturnType<typeof setTimeout>;
+  stateRecoveryTimer?: ReturnType<typeof setTimeout>;
   processStarted?: boolean;
   emptyInput?: boolean;
   checking?: boolean;
@@ -43,11 +50,116 @@ const MAX_PREBUFFER_FRAMES = 300;
 // Must exceed full preBuffer drain (~300 * 1288B = 386KB) so ready burst never trips false overload.
 const MAX_SOCKET_BUFFERED_BYTES = 512 * 1024;
 const CONNECT_TIMEOUT_MS = 15_000;
+const AUDIO_RESUME_TIMEOUT_MS = 1_500;
+const WORKLET_LOAD_TIMEOUT_MS = 4_000;
+const CAPTURE_REBUILD_MS = 800;
 const CAPTURE_STALL_MS = 2_000;
+const STATE_RECOVERY_GRACE_MS = 1_000;
+const SILENT_REBUILD_FRAMES = 30;
+const SILENT_STALL_FRAMES = 80;
 const FLUSH_TIMEOUT_MS = 2_000;
 const RECEIPT_TIMEOUT_MS = 8_000;
 const RECEIPT_POLL_DELAYS_MS = [250, 500, 750, 1000, 1000, 1000, 1000, 1000, 1000];
 const CJK_OR_FULLWIDTH = /[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff01-\uff60]/;
+
+const KNOWN_VOICE_ERROR_CODES = new Set([
+  'mic_not_ready',
+  'interrupted',
+  'denied',
+  'microphone_unavailable',
+  'microphone_not_found',
+  'microphone',
+  'audio_context_failed',
+  'capture_stalled',
+  'empty',
+  'connect_timeout',
+  'connection',
+  'audio_timeout',
+  'audio_idle',
+  'flush_timeout',
+  'prebuffer_overload',
+  'socket_overload',
+  'audio_overload',
+  'frame_size_invalid',
+  'attachments_not_ready',
+  'session',
+  'ticket',
+  'authorization_expired',
+  'refresh',
+  'voice_busy',
+  'recognizer_unavailable',
+  'recognizer_failed',
+  'recognizer_finish_failed',
+  'not_ready',
+  'uncertain',
+  'failed',
+]);
+
+function getAudioContextConstructor(): typeof AudioContext | undefined {
+  if (typeof globalThis === 'undefined') return undefined;
+  const scope = globalThis as typeof globalThis & { webkitAudioContext?: typeof AudioContext };
+  return scope.AudioContext ?? scope.webkitAudioContext;
+}
+
+function withStageTimeout<T>(promise: Promise<T>, ms: number, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error('cancelled'));
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new Error('cancelled'));
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('audio_context_failed'));
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => { cleanup(); resolve(value); },
+      (err) => { cleanup(); reject(err); },
+    );
+  });
+}
+
+function classifyVoiceError(error: unknown, phase: 'gum' | 'audio' | 'target' | 'ws'): string {
+  const name = (error as { name?: string })?.name || '';
+  const message = (error as { message?: string })?.message || '';
+  if (KNOWN_VOICE_ERROR_CODES.has(message)) return message;
+  if (phase === 'gum') {
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+      return 'denied';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') {
+      return 'microphone_not_found';
+    }
+    return 'microphone';
+  }
+  if (phase === 'audio') return 'audio_context_failed';
+  return 'connection';
+}
+
+function hasNonZeroSample(samples: Int16Array): boolean {
+  for (let i = 0; i < samples.length; i++) {
+    if (samples[i] !== 0) return true;
+  }
+  return false;
+}
+
+function sendSocketCancel(turn: Turn): void {
+  if (turn.socket?.readyState !== WebSocket.OPEN) return;
+  try {
+    if (turn.turnId) {
+      turn.socket.send(JSON.stringify({ type: 'cancel', turnId: turn.turnId }));
+    } else {
+      turn.socket.send(JSON.stringify({ type: 'cancel', clientRequestId: turn.requestId }));
+    }
+  } catch {
+    /* closing socket also cancels unsubmitted capture */
+  }
+}
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve();
@@ -146,6 +258,7 @@ export function useVoiceInput(
   }, []);
 
   const turnRef = useRef<Turn | null>(null);
+  const lastAbortedRequestRef = useRef<{ account: string; requestId: string } | null>(null);
   const scopeRef = useRef(scope);
   const accountRef = useRef(account);
   const acceptedRef = useRef(onAccepted);
@@ -155,47 +268,74 @@ export function useVoiceInput(
     acceptedRef.current = onAccepted;
   }, [scope,account,onAccepted]);
 
-  const closeSharedContext = useCallback(() => {
-    const ctx = sharedContextRef.current;
-    sharedContextRef.current = null;
-    workletLoadedContextRef.current = null;
-    if (ctx && ctx.state !== 'closed') {
-      ctx.onstatechange = null;
+  const clearCaptureTimers = useCallback((turn: Turn) => {
+    clearTimeout(turn.firstFrameTimer);
+    turn.firstFrameTimer = undefined;
+    clearTimeout(turn.captureRebuildTimer);
+    turn.captureRebuildTimer = undefined;
+    clearTimeout(turn.stateRecoveryTimer);
+    turn.stateRecoveryTimer = undefined;
+  }, []);
+
+  const closeContextInstance = useCallback((ctx: AudioContext | null | undefined) => {
+    if (!ctx) return;
+    if (sharedContextRef.current === ctx) sharedContextRef.current = null;
+    if (workletLoadedContextRef.current === ctx) workletLoadedContextRef.current = null;
+    ctx.onstatechange = null;
+    if (ctx.state !== 'closed') {
       void ctx.close().catch(() => console.warn('[voice] Audio context did not close'));
     }
   }, []);
 
+  const closeSharedContext = useCallback(() => {
+    const shared = sharedContextRef.current;
+    const loaded = workletLoadedContextRef.current;
+    sharedContextRef.current = null;
+    workletLoadedContextRef.current = null;
+    closeContextInstance(shared);
+    if (loaded && loaded !== shared) closeContextInstance(loaded);
+  }, [closeContextInstance]);
+
   const stopAudio = useCallback((turn: Turn) => {
     resetMeter();
-    clearTimeout(turn.firstFrameTimer);
-    turn.firstFrameTimer = undefined;
+    clearCaptureTimers(turn);
+    if (!turnRef.current || turnRef.current === turn) {
+      setVoiceCaptureActive(false);
+    }
+    const hadCaptureNode = Boolean(turn.capture);
     turn.stream?.getTracks().forEach((track) => {track.onended = null; track.onmute = null; track.stop();});
     turn.stream = undefined;
-    if (turn.capture) {turn.capture.port.onmessage = null; turn.capture.disconnect(); turn.capture = undefined;}
+    if (turn.capture) {
+      turn.capture.port.onmessage = null;
+      turn.capture.onprocessorerror = null;
+      turn.capture.disconnect();
+      turn.capture = undefined;
+    }
     if (turn.source) {turn.source.disconnect(); turn.source = undefined;}
     if (turn.context) {
       const ctx = turn.context;
       ctx.onstatechange = null;
       turn.context = undefined;
-      // Keep the shared AudioContext running on desktop (only tracks & graph nodes are stopped);
-      // on iOS, sharedContextRef is not populated so every turn closes its context cleanly.
-      if (ctx !== sharedContextRef.current && ctx.state !== 'closed') {
-        if (workletLoadedContextRef.current === ctx) workletLoadedContextRef.current = null;
-        void ctx.close().catch(() => console.warn('[voice] Audio context did not close'));
+      // Keep a healthy shared AudioContext running on desktop once capture was established;
+      // close uncached contexts (iOS) or any context whose setup aborted before capture started.
+      if (!hadCaptureNode || ctx !== sharedContextRef.current || ctx.state !== 'running') {
+        closeContextInstance(ctx);
       }
     }
-  }, [resetMeter]);
+  }, [clearCaptureTimers, closeContextInstance, resetMeter]);
   const dispose = useCallback((turn: Turn, reason?: string, preserve = false) => {
     if (turnRef.current !== turn) return;
     turnRef.current = null;
+    if (turn.intent !== 'finished' && turn.socket) {
+      lastAbortedRequestRef.current = { account: turn.account, requestId: turn.requestId };
+    }
     turn.abort.abort();
     clearTimeout(turn.timer);
-    clearTimeout(turn.firstFrameTimer);
-    turn.firstFrameTimer = undefined;
+    clearCaptureTimers(turn);
     turn.preBuffer.length = 0;
     stopAudio(turn);
-    // Any failure with zero sent frames (empty, flush_timeout, audio_idle, capture_stalled, etc.) invalidates the cached context.
-    if (!turn.seq && reason) closeSharedContext();
+    // Any failure with zero sent frames or pure digital-zero frames invalidates the cached context.
+    if ((!turn.seq || !turn.hasNonZeroAudio) && reason) closeSharedContext();
     if (turn.socket) {
       const sock = turn.socket;
       sock.onopen = null;
@@ -208,15 +348,17 @@ export function useVoiceInput(
     setState('idle');
     setError(reason ?? null);
     setText(preserve ? subtitles(turn) : '');
-  }, [closeSharedContext, stopAudio]);
+  }, [clearCaptureTimers, closeSharedContext, stopAudio]);
   const receiveReceipt = useCallback((turn: Turn, receipt: {status?: string; code?: string; sessionId?: string; clientRequestId?: string}) => {
     if (turnRef.current !== turn || accountRef.current !== turn.account || receipt.clientRequestId !== turn.requestId || receipt.sessionId !== turn.target?.sessionId) return false;
+    if (!['accepted', 'uncertain', 'failed', 'rejected', 'cancelled'].includes(receipt.status ?? '')) return false;
     recordVoiceDiagnostic('receipt', {
       elapsedMs: Math.round(performance.now() - turn.startedAt),
       code: receipt.code || receipt.status,
       seq: turn.seq,
     });
     if (receipt.status === 'accepted') {
+      if (lastAbortedRequestRef.current?.requestId === turn.requestId) lastAbortedRequestRef.current = null;
       if (turn.target) forgetVoiceReceipt(turn.account,turn.target.sessionId,turn.requestId);
       const original = turn.target?.sessionId;
       const attachmentIds = turn.target?.attachmentIds;
@@ -235,12 +377,9 @@ export function useVoiceInput(
       setText('');
       return true;
     }
-    if (['failed', 'rejected', 'cancelled'].includes(receipt.status ?? '')) {
-      if (turn.target) forgetVoiceReceipt(turn.account,turn.target.sessionId,turn.requestId);
-      dispose(turn, receipt.status === 'cancelled' ? undefined : receipt.code || receipt.status, receipt.status !== 'cancelled');
-      return true;
-    }
-    return false;
+    if (turn.target) forgetVoiceReceipt(turn.account,turn.target.sessionId,turn.requestId);
+    dispose(turn, receipt.status === 'cancelled' ? undefined : receipt.code || receipt.status, receipt.status !== 'cancelled');
+    return true;
   }, [dispose, stopAudio]);
   const checkReceipt = useCallback(async (turn: Turn) => {
     if (turnRef.current !== turn || accountRef.current !== turn.account || turn.checking) return;
@@ -251,15 +390,27 @@ export function useVoiceInput(
     setError(null);
     // Do not replay start/finish or offer partial as a draft while delivery is unknown.
     try {
-      for (let attempt = 0; attempt < 10 && turnRef.current === turn && accountRef.current === turn.account && !turn.abort.signal.aborted; attempt++) {
+      let maxAttempts = 10;
+      for (let attempt = 0; attempt < maxAttempts && turnRef.current === turn && accountRef.current === turn.account && !turn.abort.signal.aborted; attempt++) {
         try {
           const response = await api.voice.asrStatus(turn.requestId);
-          if (response.ok && receiveReceipt(turn, await response.json())) return;
+          if (response.status === 404) {
+            turn.confirmedUnknown = true;
+            if (turn.target) forgetVoiceReceipt(turn.account, turn.target.sessionId, turn.requestId);
+            return;
+          }
+          if (response.ok) {
+            const payload = await response.json() as { status?: string; code?: string; sessionId?: string; clientRequestId?: string };
+            if (receiveReceipt(turn, payload)) return;
+            if ((payload.status === 'finalizing' || payload.status === 'submitting') && maxAttempts < 20) {
+              maxAttempts = 20;
+            }
+          }
         } catch {
-          if (attempt === 9) console.warn('[voice] Receipt query retries exhausted');
+          if (attempt === maxAttempts - 1) console.warn('[voice] Receipt query retries exhausted');
         }
-        const pause = RECEIPT_POLL_DELAYS_MS[attempt];
-        if (pause !== undefined) await wait(pause, turn.abort.signal);
+        const pause = RECEIPT_POLL_DELAYS_MS[Math.min(attempt, RECEIPT_POLL_DELAYS_MS.length - 1)];
+        if (attempt < maxAttempts - 1 && pause !== undefined) await wait(pause, turn.abort.signal);
       }
     } finally {
       turn.checking = false;
@@ -339,9 +490,7 @@ export function useVoiceInput(
       seq: turn.seq,
       preBuffer: turn.preBuffer.length,
     });
-    if (turn.turnId && turn.socket?.readyState === WebSocket.OPEN) {
-      try { turn.socket.send(JSON.stringify({type:'cancel', turnId:turn.turnId})); } catch { /* closing socket also cancels unsubmitted capture */ }
-    }
+    sendSocketCancel(turn);
     dispose(turn);
   }, [dispose]);
 
@@ -353,9 +502,7 @@ export function useVoiceInput(
       seq: turn.seq,
       preBuffer: turn.preBuffer.length,
     });
-    if (turn.turnId && turn.socket?.readyState === WebSocket.OPEN) {
-      try { turn.socket.send(JSON.stringify({type:'cancel', turnId:turn.turnId})); } catch { /* closing socket also cancels unsubmitted capture */ }
-    }
+    sendSocketCancel(turn);
     dispose(turn, 'interrupted', true);
   }, [dispose]);
 
@@ -367,20 +514,24 @@ export function useVoiceInput(
       if (turn.intent === 'finished') dispose(turn);
       else cancel();
     }
+    if (lastAbortedRequestRef.current && lastAbortedRequestRef.current.account !== account) {
+      lastAbortedRequestRef.current = null;
+    }
     if (turnRef.current) return;
     setText(''); setError(null);
     const pending = readVoiceReceipt(account,scope);
     if (!account || !scope || !pending) return;
     const recovery: Turn = {
       requestId:pending.clientRequestId, account, scope, target:{sessionId:scope,options:{}},
-      abort:new AbortController(),intent:'finished',startedAt:performance.now(),seq:0,preBuffer:[],segments:new Map(),
+      abort:new AbortController(),intent:'finished',startedAt:performance.now(),seq:0,preBuffer:[],silentFrames:0,segments:new Map(),
     };
     turnRef.current = recovery;
     void checkReceipt(recovery);
   }, [scope, account, cancel, dispose, checkReceipt]);
   useEffect(() => {
     // Close any cached running AudioContext before the page goes to background so iOS/WebKit
-    // never suspends an active audio graph in the background.
+    // never suspends an active audio graph in the background. Desktop window focus shifts
+    // while visible (e.g., reading code in an adjacent window or DevTools) must NOT kill capture.
     const invisible = () => {
       if (document.visibilityState !== 'visible') {
         interrupt();
@@ -391,11 +542,11 @@ export function useVoiceInput(
       interrupt();
       closeSharedContext();
     };
-    const blur = () => { if (turnRef.current?.capture) interrupt(); };
     const generation = getChatDraftSessionGeneration();
     const unsubscribe = subscribeToChatDrafts(() => {
       if (generation !== getChatDraftSessionGeneration()) {
         clearVoiceReceipts();
+        lastAbortedRequestRef.current = null;
         const turn = turnRef.current;
         if (turn) dispose(turn);
       }
@@ -405,22 +556,22 @@ export function useVoiceInput(
       if (event.type === AUTH_TOKEN_REFRESHED_EVENT || event.type === 'storage') {
         if (IS_PLATFORM || accountRef.current === getAuthTokenAccountScope()) return;
       }
+      lastAbortedRequestRef.current = null;
       const turn = turnRef.current;
       if (turn) dispose(turn);
     };
     const authEvents = [AUTH_ACCOUNT_CHANGED_EVENT,AUTH_SESSION_EXPIRED_EVENT,AUTH_TOKEN_REFRESHED_EVENT,'storage'];
     authEvents.forEach(event=>window.addEventListener(event,authChanged));
     document.addEventListener('visibilitychange', invisible);
-    window.addEventListener('blur', blur);
     window.addEventListener('pagehide', pageHide);
     return () => {
       unsubscribe();
       authEvents.forEach(event=>window.removeEventListener(event,authChanged));
       document.removeEventListener('visibilitychange', invisible);
-      window.removeEventListener('blur', blur);
       window.removeEventListener('pagehide', pageHide);
       const turn = turnRef.current;
       if (turn) dispose(turn);
+      setVoiceCaptureActive(false);
       closeSharedContext();
     };
   }, [interrupt, closeSharedContext, dispose]);
@@ -431,7 +582,6 @@ export function useVoiceInput(
       current &&
       current.intent === 'finished' &&
       !current.checking &&
-      !current.confirmedUnknown &&
       current.target &&
       !readVoiceReceipt(current.account, current.target.sessionId)
     ) {
@@ -443,7 +593,7 @@ export function useVoiceInput(
       const recovery: Turn = {
         requestId: pending.clientRequestId, account: accountRef.current, scope: scopeRef.current,
         target: { sessionId: scopeRef.current, options: {} },
-        abort: new AbortController(), intent: 'finished', startedAt: performance.now(), seq: 0, preBuffer: [], segments: new Map(),
+        abort: new AbortController(), intent: 'finished', startedAt: performance.now(), seq: 0, preBuffer: [], silentFrames: 0, segments: new Map(),
       };
       turnRef.current = recovery;
       void checkReceipt(recovery);
@@ -451,18 +601,34 @@ export function useVoiceInput(
     }
     setError(null);
     setText('');
-    if (!globalThis.isSecureContext || !crypto.randomUUID || !navigator.mediaDevices?.getUserMedia || typeof AudioContext === 'undefined') {
-      setError('microphone-unavailable');
+    const AudioCtx = getAudioContextConstructor();
+    if (!globalThis.isSecureContext || !crypto.randomUUID || !navigator.mediaDevices?.getUserMedia || !AudioCtx || typeof AudioWorkletNode === 'undefined') {
+      setError('microphone_unavailable');
       return;
     }
     setState('connecting');
+    const priorAborted = lastAbortedRequestRef.current?.account === accountRef.current
+      ? lastAbortedRequestRef.current.requestId
+      : undefined;
     const turn: Turn = {
       requestId: `${Date.now()}-${crypto.randomUUID()}`,
+      ...(priorAborted ? { replaceRequestId: priorAborted } : {}),
       scope: scopeRef.current,
       account: accountRef.current,
-      abort: new AbortController(), intent: 'record', startedAt: performance.now(), seq: 0, preBuffer: [], segments: new Map(),
+      abort: new AbortController(), intent: 'record', startedAt: performance.now(), seq: 0, preBuffer: [], silentFrames: 0, segments: new Map(),
     };
     turnRef.current = turn;
+    setVoiceCaptureActive(true);
+    voicePlayer.stop();
+    if (typeof speechSynthesis !== 'undefined' && (speechSynthesis.speaking || speechSynthesis.pending)) {
+      try { speechSynthesis.cancel(); } catch { /* ignore */ }
+    }
+    if (isIosDevice()) {
+      closeNotificationAudioContext();
+    } else if (sharedContextRef.current && sharedContextRef.current.state !== 'running' && sharedContextRef.current.state !== 'closed') {
+      // Unlock an existing desktop shared AudioContext synchronously inside the user-gesture call stack.
+      void sharedContextRef.current.resume().catch(() => {});
+    }
     const live = () => turnRef.current === turn && accountRef.current === turn.account && !turn.abort.signal.aborted;
     const fail = (code: string) => {
       if (!live()) return;
@@ -474,9 +640,9 @@ export function useVoiceInput(
         bufferedAmount: turn.socket?.bufferedAmount,
         contextState: turn.context?.state,
       });
-      // Drop any cached AudioContext if setup itself failed or timed out so the next turn starts clean.
-      if (!turn.capture && turn.context && turn.context === sharedContextRef.current) {
-        closeSharedContext();
+      if (!turn.capture && turn.context) {
+        closeContextInstance(turn.context);
+        turn.context = undefined;
       }
       if (turn.intent === 'finished') void checkReceipt(turn);
       else dispose(turn, code, true);
@@ -500,6 +666,176 @@ export function useVoiceInput(
         return false;
       }
     };
+    let phase: 'gum' | 'audio' | 'target' | 'ws' = 'gum';
+    const stallCapture = () => {
+      if (!live() || turn.intent !== 'record') return;
+      recordVoiceDiagnostic('capture_stalled', {
+        elapsedMs: Math.round(performance.now() - turn.startedAt),
+        contextState: turn.context?.state,
+        processStarted: Boolean(turn.processStarted),
+        ...(turn.processStarted ? { emptyInput: Boolean(turn.emptyInput) } : {}),
+        ...(turn.captureRebuilt ? { rebuilt: true } : {}),
+        ...(turn.silentFrames > 0 ? { silentFrames: turn.silentFrames } : {}),
+      });
+      sendSocketCancel(turn);
+      dispose(turn, 'capture_stalled');
+    };
+    const attachAudioGraph = (context: AudioContext, stream: MediaStream) => {
+      const capture = turn.capture = new AudioWorkletNode(context, 'asr-pcm', {numberOfInputs:1, numberOfOutputs:1, channelCount:1});
+      const source = turn.source = context.createMediaStreamSource(stream);
+      capture.port.onmessage = ({data: frame}) => {
+        if (!live() || turn.capture !== capture) return;
+        if (frame.type === 'process_started') {
+          turn.processStarted = true;
+          turn.emptyInput = Boolean(frame.emptyInput);
+          return;
+        }
+        if (frame.type === 'pcm') {
+          if (turn.firstFrameTimer) {
+            clearTimeout(turn.firstFrameTimer);
+            turn.firstFrameTimer = undefined;
+          }
+          if (turn.captureRebuildTimer) {
+            clearTimeout(turn.captureRebuildTimer);
+            turn.captureRebuildTimer = undefined;
+          }
+          if (turn.intent === 'finished') return;
+          const samples = frame.samples as Int16Array;
+          if (!samples.length || samples.length > VOICE_FRAME_SAMPLES) { fail('frame_size_invalid'); return; }
+          if (hasNonZeroSample(samples)) {
+            turn.hasNonZeroAudio = true;
+            turn.silentFrames = 0;
+          } else if (!turn.hasNonZeroAudio && turn.intent === 'record') {
+            turn.silentFrames++;
+            if (turn.silentFrames === SILENT_REBUILD_FRAMES && !turn.captureRebuilt) {
+              void rebuildAudioCapture('silent_frames');
+              return;
+            }
+            if (turn.silentFrames >= SILENT_STALL_FRAMES) {
+              stallCapture();
+              return;
+            }
+          }
+          if (turn.intent === 'record') updateMeter(samples);
+          if (turn.turnId && turn.socket?.readyState === WebSocket.OPEN) {
+            sendSamples(samples);
+          } else {
+            if (turn.preBuffer.length >= MAX_PREBUFFER_FRAMES) { fail('prebuffer_overload'); return; }
+            turn.preBuffer.push(samples);
+          }
+        } else if (frame.type === 'flushed' && turn.intent === 'flush') {
+          recordVoiceDiagnostic('flush_done', {
+            elapsedMs: Math.round(performance.now() - turn.startedAt),
+            seq: turn.seq,
+            preBuffer: turn.preBuffer.length,
+            ...(typeof frame.processCalls === 'number' ? { processCalls: frame.processCalls } : {}),
+            ...(typeof frame.emptyInputCalls === 'number' ? { emptyInputCalls: frame.emptyInputCalls } : {}),
+            ...(typeof frame.nonZeroSamples === 'number' ? { nonZeroSamples: frame.nonZeroSamples } : {}),
+          });
+          completeFlush(turn);
+        }
+      };
+      capture.onprocessorerror = () => { closeContextInstance(context); fail('microphone'); };
+      context.onstatechange = () => {
+        if (!live() || turn.context !== context || turn.intent !== 'record') return;
+        if (context.state === 'running') {
+          if (turn.stateRecoveryTimer) {
+            clearTimeout(turn.stateRecoveryTimer);
+            turn.stateRecoveryTimer = undefined;
+            recordVoiceDiagnostic('context_recovered', {
+              elapsedMs: Math.round(performance.now() - turn.startedAt),
+            });
+          }
+          return;
+        }
+        if (context.state === 'closed') {
+          clearTimeout(turn.stateRecoveryTimer);
+          turn.stateRecoveryTimer = undefined;
+          closeContextInstance(context);
+          fail('microphone');
+          return;
+        }
+        // Transient iOS/Bluetooth route switches briefly suspend or interrupt the context; attempt self-resume with a grace window.
+        void context.resume().catch(() => {});
+        if (!turn.stateRecoveryTimer) {
+          turn.stateRecoveryTimer = setTimeout(() => {
+            turn.stateRecoveryTimer = undefined;
+            if (!live() || turn.context !== context || turn.intent !== 'record') return;
+            if (context.state === 'running') return;
+            closeContextInstance(context);
+            fail('microphone');
+          }, STATE_RECOVERY_GRACE_MS);
+        }
+      };
+      source.connect(capture);
+      capture.connect(context.destination); // worklet output is silent, and must be pulled.
+    };
+    const rebuildAudioCapture = async (reason: 'zero_frames' | 'silent_frames') => {
+      if (!live() || turn.intent !== 'record' || turn.captureRebuilt || !turn.stream) return;
+      const tracksLive = turn.stream.getTracks().every((track) => (track as { readyState?: string }).readyState !== 'ended');
+      if (!tracksLive) return;
+      turn.captureRebuilt = true;
+      clearTimeout(turn.stateRecoveryTimer);
+      turn.stateRecoveryTimer = undefined;
+      if (turn.capture) {
+        turn.capture.port.onmessage = null;
+        turn.capture.onprocessorerror = null;
+        turn.capture.disconnect();
+        turn.capture = undefined;
+      }
+      if (turn.source) {
+        turn.source.disconnect();
+        turn.source = undefined;
+      }
+      if (turn.context) {
+        closeContextInstance(turn.context);
+        turn.context = undefined;
+      }
+      let freshContext: AudioContext | undefined;
+      try {
+        freshContext = new AudioCtx();
+        turn.context = freshContext;
+        if (!freshContext.audioWorklet?.addModule) throw new Error('microphone_unavailable');
+        if (freshContext.state !== 'running') {
+          await withStageTimeout(freshContext.resume(), AUDIO_RESUME_TIMEOUT_MS, turn.abort.signal);
+        }
+        if (!live() || turn.context !== freshContext) {
+          closeContextInstance(freshContext);
+          return;
+        }
+        if ((freshContext.state as string) !== 'running') throw new Error('audio_context_failed');
+        await withStageTimeout(freshContext.audioWorklet.addModule('/asr-pcm-worklet.js'), WORKLET_LOAD_TIMEOUT_MS, turn.abort.signal);
+        if (!live() || turn.context !== freshContext || turn.intent !== 'record' || !turn.stream) {
+          closeContextInstance(freshContext);
+          return;
+        }
+        if (!isIosDevice()) {
+          sharedContextRef.current = freshContext;
+        }
+        workletLoadedContextRef.current = freshContext;
+        attachAudioGraph(freshContext, turn.stream);
+        if (reason === 'silent_frames') {
+          clearTimeout(turn.firstFrameTimer);
+          turn.firstFrameTimer = setTimeout(() => {
+            turn.firstFrameTimer = undefined;
+            if (!live() || turn.intent !== 'record' || turn.hasNonZeroAudio) return;
+            stallCapture();
+          }, CAPTURE_STALL_MS - CAPTURE_REBUILD_MS);
+        }
+        recordVoiceDiagnostic('capture_rebuild', {
+          elapsedMs: Math.round(performance.now() - turn.startedAt),
+          code: reason,
+          contextState: freshContext.state,
+          sampleRate: freshContext.sampleRate,
+        });
+      } catch (rebuildErr) {
+        closeContextInstance(freshContext);
+        if (!live()) return;
+        if ((rebuildErr as { message?: string })?.message === 'cancelled') return;
+        if (!turn.seq && !turn.preBuffer.length) stallCapture();
+        else fail(classifyVoiceError(rebuildErr, 'audio'));
+      }
+    };
     try {
       turn.timer = setTimeout(() => fail('connect_timeout'), CONNECT_TIMEOUT_MS);
       // Request microphone permission first (on iOS PWA, getUserMedia switches the audio
@@ -507,34 +843,51 @@ export function useVoiceInput(
       const reusedContext = Boolean(sharedContextRef.current && sharedContextRef.current.state !== 'closed');
       recordVoiceDiagnostic('start', { reusedContext, contextState: sharedContextRef.current?.state });
       const stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1, echoCancellation:true, noiseSuppression:true}});
-      if (!live()) { stream.getTracks().forEach(track => track.stop()); return; }
+      if (!live()) { stream.getTracks().forEach(track => track.stop()); setVoiceCaptureActive(false); return; }
       turn.stream = stream;
       recordVoiceDiagnostic('gum_done', { elapsedMs: Math.round(performance.now() - turn.startedAt) });
 
+      phase = 'audio';
       let context = sharedContextRef.current && sharedContextRef.current.state !== 'closed'
         ? sharedContextRef.current
-        : new AudioContext();
+        : new AudioCtx();
       turn.context = context;
+      if (!context.audioWorklet?.addModule) {
+        closeContextInstance(context);
+        throw new Error('microphone_unavailable');
+      }
       if (context.state !== 'running') {
-        await context.resume();
-        if (!live()) return;
+        try {
+          await withStageTimeout(context.resume(), AUDIO_RESUME_TIMEOUT_MS, turn.abort.signal);
+        } catch {
+          /* fall through to clean recreation below */
+        }
+        if (!live()) { closeContextInstance(context); return; }
         recordVoiceDiagnostic('resume_done', { elapsedMs: Math.round(performance.now() - turn.startedAt), contextState: context.state });
       }
-      // iOS Safari can occasionally fail to resume a previously suspended/interrupted AudioContext; recreate cleanly.
+      // iOS Safari/WebKit can fail to resume a previously suspended/interrupted AudioContext; close it and recreate cleanly.
       if (context.state !== 'running') {
         recordVoiceDiagnostic('context_recreate', {
           elapsedMs: Math.round(performance.now() - turn.startedAt),
           contextState: context.state,
         });
-        closeSharedContext();
-        context = new AudioContext();
+        closeContextInstance(context);
+        context = new AudioCtx();
         turn.context = context;
-        await context.resume();
-        if (!live()) return;
+        if (!context.audioWorklet?.addModule) {
+          closeContextInstance(context);
+          throw new Error('microphone_unavailable');
+        }
+        await withStageTimeout(context.resume(), AUDIO_RESUME_TIMEOUT_MS, turn.abort.signal);
+        if (!live()) { closeContextInstance(context); return; }
+        if ((context.state as string) !== 'running') {
+          closeContextInstance(context);
+          throw new Error('audio_context_failed');
+        }
       }
       if (workletLoadedContextRef.current !== context) {
-        await context.audioWorklet.addModule('/asr-pcm-worklet.js');
-        if (!live()) return;
+        await withStageTimeout(context.audioWorklet.addModule('/asr-pcm-worklet.js'), WORKLET_LOAD_TIMEOUT_MS, turn.abort.signal);
+        if (!live()) { closeContextInstance(context); return; }
         workletLoadedContextRef.current = context;
         recordVoiceDiagnostic('worklet_done', { elapsedMs: Math.round(performance.now() - turn.startedAt) });
       }
@@ -556,65 +909,22 @@ export function useVoiceInput(
       });
 
       // Start local capture immediately on mic grant so users can speak without waiting for WS ready.
-      const capture = turn.capture = new AudioWorkletNode(context, 'asr-pcm', {numberOfInputs:1, numberOfOutputs:1, channelCount:1});
-      const source = turn.source = context.createMediaStreamSource(stream);
-      capture.port.onmessage = ({data: frame}) => {
-        if (!live()) return;
-        if (frame.type === 'process_started') {
-          turn.processStarted = true;
-          turn.emptyInput = Boolean(frame.emptyInput);
-          return;
-        }
-        if (frame.type === 'pcm') {
-          if (turn.firstFrameTimer) {
-            clearTimeout(turn.firstFrameTimer);
-            turn.firstFrameTimer = undefined;
-          }
-          if (turn.intent === 'finished') return;
-          const samples = frame.samples as Int16Array;
-          if (!samples.length || samples.length > VOICE_FRAME_SAMPLES) { fail('frame_size_invalid'); return; }
-          if (turn.intent === 'record') updateMeter(samples);
-          if (turn.turnId && turn.socket?.readyState === WebSocket.OPEN) {
-            sendSamples(samples);
-          } else {
-            if (turn.preBuffer.length >= MAX_PREBUFFER_FRAMES) { fail('prebuffer_overload'); return; }
-            turn.preBuffer.push(samples);
-          }
-        } else if (frame.type === 'flushed' && turn.intent === 'flush') {
-          recordVoiceDiagnostic('flush_done', {
-            elapsedMs: Math.round(performance.now() - turn.startedAt),
-            seq: turn.seq,
-            preBuffer: turn.preBuffer.length,
-            ...(typeof frame.processCalls === 'number' ? { processCalls: frame.processCalls } : {}),
-            ...(typeof frame.emptyInputCalls === 'number' ? { emptyInputCalls: frame.emptyInputCalls } : {}),
-          });
-          completeFlush(turn);
-        }
-      };
-      capture.onprocessorerror = () => { closeSharedContext(); fail('microphone'); };
-      context.onstatechange = () => {
-        if (live() && turn.intent === 'record' && context.state !== 'running') fail('microphone');
-      };
-      source.connect(capture);
-      capture.connect(context.destination); // worklet output is silent, and must be pulled.
-      // Fail fast when the audio render thread or mic input stalls with zero PCM frames
-      // instead of letting the user speak into a silent box until server audio_idle (10s).
-      turn.firstFrameTimer = setTimeout(() => {
+      attachAudioGraph(context, stream);
+      // Attempt one silent in-place audio graph rebuild at 800ms before surfacing capture_stalled at 2s.
+      turn.captureRebuildTimer = setTimeout(() => {
+        turn.captureRebuildTimer = undefined;
         if (!live() || turn.intent !== 'record' || turn.seq > 0 || turn.preBuffer.length > 0) return;
-        recordVoiceDiagnostic('capture_stalled', {
-          elapsedMs: Math.round(performance.now() - turn.startedAt),
-          contextState: turn.context?.state,
-          processStarted: Boolean(turn.processStarted),
-          ...(turn.processStarted ? { emptyInput: Boolean(turn.emptyInput) } : {}),
-        });
-        if (turn.turnId && turn.socket?.readyState === WebSocket.OPEN) {
-          try { turn.socket.send(JSON.stringify({ type: 'cancel', turnId: turn.turnId })); } catch { /* closing socket also cancels */ }
-        }
-        dispose(turn, 'capture_stalled');
+        void rebuildAudioCapture('zero_frames');
+      }, CAPTURE_REBUILD_MS);
+      turn.firstFrameTimer = setTimeout(() => {
+        turn.firstFrameTimer = undefined;
+        if (!live() || turn.intent !== 'record' || turn.seq > 0 || turn.preBuffer.length > 0) return;
+        stallCapture();
       }, CAPTURE_STALL_MS);
       setState('recording');
 
       // Prepare target session and request single-use voice ticket in parallel while recording locally.
+      phase = 'target';
       const [target, ticketResponse] = await Promise.all([
         prepareTarget(turn.abort.signal, (bound) => { turn.target = bound; }),
         api.voice.asrTicket(turn.abort.signal),
@@ -625,11 +935,26 @@ export function useVoiceInput(
       const {ticket} = await ticketResponse.json();
       if (!live()) return;
       if (typeof ticket !== 'string' || !ticket) throw new Error('ticket');
+      phase = 'ws';
       const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const socket = turn.socket = new WebSocket(`${protocol}//${location.host}/ws/voice`, [VOICE_PROTOCOL, `ticket.${ticket}`]);
       socket.onopen = () => {
         if (!live()) return;
-        try {socket.send(JSON.stringify({type:'start', v:VOICE_VERSION, clientRequestId:turn.requestId, sessionId:target.sessionId, options:target.options}));} catch {fail('connection');}
+        try {
+          socket.send(JSON.stringify({
+            type: 'start',
+            v: VOICE_VERSION,
+            clientRequestId: turn.requestId,
+            ...(turn.replaceRequestId ? { replaceClientRequestId: turn.replaceRequestId } : {}),
+            sessionId: target.sessionId,
+            options: target.options,
+          }));
+          if (turn.replaceRequestId && lastAbortedRequestRef.current?.requestId === turn.replaceRequestId) {
+            lastAbortedRequestRef.current = null;
+          }
+        } catch {
+          fail('connection');
+        }
       };
       socket.onerror = () => fail('connection');
       socket.onclose = () => fail('connection');
@@ -682,31 +1007,40 @@ export function useVoiceInput(
             }
           }
         } catch (e) {
-          fail((e as Error)?.name === 'NotAllowedError' ? 'denied' : 'microphone');
+          fail(classifyVoiceError(e, 'ws'));
         }
       };
     } catch(e) {
-      if (live()) fail((e as Error)?.name === 'NotAllowedError' ? 'denied' : (e as Error)?.message || 'failed');
+      if (!live()) return;
+      if ((e as { message?: string })?.message === 'cancelled') {
+        dispose(turn);
+        return;
+      }
+      fail(classifyVoiceError(e, phase));
     }
-  }, [prepareTarget, checkReceipt, closeSharedContext, completeFlush, dispose, receiveReceipt, sendFinish, updateMeter]);
+  }, [prepareTarget, checkReceipt, closeContextInstance, completeFlush, dispose, receiveReceipt, sendFinish, updateMeter]);
 
   const finish = useCallback(() => {
     const turn = turnRef.current;
     if (!turn || turn.intent !== 'record') return;
-    // Release while permission/worklet setup is pending: never submit unseen audio, and report clearly.
     if (!turn.capture) {
+      if (turn.seq > 0 || turn.preBuffer.length > 0) {
+        resetMeter();
+        clearCaptureTimers(turn);
+        turn.intent = 'flush';
+        setState('finalizing');
+        completeFlush(turn);
+        return;
+      }
       recordVoiceDiagnostic('finish_not_ready', {
         elapsedMs: Math.round(performance.now() - turn.startedAt),
       });
-      if (turn.turnId && turn.socket?.readyState === WebSocket.OPEN) {
-        try { turn.socket.send(JSON.stringify({type:'cancel', turnId:turn.turnId})); } catch { /* closing socket also cancels unsubmitted capture */ }
-      }
+      sendSocketCancel(turn);
       dispose(turn, 'mic_not_ready');
       return;
     }
     resetMeter();
-    clearTimeout(turn.firstFrameTimer);
-    turn.firstFrameTimer = undefined;
+    clearCaptureTimers(turn);
     turn.intent = 'flush';
     setState('finalizing');
     clearTimeout(turn.timer);
@@ -725,7 +1059,7 @@ export function useVoiceInput(
       }
     }, FLUSH_TIMEOUT_MS);
     turn.capture.port.postMessage('flush');
-  }, [completeFlush, dispose, resetMeter]);
+  }, [clearCaptureTimers, completeFlush, dispose, resetMeter]);
 
   const toggle = useCallback(() => {
     if (state === 'idle') void start();
@@ -733,17 +1067,16 @@ export function useVoiceInput(
     else if (state === 'uncertain' && turnRef.current) void checkReceipt(turnRef.current);
   }, [state, start, finish, checkReceipt]);
 
-  const dismiss = () => {
+  const dismiss = useCallback(() => {
     const turn = turnRef.current;
     if (state === 'uncertain' && turn?.target && turn.intent === 'finished') {
       if (turn.checking) return;
-      // Only forget a server-confirmed unknown receipt; unconfirmed receipts stay in storage until resolved or expired.
-      if (turn.confirmedUnknown) forgetVoiceReceipt(turn.account, turn.target.sessionId, turn.requestId);
+      forgetVoiceReceipt(turn.account, turn.target.sessionId, turn.requestId);
       dispose(turn);
       return;
     }
     setText('');
     setError(null);
-  };
-  return {state, text, error, meterRef, waveformRef, start, finish, cancel, toggle, dismiss};
+  }, [dispose, state]);
+  return {state, text, error, meterRef, waveformRef, start, finish, cancel, interrupt, toggle, dismiss};
 }

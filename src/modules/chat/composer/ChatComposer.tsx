@@ -445,10 +445,13 @@ function ChatComposer({
   const voiceActionDisabled = !voiceActive && Boolean(!prepareVoiceTarget || attachmentBlock || isLoading || isInputBlocked ||
     pendingPermissionRequests.length || openAsyncQuestions?.length || isEditingSentMessage || isSubmitting || punctTransitioning ||
     modelStatus?.error === 'status-unavailable');
+  const interruptVoice = voice.interrupt ?? voice.cancel;
   useEffect(() => {
-    if ((voice.state === 'connecting' || voice.state === 'recording') && (!prepareVoiceTarget || pendingPermissionRequests.length ||
-      openAsyncQuestions.length || isLoading || isInputBlocked || isEditingSentMessage || modelStatus?.status !== 'ready')) voice.cancel();
-  }, [voice.state, voice.cancel, prepareVoiceTarget, pendingPermissionRequests.length, openAsyncQuestions.length,
+    if ((voice.state === 'connecting' || voice.state === 'recording') && (pendingPermissionRequests.length ||
+      openAsyncQuestions.length || isLoading || isInputBlocked || isEditingSentMessage || modelStatus?.status !== 'ready')) {
+      interruptVoice();
+    }
+  }, [voice.state, interruptVoice, pendingPermissionRequests.length, openAsyncQuestions.length,
       isLoading, isInputBlocked, isEditingSentMessage, modelStatus?.status]);
 
   // The draft value the voice choreography last produced, so foreign draft writes (quote
@@ -530,11 +533,14 @@ function ChatComposer({
       return t('voice.captureStalled', { code: voice.error });
     }
     const normalized = voice.error.replace(/-/g, '_');
-    const key = `voice.errors.${normalized}`;
-    if (i18n?.exists?.(`chat:${key}`)) {
-      return t(key);
+    if (/^[a-z0-9_]{1,64}$/i.test(normalized)) {
+      const key = `voice.errors.${normalized}`;
+      if (i18n?.exists?.(`chat:${key}`)) {
+        return t(key);
+      }
     }
-    return t('voice.error', { code: voice.error });
+    const safeCode = /^[a-z0-9_-]{1,64}$/i.test(voice.error) ? voice.error : 'failed';
+    return t('voice.error', { code: safeCode });
   }, [i18n, t, voice.error]);
 
   const voicePlaceholder = voice.state === 'connecting'
@@ -542,10 +548,14 @@ function ChatComposer({
     : voice.state === 'finalizing'
       ? (voice.text ? '' : t('voice.transcribing'))
       : (voice.text ? '' : t('voice.waitingForSpeech'));
+  // Auto-follow the newest dictated line unless the user actively scrolled up to inspect earlier sentences.
+  const voiceFollowTailRef = useRef(true);
   useLayoutEffect(() => {
-    // The readonly textarea cannot be scrolled by pointer; pin it to the newest dictated line.
+    if (voiceBusy) voiceFollowTailRef.current = true;
+  }, [voiceBusy]);
+  useLayoutEffect(() => {
     const el = textareaRef.current;
-    if (voiceBusy && el) el.scrollTop = el.scrollHeight;
+    if (voiceBusy && el && voiceFollowTailRef.current) el.scrollTop = el.scrollHeight;
   }, [voiceBusy, voice.text, textareaRef]);
 
   // Detect if an interactive panel that takes the person's answer is active:
@@ -1076,9 +1086,12 @@ function ChatComposer({
               // -webkit-text-fill-color, which would tint the dictated transcript gray.
               readOnly={voiceBusy}
               tabIndex={voiceBusy ? -1 : undefined}
-              className={cn(reserveEditorActionSpace && 'composer-text-column', voiceBusy && 'pointer-events-none')}
+              className={cn(reserveEditorActionSpace && 'composer-text-column')}
               onChange={handleComposerInputChange}
-              onClick={onTextareaClick}
+              onClick={(event) => {
+                if (voiceBusy) return;
+                onTextareaClick(event);
+              }}
               onKeyDown={(event) => {
                 if (voiceBusy) {event.preventDefault(); return;}
                 if (event.key === 'Enter' && event.shiftKey && !event.altKey && (event.ctrlKey || event.metaKey)) {
@@ -1092,8 +1105,20 @@ function ChatComposer({
                 onTextareaKeyDown(event);
               }}
               onPaste={event => {if (voiceBusy) event.preventDefault(); else onTextareaPaste(event);}}
-              onScroll={(event) => onTextareaScrollSync(event.target as HTMLTextAreaElement)}
-              onFocus={() => onInputFocusChange?.(true)}
+              onScroll={(event) => {
+                const target = event.target as HTMLTextAreaElement;
+                if (voiceBusy) {
+                  voiceFollowTailRef.current = target.scrollHeight - target.scrollTop - target.clientHeight <= 24;
+                }
+                onTextareaScrollSync(target);
+              }}
+              onFocus={(event) => {
+                if (voiceBusy) {
+                  event.currentTarget.blur();
+                  return;
+                }
+                onInputFocusChange?.(true);
+              }}
               onBlur={() => onInputFocusChange?.(false)}
               onInput={event => {if (!voiceBusy) onTextareaInput(event);}}
               placeholder={voiceBusy ? voicePlaceholder : placeholder}

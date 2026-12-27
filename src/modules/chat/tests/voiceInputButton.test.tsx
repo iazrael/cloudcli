@@ -235,7 +235,60 @@ test('delays hold-to-send hint until crossing 300ms on initial start and cleans 
     unmounted.view.unmount();
     vi.advanceTimersByTime(300);
     expect(unmounted.onGestureHoldChange).not.toHaveBeenCalledWith(true);
+
+    // 7. Mobile slow tap released during a 450ms `connecting` warm-up (getUserMedia + AudioWorklet) enters hands-free tap mode instead of firing mic_not_ready.
+    const slowMobileTap = setupHold('idle');
+    slowMobileTap.fire('pointerdown');
+    slowMobileTap.view.rerender(<VoiceInputButton state="connecting" onStart={slowMobileTap.onStart} onFinish={slowMobileTap.onFinish} onCancel={slowMobileTap.onCancel} onToggle={slowMobileTap.onToggle} onCancelZoneChange={slowMobileTap.onCancelZoneChange} onGestureHoldChange={slowMobileTap.onGestureHoldChange} />);
+    vi.advanceTimersByTime(450);
+    expect(slowMobileTap.onGestureHoldChange).not.toHaveBeenCalledWith(true);
+    slowMobileTap.fire('pointerup');
+    expect(slowMobileTap.onFinish).not.toHaveBeenCalled();
+    slowMobileTap.view.rerender(<VoiceInputButton state="recording" onStart={slowMobileTap.onStart} onFinish={slowMobileTap.onFinish} onCancel={slowMobileTap.onCancel} onToggle={slowMobileTap.onToggle} onCancelZoneChange={slowMobileTap.onCancelZoneChange} onGestureHoldChange={slowMobileTap.onGestureHoldChange} />);
+    vi.advanceTimersByTime(400);
+    expect(slowMobileTap.onFinish).not.toHaveBeenCalled();
+    slowMobileTap.view.unmount();
   } finally {
     vi.useRealTimers();
+  }
+});
+
+test('slow mobile tap during connecting warm-up enters hands-free tap mode instead of aborting with mic_not_ready', () => {
+  const now = vi.spyOn(performance, 'now');
+  try {
+    // Case 1: Finger stays down 450ms while iOS AudioContext/Worklet is still connecting, then releases -> keeps recording!
+    const slowConnecting = setup('idle');
+    now.mockReturnValue(0);
+    slowConnecting.pointer('pointerdown');
+    slowConnecting.rerender('connecting');
+    now.mockReturnValue(450);
+    slowConnecting.pointer('pointerup');
+    expect(slowConnecting.onStart).toHaveBeenCalledTimes(1);
+    expect(slowConnecting.onFinish).not.toHaveBeenCalled();
+    slowConnecting.view.unmount();
+
+    // Case 2: Connecting took 400ms, button turned red (recording), user lifted 150ms later -> <300ms in recording, keeps recording!
+    const slowTransition = setup('idle');
+    now.mockReturnValue(0);
+    slowTransition.pointer('pointerdown');
+    slowTransition.rerender('connecting');
+    now.mockReturnValue(400);
+    slowTransition.rerender('recording');
+    now.mockReturnValue(550);
+    slowTransition.pointer('pointerup');
+    expect(slowTransition.onFinish).not.toHaveBeenCalled();
+    slowTransition.view.unmount();
+
+    // Case 3: Connecting hung for >=1200ms while user held and released -> triggers finish so mic_not_ready is surfaced.
+    const hungConnecting = setup('idle');
+    now.mockReturnValue(0);
+    hungConnecting.pointer('pointerdown');
+    hungConnecting.rerender('connecting');
+    now.mockReturnValue(1300);
+    hungConnecting.pointer('pointerup');
+    expect(hungConnecting.onFinish).toHaveBeenCalledTimes(1);
+    hungConnecting.view.unmount();
+  } finally {
+    now.mockRestore();
   }
 });

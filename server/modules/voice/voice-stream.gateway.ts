@@ -32,6 +32,8 @@ type Ticket = { userId: number; origin: string; expiresAt: number; authExpiry: n
 type Turn<T> = {
   receipt: VoiceReceipt;
   userId: number;
+  ws: WebSocket;
+  superseded: () => void;
   context?: T;
   authExpiry: number;
   ready: boolean;
@@ -205,7 +207,7 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
     }
 
     async function start(data: Record<string, unknown>): Promise<void> {
-      const { clientRequestId, sessionId, options } = data;
+      const { clientRequestId, sessionId, options, replaceClientRequestId } = data;
       if (data.v !== VOICE_VERSION || !validRequestId(clientRequestId) ||
           typeof sessionId !== 'string' || !sessionId || sessionId.length > 200) {
         send(ws, { type: 'error', code: 'invalid_start' }); return;
@@ -215,6 +217,17 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
         if (existing.sessionId !== sessionId) send(ws, { type: 'error', code: 'request_conflict' });
         else send(ws, existing);
         return;
+      }
+      const prior = active.get(ticket!.userId);
+      if (
+        prior &&
+        prior.ws !== ws &&
+        prior.receipt.status === 'active' &&
+        (prior.ws.readyState !== WebSocket.OPEN ||
+          (validRequestId(replaceClientRequestId) &&
+            replaceClientRequestId === prior.receipt.clientRequestId))
+      ) {
+        prior.superseded();
       }
       if (started || active.has(ticket!.userId) || active.size >= 2 || !authorized(ticket!.userId, ticket!.authExpiry)) {
         send(ws, { type: 'error', code: 'voice_busy' }); return;
@@ -235,7 +248,13 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
       // A disconnect during validation cancels the same receipt and cannot open
       // a stream afterward.
       const current: Turn<T> = turn = {
-        receipt, userId: ticket!.userId, authExpiry: ticket!.authExpiry,
+        receipt, userId: ticket!.userId, ws,
+        superseded() {
+          if (current.receipt.status === 'active') {
+            terminal(current, 'cancelled', 'superseded');
+          }
+        },
+        authExpiry: ticket!.authExpiry,
         ready: false, nextSeq: 0, samples: 0, shortFrameSeen: false, pending: new Set(),
       };
       active.set(ticket!.userId, current);
@@ -263,7 +282,9 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
         current.ready = true;
         resetIdle(current);
         send(ws, { type: 'ready', turnId: receipt.turnId, codec: 'pcm_s16le', rate: VOICE_SAMPLE_RATE, channels: 1 });
-      } catch { fail(current, 'recognizer_unavailable'); }
+      } catch (openError) {
+        fail(current, (openError as Error)?.message === 'busy' ? 'voice_busy' : 'recognizer_unavailable');
+      }
     }
 
     function audio(bytes: Buffer): void {
@@ -391,6 +412,16 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
             if (turn) fail(turn, 'voice_failed');
             else send(ws, { type: 'error', code: 'voice_failed' });
           });
+          return;
+        }
+        if (
+          data.type === 'cancel' &&
+          turn &&
+          data.turnId === undefined &&
+          data.clientRequestId === turn.receipt.clientRequestId
+        ) {
+          if (turn.receipt.status === 'active') terminal(turn, 'cancelled', 'user_cancelled');
+          else send(ws, turn.receipt);
           return;
         }
         if (!turn || data.turnId !== turn.receipt.turnId) {

@@ -5,6 +5,7 @@ import { readStoredUiPreferences } from '@/shared/uiPreferences';
 import {
   getSessionOwnName,
   isNotificationSoundEnabled,
+  isVoiceCaptureActive,
   playChatCompletionSound,
   playNotificationSound,
 } from '@/shared/utils';
@@ -147,8 +148,9 @@ const getVoiceLanguage = (text: string): string => {
   return languages.includes(uiLanguage.split('-')[0]) ? uiLanguage : languages[0];
 };
 
-/** Reports whether a spoken name is wanted now: the chime is on, and so is the spoken name. */
-const isSpokenNameWanted = (): boolean => isNotificationSoundEnabled() && readStoredUiPreferences().speakSessionNames;
+/** Reports whether a spoken name is wanted now: voice capture is idle, the chime is on, and so is the spoken name. */
+const isSpokenNameWanted = (): boolean =>
+  !isVoiceCaptureActive() && isNotificationSoundEnabled() && readStoredUiPreferences().speakSessionNames;
 
 /**
  * Hands `text` to the browser's speech synthesis once the chime has played.
@@ -236,6 +238,9 @@ const announceOnce = (key: string, announce: () => void): void => {
  * the user turned that on. Chat calls it wherever it plays the sound.
  */
 export const playSessionNotification = async ({ event, sessionId }: SessionNotification): Promise<void> => {
+  if (isVoiceCaptureActive()) {
+    return;
+  }
   const requestedAt = Date.now();
   await (event === 'finished' ? playChatCompletionSound() : playNotificationSound());
   if (!sessionId) {

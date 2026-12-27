@@ -10,7 +10,7 @@ import type { HeardUtterance } from '@/shared/tests/fakeSpeechSynthesis';
 import type { Project } from '@/shared/types';
 import { readStoredUiPreferences } from '@/shared/uiPreferences';
 import { resetUserPreferences, writeUserPreference } from '@/shared/userSettings';
-import { setNotificationSoundEnabled } from '@/shared/utils';
+import { setNotificationSoundEnabled, setVoiceCaptureActive } from '@/shared/utils';
 
 /**
  * The chime says that some session needs the user, not which one. With the
@@ -354,4 +354,17 @@ test('does nothing in a browser without speech synthesis', async () => {
   // Neither call may throw.
   await playSessionNotification({ event: 'finished', sessionId: 'factory' });
   await vi.advanceTimersByTimeAsync(400);
+});
+
+test('suppresses notification chime and spoken session name while microphone capture is active', async () => {
+  setVoiceCaptureActive(true);
+  try {
+    void playSessionNotification({ event: 'finished', sessionId: 'factory' });
+    assert.deepEqual(await spokenAfterChime(), []);
+  } finally {
+    setVoiceCaptureActive(false);
+  }
+
+  void playSessionNotification({ event: 'finished', sessionId: 'factory' });
+  assert.deepEqual(await spokenAfterChime(), ['voxkey, Factory']);
 });

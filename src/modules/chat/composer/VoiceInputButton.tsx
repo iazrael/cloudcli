@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Mic, Square, Loader2, CircleAlert, History, X } from 'lucide-react';
@@ -11,9 +11,11 @@ import type { VoiceInputState } from '@/shared/types';
 // threshold is hysteresis so jitter around the boundary cannot flicker the state.
 const CANCEL_SLIDE_ENTER_PX = 72;
 const CANCEL_SLIDE_EXIT_PX = 48;
-// Holding past this threshold on an initial start turns release into finish;
-// releasing earlier keeps recording in hands-free tap mode.
+// Holding past this threshold after entering `recording` turns release into finish;
+// releasing earlier (or during a normal mobile `connecting` warm-up) keeps recording in hands-free tap mode.
 const HOLD_RELEASE_THRESHOLD_MS = 300;
+// Only when a press is held for >=1.2s into a stalled `connecting` setup do we treat release as an aborted hold.
+const CONNECTING_ABORT_HOLD_MS = 1200;
 
 type Props = {
   state: VoiceInputState;
@@ -35,7 +37,7 @@ type Props = {
  * Keyboard and assistive click share tap-toggle. */
 export default function VoiceInputButton({state,disabled = false,meterRef,error,onStart,onFinish,onCancel,onToggle,onCancelZoneChange,onGestureHoldChange}: Props) {
   const {t} = useTranslation('chat');
-  const pointer = useRef<{id:number;started:number;y:number;startedIdle:boolean;inZone:boolean} | null>(null);
+  const pointer = useRef<{id:number;started:number;recordingAt:number | null;y:number;startedIdle:boolean;inZone:boolean} | null>(null);
   const holdTimerRef = useRef<number | null>(null);
   const onGestureHoldChangeRef = useRef(onGestureHoldChange);
   onGestureHoldChangeRef.current = onGestureHoldChange;
@@ -60,6 +62,20 @@ export default function VoiceInputButton({state,disabled = false,meterRef,error,
   const active = state === 'connecting' || state === 'recording';
   const isDisabled = disabled || state === 'finalizing';
   const prevActiveRef = useRef(active);
+  useLayoutEffect(() => {
+    const current = pointer.current;
+    if (state === 'recording' && current && current.startedIdle && current.recordingAt === null) {
+      current.recordingAt = performance.now();
+      const pointerId = current.id;
+      clearHoldTimer();
+      holdTimerRef.current = window.setTimeout(() => {
+        holdTimerRef.current = null;
+        if (pointer.current?.id === pointerId && pointer.current.startedIdle) {
+          onGestureHoldChangeRef.current?.(true);
+        }
+      }, HOLD_RELEASE_THRESHOLD_MS);
+    }
+  }, [state]);
   useEffect(() => {
     const failedOrSettled = Boolean(error) || isDisabled || (prevActiveRef.current && !active);
     prevActiveRef.current = active;
@@ -88,15 +104,15 @@ export default function VoiceInputButton({state,disabled = false,meterRef,error,
         setZone(false);
         onGestureHoldChangeRef.current?.(false);
         const startedIdle = state === 'idle';
-        pointer.current = {id:event.pointerId, started:performance.now(),y:event.clientY, startedIdle, inZone:false};
+        pointer.current = {
+          id: event.pointerId,
+          started: performance.now(),
+          recordingAt: state === 'recording' ? performance.now() : null,
+          y: event.clientY,
+          startedIdle,
+          inZone: false,
+        };
         if (startedIdle) {
-          const pointerId = event.pointerId;
-          holdTimerRef.current = window.setTimeout(() => {
-            holdTimerRef.current = null;
-            if (pointer.current?.id === pointerId && pointer.current.startedIdle) {
-              onGestureHoldChangeRef.current?.(true);
-            }
-          }, HOLD_RELEASE_THRESHOLD_MS);
           onStart();
         }
       }}
@@ -121,7 +137,11 @@ export default function VoiceInputButton({state,disabled = false,meterRef,error,
         releasePointer();
         if (current.inZone) {onCancel(); return;}
         if (!current.startedIdle) onToggle();
-        else if (performance.now() - current.started >= HOLD_RELEASE_THRESHOLD_MS) onFinish();
+        else if (current.recordingAt !== null) {
+          if (performance.now() - current.recordingAt >= HOLD_RELEASE_THRESHOLD_MS) onFinish();
+        } else if (performance.now() - current.started >= CONNECTING_ABORT_HOLD_MS) {
+          onFinish();
+        }
       }}
       onClick={event => {
         event.preventDefault();

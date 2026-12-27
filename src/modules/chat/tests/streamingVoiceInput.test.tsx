@@ -637,7 +637,7 @@ test('production worklet reports process_started and process/emptyInput counts o
   processor.port.onmessage({ data: 'flush' });
   expect(posted).toEqual([
     { type: 'process_started', emptyInput: true },
-    { type: 'flushed', processCalls: 3, emptyInputCalls: 3 },
+    { type: 'flushed', processCalls: 3, emptyInputCalls: 3, nonZeroSamples: 0 },
   ]);
 
   const nonEmptyPosted: Array<Record<string, unknown>> = [];
@@ -646,7 +646,7 @@ test('production worklet reports process_started and process/emptyInput counts o
   processor2.process([[new Float32Array(128).fill(0.1)]]);
   processor2.port.onmessage({ data: 'flush' });
   expect(nonEmptyPosted[0]).toEqual({ type: 'process_started', emptyInput: false });
-  expect(nonEmptyPosted.at(-1)).toEqual({ type: 'flushed', processCalls: 1, emptyInputCalls: 0 });
+  expect(nonEmptyPosted.at(-1)).toEqual({ type: 'flushed', processCalls: 1, emptyInputCalls: 0, nonZeroSamples: 128 });
 });
 
 test('ready arriving after finish and before flushed keeps 2s flush fallback and submits only once', async () => {
@@ -678,14 +678,15 @@ test('ready arriving after finish and before flushed keeps 2s flush fallback and
   } finally { vi.useRealTimers(); }
 });
 
-test('unexpected blur, visibility hide, and track end preserve recoverable subtitles while user cancel clears them', async () => {
-  // 1. Unexpected window blur preserves subtitles with interrupted error.
+test('desktop window blur while visible keeps recording alive; visibility hide and track end preserve recoverable subtitles', async () => {
+  // 1. Desktop window blur while document remains visible (e.g., clicking IDE/DevTools) must NOT kill capture.
   let hook = await ready();
   act(() => latest().deliver({ type: 'partial', turnId: 'turn', segment: 0, revision: 1, text: '你好世界' }));
   act(() => { window.dispatchEvent(new Event('blur')); });
-  expect(hook.result.current.state).toBe('idle');
-  expect(hook.result.current.error).toBe('interrupted');
+  expect(hook.result.current.state).toBe('recording');
+  expect(hook.result.current.error).toBeNull();
   expect(hook.result.current.text).toBe('你好世界');
+  act(() => hook.result.current.cancel());
   hook.unmount();
 
   // 2. Unexpected visibility hide preserves subtitles with interrupted error.
@@ -724,7 +725,7 @@ test('unexpected blur, visibility hide, and track end preserve recoverable subti
   hook.unmount();
 });
 
-test('unconfirmed receipt allows explicit dismiss without dropping receipt, blocks auto-resend before TTL, and allows new recording after TTL expires', async () => {
+test('uncertain receipt blocks auto-resend until dismissed or expired, clears immediately on explicit dismiss or 404, and extends polling while finalizing', async () => {
   vi.useFakeTimers();
   try {
     const accepted = vi.fn();
@@ -740,35 +741,62 @@ test('unconfirmed receipt allows explicit dismiss without dropping receipt, bloc
     const receiptKey = `cloudcli.voiceReceipt.v1:${clientRequestId}`;
     const beforeSockets = sockets.length;
 
-    // All 10 status polls fail (network error): server never confirmed uncertain/accepted/failed.
+    // All 10 status polls fail (network error): stays uncertain without auto-resending.
     api.asrStatus.mockRejectedValue(new Error('offline'));
     await act(async () => { latest().close(); });
     await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     expect(hook.result.current.state).toBe('uncertain');
     expect(hook.result.current.error).toBe('uncertain');
+    expect(localStorage.getItem(receiptKey)).not.toBeNull();
 
-    // 1. Explicit dismiss exits uncertain cleanly, keeps unconfirmed subtitles out of draft, and preserves receipt in storage.
+    // 1. Explicit dismiss after polling exhausts clears the receipt so the user is NOT locked out for 10 minutes.
     act(() => hook.result.current.dismiss());
     expect(hook.result.current.state).toBe('idle');
     expect(hook.result.current.error).toBeNull();
     expect(hook.result.current.text).toBe('');
     expect(accepted).not.toHaveBeenCalled();
-    expect(localStorage.getItem(receiptKey)).not.toBeNull();
+    expect(localStorage.getItem(receiptKey)).toBeNull();
 
-    // 2. Before TTL expires, start() queries the pending receipt instead of opening a new socket/re-sending.
-    api.asrStatus.mockRejectedValue(new Error('still-offline'));
-    await act(async () => { await hook.result.current.start(); });
-    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
-    expect(sockets.length).toBe(beforeSockets);
-    expect(hook.result.current.state).toBe('uncertain');
-    expect(hook.result.current.error).toBe('uncertain');
-
-    // 3. Once TTL expires, start() on the same page (even without another dismiss) cleans the stale turn and allows a new recording.
-    localStorage.setItem(receiptKey, JSON.stringify({ ...JSON.parse(localStorage.getItem(receiptKey)!), expiresAt: Date.now() - 1 }));
+    // 2. Immediately starting a new recording succeeds without replaying the old turn.
     await act(async () => { await hook.result.current.start(); });
     expect(hook.result.current.state).toBe('recording');
     expect(sockets.length).toBe(beforeSockets + 1);
-    act(() => hook.result.current.cancel());
+    act(() => latest().open());
+    await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-404', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+    act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(7) }));
+    act(() => hook.result.current.finish());
+    act(() => node().emit({ type: 'flushed' }));
+    const secondReqId = JSON.parse(latest().sent[0] as string).clientRequestId;
+    const secondKey = `cloudcli.voiceReceipt.v1:${secondReqId}`;
+
+    // 3. A 404 status response immediately forgets the missing receipt without 9 redundant retries.
+    api.asrStatus.mockReset();
+    api.asrStatus.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await act(async () => { latest().close(); });
+    expect(api.asrStatus).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.state).toBe('uncertain');
+    expect(hook.result.current.error).toBe('uncertain');
+    expect(localStorage.getItem(secondKey)).toBeNull();
+    // Even without clicking dismiss, start() recovers once the stored receipt is gone/expired.
+    await act(async () => { await hook.result.current.start(); });
+    expect(hook.result.current.state).toBe('recording');
+
+    // 4. Server returning finalizing/submitting extends status polling beyond 10 attempts until accepted.
+    act(() => latest().open());
+    await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-slow-fin', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+    act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(9) }));
+    act(() => hook.result.current.finish());
+    act(() => node().emit({ type: 'flushed' }));
+    const thirdReqId = JSON.parse(latest().sent[0] as string).clientRequestId;
+    api.asrStatus.mockReset();
+    for (let i = 0; i < 12; i++) {
+      api.asrStatus.mockResolvedValueOnce(ok({ status: 'submitting', sessionId: 'session-1', clientRequestId: thirdReqId }));
+    }
+    api.asrStatus.mockResolvedValueOnce(ok({ status: 'accepted', sessionId: 'session-1', clientRequestId: thirdReqId }));
+    await act(async () => { latest().close(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(accepted).toHaveBeenCalledExactlyOnceWith('session-1');
+    expect(hook.result.current.state).toBe('idle');
     hook.unmount();
   } finally { vi.useRealTimers(); }
 });
@@ -815,5 +843,144 @@ test('consecutive recordings reuse AudioContext and record first-frame and tail-
   expect(events.filter(e => e === 'drain_done')).toHaveLength(2);
   expect(events.filter(e => e === 'finish_sent')).toHaveLength(2);
   expect(events.filter(e => e === 'receipt')).toHaveLength(2);
+  hook.unmount();
+});
+
+test('closes uncached AudioContext on failed resume without leaking instances and normalizes raw browser DOMExceptions', async () => {
+  // 1. First uncached context stays suspended on resume -> closed cleanly before recreating second context.
+  let created = 0;
+  class StuckFirstContext extends FakeContext {
+    constructor() {
+      super();
+      created++;
+      this.state = 'suspended';
+      if (created === 1) {
+        this.resume = vi.fn(async () => { /* stays suspended */ });
+      }
+    }
+  }
+  vi.stubGlobal('AudioContext', StuckFirstContext);
+  const hook = renderHook(() => useVoiceInput('session-1', target, vi.fn(), '1'));
+  await act(async () => { await hook.result.current.start(); });
+  expect(FakeContext.instances).toHaveLength(2);
+  expect(FakeContext.instances[0].close).toHaveBeenCalledTimes(1);
+  expect(hook.result.current.state).toBe('recording');
+  act(() => hook.result.current.cancel());
+
+  // 2. Hardware AudioContext limit error during audio phase maps to audio_context_failed (never raw English message).
+  closeSharedAndStub(() => {
+    throw new DOMException("Failed to construct 'AudioContext': The number of hardware contexts provided (6) is greater than or equal to the maximum bound (6).", 'NotSupportedError');
+  });
+  function closeSharedAndStub(factory: () => never) {
+    FakeContext.instances[1]?.close();
+    vi.stubGlobal('AudioContext', class {
+      constructor() { factory(); }
+    });
+  }
+  await act(async () => { await hook.result.current.start(); });
+  expect(hook.result.current.state).toBe('idle');
+  expect(hook.result.current.error).toBe('audio_context_failed');
+
+  // 3. NotAllowedError thrown by AudioContext.resume() after mic grant maps to audio_context_failed, NOT denied.
+  vi.stubGlobal('AudioContext', class extends FakeContext {
+    constructor() {
+      super();
+      this.state = 'suspended';
+      this.resume = vi.fn(async () => { throw new DOMException('The AudioContext was not allowed to start.', 'NotAllowedError'); });
+    }
+  });
+  await act(async () => { await hook.result.current.start(); });
+  expect(hook.result.current.error).toBe('audio_context_failed');
+
+  // 4. getUserMedia NotFoundError maps to microphone_not_found.
+  vi.stubGlobal('AudioContext', FakeContext);
+  permission = Promise.reject(new DOMException('Requested device not found', 'NotFoundError'));
+  permission.catch(() => {});
+  await act(async () => { await hook.result.current.start(); });
+  expect(hook.result.current.error).toBe('microphone_not_found');
+  hook.unmount();
+});
+
+test('recovers in-place from 800ms zero-frame stall, 30-frame pure digital silence, and transient AudioContext interruption', async () => {
+  vi.useFakeTimers();
+  try {
+    const hook = renderHook(() => useVoiceInput('session-1', target, vi.fn(), '1'));
+
+    // 1. 0-frame stall at 800ms rebuilds audio graph in-place; speaking at 950ms succeeds without capture_stalled!
+    await act(async () => { await hook.result.current.start(); });
+    act(() => latest().open());
+    await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-heal', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+    const firstCtx = FakeContext.instances[0];
+    await act(async () => { await vi.advanceTimersByTimeAsync(850); });
+    expect(firstCtx.close).toHaveBeenCalledTimes(1);
+    expect(FakeContext.instances).toHaveLength(2);
+    expect(hook.result.current.state).toBe('recording');
+    // Rebuilt node emits real PCM before 2s stall deadline.
+    act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(33) }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(hook.result.current.state).toBe('recording');
+    expect(hook.result.current.error).toBeNull();
+    expect(readVoiceDiagnostics().some(e => e.event === 'capture_rebuild' && e.code === 'zero_frames')).toBe(true);
+
+    // 2. Transient AudioContext interruption self-resumes within 1s grace window without dropping the turn.
+    const activeCtx = FakeContext.instances[1] as FakeContext & { onstatechange?: () => void };
+    activeCtx.state = 'interrupted';
+    activeCtx.resume = vi.fn(async () => {
+      setTimeout(() => {
+        activeCtx.state = 'running';
+        activeCtx.onstatechange?.();
+      }, 200);
+    });
+    act(() => { activeCtx.onstatechange?.(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(hook.result.current.state).toBe('recording');
+    expect(readVoiceDiagnostics().some(e => e.event === 'context_recovered')).toBe(true);
+    act(() => hook.result.current.cancel());
+
+    // 3. 30 consecutive pure-zero PCM frames trigger in-place rebuild; continuing pure-zero to 80 frames fails with capture_stalled.
+    clearVoiceDiagnostics();
+    await act(async () => { await hook.result.current.start(); });
+    act(() => latest().open());
+    await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-zero', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+    const countBeforeZero = FakeContext.instances.length;
+    for (let i = 0; i < 30; i++) {
+      act(() => node().emit({ type: 'pcm', samples: new Int16Array(640) }));
+    }
+    await act(async () => { await Promise.resolve(); });
+    expect(FakeContext.instances.length).toBe(countBeforeZero + 1);
+    expect(readVoiceDiagnostics().some(e => e.event === 'capture_rebuild' && e.code === 'silent_frames')).toBe(true);
+    for (let i = 0; i < 50; i++) {
+      act(() => node().emit({ type: 'pcm', samples: new Int16Array(640) }));
+    }
+    expect(hook.result.current.state).toBe('idle');
+    expect(hook.result.current.error).toBe('capture_stalled');
+    hook.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('cancelling before ready sends clientRequestId cancel and passes replaceClientRequestId on immediate retry', async () => {
+  const hook = renderHook(() => useVoiceInput('session-1', target, vi.fn(), '1'));
+  await act(async () => { await hook.result.current.start(); });
+  const firstSocket = latest();
+  act(() => firstSocket.open());
+  const firstStart = JSON.parse(firstSocket.sent[0] as string);
+  expect(firstStart.replaceClientRequestId).toBeUndefined();
+
+  // Cancel before server 'ready' arrives.
+  act(() => hook.result.current.cancel());
+  expect(JSON.parse(firstSocket.sent[1] as string)).toEqual({
+    type: 'cancel',
+    clientRequestId: firstStart.clientRequestId,
+  });
+
+  // Immediate retry carries replaceClientRequestId so server supersedes the lingering turn instead of returning voice_busy.
+  await act(async () => { await hook.result.current.start(); });
+  const secondSocket = latest();
+  act(() => secondSocket.open());
+  const secondStart = JSON.parse(secondSocket.sent[0] as string);
+  expect(secondStart.replaceClientRequestId).toBe(firstStart.clientRequestId);
+  act(() => hook.result.current.cancel());
   hook.unmount();
 });

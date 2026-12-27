@@ -49,6 +49,7 @@ const voiceFixture = vi.hoisted(() => ({
   error: null as string | null,
   toggle: vi.fn(),
   cancel: vi.fn(),
+  interrupt: vi.fn(),
   start: vi.fn(),
   finish: vi.fn(),
   dismiss: vi.fn(),
@@ -334,6 +335,40 @@ describe('ChatComposer voice draft migration, persistence, and send gating', () 
     voiceFixture.error = 'unknown_future_code';
     rerender(<ChatComposer {...props} providerLabel="e3" />);
     expect(screen.getByRole('alert').textContent).toBe('voice.error:unknown_future_code');
+
+    // Raw multi-word DOMException messages with colons/dots never leak verbatim or break i18n lookup.
+    voiceFixture.error = "Failed to construct 'AudioContext': limit exceeded.";
+    rerender(<ChatComposer {...props} providerLabel="e4" />);
+    expect(screen.getByRole('alert').textContent).toBe('voice.error:failed');
+  });
+
+  test('ignores transient main-WS prepareVoiceTarget drops mid-recording, uses interrupt on blocking prompts, and allows scrolling long transcripts', () => {
+    voiceFixture.state = 'recording';
+    voiceFixture.text = 'long dictated paragraph';
+    const { container, props, rerender } = renderComposer({
+      input: 'long dictated paragraph',
+    });
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    expect(textarea.className.includes('pointer-events-none')).toBe(false);
+    // Focusing while busy immediately blurs so mobile soft keyboard never pops open.
+    fireEvent.focus(textarea);
+    expect(document.activeElement).not.toBe(textarea);
+
+    // 1. Main chat WS reconnect blip drops prepareVoiceTarget -> must NOT cancel or interrupt active dictation.
+    rerender(<ChatComposer {...props} input="long dictated paragraph" prepareVoiceTarget={undefined} />);
+    expect(voiceFixture.cancel).not.toHaveBeenCalled();
+    expect(voiceFixture.interrupt).not.toHaveBeenCalled();
+
+    // 2. Blocking permission prompt arriving mid-recording calls interrupt() so subtitles survive in draft.
+    rerender(
+      <ChatComposer
+        {...props}
+        input="long dictated paragraph"
+        pendingPermissionRequests={[{ requestId: 'perm-1', toolName: 'Bash', input: {} } as never]}
+      />,
+    );
+    expect(voiceFixture.interrupt).toHaveBeenCalledTimes(1);
+    expect(voiceFixture.cancel).not.toHaveBeenCalled();
   });
 });
 
@@ -385,7 +420,9 @@ describe('Voice locale coverage for common error codes and hints', () => {
     'interrupted',
     'denied',
     'microphone_unavailable',
+    'microphone_not_found',
     'microphone',
+    'audio_context_failed',
     'empty',
     'connect_timeout',
     'connection',

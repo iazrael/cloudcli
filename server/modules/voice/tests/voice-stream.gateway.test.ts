@@ -441,3 +441,126 @@ test('accepted voice receipt stays accepted on live query even if a subsequent D
     assert.equal((await env.status(legacyId)).status, 'accepted');
   } finally { await env.stop(); }
 });
+
+test('same-tab rapid retry supersedes lingering active turn via replaceClientRequestId and supports pre-ready clientRequestId cancel while preserving concurrent-tab voice_busy', async () => {
+  const env = await setup();
+  try {
+    // 1. Pre-ready cancel by clientRequestId cancels a turn while async validation is still pending.
+    env.validationDelay = 150;
+    const preReady = await env.connect();
+    const preReadyId = requestId();
+    preReady.send({ type: 'start', v: 1, sessionId: 'session-A', clientRequestId: preReadyId });
+    for (let i = 0; i < 30 && !voiceTurnReceiptsDb.find(env.userId, preReadyId); i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    preReady.send({ type: 'cancel', clientRequestId: preReadyId });
+    const preCancelled = await terminal(preReady, 'cancelled');
+    assert.equal(preCancelled.code, 'user_cancelled');
+    env.validationDelay = 0;
+    preReady.ws.close();
+
+    // 2. Same-tab rapid retry: old socket is still OPEN on server (e.g. proxy close lag), new socket starts with replaceClientRequestId -> supersedes old turn instead of voice_busy.
+    const first = await env.connect();
+    const firstTurn = await env.start(first, 'session-A');
+
+    // Another tab WITHOUT replaceClientRequestId is still blocked with voice_busy.
+    const otherTab = await env.connect();
+    otherTab.send({ type: 'start', v: 1, sessionId: 'session-B', clientRequestId: requestId() });
+    assert.deepEqual(await otherTab.waitFor(m => m.type === 'error'), { type: 'error', code: 'voice_busy' });
+    otherTab.ws.close();
+
+    // Same tab retrying with matching replaceClientRequestId cleanly cancels firstTurn and opens the new turn.
+    const retry = await env.connect();
+    const retryId = requestId();
+    retry.send({
+      type: 'start',
+      v: 1,
+      sessionId: 'session-A',
+      clientRequestId: retryId,
+      replaceClientRequestId: firstTurn.id,
+    });
+    const retryReady = await retry.waitFor(m => m.type === 'ready');
+    assert.equal(retryReady.type, 'ready');
+    const supersededReceipt = await terminal(first, 'cancelled');
+    assert.equal(supersededReceipt.code, 'superseded');
+    assert.equal((await env.status(firstTurn.id)).status, 'cancelled');
+
+    // 3. Once a turn enters finalizing/submitting, replaceClientRequestId must NEVER cancel or supersede it.
+    env.finishDelay = 120;
+    retry.ws.send(frame(0, 160));
+    retry.send({ type: 'finish', turnId: (retryReady as { turnId: string }).turnId, lastSeq: 0 });
+    await terminal(retry, 'finalizing');
+
+    const duringFinalize = await env.connect();
+    duringFinalize.send({
+      type: 'start',
+      v: 1,
+      sessionId: 'session-A',
+      clientRequestId: requestId(),
+      replaceClientRequestId: retryId,
+    });
+    assert.deepEqual(await duringFinalize.waitFor(m => m.type === 'error'), { type: 'error', code: 'voice_busy' });
+    await terminal(retry, 'accepted');
+    assert.equal(env.submitCount, 1);
+    duringFinalize.ws.close();
+    retry.ws.close();
+    first.ws.close();
+  } finally { await env.stop(); }
+});
+
+test('pre-ready clientRequestId cancel and same-tab replaceClientRequestId supersede unsubmitted active turns without breaking multi-tab voice_busy', async () => {
+  const env = await setup();
+  try {
+    // 1. Pre-ready cancel by clientRequestId cancels cleanly while validation is still running.
+    env.validationDelay = 250;
+    const preReady = await env.connect();
+    const preReadyReqId = requestId();
+    preReady.send({ type: 'start', v: 1, sessionId: 'session-A', clientRequestId: preReadyReqId });
+    for (let i = 0; i < 30 && !voiceTurnReceiptsDb.find(env.userId, preReadyReqId); i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    preReady.send({ type: 'cancel', clientRequestId: preReadyReqId });
+    const cancelledPreReady = await terminal(preReady, 'cancelled');
+    assert.equal(cancelledPreReady.code, 'user_cancelled');
+    env.validationDelay = 0;
+    preReady.ws.close();
+
+    // 2. Rapid retry on a new socket with matching replaceClientRequestId supersedes lingering active turn even before old socket closes.
+    const first = await env.connect();
+    const firstTurn = await env.start(first, 'session-A');
+
+    // Another tab with an unrelated replaceClientRequestId is STILL blocked with voice_busy.
+    const otherTab = await env.connect();
+    otherTab.send({
+      type: 'start',
+      v: 1,
+      sessionId: 'session-B',
+      clientRequestId: requestId(),
+      replaceClientRequestId: requestId(),
+    });
+    assert.deepEqual(await otherTab.waitFor(m => m.type === 'error'), { type: 'error', code: 'voice_busy' });
+    otherTab.ws.close();
+
+    // Same tab retrying immediately with replaceClientRequestId = firstTurn.id succeeds cleanly!
+    const retrySameTab = await env.connect();
+    const retryId = requestId();
+    retrySameTab.send({
+      type: 'start',
+      v: 1,
+      sessionId: 'session-A',
+      clientRequestId: retryId,
+      replaceClientRequestId: firstTurn.id,
+    });
+    const retryReady = await retrySameTab.waitFor(m => m.type === 'ready');
+    assert.equal(retryReady.type, 'ready');
+    assert.equal((await env.status(firstTurn.id)).status, 'cancelled');
+    assert.equal((await env.status(firstTurn.id)).code, 'superseded');
+
+    retrySameTab.send({ type: 'cancel', turnId: (retryReady as { turnId: string }).turnId });
+    await terminal(retrySameTab, 'cancelled');
+    first.ws.close();
+    retrySameTab.ws.close();
+  } finally {
+    await env.stop();
+  }
+});

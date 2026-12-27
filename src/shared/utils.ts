@@ -140,6 +140,26 @@ const AudioContextConstructor =
 /** Lazily created and reused, because browsers cap how many AudioContexts a page may open. */
 let audioContext: AudioContext | null = null;
 
+/** Tracks active microphone capture so notification audio never steals the OS/WebKit audio session mid-dictation. */
+let voiceCaptureActive = false;
+
+/** Marks whether live microphone capture is active; used by `useVoiceInput` to suppress competing notification playback. */
+export const setVoiceCaptureActive = (active: boolean): void => {
+  voiceCaptureActive = active;
+};
+
+/** Reports whether live microphone capture currently owns the page's audio session. */
+export const isVoiceCaptureActive = (): boolean => voiceCaptureActive;
+
+/** Closes and releases the shared notification AudioContext before iOS switches `AVAudioSession` to `PlayAndRecord`. */
+export const closeNotificationAudioContext = (): void => {
+  const ctx = audioContext;
+  audioContext = null;
+  if (ctx && ctx.state !== 'closed') {
+    void ctx.close().catch(() => {});
+  }
+};
+
 /** Reports whether the user has left completion sounds on; defaults to on when unset. */
 export const isNotificationSoundEnabled = (): boolean => {
   if (typeof localStorage === 'undefined') {
@@ -164,7 +184,7 @@ const getAudioContext = (): AudioContext | null => {
     return null;
   }
 
-  if (!audioContext) {
+  if (!audioContext || audioContext.state === 'closed') {
     audioContext = new AudioContextConstructor();
   }
 
@@ -201,6 +221,9 @@ const playTone = (
  * is set (settings previews pass `force` so the user can hear the sound while it is off).
  */
 export const playNotificationSound = async ({ force = false } = {}): Promise<void> => {
+  if (voiceCaptureActive) {
+    return;
+  }
   if (!force && !isNotificationSoundEnabled()) {
     return;
   }

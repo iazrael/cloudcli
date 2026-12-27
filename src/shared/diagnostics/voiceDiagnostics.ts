@@ -24,8 +24,11 @@ export type VoiceDiagnosticEvent = {
   reusedContext?: boolean;
   processCalls?: number;
   emptyInputCalls?: number;
+  nonZeroSamples?: number;
+  silentFrames?: number;
   processStarted?: boolean;
   emptyInput?: boolean;
+  rebuilt?: boolean;
 };
 
 let events: VoiceDiagnosticEvent[] = loadEvents();
