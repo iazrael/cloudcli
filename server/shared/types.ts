@@ -3323,6 +3323,9 @@ export type ImInboundEvent = {
   isSystemChange: boolean;
 };
 
+/** Model selection mode for an individual IM channel connection. */
+export type ImConnectionModelMode = 'bot_default' | 'custom';
+
 /** Internal IM connection shared by the database, router and dispatcher. Map to a masked summary before returning it to clients. */
 export type ImConnectionRow = {
   connection_id: string;
@@ -3339,6 +3342,10 @@ export type ImConnectionRow = {
   group_mode: ImGroupMode;
   allowed_channel_ids_json: string;
   remote_permission_mode: ImRemotePermissionMode;
+  model_mode: ImConnectionModelMode;
+  custom_provider: BotCoordinatorProvider | null;
+  custom_model: string | null;
+  custom_effort: string | null;
   approval_timeout_ms: number;
   max_queue_depth: number;
   inbox_ttl_ms: number;
@@ -3395,6 +3402,10 @@ export type ImConnectionSummary = {
   groupMode: ImGroupMode;
   allowedChannelIds: string[];
   remotePermissionMode: ImRemotePermissionMode;
+  modelMode: ImConnectionModelMode;
+  customProvider: BotCoordinatorProvider | null;
+  customModel: string | null;
+  customEffort: string | null;
   approvalTimeoutMs: number;
   maxQueueDepth: number;
   inboxTtlMs: number;
@@ -3426,6 +3437,8 @@ export type ImConversationRecord = {
   canonicalThreadKey: string;
   botId: string;
   sessionId: string;
+  /** Provider of the currently bound active CloudCLI session, when still present and unarchived. */
+  sessionProvider?: LLMProvider | null;
   status: ImConversationStatus;
   createdAt: string;
   updatedAt: string;

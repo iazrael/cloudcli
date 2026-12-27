@@ -2,12 +2,24 @@ import { z } from 'zod';
 
 import { botsService } from '@/modules/bots/index.js';
 import type { BotsRuntime } from '@/modules/bots/index.js';
-import { userDb } from '@/modules/database/index.js';
+import { sessionsDb, userDb } from '@/modules/database/index.js';
 import { AppError, IS_PLATFORM } from '@/shared/utils.js';
+import type { BotCoordinatorProvider, ImConnectionModelMode, ImConversationRecord, LLMProvider } from '@/shared/types.js';
+
+import { BOT_COORDINATOR_PROVIDERS } from '../../../shared/protocol/capabilities.js';
 
 import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImCredentialsService } from './im-credentials.service.js';
+import { mapImConversationRow } from './im-database.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
+
+const COORDINATOR_PROVIDER_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
+
+function readOptionalCoordinatorProvider(raw: unknown): BotCoordinatorProvider | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return COORDINATOR_PROVIDER_SET.has(trimmed) ? (trimmed as BotCoordinatorProvider) : null;
+}
 
 /** Input contract parsed by im-channels.routes before service dispatch. */
 export const createConnectionSchema = z.object({
@@ -20,6 +32,10 @@ export const createConnectionSchema = z.object({
   signingSecret: z.string().trim().max(256).optional(),
   enabled: z.boolean().optional(),
   remotePermissionMode: z.enum(['default', 'acceptEdits']).default('default'),
+  modelMode: z.enum(['bot_default', 'custom']).default('bot_default'),
+  customProvider: z.enum(BOT_COORDINATOR_PROVIDERS).nullable().optional(),
+  customModel: z.string().trim().max(200).nullable().optional(),
+  customEffort: z.string().trim().max(64).nullable().optional(),
   approvalTimeoutMs: z.number().int().min(30_000).max(3_600_000).optional(),
   maxQueueDepth: z.number().int().min(1).max(50).optional(),
   inboxTtlMs: z.number().int().min(60_000).max(7_200_000).optional(),
@@ -35,6 +51,10 @@ export const updateConnectionSchema = z.object({
   signingSecret: z.string().trim().max(256).optional(),
   enabled: z.boolean().optional(),
   remotePermissionMode: z.enum(['default', 'acceptEdits']).optional(),
+  modelMode: z.enum(['bot_default', 'custom']).optional(),
+  customProvider: z.enum(BOT_COORDINATOR_PROVIDERS).nullable().optional(),
+  customModel: z.string().trim().max(200).nullable().optional(),
+  customEffort: z.string().trim().max(64).nullable().optional(),
   approvalTimeoutMs: z.number().int().min(30_000).max(3_600_000).optional(),
   maxQueueDepth: z.number().int().min(1).max(50).optional(),
   inboxTtlMs: z.number().int().min(60_000).max(7_200_000).optional(),
@@ -103,6 +123,19 @@ export function createImConnectionService(dependencies: {
       return rows.filter(row => row.platform !== 'weixin');
     },
 
+    listConversations(connectionId: string): ImConversationRecord[] {
+      const rows = dependencies.db.listConversationsByConnectionId(connectionId);
+      return rows.map((row) => {
+        const mapped = mapImConversationRow(row);
+        const session = row.status === 'active' ? sessionsDb.getSessionById(row.session_id) : null;
+        const sessionProvider = (session && !session.isArchived ? session.provider : null) as LLMProvider | null;
+        return {
+          ...mapped,
+          ...(sessionProvider ? { sessionProvider } : {}),
+        };
+      });
+    },
+
     unbind(connectionId: string, bindingId: string) {
       const connection = dependencies.db.getConnectionById(connectionId);
       if (connection?.platform === 'weixin') {
@@ -126,6 +159,15 @@ export function createImConnectionService(dependencies: {
         throw new AppError('Target Bot does not exist or is not active.', {
           code: 'BOT_INACTIVE',
           statusCode: 404,
+        });
+      }
+
+      const modelMode: ImConnectionModelMode = payload.modelMode ?? 'bot_default';
+      const customProvider = payload.customProvider ?? null;
+      if (modelMode === 'custom' && !customProvider) {
+        throw new AppError('Channel custom model requires a valid provider.', {
+          code: 'INVALID_IM_MODEL_CONFIG',
+          statusCode: 400,
         });
       }
 
@@ -184,6 +226,10 @@ export function createImConnectionService(dependencies: {
           credentialRef: savedCreds.credentialRef,
           credentialMask: savedCreds.credentialMask,
           remotePermissionMode: payload.remotePermissionMode,
+          modelMode,
+          customProvider,
+          customModel: payload.customModel?.trim() || null,
+          customEffort: payload.customEffort?.trim() || null,
           approvalTimeoutMs: payload.approvalTimeoutMs,
           maxQueueDepth: payload.maxQueueDepth,
           inboxTtlMs: payload.inboxTtlMs,
@@ -239,6 +285,21 @@ export function createImConnectionService(dependencies: {
         credentialsUpdated = true;
       }
 
+      const nextModelMode: ImConnectionModelMode = payload.modelMode
+        ?? (existing.model_mode === 'custom' ? 'custom' : 'bot_default');
+      const nextCustomProvider = payload.customProvider !== undefined
+        ? payload.customProvider
+        : readOptionalCoordinatorProvider(existing.custom_provider);
+      if (nextModelMode === 'custom' && !nextCustomProvider) {
+        throw new AppError('Channel custom model requires a valid provider.', {
+          code: 'INVALID_IM_MODEL_CONFIG',
+          statusCode: 400,
+        });
+      }
+
+      // Model preference edits deliberately do NOT bump `config_version`: `config_version`
+      // is a security/credential generation fence that cancels queued `im_inbox` items and
+      // pending Weixin `im_outbox` deliveries.
       const shouldBumpVersion = Boolean(
         payload.remotePermissionMode !== undefined
         || payload.enabled !== undefined
@@ -254,6 +315,10 @@ export function createImConnectionService(dependencies: {
         credentialRef,
         credentialMask,
         remotePermissionMode: payload.remotePermissionMode,
+        modelMode: payload.modelMode,
+        ...(payload.customProvider !== undefined ? { customProvider: payload.customProvider } : {}),
+        ...(payload.customModel !== undefined ? { customModel: payload.customModel?.trim() || null } : {}),
+        ...(payload.customEffort !== undefined ? { customEffort: payload.customEffort?.trim() || null } : {}),
         approvalTimeoutMs: payload.approvalTimeoutMs,
         maxQueueDepth: payload.maxQueueDepth,
         inboxTtlMs: payload.inboxTtlMs,

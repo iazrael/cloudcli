@@ -1,22 +1,33 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Loader2, MessageSquare, RefreshCw, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Info, Loader2, MessageSquare, RefreshCw, ShieldCheck, Sparkles, Trash2, UserPlus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { BotSettingsSwitch } from '@/modules/bots/BotSettingsPrimitives';
-import { ImPlatformIcon, Button, HelpTip, Input } from '@/shared/ui';
+import { readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 import { WeixinLoginCard } from '@/modules/bots/WeixinLoginCard';
+import { useProviderAuthStatus } from '@/modules/provider-auth';
 import { api } from '@/shared/api';
+import { BOT_COORDINATOR_PROVIDERS, DEFAULT_EFFORT_VALUE } from '@/shared/constants';
+import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog';
+import { PROVIDER_FALLBACK_CATALOG } from '@/shared/providerCatalogFallback';
+import { getProviderDisplayName } from '@/shared/providerDisplay';
 import type {
+  BotCoordinatorProvider,
   BotSummary,
+  ImConnectionModelMode,
   ImConnectionSummary,
   ImConnectionTestResult,
   ImConversationRecord,
   ImIdentityBindingRecord,
   ImInboxIssueRecord,
   ImModuleHealthStatus,
-  ImOutboxIssueRecord } from '@/shared/types';
-import { cn } from '@/shared/utils';
-import { readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
+  ImOutboxIssueRecord,
+  LLMProvider,
+} from '@/shared/types';
+import { Button, HelpTip, ImPlatformIcon, Input, LLMProviderLogo, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
+import { cn, findCatalogModelOption } from '@/shared/utils';
+
+const COORDINATOR_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
 
 type BotImChannelsTabProps = {
   /** Existing persisted Bot whose IM connections are being managed. */
@@ -74,8 +85,44 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
   const [maxQueueDepth, setMaxQueueDepth] = useState('5');
   // Controls whether optional Slack timeout/queue tuning fields are expanded in the create form.
   const [showAdvancedSlackFields, setShowAdvancedSlackFields] = useState(false);
+  // Draft model selection strategy ('bot_default' | 'custom') in the new Slack connection form.
+  const [draftModelMode, setDraftModelMode] = useState<ImConnectionModelMode>('bot_default');
+  // Draft custom engine provider when `draftModelMode === 'custom'` in the create form.
+  const [draftCustomProvider, setDraftCustomProvider] = useState<BotCoordinatorProvider>(bot.defaultProvider);
+  // Draft custom model ID when `draftModelMode === 'custom'` in the create form.
+  const [draftCustomModel, setDraftCustomModel] = useState<string>(bot.defaultModel ?? '');
+  // Draft custom reasoning effort when `draftModelMode === 'custom'` in the create form.
+  const [draftCustomEffort, setDraftCustomEffort] = useState<string>(bot.defaultEffort ?? '');
+  // Identifies which target ('draft' or an existing `connectionId`) currently owns the open `UnifiedModelPicker`.
+  const [pickerTarget, setPickerTarget] = useState<string | null>(null);
   // True while submitting a new connection.
   const [saving, setSaving] = useState(false);
+
+  const { catalog: modelCatalog, loading: modelsLoading } = useProviderModelCatalog(
+    BOT_COORDINATOR_PROVIDERS,
+    true,
+  );
+  const { providerAuthStatus, refreshProviderAuthStatuses } = useProviderAuthStatus();
+
+  useEffect(() => {
+    if (pickerTarget !== null) {
+      void refreshProviderAuthStatuses([...BOT_COORDINATOR_PROVIDERS]);
+    }
+  }, [pickerTarget, refreshProviderAuthStatuses]);
+
+  const resolveModelPresentation = useCallback(
+    (provider: BotCoordinatorProvider, rawModel: string | null | undefined) => {
+      const catalogEntry = modelCatalog[provider];
+      const effectiveModelId = rawModel?.trim()
+        || catalogEntry?.DEFAULT
+        || PROVIDER_FALLBACK_CATALOG[provider]?.defaultModel
+        || '';
+      const option = findCatalogModelOption(catalogEntry?.OPTIONS ?? [], effectiveModelId);
+      const displayLabel = option?.label || effectiveModelId || t('im.modelDefaultFallback');
+      return { effectiveModelId, option, displayLabel };
+    },
+    [modelCatalog, t],
+  );
 
   // True while running a draft or saved Slack `auth.test` probe.
   const [testingKey, setTestingKey] = useState<string | null>(null);
@@ -205,6 +252,14 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
         appToken: appToken.trim(),
         approvalTimeoutMs: timeoutMin * 60_000,
         maxQueueDepth: queueDepth,
+        ...(draftModelMode === 'custom'
+          ? {
+              modelMode: 'custom',
+              customProvider: draftCustomProvider,
+              customModel: draftCustomModel.trim() || null,
+              customEffort: draftCustomEffort.trim() || null,
+            }
+          : {}),
       });
       if (!res.ok) {
         setError(await readBotApiErrorMessage(res, 'Failed to create Slack connection'));
@@ -214,6 +269,10 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
       setWorkspaceId('');
       setBotToken('');
       setAppToken('');
+      setDraftModelMode('bot_default');
+      setDraftCustomProvider(bot.defaultProvider);
+      setDraftCustomModel(bot.defaultModel ?? '');
+      setDraftCustomEffort(bot.defaultEffort ?? '');
       setShowCreateForm(false);
       await loadAll();
     } catch (err) {
@@ -249,6 +308,105 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
       setTestingKey(null);
     }
   };
+
+  const handleUpdateConnectionModel = useCallback(
+    async (
+      connectionId: string,
+      patch: {
+        modelMode: ImConnectionModelMode;
+        customProvider?: BotCoordinatorProvider | null;
+        customModel?: string | null;
+        customEffort?: string | null;
+      },
+    ) => {
+      if (isReadOnly) return;
+      setBusyActionKey(`model:${connectionId}`);
+      setError(null);
+      try {
+        const res = await api.imChannels.update(connectionId, patch);
+        if (!res.ok) {
+          setError(await readBotApiErrorMessage(res, 'Failed to update channel model'));
+          return;
+        }
+        const data = (await res.json()) as { connection?: ImConnectionSummary };
+        if (data.connection) {
+          setConnections((prev) =>
+            prev.map((item) => (item.connectionId === connectionId ? data.connection! : item)),
+          );
+        } else {
+          await loadAll();
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to update channel model');
+      } finally {
+        setBusyActionKey(null);
+      }
+    },
+    [isReadOnly, loadAll],
+  );
+
+  const handlePickerSelect = useCallback(
+    (nextProvider: LLMProvider, nextModel: string) => {
+      if (!pickerTarget) return;
+      if (pickerTarget === 'draft') {
+        const resolvedProvider = COORDINATOR_SET.has(nextProvider)
+          ? (nextProvider as BotCoordinatorProvider)
+          : draftCustomProvider;
+        setDraftCustomProvider(resolvedProvider);
+        setDraftCustomModel(nextModel);
+        const nextOption = findCatalogModelOption(modelCatalog[resolvedProvider]?.OPTIONS ?? [], nextModel);
+        const supportedEfforts = new Set((nextOption?.effort?.values ?? []).map((entry) => entry.value));
+        if (draftCustomEffort && !supportedEfforts.has(draftCustomEffort)) {
+          setDraftCustomEffort('');
+        }
+        return;
+      }
+
+      const targetConn = connections.find((item) => item.connectionId === pickerTarget);
+      if (!targetConn) return;
+      const fallbackProvider = targetConn.customProvider && COORDINATOR_SET.has(targetConn.customProvider)
+        ? targetConn.customProvider
+        : bot.defaultProvider;
+      const resolvedProvider = COORDINATOR_SET.has(nextProvider)
+        ? (nextProvider as BotCoordinatorProvider)
+        : fallbackProvider;
+      const nextOption = findCatalogModelOption(modelCatalog[resolvedProvider]?.OPTIONS ?? [], nextModel);
+      const supportedEfforts = new Set((nextOption?.effort?.values ?? []).map((entry) => entry.value));
+      const existingEffort = targetConn.customEffort?.trim() ?? '';
+      const preservedEffort = existingEffort && supportedEfforts.has(existingEffort) ? existingEffort : null;
+
+      void handleUpdateConnectionModel(targetConn.connectionId, {
+        modelMode: 'custom',
+        customProvider: resolvedProvider,
+        customModel: nextModel.trim() || null,
+        customEffort: preservedEffort,
+      });
+    },
+    [
+      bot.defaultProvider,
+      connections,
+      draftCustomEffort,
+      draftCustomProvider,
+      handleUpdateConnectionModel,
+      modelCatalog,
+      pickerTarget,
+    ],
+  );
+
+  const botDefaultPresentation = resolveModelPresentation(bot.defaultProvider, bot.defaultModel);
+  const draftCustomPresentation = resolveModelPresentation(draftCustomProvider, draftCustomModel);
+  const activePickerConn = pickerTarget && pickerTarget !== 'draft'
+    ? connections.find((item) => item.connectionId === pickerTarget) ?? null
+    : null;
+  const activePickerProvider: BotCoordinatorProvider = pickerTarget === 'draft'
+    ? draftCustomProvider
+    : activePickerConn?.customProvider && COORDINATOR_SET.has(activePickerConn.customProvider)
+      ? activePickerConn.customProvider
+      : bot.defaultProvider;
+  const activePickerPresentation = resolveModelPresentation(
+    activePickerProvider,
+    pickerTarget === 'draft' ? draftCustomModel : activePickerConn?.customModel,
+  );
 
   const handleToggleEnabled = async (conn: ImConnectionSummary) => {
     if (isReadOnly) return;
@@ -514,6 +672,87 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
             </div>
           </div>
 
+          {/* Per-channel response model selector for new Slack connection */}
+          <div className="space-y-2 rounded-lg border border-border/60 bg-background/70 p-3">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <Sparkles className="h-3.5 w-3.5 text-primary" />
+              <span>{t('im.modelSectionLabel')}</span>
+            </div>
+            <div className="grid grid-cols-2 gap-1 rounded-lg border border-border/75 bg-muted/40 p-1">
+              {(
+                [
+                  { value: 'bot_default', label: t('im.modelFollowBot') },
+                  { value: 'custom', label: t('im.modelCustom') },
+                ] as const
+              ).map((option) => {
+                const selected = draftModelMode === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    disabled={saving}
+                    aria-pressed={selected}
+                    onClick={() => setDraftModelMode(option.value)}
+                    className={cn(
+                      'min-w-0 truncate rounded-md px-2 py-1.5 text-center text-xs font-medium transition-colors disabled:opacity-60',
+                      selected
+                        ? 'bg-background text-primary shadow-xs ring-1 ring-border/70'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+            {draftModelMode === 'bot_default' ? (
+              <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-[11px] text-muted-foreground">
+                <span className="shrink-0">{t('im.modelInheritingSummary')}</span>
+                <LLMProviderLogo provider={bot.defaultProvider} className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate font-medium text-foreground/85">
+                  {getProviderDisplayName(bot.defaultProvider)} · {botDefaultPresentation.displayLabel}
+                  {bot.defaultEffort ? ` · ${bot.defaultEffort}` : ''}
+                </span>
+              </div>
+            ) : (
+              <div className="space-y-2 pt-1">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setPickerTarget('draft')}
+                  aria-label={t('im.modelPickerTitle')}
+                  className="flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-input bg-background px-2.5 py-1.5 text-left transition-colors hover:border-border hover:bg-accent/40 disabled:opacity-60"
+                >
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border/60 bg-muted/40">
+                    <LLMProviderLogo provider={draftCustomProvider} className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-xs">
+                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                      {getProviderDisplayName(draftCustomProvider)}
+                    </span>
+                    <span className="truncate font-medium text-foreground">
+                      {draftCustomPresentation.displayLabel}
+                    </span>
+                  </div>
+                  <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+                </button>
+                <ReasoningEffortControl
+                  key={`draft:${draftCustomProvider}:${draftCustomPresentation.effectiveModelId}`}
+                  variant="compact"
+                  value={draftCustomEffort || DEFAULT_EFFORT_VALUE}
+                  options={draftCustomPresentation.option?.effort?.values ?? []}
+                  modelDefaultEffort={draftCustomPresentation.option?.effort?.default}
+                  onChange={(nextEffort) => {
+                    setDraftCustomEffort(nextEffort === DEFAULT_EFFORT_VALUE ? '' : nextEffort);
+                  }}
+                  label={t('im.modelEffortLabel')}
+                  disabled={saving}
+                  className="pt-1"
+                />
+              </div>
+            )}
+          </div>
+
           <div className="rounded-lg border border-border/60 bg-background/60">
             <button
               type="button"
@@ -632,6 +871,21 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
             };
             const testResult = testResultByKey[conn.connectionId];
             const weixin = conn.platform === 'weixin';
+            const connModelMode: ImConnectionModelMode = conn.modelMode === 'custom' ? 'custom' : 'bot_default';
+            const connCustomProvider: BotCoordinatorProvider =
+              conn.customProvider && COORDINATOR_SET.has(conn.customProvider)
+                ? conn.customProvider
+                : bot.defaultProvider;
+            const connCustomPresentation = resolveModelPresentation(connCustomProvider, conn.customModel);
+            const effectiveConnProvider: BotCoordinatorProvider =
+              connModelMode === 'custom' ? connCustomProvider : bot.defaultProvider;
+            const modelBusy = busyActionKey === `model:${conn.connectionId}`;
+            const hasCrossEngineActiveConv = details.conversations.some(
+              (conv) =>
+                conv.status === 'active'
+                && Boolean(conv.sessionProvider)
+                && conv.sessionProvider !== effectiveConnProvider,
+            );
             const statusDotClass = conn.status === 'connected'
               ? 'bg-emerald-500'
               : conn.status === 'error'
@@ -785,6 +1039,131 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                     }}
                   />
                 )}
+
+                {/* Per-connection response model configuration */}
+                <div className="space-y-2 border-t border-border/60 pt-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                      <Sparkles className="h-3.5 w-3.5 text-primary" />
+                      <span>{t('im.modelSectionLabel')}</span>
+                    </div>
+                    {modelBusy && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 rounded-lg border border-border/75 bg-muted/40 p-1">
+                    {(
+                      [
+                        { value: 'bot_default', label: t('im.modelFollowBot') },
+                        { value: 'custom', label: t('im.modelCustom') },
+                      ] as const
+                    ).map((option) => {
+                      const selected = connModelMode === option.value;
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          disabled={isReadOnly || modelBusy}
+                          aria-pressed={selected}
+                          onClick={() => {
+                            if (selected) return;
+                            if (option.value === 'bot_default') {
+                              void handleUpdateConnectionModel(conn.connectionId, {
+                                modelMode: 'bot_default',
+                              });
+                              return;
+                            }
+                            const initialProvider: BotCoordinatorProvider =
+                              conn.customProvider && COORDINATOR_SET.has(conn.customProvider)
+                                ? conn.customProvider
+                                : bot.defaultProvider;
+                            const initialModel = conn.customProvider
+                              ? (conn.customModel ?? null)
+                              : (bot.defaultModel ?? null);
+                            const initialEffort = conn.customProvider
+                              ? (conn.customEffort ?? null)
+                              : (bot.defaultEffort ?? null);
+                            void handleUpdateConnectionModel(conn.connectionId, {
+                              modelMode: 'custom',
+                              customProvider: initialProvider,
+                              customModel: initialModel,
+                              customEffort: initialEffort,
+                            });
+                          }}
+                          className={cn(
+                            'min-w-0 truncate rounded-md px-2 py-1.5 text-center text-xs font-medium transition-colors disabled:opacity-60',
+                            selected
+                              ? 'bg-background text-primary shadow-xs ring-1 ring-border/70'
+                              : 'text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          {option.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {connModelMode === 'bot_default' ? (
+                    <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-[11px] text-muted-foreground">
+                      <span className="shrink-0">{t('im.modelInheritingSummary')}</span>
+                      <LLMProviderLogo provider={bot.defaultProvider} className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate font-medium text-foreground/85">
+                        {getProviderDisplayName(bot.defaultProvider)} · {botDefaultPresentation.displayLabel}
+                        {bot.defaultEffort ? ` · ${bot.defaultEffort}` : ''}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="space-y-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={isReadOnly || modelBusy}
+                        onClick={() => setPickerTarget(conn.connectionId)}
+                        aria-label={t('im.modelPickerTitle')}
+                        className="flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-input bg-background px-2.5 py-1.5 text-left transition-colors hover:border-border hover:bg-accent/40 disabled:opacity-60"
+                      >
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border/60 bg-muted/40">
+                          <LLMProviderLogo provider={connCustomProvider} className="h-3.5 w-3.5" />
+                        </span>
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-xs">
+                          <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            {getProviderDisplayName(connCustomProvider)}
+                          </span>
+                          <span className="truncate font-medium text-foreground">
+                            {connCustomPresentation.displayLabel}
+                          </span>
+                        </div>
+                        <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+                      </button>
+                      <ReasoningEffortControl
+                        key={`${conn.connectionId}:${connCustomProvider}:${connCustomPresentation.effectiveModelId}`}
+                        variant="compact"
+                        value={conn.customEffort || DEFAULT_EFFORT_VALUE}
+                        options={connCustomPresentation.option?.effort?.values ?? []}
+                        modelDefaultEffort={connCustomPresentation.option?.effort?.default}
+                        onChange={(nextEffort) => {
+                          void handleUpdateConnectionModel(conn.connectionId, {
+                            modelMode: 'custom',
+                            customProvider: connCustomProvider,
+                            customEffort: nextEffort === DEFAULT_EFFORT_VALUE ? null : nextEffort,
+                          });
+                        }}
+                        label={t('im.modelEffortLabel')}
+                        disabled={isReadOnly || modelBusy}
+                        className="pt-1"
+                      />
+                    </div>
+                  )}
+
+                  {hasCrossEngineActiveConv && (
+                    <div className="flex items-start gap-1.5 rounded-md border border-amber-300/70 bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
+                      <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span>
+                        {t('im.crossEngineSwitchHint', {
+                          provider: getProviderDisplayName(effectiveConnProvider),
+                        })}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
                 <div className="space-y-2 border-t border-border/60 pt-2.5">
                   <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                     <ShieldCheck className="h-3.5 w-3.5 text-primary" />
@@ -979,6 +1358,24 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
           })}
         </div>
       )}
+
+      <UnifiedModelPicker
+        wrapperClassName="z-[10000]"
+        open={pickerTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPickerTarget(null);
+          }
+        }}
+        provider={activePickerProvider}
+        model={activePickerPresentation.effectiveModelId}
+        providerModelCatalog={modelCatalog}
+        allowedProviders={BOT_COORDINATOR_PROVIDERS}
+        providerAuthStatus={providerAuthStatus}
+        loading={modelsLoading}
+        onSelect={handlePickerSelect}
+        dialogTitle={t('im.modelPickerTitle')}
+      />
     </div>
   );
 }

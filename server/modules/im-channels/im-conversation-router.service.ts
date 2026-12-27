@@ -17,6 +17,7 @@ import type { BotRecord, ImConnectionRow, ImInboundEvent, LLMProvider } from '@/
 
 import type { ImCommandRouter } from './im-command-router.service.js';
 import type { ImConnectionManager } from './im-connection-manager.service.js';
+import { resolveImConnectionModelTarget } from './im-database.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
 import { splitMarkdownSegments } from './im-dispatcher.service.js';
 
@@ -262,11 +263,14 @@ export function createImConversationRouter(dependencies: {
       const activeSession = existingConv && existingConv.status === 'active'
         ? sessionsDb.getSessionById(existingConv.session_id)
         : null;
-      const effectiveProvider: LLMProvider = (
-        activeSession && !activeSession.isArchived && activeSession.bot_id === bot.botId
-          ? (activeSession.provider as LLMProvider)
-          : bot.defaultProvider
-      );
+      const targetModel = resolveImConnectionModelTarget(bot, connection);
+      const validBoundSession = activeSession && !activeSession.isArchived && activeSession.bot_id === bot.botId
+        ? activeSession
+        : null;
+      const matchingActiveSession = validBoundSession && validBoundSession.provider === targetModel.provider
+        ? validBoundSession
+        : null;
+      const effectiveProvider: LLMProvider = targetModel.provider;
 
       const routed = event.platform === 'weixin' ? {kind:'plain_prompt' as const,promptText:event.text} : await dependencies.commandRouter.route({
         rawText: event.text,
@@ -284,17 +288,21 @@ export function createImConversationRouter(dependencies: {
         if (!dependencies.db.claimControlIdempotency(connection.connection_id, idempotencyKey)) {
           return { accepted: false, reason: 'duplicate_event' };
         }
-        if (!activeSession || activeSession.isArchived) {
+        if (!validBoundSession) {
           await sendDirectFeedback('当前还没有活跃会话可供 `/btw` 旁问，请先发送一条普通消息建立会话。');
           return { accepted: true, reason: 'side_question_no_session' };
+        }
+        if (!matchingActiveSession) {
+          await sendDirectFeedback(`当前渠道已切换至 \`${targetModel.provider}\` 引擎，请先发送一条普通消息建立新引擎会话后再使用 \`/btw\` 旁问。`);
+          return { accepted: true, reason: 'side_question_provider_changed' };
         }
         if (!dependencies.runtime?.askSideQuestion) {
           await sendDirectFeedback('当前运行环境未启用 `/btw` 旁问服务。');
           return { accepted: true, reason: 'side_question_unavailable' };
         }
         const askSideQuestion = dependencies.runtime.askSideQuestion;
-        const targetSessionId = activeSession.session_id;
-        const targetProviderSessionId = activeSession.provider_session_id || activeSession.session_id;
+        const targetSessionId = matchingActiveSession.session_id;
+        const targetProviderSessionId = matchingActiveSession.provider_session_id || matchingActiveSession.session_id;
         const canReact = Boolean(event.messageTs && !event.eventId?.startsWith('slash:'));
         const swapBtwReaction = async (fromEmoji: string | null, toEmoji: string | null): Promise<void> => {
           if (!canReact) return;
@@ -333,7 +341,7 @@ export function createImConversationRouter(dependencies: {
                 providerSessionId: targetProviderSessionId,
                 projectPath: bot.projectPath,
                 question: routed.question,
-                model: bot.defaultModel ?? null,
+                model: targetModel.model ?? matchingActiveSession.model ?? null,
                 signal: AbortSignal.timeout(90_000),
               },
               { delta: () => {} },
@@ -379,15 +387,18 @@ export function createImConversationRouter(dependencies: {
         if (routed.command === 'status') {
           const queuedCount = dependencies.db.countPendingInboxForBot(bot.botId);
           const running = dependencies.botsRuntime.runRegistry.getActiveRun(bot.botId);
-          const current = activeSession && !activeSession.isArchived && activeSession.bot_id === bot.botId
-            ? activeSession : null;
-          const sessionDesc = current
-            ? current.custom_name || current.session_id
-            : '尚未建立（发送消息将自动创建）';
+          const sessionDesc = matchingActiveSession
+            ? matchingActiveSession.custom_name || matchingActiveSession.session_id
+            : validBoundSession
+              ? `${validBoundSession.custom_name || validBoundSession.session_id}（引擎已切换为 ${targetModel.provider}，下一条消息将开启新会话）`
+              : '尚未建立（发送消息将自动创建）';
+          const effectiveModelLabel = targetModel.model || matchingActiveSession?.model || '引擎默认';
+          const effortSuffix = targetModel.effort ? ` · 推理：${targetModel.effort}` : '';
+          const sourceLabel = targetModel.isCustom ? '渠道专属' : '跟随 Bot 默认';
           const text = [
             `**${bot.name}** 状态：`,
             `- 当前会话：${sessionDesc}`,
-            `- 引擎：${effectiveProvider} · 模型：${(current ? current.model : bot.defaultModel) || '引擎默认'}`,
+            `- 引擎：${targetModel.provider} · 模型：${effectiveModelLabel}${effortSuffix}（${sourceLabel}）`,
             `- 权限模式：\`${bot.permissionMode}\``,
             `- 运行状态：${running ? `运行中（来源: ${running.source}）` : '空闲'}`,
             `- 排队消息数：${queuedCount}`,
@@ -423,7 +434,7 @@ export function createImConversationRouter(dependencies: {
             return { accepted: true, reason: 'control_new_busy' };
           }
 
-          const previousSessionId = activeSession?.session_id ?? null;
+          const previousSessionId = validBoundSession?.session_id ?? null;
           const plannedSessionId = randomUUID();
           dependencies.db.createSessionIntent({
             sessionId: plannedSessionId,
@@ -436,6 +447,9 @@ export function createImConversationRouter(dependencies: {
             created = dependencies.botsRuntime.createVerifiedBotSession({
               botId: bot.botId,
               sessionId: plannedSessionId,
+              provider: targetModel.provider,
+              model: targetModel.model,
+              effort: targetModel.effort,
               sessionName: `${bot.name} (IM)`,
               initialPrompt: '',
             });
@@ -473,9 +487,22 @@ export function createImConversationRouter(dependencies: {
           if (!dependencies.db.claimControlIdempotency(connection.connection_id, idempotencyKey)) {
             return { accepted: false, reason: 'duplicate_event' };
           }
-          if (!activeSession || activeSession.isArchived) {
+          if (!validBoundSession) {
             await sendDirectFeedback('当前还没有活跃会话可清空，直接发送消息即可开始新对话。');
             return { accepted: true, reason: 'control_clear_empty' };
+          }
+          if (!matchingActiveSession) {
+            if (existingConv) {
+              dependencies.db.invalidateConversationById(existingConv.conversation_id);
+            }
+            void dependencies.botsRuntime.autoConsolidator.triggerImmediate(
+              bot.botId,
+              validBoundSession.session_id,
+              'clear',
+              { rescheduleOnDefer: true },
+            );
+            await sendDirectFeedback(`当前渠道已切换至 \`${targetModel.provider}\` 引擎，旧会话映射已重置，直接发送消息即可按新引擎开始对话。`);
+            return { accepted: true, reason: 'control_clear_provider_changed' };
           }
           const caps = dependencies.commandRouter.getCapabilities(effectiveProvider);
           if (!caps.supportsContextClearing) {
@@ -483,7 +510,7 @@ export function createImConversationRouter(dependencies: {
             return { accepted: true, reason: 'control_clear_unsupported' };
           }
           try {
-            const cleared = await sessionsService.clearSessionContext(activeSession.session_id);
+            const cleared = await sessionsService.clearSessionContext(matchingActiveSession.session_id);
             await sendDirectFeedback(cleared.cleared
               ? '已清空当前会话上下文，后续对话将在同一会话中重新开始。'
               : '当前会话尚未产生可清空的上下文。');
@@ -524,7 +551,7 @@ export function createImConversationRouter(dependencies: {
         principalUserId: binding.principal_user_id,
         canonicalThreadKey,
         botId: bot.botId,
-        sessionId: activeSession && !activeSession.isArchived ? activeSession.session_id : null,
+        sessionId: matchingActiveSession ? matchingActiveSession.session_id : null,
         promptText,
         allowSlashPassthrough,
         configVersionAtAccept: connection.config_version,

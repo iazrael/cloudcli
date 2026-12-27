@@ -788,7 +788,7 @@ export const sessionsDb = {
    * so the row always reflects what the session last ran with and reopening it
    * restores that model instead of a catalog default.
    */
-  setSessionModel(sessionId: string, model: string): void {
+  setSessionModel(sessionId: string, model: string | null): void {
     const db = getConnection();
     db.prepare(
       `UPDATE sessions
@@ -803,7 +803,7 @@ export const sessionsDb = {
    * `default` is stored as an explicit choice rather than NULL so reopening
    * the session does not inherit a later per-provider effort preference.
    */
-  setSessionEffort(sessionId: string, effort: string): void {
+  setSessionEffort(sessionId: string, effort: string | null): void {
     const db = getConnection();
     db.prepare(
       `UPDATE sessions

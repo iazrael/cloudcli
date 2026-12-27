@@ -226,3 +226,131 @@ test('POST /bots/:botId/connections returns 400 and does not save credentials wh
     },
   );
 });
+
+test('per-connection model endpoints validate custom provider, preserve configVersion, and allow owner Weixin model updates', async () => {
+  await withRouteHarness(
+    async () => ({
+      ok: true,
+      platform: 'slack',
+      workspaceId: 'T_MODEL_1',
+      teamName: 'Model Team',
+      botUserId: 'U_BOT',
+    }),
+    async ({ baseUrl, botId, db }) => {
+      // 1) Reject custom mode without a provider
+      const invalidCreate = await fetch(`${baseUrl}/api/im-channels/bots/${encodeURIComponent(botId)}/connections`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          platform: 'slack',
+          workspaceId: 'T_MODEL_1',
+          botToken: 'xoxb-111111-1234',
+          appToken: 'xapp-111111-5678',
+          modelMode: 'custom',
+        }),
+      });
+      assert.equal(invalidCreate.status, 400);
+      const invalidBody = (await invalidCreate.json()) as { code: string };
+      assert.equal(invalidBody.code, 'INVALID_IM_MODEL_CONFIG');
+
+      // 2) Create Slack connection with custom provider/model/effort
+      const createRes = await fetch(`${baseUrl}/api/im-channels/bots/${encodeURIComponent(botId)}/connections`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          platform: 'slack',
+          workspaceId: 'T_MODEL_1',
+          botToken: 'xoxb-111111-1234',
+          appToken: 'xapp-111111-5678',
+          modelMode: 'custom',
+          customProvider: 'claude',
+          customModel: 'claude-sonnet-4-6',
+          customEffort: 'high',
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = ((await createRes.json()) as {
+        connection: {
+          connectionId: string;
+          modelMode: string;
+          customProvider: string | null;
+          customModel: string | null;
+          customEffort: string | null;
+          configVersion: number;
+        };
+      }).connection;
+      assert.equal(created.modelMode, 'custom');
+      assert.equal(created.customProvider, 'claude');
+      assert.equal(created.customModel, 'claude-sonnet-4-6');
+      assert.equal(created.customEffort, 'high');
+      assert.equal(created.configVersion, 1);
+
+      // 3) Toggle back to bot_default without bumping configVersion or losing stored custom_* fields
+      const revertRes = await fetch(
+        `${baseUrl}/api/im-channels/connections/${encodeURIComponent(created.connectionId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ modelMode: 'bot_default' }),
+        },
+      );
+      assert.equal(revertRes.status, 200);
+      const reverted = ((await revertRes.json()) as {
+        connection: {
+          modelMode: string;
+          customProvider: string | null;
+          customModel: string | null;
+          customEffort: string | null;
+          configVersion: number;
+        };
+      }).connection;
+      assert.equal(reverted.modelMode, 'bot_default');
+      assert.equal(reverted.customProvider, 'claude');
+      assert.equal(reverted.customModel, 'claude-sonnet-4-6');
+      assert.equal(reverted.customEffort, 'high');
+      assert.equal(reverted.configVersion, 1);
+
+      // 4) Weixin owner connection allows PATCHing model configuration while still blocking Slack token mutations
+      const firstUser = userDb.getFirstUser();
+      assert.ok(firstUser);
+      const wxRow = db.createWeixinOwnerConnection({
+        botId,
+        displayName: 'WeChat',
+        accountId: 'wx_acc_1',
+        ownerId: 'wx_owner_1',
+        principalUserId: Number(firstUser.id),
+        credentialRef: 'wx_cred_ref',
+        credentialMask: 'wx:***',
+      });
+
+      const wxPatchRes = await fetch(
+        `${baseUrl}/api/im-channels/connections/${encodeURIComponent(wxRow.connection_id)}`,
+        {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            modelMode: 'custom',
+            customProvider: 'zcode',
+            customModel: 'glm-5',
+            customEffort: 'medium',
+          }),
+        },
+      );
+      assert.equal(wxPatchRes.status, 200);
+      const wxPatched = ((await wxPatchRes.json()) as {
+        connection: {
+          modelMode: string;
+          customProvider: string | null;
+          customModel: string | null;
+          customEffort: string | null;
+          configVersion: number;
+        };
+      }).connection;
+      assert.equal(wxPatched.modelMode, 'custom');
+      assert.equal(wxPatched.customProvider, 'zcode');
+      assert.equal(wxPatched.customModel, 'glm-5');
+      assert.equal(wxPatched.customEffort, 'medium');
+      assert.equal(wxPatched.configVersion, 1);
+    },
+  );
+});

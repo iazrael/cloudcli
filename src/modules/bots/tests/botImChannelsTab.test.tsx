@@ -7,19 +7,34 @@ import type { BotSummary, ImConnectionSummary } from '@/shared/types';
 import { BotFormModal } from '@/modules/bots/BotFormModal';
 import { BotImChannelsTab } from '@/modules/bots/BotImChannelsTab';
 
+// cmdk relies on ResizeObserver and scrollIntoView when rendering UnifiedModelPicker under jsdom.
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {};
+}
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) => {
       if (opts?.team) return `${key}:${String(opts.team)}`;
       if (opts?.error) return `${key}:${String(opts.error)}`;
+      if (opts?.provider) return `${key}:${String(opts.provider)}`;
       return key;
     },
   }),
 }));
 
+const mockCatalogState: { catalog: Record<string, unknown> } = { catalog: {} };
+
 vi.mock('@/shared/hooks/useProviderModelCatalog', () => ({
   useProviderModelCatalog: () => ({
-    catalog: {},
+    catalog: mockCatalogState.catalog,
     loading: false,
     reload: vi.fn(),
   }),
@@ -62,6 +77,7 @@ const jsonResponse = (body: unknown, ok = true, status = 200) =>
 describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    mockCatalogState.catalog = {};
   });
 
   afterEach(() => {
@@ -360,6 +376,138 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
         expect.not.objectContaining({ displayName: expect.anything(), workspaceId: expect.anything() }),
       );
       expect(screen.getByText('Auto Team Slack')).toBeTruthy();
+    });
+  });
+
+  test('BotImChannelsTab configures per-channel custom model, updates effort, and shows cross-engine switch hint', async () => {
+    mockCatalogState.catalog = {
+      codex: {
+        DEFAULT: 'gpt-5.4',
+        OPTIONS: [
+          {
+            value: 'gpt-5.4',
+            label: 'GPT-5.4',
+            effort: {
+              default: 'medium',
+              values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
+            },
+          },
+        ],
+      },
+      claude: {
+        DEFAULT: 'claude-sonnet-4-6',
+        OPTIONS: [
+          {
+            value: 'claude-sonnet-4-6',
+            label: 'Claude Sonnet 4.6',
+            effort: {
+              default: 'medium',
+              values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
+            },
+          },
+        ],
+      },
+    };
+
+    let connectionState: ImConnectionSummary = {
+      connectionId: 'conn-model-1',
+      platform: 'weixin',
+      displayName: 'WeChat',
+      externalInstallationId: 'wx_acc_1',
+      workspaceId: 'wx_acc_1',
+      botId: MOCK_BOT.botId,
+      enabled: true,
+      status: 'connected',
+      lastError: null,
+      credentialRef: 'wx_cred_1',
+      credentialMask: 'wx:***',
+      groupMode: 'disabled',
+      allowedChannelIds: [],
+      remotePermissionMode: 'default',
+      modelMode: 'bot_default',
+      customProvider: null,
+      customModel: null,
+      customEffort: null,
+      approvalTimeoutMs: 600_000,
+      maxQueueDepth: 5,
+      inboxTtlMs: 900_000,
+      configVersion: 1,
+      createdAt: '2026-12-24T00:00:00Z',
+      updatedAt: '2026-12-24T00:00:00Z',
+    };
+
+    vi.spyOn(api.imChannels, 'listByBot').mockImplementation(async () =>
+      jsonResponse({
+        connections: [connectionState],
+        health: { status: 'ready', autoConnectEnabled: true },
+      }),
+    );
+    vi.spyOn(api.imChannels, 'listBindings').mockResolvedValue(jsonResponse({ bindings: [] }));
+    vi.spyOn(api.imChannels, 'listConversations').mockResolvedValue(
+      jsonResponse({
+        conversations: [
+          {
+            conversationId: 'conv-wx-1',
+            connectionId: 'conn-model-1',
+            workspaceId: 'wx_acc_1',
+            channelId: 'dm-wx',
+            conversationKind: 'dm',
+            canonicalThreadKey: 'dm:wx_acc_1:dm-wx:owner',
+            botId: MOCK_BOT.botId,
+            sessionId: 'sess-codex-1',
+            sessionProvider: 'codex',
+            status: 'active',
+            createdAt: '2026-12-24T00:00:00Z',
+            updatedAt: '2026-12-24T00:00:00Z',
+          },
+        ],
+      }),
+    );
+    vi.spyOn(api.imChannels, 'listIssues').mockResolvedValue(
+      jsonResponse({ reconciliationItems: [], failedOutboxItems: [] }),
+    );
+    const updateSpy = vi.spyOn(api.imChannels, 'update').mockImplementation(async (_id, body) => {
+      connectionState = {
+        ...connectionState,
+        ...(body.modelMode !== undefined ? { modelMode: body.modelMode as 'bot_default' | 'custom' } : {}),
+        ...(body.customProvider !== undefined ? { customProvider: body.customProvider as 'codex' | 'claude' | null } : {}),
+        ...(body.customModel !== undefined ? { customModel: body.customModel as string | null } : {}),
+        ...(body.customEffort !== undefined ? { customEffort: body.customEffort as string | null } : {}),
+      };
+      return jsonResponse({ connection: connectionState });
+    });
+
+    render(<BotImChannelsTab bot={MOCK_BOT} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('im.modelInheritingSummary')).toBeTruthy();
+    });
+
+    // Switch connection from "Follow Bot Default" to "Channel Custom Model"
+    fireEvent.click(screen.getByRole('button', { name: 'im.modelCustom' }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith('conn-model-1', {
+        modelMode: 'custom',
+        customProvider: 'codex',
+        customModel: null,
+        customEffort: null,
+      });
+    });
+    expect(screen.queryByText(/im\.crossEngineSwitchHint/)).toBeNull();
+
+    // Open UnifiedModelPicker and pick Claude Sonnet 4.6 (cross-engine from active codex session)
+    fireEvent.click(screen.getByRole('button', { name: 'im.modelPickerTitle' }));
+    const claudeOption = await screen.findByText('Claude Sonnet 4.6');
+    fireEvent.click(claudeOption);
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith('conn-model-1', {
+        modelMode: 'custom',
+        customProvider: 'claude',
+        customModel: 'claude-sonnet-4-6',
+        customEffort: null,
+      });
+      expect(screen.getByText('im.crossEngineSwitchHint:Claude')).toBeTruthy();
     });
   });
 });

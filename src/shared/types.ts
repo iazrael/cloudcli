@@ -2867,6 +2867,9 @@ export type ImConnectionStatus = 'unconfigured' | 'disconnected' | 'connecting' 
 /** Remote permission ceiling allowed for IM-triggered Bot turns. */
 export type ImRemotePermissionMode = 'default' | 'acceptEdits';
 
+/** Model selection mode for an individual IM channel connection. */
+export type ImConnectionModelMode = 'bot_default' | 'custom';
+
 /** Safe public summary of a Bot IM connection returned by `/api/im-channels`. */
 export type ImConnectionSummary = {
   connectionId: string;
@@ -2883,6 +2886,10 @@ export type ImConnectionSummary = {
   groupMode: 'disabled' | 'allowlist_mention';
   allowedChannelIds: string[];
   remotePermissionMode: ImRemotePermissionMode;
+  modelMode?: ImConnectionModelMode;
+  customProvider?: BotCoordinatorProvider | null;
+  customModel?: string | null;
+  customEffort?: string | null;
   approvalTimeoutMs: number;
   maxQueueDepth: number;
   inboxTtlMs: number;
@@ -2914,6 +2921,8 @@ export type ImConversationRecord = {
   canonicalThreadKey: string;
   botId: string;
   sessionId: string;
+  /** Provider of the currently bound active CloudCLI session, when still present and unarchived. */
+  sessionProvider?: LLMProvider | null;
   status: 'active' | 'invalidated' | 'needs_reconciliation';
   createdAt: string;
   updatedAt: string;

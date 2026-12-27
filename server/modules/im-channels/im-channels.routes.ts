@@ -251,8 +251,7 @@ export function createImChannelsRouter(dependencies: {
     try {
       assertImHealthy();
       const connectionId = connectionKey(req);
-      const rows = dependencies.db.listConversationsByConnectionId(connectionId);
-      res.json({ conversations: rows.map(mapImConversationRow) });
+      res.json({ conversations: connections.listConversations(connectionId) });
     } catch (error) {
       next(error);
     }

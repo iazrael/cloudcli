@@ -32,6 +32,7 @@ import type { ImConnectionRow, ImInboxRow, NormalizedMessage } from '@/shared/ty
 import { hasVisibleText } from '@/shared/utils.js';
 
 import type { ImConnectionManager } from './im-connection-manager.service.js';
+import { resolveImConnectionModelTarget } from './im-database.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
 import { createWeixinDelivery } from './im-weixin-media.service.js';
 
@@ -419,7 +420,11 @@ export function createImDispatcher(dependencies: {
 
   const verifyExecutionPreconditions = (
     inbox: ImInboxRow,
-  ): { ok: true; connection: ImConnectionRow } | { ok: false; code: string; reason: string } => {
+  ): {
+    ok: true;
+    connection: ImConnectionRow;
+    bot: NonNullable<ReturnType<typeof botsService.getBotById>>;
+  } | { ok: false; code: string; reason: string } => {
     const connection = dependencies.db.getConnectionById(inbox.connection_id);
     if (!connection || connection.enabled !== 1) {
       return { ok: false, code: 'CONNECTION_DISABLED', reason: 'IM connection was disabled or deleted.' };
@@ -450,7 +455,7 @@ export function createImDispatcher(dependencies: {
     if (!project || project.isArchived) {
       return { ok: false, code: 'PROJECT_INACTIVE', reason: 'Target Bot project is archived or missing.' };
     }
-    return { ok: true, connection };
+    return { ok: true, connection, bot };
   };
 
   const isUserAuthorizedForDelivery = (
@@ -491,6 +496,7 @@ export function createImDispatcher(dependencies: {
   const resolveOrCreateConversationSession = (
     inbox: ImInboxRow,
     connection: ImConnectionRow,
+    targetModel: ReturnType<typeof resolveImConnectionModelTarget>,
   ): string => {
     const existingConv = dependencies.db.getConversationByKey(
       connection.connection_id,
@@ -499,9 +505,30 @@ export function createImDispatcher(dependencies: {
     if (existingConv && existingConv.status === 'active') {
       const existingSession = sessionsDb.getSessionById(existingConv.session_id);
       if (existingSession && !existingSession.isArchived && existingSession.bot_id === inbox.bot_id) {
-        return existingSession.session_id;
+        if (existingSession.provider === targetModel.provider) {
+          // Same engine: keep the conversation session alive and synchronize any model/effort
+          // change onto `sessions` so Web views and resume paths reflect the channel target.
+          if ((existingSession.model ?? null) !== targetModel.model) {
+            sessionsDb.setSessionModel(existingSession.session_id, targetModel.model);
+          }
+          if ((existingSession.effort ?? null) !== targetModel.effort) {
+            sessionsDb.setSessionEffort(existingSession.session_id, targetModel.effort);
+          }
+          return existingSession.session_id;
+        }
+        // Cross-engine change: CloudCLI sessions are immutable per provider, so retire the
+        // old conversation slot, trigger immediate handoff consolidation into `.bot/episodes/`,
+        // and create a fresh session on the new provider.
+        dependencies.db.invalidateConversationById(existingConv.conversation_id);
+        void dependencies.botsRuntime.autoConsolidator.triggerImmediate(
+          inbox.bot_id,
+          existingSession.session_id,
+          'clear',
+          { rescheduleOnDefer: true },
+        );
+      } else {
+        dependencies.db.invalidateConversationById(existingConv.conversation_id);
       }
-      dependencies.db.invalidateConversationById(existingConv.conversation_id);
     }
 
     // Durable creation-intent before creating the Bot session (P2-4) so a hard crash
@@ -520,6 +547,9 @@ export function createImDispatcher(dependencies: {
       const created = dependencies.botsRuntime.createVerifiedBotSession({
         botId: inbox.bot_id,
         sessionId: plannedSessionId,
+        provider: targetModel.provider,
+        model: targetModel.model,
+        effort: targetModel.effort,
         sessionName: `${connection.display_name || 'IM'} · DM`,
         initialPrompt: (inbox.prompt_text ?? '').slice(0, 120),
       });
@@ -757,11 +787,12 @@ export function createImDispatcher(dependencies: {
         dependencies.db.markInboxTerminal(claimed.inbox_id, 'cancelled', precheck.code, precheck.reason);
         return true;
       }
-      const { connection } = precheck;
+      const { connection, bot: verifiedBot } = precheck;
+      const targetModel = resolveImConnectionModelTarget(verifiedBot, connection);
 
       let sessionId: string;
       try {
-        sessionId = resolveOrCreateConversationSession(claimed, connection);
+        sessionId = resolveOrCreateConversationSession(claimed, connection, targetModel);
       } catch (error) {
         transitionReaction('x');
         const msg = error instanceof Error ? error.message : String(error);
@@ -1061,7 +1092,12 @@ export function createImDispatcher(dependencies: {
             sessionId,
             userId: claimed.principal_user_id,
             content: (delivery?.instruction ?? '') + (claimed.prompt_text ?? ''),
-            options: { permissionMode: inheritedPermissionMode, ...(media ? {attachments: JSON.parse(media).attachments} : {}) },
+            options: {
+              permissionMode: inheritedPermissionMode,
+              ...(targetModel.model ? { model: targetModel.model } : {}),
+              ...(targetModel.effort ? { effort: targetModel.effort } : {}),
+              ...(media ? { attachments: JSON.parse(media).attachments } : {}),
+            },
             interruptActiveRun: false,
             botRunSource: 'im',
             botRunToken: lease.runToken,

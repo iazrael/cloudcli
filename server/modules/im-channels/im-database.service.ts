@@ -24,6 +24,9 @@ import {
   onConnectionClosed,
 } from '@/modules/database/index.js';
 import type {
+  BotCoordinatorProvider,
+  BotRecord,
+  ImConnectionModelMode,
   ImConnectionRow,
   ImConnectionStatus,
   ImConnectionSummary,
@@ -38,6 +41,8 @@ import type {
   ImPlatform,
   ImRemotePermissionMode,
 } from '@/shared/types.js';
+
+import { BOT_COORDINATOR_PROVIDERS } from '../../../shared/protocol/capabilities.js';
 
 type ImIdentityBindingRow = {
   binding_id: string;
@@ -123,6 +128,10 @@ CREATE TABLE IF NOT EXISTS im_connections (
   group_mode TEXT NOT NULL DEFAULT 'disabled',
   allowed_channel_ids_json TEXT NOT NULL DEFAULT '[]',
   remote_permission_mode TEXT NOT NULL DEFAULT 'default',
+  model_mode TEXT NOT NULL DEFAULT 'bot_default',
+  custom_provider TEXT,
+  custom_model TEXT,
+  custom_effort TEXT,
   approval_timeout_ms INTEGER NOT NULL DEFAULT 600000,
   max_queue_depth INTEGER NOT NULL DEFAULT 5,
   inbox_ttl_ms INTEGER NOT NULL DEFAULT 900000,
@@ -244,6 +253,49 @@ function parseAllowedChannelIds(raw: string): string[] {
   return [];
 }
 
+const COORDINATOR_PROVIDER_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
+
+function normalizeImModelMode(raw: unknown): ImConnectionModelMode {
+  return raw === 'custom' ? 'custom' : 'bot_default';
+}
+
+function normalizeOptionalCoordinatorProvider(raw: unknown): BotCoordinatorProvider | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return COORDINATOR_PROVIDER_SET.has(trimmed) ? (trimmed as BotCoordinatorProvider) : null;
+}
+
+/**
+ * Resolves the effective provider, model, and reasoning effort for an IM connection,
+ * falling back cleanly to the parent Bot's defaults when `model_mode !== 'custom'`.
+ * Consumers: `im-conversation-router.service.ts` and `im-dispatcher.service.ts`.
+ */
+export function resolveImConnectionModelTarget(
+  bot: Pick<BotRecord, 'defaultProvider' | 'defaultModel' | 'defaultEffort'>,
+  connection: Pick<ImConnectionRow, 'model_mode' | 'custom_provider' | 'custom_model' | 'custom_effort'>,
+): {
+  provider: BotCoordinatorProvider;
+  model: string | null;
+  effort: string | null;
+  isCustom: boolean;
+} {
+  const customProvider = normalizeOptionalCoordinatorProvider(connection.custom_provider);
+  if (normalizeImModelMode(connection.model_mode) === 'custom' && customProvider) {
+    return {
+      provider: customProvider,
+      model: connection.custom_model?.trim() || null,
+      effort: connection.custom_effort?.trim() || null,
+      isCustom: true,
+    };
+  }
+  return {
+    provider: bot.defaultProvider,
+    model: bot.defaultModel?.trim() || null,
+    effort: bot.defaultEffort?.trim() || null,
+    isCustom: false,
+  };
+}
+
 /** Converts a raw `im_connections` SQLite row into the safe public summary. */
 export function mapImConnectionRow(row: ImConnectionRow): ImConnectionSummary {
   return {
@@ -261,6 +313,10 @@ export function mapImConnectionRow(row: ImConnectionRow): ImConnectionSummary {
     groupMode: row.group_mode,
     allowedChannelIds: parseAllowedChannelIds(row.allowed_channel_ids_json),
     remotePermissionMode: row.remote_permission_mode,
+    modelMode: normalizeImModelMode(row.model_mode),
+    customProvider: normalizeOptionalCoordinatorProvider(row.custom_provider),
+    customModel: row.custom_model?.trim() || null,
+    customEffort: row.custom_effort?.trim() || null,
     approvalTimeoutMs: row.approval_timeout_ms,
     maxQueueDepth: row.max_queue_depth,
     inboxTtlMs: row.inbox_ttl_ms,
@@ -421,6 +477,24 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
           .prepare('INSERT OR REPLACE INTO im_schema_migrations (version, applied_at) VALUES (3, ?)')
           .run(new Date().toISOString());
       }
+      if (!existingVersion?.v || existingVersion.v < 4) {
+        const connCols = connection.pragma('table_info(im_connections)') as Array<{ name: string }>;
+        if (!connCols.some((col) => col.name === 'model_mode')) {
+          connection.exec("ALTER TABLE im_connections ADD COLUMN model_mode TEXT NOT NULL DEFAULT 'bot_default'");
+        }
+        if (!connCols.some((col) => col.name === 'custom_provider')) {
+          connection.exec('ALTER TABLE im_connections ADD COLUMN custom_provider TEXT');
+        }
+        if (!connCols.some((col) => col.name === 'custom_model')) {
+          connection.exec('ALTER TABLE im_connections ADD COLUMN custom_model TEXT');
+        }
+        if (!connCols.some((col) => col.name === 'custom_effort')) {
+          connection.exec('ALTER TABLE im_connections ADD COLUMN custom_effort TEXT');
+        }
+        connection
+          .prepare('INSERT OR REPLACE INTO im_schema_migrations (version, applied_at) VALUES (4, ?)')
+          .run(new Date().toISOString());
+      }
 
       // Only after gaining exclusive ownership of this physical DB, before any transport starts.
       // A process which crashed cannot release its SDK lease. Do not reset replay/cursor data or Slack locks.
@@ -534,6 +608,10 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       groupMode?: ImGroupMode;
       allowedChannelIds?: string[];
       remotePermissionMode?: ImRemotePermissionMode;
+      modelMode?: ImConnectionModelMode;
+      customProvider?: BotCoordinatorProvider | null;
+      customModel?: string | null;
+      customEffort?: string | null;
       approvalTimeoutMs?: number;
       maxQueueDepth?: number;
       inboxTtlMs?: number;
@@ -547,9 +625,10 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
             connection_id, platform, display_name, external_installation_id, workspace_id,
             bot_id, enabled, status, last_error, credential_ref, credential_mask,
             group_mode, allowed_channel_ids_json, remote_permission_mode,
+            model_mode, custom_provider, custom_model, custom_effort,
             approval_timeout_ms, max_queue_depth, inbox_ttl_ms, config_version,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'disconnected', NULL, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'disconnected', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
         )
         .run(
           connectionId,
@@ -564,6 +643,10 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
           input.groupMode ?? 'disabled',
           JSON.stringify(input.allowedChannelIds ?? []),
           input.remotePermissionMode ?? 'default',
+          normalizeImModelMode(input.modelMode),
+          normalizeOptionalCoordinatorProvider(input.customProvider),
+          input.customModel?.trim() || null,
+          input.customEffort?.trim() || null,
           input.approvalTimeoutMs ?? 600_000,
           input.maxQueueDepth ?? 5,
           input.inboxTtlMs ?? 900_000,
@@ -608,6 +691,10 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         credentialRef?: string;
         credentialMask?: string;
         remotePermissionMode?: ImRemotePermissionMode;
+        modelMode?: ImConnectionModelMode;
+        customProvider?: BotCoordinatorProvider | null;
+        customModel?: string | null;
+        customEffort?: string | null;
         approvalTimeoutMs?: number;
         maxQueueDepth?: number;
         inboxTtlMs?: number;
@@ -620,12 +707,25 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       }
       const nextVersion = patch.bumpConfigVersion ? existing.config_version + 1 : existing.config_version;
       const now = new Date().toISOString();
+      const nextModelMode = patch.modelMode !== undefined
+        ? normalizeImModelMode(patch.modelMode)
+        : normalizeImModelMode(existing.model_mode);
+      const nextCustomProvider = patch.customProvider !== undefined
+        ? normalizeOptionalCoordinatorProvider(patch.customProvider)
+        : normalizeOptionalCoordinatorProvider(existing.custom_provider);
+      const nextCustomModel = patch.customModel !== undefined
+        ? (patch.customModel?.trim() || null)
+        : (existing.custom_model?.trim() || null);
+      const nextCustomEffort = patch.customEffort !== undefined
+        ? (patch.customEffort?.trim() || null)
+        : (existing.custom_effort?.trim() || null);
       ensureOpen()
         .prepare(
           `UPDATE im_connections
            SET display_name = ?, external_installation_id = ?, workspace_id = ?,
                enabled = ?, credential_ref = ?, credential_mask = ?,
-               remote_permission_mode = ?, approval_timeout_ms = ?,
+               remote_permission_mode = ?, model_mode = ?, custom_provider = ?,
+               custom_model = ?, custom_effort = ?, approval_timeout_ms = ?,
                max_queue_depth = ?, inbox_ttl_ms = ?, config_version = ?, updated_at = ?
            WHERE connection_id = ?`,
         )
@@ -637,6 +737,10 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
           patch.credentialRef ?? existing.credential_ref,
           patch.credentialMask ?? existing.credential_mask,
           patch.remotePermissionMode ?? existing.remote_permission_mode,
+          nextModelMode,
+          nextCustomProvider,
+          nextCustomModel,
+          nextCustomEffort,
           patch.approvalTimeoutMs ?? existing.approval_timeout_ms,
           patch.maxQueueDepth ?? existing.max_queue_depth,
           patch.inboxTtlMs ?? existing.inbox_ttl_ms,

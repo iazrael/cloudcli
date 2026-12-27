@@ -14,7 +14,7 @@ import { closeConnection, initializeDatabase } from '@/modules/database/index.js
 
 import { isImAutoConnectEnabled } from '../im-connection-manager.service.js';
 import { createImCredentialsService } from '../im-credentials.service.js';
-import { createImDatabaseService } from '../im-database.service.js';
+import { createImDatabaseService, mapImConnectionRow, resolveImConnectionModelTarget } from '../im-database.service.js';
 import { SqliteImStateAdapter } from '../im-state-adapter.service.js';
 
 test('in-memory database mode isolates im.db and im-credentials in memory without writing to workspace root', async (t) => {
@@ -244,6 +244,103 @@ test('getActiveSessionPlatforms degrades to an empty map on an unavailable im.db
   try {
     assert.equal(db.initialize().ok, false);
     assert.equal(db.getActiveSessionPlatforms(['s1']).size, 0);
+  } finally {
+    db.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('schema v4 migration adds per-connection model columns and preserves custom settings across mode toggles', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'im-v4-migration-'));
+  const file = path.join(root, 'im.db');
+  const Database = (await import('better-sqlite3')).default;
+
+  // Seed a legacy v3 database lacking `model_mode` and `custom_*` columns.
+  const raw = new Database(file);
+  raw.exec(`
+    CREATE TABLE im_schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+    INSERT INTO im_schema_migrations (version, applied_at) VALUES (3, '2026-12-20T00:00:00.000Z');
+    CREATE TABLE im_connections (
+      connection_id TEXT PRIMARY KEY,
+      platform TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      external_installation_id TEXT NOT NULL,
+      workspace_id TEXT NOT NULL,
+      bot_id TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'disconnected',
+      last_error TEXT,
+      credential_ref TEXT NOT NULL,
+      credential_mask TEXT NOT NULL,
+      group_mode TEXT NOT NULL DEFAULT 'disabled',
+      allowed_channel_ids_json TEXT NOT NULL DEFAULT '[]',
+      remote_permission_mode TEXT NOT NULL DEFAULT 'default',
+      approval_timeout_ms INTEGER NOT NULL DEFAULT 600000,
+      max_queue_depth INTEGER NOT NULL DEFAULT 5,
+      inbox_ttl_ms INTEGER NOT NULL DEFAULT 900000,
+      config_version INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO im_connections (
+      connection_id, platform, display_name, external_installation_id, workspace_id,
+      bot_id, enabled, status, credential_ref, credential_mask, created_at, updated_at
+    ) VALUES (
+      'legacy-conn', 'slack', 'Legacy Slack', 'T1:cred1', 'T1',
+      'bot-1', 1, 'connected', 'cred1', 'mask', '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z'
+    );
+  `);
+  raw.close();
+
+  const db = createImDatabaseService({ imDatabasePath: file });
+  try {
+    assert.equal(db.initialize().ok, true);
+    const migrated = db.getConnectionById('legacy-conn');
+    assert.ok(migrated);
+    const summary = mapImConnectionRow(migrated);
+    assert.equal(summary.modelMode, 'bot_default');
+    assert.equal(summary.customProvider, null);
+    assert.equal(summary.customModel, null);
+    assert.equal(summary.customEffort, null);
+
+    const botDefaults = {
+      defaultProvider: 'codex' as const,
+      defaultModel: 'gpt-5.4',
+      defaultEffort: 'medium',
+    };
+    assert.deepEqual(resolveImConnectionModelTarget(botDefaults, migrated), {
+      provider: 'codex',
+      model: 'gpt-5.4',
+      effort: 'medium',
+      isCustom: false,
+    });
+
+    const customized = db.updateConnection('legacy-conn', {
+      modelMode: 'custom',
+      customProvider: 'claude',
+      customModel: 'claude-sonnet-4-6',
+      customEffort: 'high',
+    });
+    assert.ok(customized);
+    assert.equal(customized.config_version, 1);
+    assert.deepEqual(resolveImConnectionModelTarget(botDefaults, customized), {
+      provider: 'claude',
+      model: 'claude-sonnet-4-6',
+      effort: 'high',
+      isCustom: true,
+    });
+
+    // Switching back to `bot_default` keeps stored `custom_*` values intact for quick restore.
+    const reverted = db.updateConnection('legacy-conn', {
+      modelMode: 'bot_default',
+    });
+    assert.ok(reverted);
+    assert.equal(reverted.model_mode, 'bot_default');
+    assert.equal(reverted.custom_provider, 'claude');
+    assert.equal(reverted.custom_model, 'claude-sonnet-4-6');
+    assert.equal(reverted.custom_effort, 'high');
+    assert.equal(resolveImConnectionModelTarget(botDefaults, reverted).isCustom, false);
+    assert.equal(resolveImConnectionModelTarget(botDefaults, reverted).provider, 'codex');
   } finally {
     db.close();
     await rm(root, { recursive: true, force: true });
