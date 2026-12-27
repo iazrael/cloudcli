@@ -1386,30 +1386,35 @@ function ChatComposer({
             key="composer-action-cluster"
             className="flex shrink-0 items-center"
           >
-            {isSoftEmptyVoiceError && (
-              <span
-                role="status"
-                className="voice-empty-pill mr-1.5 shrink-0 rounded-full bg-muted/85 px-2.5 py-1 text-xs text-muted-foreground sm:mr-2"
-              >
-                {t('voice.emptyShort', { defaultValue: 'No speech detected' })}
-              </span>
-            )}
             {showVoiceAction && (
-              <VoiceInputButton
-                state={voice.state}
-                mode={voiceButtonMode}
-                disabled={voiceActionDisabled}
-                shake={isSoftEmptyVoiceError}
-                meterRef={voice.meterRef}
-                error={voice.error}
-                onStart={voice.start}
-                onFinish={voice.finish}
-                onCancel={handleVoiceCancel}
-                onToggle={voice.toggle}
-                onCancelZoneChange={setVoiceCancelZone}
-                onCancelProgressChange={handleVoiceCancelProgress}
-                onGestureHoldChange={setVoiceGestureHold}
-              />
+              <div className="relative flex shrink-0 items-center">
+                {isSoftEmptyVoiceError && (
+                  <span
+                    role="status"
+                    className="voice-empty-pill"
+                  >
+                    <span className="voice-empty-pill-label">
+                      {t('voice.emptyShort', { defaultValue: 'No speech detected' })}
+                    </span>
+                    <span className="voice-empty-pill-caret" aria-hidden="true" />
+                  </span>
+                )}
+                <VoiceInputButton
+                  state={voice.state}
+                  mode={voiceButtonMode}
+                  disabled={voiceActionDisabled}
+                  shake={isSoftEmptyVoiceError}
+                  meterRef={voice.meterRef}
+                  error={voice.error}
+                  onStart={voice.start}
+                  onFinish={voice.finish}
+                  onCancel={handleVoiceCancel}
+                  onToggle={voice.toggle}
+                  onCancelZoneChange={setVoiceCancelZone}
+                  onCancelProgressChange={handleVoiceCancelProgress}
+                  onGestureHoldChange={setVoiceGestureHold}
+                />
+              </div>
             )}
             {!voiceBusy && (
               <div

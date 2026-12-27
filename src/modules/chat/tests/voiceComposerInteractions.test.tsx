@@ -552,11 +552,19 @@ describe('VoiceInputSurface dock & 90s last-15s amber cue', () => {
       });
       expect(container.querySelector('[data-voice-exit]')).toBeNull();
 
-      // Empty recording settles with soft shake and auto-dismisses without a red error alert.
+      // Empty recording settles with soft shake and floating above-button tip (zero footer layout shift), auto-dismissing without a red error alert.
       voiceFixture.error = 'empty';
       rerender(<ChatComposer {...props} input="" hasInput={false} providerLabel="empty-check" />);
       expect(screen.queryByRole('alert')).toBeNull();
-      expect(screen.getByRole('button', { name: /voice\.startHint/ }).getAttribute('data-voice-shake')).toBe('true');
+      const emptyVoiceBtn = screen.getByRole('button', { name: /voice\.startHint/ });
+      expect(emptyVoiceBtn.getAttribute('data-voice-shake')).toBe('true');
+      const emptyPill = container.querySelector('.voice-empty-pill');
+      expect(emptyPill).not.toBeNull();
+      expect(emptyPill?.getAttribute('role')).toBe('status');
+      expect(emptyPill?.querySelector('.voice-empty-pill-caret')).not.toBeNull();
+      // Floating tip lives inside the voice button's own relative anchor wrapper rather than pushing footer siblings aside.
+      expect(emptyPill?.parentElement).toBe(emptyVoiceBtn.parentElement);
+      expect(emptyPill?.parentElement?.className).toContain('relative');
       act(() => {
         vi.advanceTimersByTime(1850);
       });

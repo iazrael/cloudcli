@@ -188,10 +188,10 @@
 }
 
 /* Thumb-proof acoustic sonar halo + floating above-thumb HUD:
-   - Hands-free tap mode (!data-voice-holding): compact 52–64px breathing halo around the 40px `↑` button.
+   - Hands-free tap mode (recording && !data-voice-holding): lively breathing inner halo + dual staggered ripples around `↑`.
    - Confirmed hold-to-talk mode (data-voice-holding="true"):
-     1) A rich 88px+ live voice-level inner glow;
-     2) Two staggered outward sonar pulse waves radiating ~150–185px past the thumb edge;
+     1) A softly breathing, voice-reactive emerald inner wave radiating from the button rim;
+     2) Two staggered outward sonar pulse waves expanding ~2x wider (~300px diameter) beyond a thick thumb;
      3) A floating thumb-clear HUD pill anchored 56px above the button so wide thumbs never obscure state. */
 .voice-meter {
   --voice-level: 0;
@@ -211,24 +211,43 @@
 .voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo {
   display: block;
   position: absolute;
-  inset: -6px;
+  inset: -10px;
   border-radius: 9999px;
-  background: radial-gradient(circle, rgba(16, 185, 129, 0.34) 42%, rgba(16, 185, 129, 0.12) 100%);
-  opacity: calc(0.44 + var(--voice-level, 0) * 0.54);
-  transform: scale(calc(1 + var(--voice-level, 0) * 0.2));
+  background: radial-gradient(circle, rgba(16, 185, 129, 0.36) 34%, rgba(16, 185, 129, 0.16) 72%, rgba(16, 185, 129, 0) 100%);
+  opacity: calc(0.46 + var(--voice-level, 0) * 0.5);
+  transform: scale(calc(1 + var(--voice-level, 0) * 0.22));
   transition:
     inset 360ms cubic-bezier(0.16, 1, 0.3, 1),
     transform 90ms linear,
     opacity 120ms linear;
 }
 
-/* Expand inner voice-reactive glow once hold-to-talk is confirmed. */
+/* Hands-free tap recording: gentle breathing inner halo + two outward ripples so `↑` stays visibly alive. */
+.voice-action[data-voice-state="recording"]:not([data-voice-holding="true"]):not(:disabled) .voice-halo {
+  will-change: transform, opacity;
+  animation: voice-tap-halo-breathe 1.65s ease-in-out infinite;
+}
+.voice-action[data-voice-state="recording"]:not([data-voice-holding="true"]):not(:disabled) .voice-halo-outer,
+.voice-action[data-voice-state="recording"]:not([data-voice-holding="true"]):not(:disabled) .voice-halo-pulse {
+  display: block;
+  position: absolute;
+  inset: -14px;
+  border-radius: 9999px;
+  border: 2px solid rgba(16, 185, 129, 0.56);
+  background: radial-gradient(circle, rgba(16, 185, 129, 0.04) 48%, rgba(16, 185, 129, 0.22) 86%, rgba(16, 185, 129, 0) 100%);
+  will-change: transform, opacity;
+  animation: voice-tap-sonar-ripple 1.9s cubic-bezier(0.18, 0.88, 0.32, 1) infinite;
+}
+.voice-action[data-voice-state="recording"]:not([data-voice-holding="true"]):not(:disabled) .voice-halo-pulse {
+  animation-delay: -0.95s;
+}
+
+/* Confirmed hold-to-talk: inner emerald halo pulses outward from the rim with continuous breathing + live voice level. */
 .voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo {
-  inset: -24px;
-  background: radial-gradient(circle, rgba(16, 185, 129, 0.44) 36%, rgba(16, 185, 129, 0.18) 72%, rgba(16, 185, 129, 0) 100%);
-  opacity: calc(0.66 + var(--voice-level, 0) * 0.34);
-  transform: scale(calc(1 + var(--voice-level, 0) * 0.26));
-  animation: voice-hold-aura-bloom 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  inset: -26px;
+  background: radial-gradient(circle, rgba(16, 185, 129, 0.34) 24%, rgba(16, 185, 129, 0.24) 64%, rgba(16, 185, 129, 0) 100%);
+  will-change: transform, opacity;
+  animation: voice-hold-halo-breathe 1.75s ease-in-out infinite;
 }
 
 /* Crimson tint layer inside .voice-halo driven continuously by slide-to-cancel progress. */
@@ -237,24 +256,24 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: radial-gradient(circle, rgba(244, 63, 94, 0.5) 36%, rgba(225, 29, 72, 0.22) 72%, rgba(225, 29, 72, 0) 100%);
+  background: radial-gradient(circle, rgba(244, 63, 94, 0.44) 24%, rgba(225, 29, 72, 0.26) 64%, rgba(225, 29, 72, 0) 100%);
   opacity: var(--cancel-progress, 0);
 }
 
-/* Dual staggered sonar rings radiate outward beyond the thumb silhouette during confirmed hold. */
+/* Dual staggered sonar rings expand ~2x wider from the button edge past the thumb silhouette during confirmed hold. */
 .voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo-outer,
 .voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo-pulse {
   display: block;
   position: absolute;
   inset: -28px;
   border-radius: 9999px;
-  border: 2.5px solid rgba(16, 185, 129, 0.62);
-  background: radial-gradient(circle, rgba(16, 185, 129, 0.18) 45%, rgba(16, 185, 129, 0.04) 80%, rgba(16, 185, 129, 0) 100%);
+  border: 2.5px solid rgba(16, 185, 129, 0.68);
+  background: radial-gradient(circle, rgba(16, 185, 129, 0.04) 44%, rgba(16, 185, 129, 0.26) 82%, rgba(16, 185, 129, 0) 100%);
   will-change: transform, opacity;
-  animation: voice-sonar-ripple 1.45s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  animation: voice-sonar-ripple 1.8s cubic-bezier(0.18, 0.88, 0.32, 1) infinite;
 }
 .voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo-pulse {
-  animation-delay: -0.725s;
+  animation-delay: -0.9s;
 }
 .voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo-outer::after,
 .voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo-pulse::after {
@@ -262,8 +281,8 @@
   position: absolute;
   inset: -2.5px;
   border-radius: inherit;
-  border: 2.5px solid rgba(244, 63, 94, 0.78);
-  background: radial-gradient(circle, rgba(244, 63, 94, 0.24) 45%, rgba(244, 63, 94, 0.05) 80%, rgba(244, 63, 94, 0) 100%);
+  border: 2.5px solid rgba(244, 63, 94, 0.8);
+  background: radial-gradient(circle, rgba(244, 63, 94, 0.06) 44%, rgba(244, 63, 94, 0.3) 82%, rgba(244, 63, 94, 0) 100%);
   opacity: var(--cancel-progress, 0);
 }
 
@@ -361,25 +380,53 @@
   background: #be123c;
 }
 
-@keyframes voice-hold-aura-bloom {
-  from {
-    opacity: 0;
-    transform: scale(0.58);
+@keyframes voice-tap-halo-breathe {
+  0%, 100% {
+    opacity: calc(0.42 + var(--voice-level, 0) * 0.26);
+    transform: scale(calc(0.86 + var(--voice-level, 0) * 0.14));
   }
-  to {
-    opacity: 0.72;
-    transform: scale(1);
+  50% {
+    opacity: calc(0.86 + var(--voice-level, 0) * 0.14);
+    transform: scale(calc(1.24 + var(--voice-level, 0) * 0.28));
+  }
+}
+
+@keyframes voice-tap-sonar-ripple {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  20% {
+    opacity: 0.78;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.15);
+  }
+}
+
+@keyframes voice-hold-halo-breathe {
+  0%, 100% {
+    opacity: calc(0.46 + var(--voice-level, 0) * 0.28);
+    transform: scale(calc(0.76 + var(--voice-level, 0) * 0.14));
+  }
+  50% {
+    opacity: calc(0.88 + var(--voice-level, 0) * 0.12);
+    transform: scale(calc(1.38 + var(--voice-level, 0) * 0.28));
   }
 }
 
 @keyframes voice-sonar-ripple {
   0% {
-    opacity: 0.78;
-    transform: scale(0.84);
+    opacity: 0;
+    transform: scale(0.62);
+  }
+  18% {
+    opacity: 0.88;
   }
   100% {
     opacity: 0;
-    transform: scale(1.92);
+    transform: scale(3.15);
   }
 }
 
@@ -418,8 +465,72 @@
   80% { transform: translateX(2.5px); }
 }
 
+/* Floating above-button tip for soft empty recordings (matches .voice-hold-hud family, zero footer layout shift). */
 .voice-empty-pill {
-  animation: voice-pill-fade-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  position: absolute;
+  right: -4px;
+  bottom: calc(100% + 14px);
+  z-index: 35;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 13px;
+  border-radius: 9999px;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: #fff;
+  background: #27272a;
+  box-shadow:
+    0 8px 22px -4px rgba(0, 0, 0, 0.26),
+    0 0 0 1px rgba(255, 255, 255, 0.12) inset;
+  transform-origin: bottom right;
+  animation: voice-empty-float 1800ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.dark .voice-empty-pill {
+  color: #f4f4f5;
+  background: #3f3f46;
+  box-shadow:
+    0 8px 24px -4px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(255, 255, 255, 0.14) inset;
+}
+.voice-empty-pill-label {
+  position: relative;
+  z-index: 1;
+}
+.voice-empty-pill-caret {
+  position: absolute;
+  right: 19px;
+  bottom: -4px;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: #27272a;
+  transform: rotate(45deg);
+  z-index: 0;
+}
+.dark .voice-empty-pill-caret {
+  background: #3f3f46;
+}
+
+@keyframes voice-empty-float {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.9);
+  }
+  12% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  84% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
 }
 
 @keyframes voice-pill-fade-in {
@@ -696,7 +807,8 @@
   user-select: none !important;
   -webkit-touch-callout: none !important;
 }
-[data-slot="prompt-input"]:has(.voice-action[data-voice-holding="true"]) {
+[data-slot="prompt-input"]:has(.voice-action[data-voice-holding="true"]),
+[data-slot="prompt-input"]:has(.voice-empty-pill) {
   overflow: visible !important;
 }
 
@@ -840,10 +952,12 @@
   }
   .voice-action[data-voice-state="connecting"] .voice-halo,
   .voice-action[data-voice-state="recording"] .voice-halo,
+  .voice-action[data-voice-state="recording"] .voice-halo-outer,
   .voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo-outer {
     transform: none;
     opacity: 0.65;
   }
+  .voice-action[data-voice-state="recording"] .voice-halo-pulse,
   .voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo-pulse {
     display: none;
   }
