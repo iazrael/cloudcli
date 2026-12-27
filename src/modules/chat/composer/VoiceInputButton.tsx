@@ -478,8 +478,11 @@ export default function VoiceInputButton({
         updateGestureMove(event.clientX, event.clientY);
       }}
       onPointerCancel={event => {
+        // On mobile touch (iOS Safari / Android Chrome), dock layout transitions or slight drift
+        // outside the 40px button can fire pointercancel while the finger is still physically down;
+        // let the native window touchmove/touchend/touchcancel listeners keep owning the hold gesture.
+        if (activeTouchIdRef.current !== null) return;
         if (pointer.current?.id === event.pointerId) {
-          activeTouchIdRef.current = null;
           releasePointer();
         }
       }}
@@ -502,8 +505,34 @@ export default function VoiceInputButton({
       }}
     >
       <span ref={meterRef} className="voice-meter" aria-hidden="true">
+        <span className="voice-halo-pulse" />
         <span className="voice-halo-outer" />
         <span className="voice-halo" />
+        {isHoldBloomed && !isDisabled && (
+          <span
+            className="voice-hold-hud"
+            data-cancel-zone={inZone ? 'true' : undefined}
+            aria-hidden="true"
+          >
+            <span className="voice-hold-hud-content">
+              {inZone ? (
+                <X className="size-3.5 shrink-0" strokeWidth={2.6} />
+              ) : (
+                <span className="voice-hold-hud-bars">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+              )}
+              <span>
+                {inZone
+                  ? t('voice.releaseToCancel', { defaultValue: 'Release to cancel' })
+                  : t('voice.releaseToSend', { defaultValue: 'Release to send' })}
+              </span>
+            </span>
+            <span className="voice-hold-hud-caret" />
+          </span>
+        )}
       </span>
       {inZone ? (
         <X className="voice-action-icon relative z-[2] size-5" strokeWidth={2.35} />

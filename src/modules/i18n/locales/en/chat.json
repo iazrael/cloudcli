@@ -154,6 +154,8 @@
     "emptyShort": "No speech detected",
     "waitingForSpeech": "Speak now…",
     "gestureHint": "Release to send · Slide left or up to cancel",
+    "releaseToSend": "Release to send",
+    "releaseToCancel": "Release to cancel",
     "tapHint": "Tap Stop to send",
     "timeLimitWarning": "{{seconds}}s left · tap Stop to send",
     "slideCancelHint": "Release to cancel",

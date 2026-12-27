@@ -511,3 +511,115 @@ test('keeps quick taps free of the large hold aura and blooms data-voice-holding
     vi.useRealTimers();
   }
 });
+
+test('mobile pointercancel during active touch hold keeps hold HUD alive and still sends on touchend', () => {
+  vi.useFakeTimers();
+  const now = vi.spyOn(performance, 'now');
+  try {
+    const callbacks = {
+      onStart: vi.fn(),
+      onFinish: vi.fn(),
+      onCancel: vi.fn(),
+      onToggle: vi.fn(),
+      onCancelZoneChange: vi.fn(),
+      onGestureHoldChange: vi.fn(),
+    };
+    const view = render(<VoiceInputButton state="idle" {...callbacks} />);
+    const button = view.getByRole('button');
+    const firePointer = (type: string, x = 320, y = 600) => {
+      const event = new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
+      Object.defineProperties(event, { pointerId: { value: 3 }, isPrimary: { value: true } });
+      fireEvent(button, event);
+    };
+
+    now.mockReturnValue(1000);
+    firePointer('pointerdown', 320, 600);
+    const touchStart = new Event('touchstart', { bubbles: true, cancelable: true });
+    Object.defineProperties(touchStart, {
+      changedTouches: { value: [{ identifier: 9, clientX: 320, clientY: 600 }] },
+      touches: { value: [{ identifier: 9, clientX: 320, clientY: 600 }] },
+    });
+    act(() => {
+      button.dispatchEvent(touchStart);
+    });
+    expect(callbacks.onStart).toHaveBeenCalledTimes(1);
+
+    view.rerender(<VoiceInputButton state="recording" {...callbacks} />);
+    now.mockReturnValue(1400);
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(button.getAttribute('data-voice-holding')).toBe('true');
+    expect(button.querySelector('.voice-hold-hud')).not.toBeNull();
+
+    // Mobile WebKit/Chrome fires pointercancel on dock layout shift or slight thumb drift while finger stays down.
+    firePointer('pointercancel', 316, 594);
+    expect(button.getAttribute('data-voice-pressed')).toBe('true');
+    expect(button.getAttribute('data-voice-holding')).toBe('true');
+
+    // Releasing the finger via native touchend must still finish and send once.
+    now.mockReturnValue(1750);
+    const touchEnd = new Event('touchend', { bubbles: true, cancelable: true });
+    Object.defineProperties(touchEnd, {
+      changedTouches: { value: [{ identifier: 9, clientX: 316, clientY: 594 }] },
+      touches: { value: [] },
+    });
+    act(() => {
+      window.dispatchEvent(touchEnd);
+    });
+    expect(callbacks.onFinish).toHaveBeenCalledTimes(1);
+    expect(callbacks.onCancel).not.toHaveBeenCalled();
+    expect(button.getAttribute('data-voice-holding')).toBeNull();
+    expect(button.querySelector('.voice-hold-hud')).toBeNull();
+  } finally {
+    now.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+test('renders thumb-clear floating hold HUD above the button only during sustained hold and switches label in cancel zone', () => {
+  vi.useFakeTimers();
+  try {
+    const callbacks = {
+      onStart: vi.fn(),
+      onFinish: vi.fn(),
+      onCancel: vi.fn(),
+      onToggle: vi.fn(),
+      onCancelZoneChange: vi.fn(),
+    };
+    const view = render(<VoiceInputButton state="idle" {...callbacks} />);
+    const button = view.getByRole('button');
+    const fire = (type: string, x = 200, y = 100) => {
+      const event = new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
+      Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } });
+      fireEvent(button, event);
+    };
+
+    // Quick tap never mounts the floating HUD.
+    fire('pointerdown');
+    view.rerender(<VoiceInputButton state="recording" {...callbacks} />);
+    expect(button.querySelector('.voice-hold-hud')).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(340);
+    });
+
+    // Sustained hold mounts the HUD with release-to-send cue and dual outer pulse rings.
+    const hud = button.querySelector('.voice-hold-hud');
+    expect(hud).not.toBeNull();
+    expect(hud?.getAttribute('aria-hidden')).toBe('true');
+    expect(hud?.textContent).toContain('voice.releaseToSend');
+    expect(button.querySelector('.voice-halo-pulse')).not.toBeNull();
+
+    // Sliding into cancel zone flips HUD into cancel cue.
+    fire('pointermove', 200, 36);
+    expect(button.querySelector('.voice-hold-hud')?.textContent).toContain('voice.releaseToCancel');
+    expect(button.querySelector('.voice-hold-hud')?.getAttribute('data-cancel-zone')).toBe('true');
+
+    // Releasing clears the HUD cleanly.
+    fire('pointerup', 200, 36);
+    expect(callbacks.onCancel).toHaveBeenCalledTimes(1);
+    expect(button.querySelector('.voice-hold-hud')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

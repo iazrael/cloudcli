@@ -218,6 +218,8 @@
     "emptyShort": "未检测到说话声",
     "waitingForSpeech": "请开始说话…",
     "gestureHint": "松手发送 · 左滑或上滑取消",
+    "releaseToSend": "松开发送",
+    "releaseToCancel": "松手取消",
     "tapHint": "点按结束并发送",
     "timeLimitWarning": "剩余 {{seconds}} 秒 · 请及时结束发送",
     "slideCancelHint": "松开手指，取消发送",
