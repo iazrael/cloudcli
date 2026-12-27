@@ -628,6 +628,8 @@ id 必须字节相同。** 这条有两道闸门守着：
 
 **会话层级要求**：会话列表只索引顶层、可由用户继续对话的 provider 会话。Antigravity 使用其摘要库的 `parent_conversation_id` 与 `nesting_depth` 识别子 agent；子 agent 不写入活动列表，已被旧版本索引的行会软归档，原始 transcript 与本地元数据保留。缺少这两个字段的旧版 Antigravity 摘要库按顶层兼容读取。
 
+**孤儿会话回收与临时会话同步隔离**：`session-synchronizer.service.ts` 的 `pruneOrphanedSessions` 对按会话独占子目录的 Antigravity 会话检查其所属 `brain` 根目录（而非随会话一起删除的 `.system_generated/logs` 父目录），仅当 `brain` 根目录仍在且 `transcript.jsonl` 与 `conversations/<id>.db` 均已不存在时删除孤儿行。`SqliteSessionSynchronizer.upsertSession` 在 `await applySessionWorktreePlacement` 之后复查 `isEphemeralNativeSession` 与 `wasEphemeralNativeSessionUnmarkedSince`，防止运行期刚登记或刚清理注销的临时会话被迟到的扫描快照写回侧栏。Antigravity 在显式配置 `CLOUDCLI_ANTIGRAVITY_DATA_DIR` 时通过 `getAntigravityCliDataDirArgs()` 向 `agy acp` 透传 `--gemini-dir` / `--app-data-dir`，并同步约束 `getAntigravityBrainRoots` 与 `getAntigravityTranscriptCandidates` 不回退宿主 `~/.gemini/antigravity`。
+
 ### ⚠ 已知坑
 
 - **ACP 长后台命令的静默看门狗**：`agy acp` 下被 `WaitMsBeforeAsync` 转入后台的 `run_command` 会让 `session/prompt` 一直不返回、流上全程无帧，直到命令结束（探针实测）。因此 `antigravity-runtime.provider.ts` 的看门狗（`idleTimeout` / `CLOUDCLI_ANTIGRAVITY_IDLE_TIMEOUT`，默认 30 分钟）只在本轮没有未结束的工具调用、且无挂起审批/提问卡时才把静默判为卡死；有调用在跑就续期等待，否则数小时的训练/构建会在 30 分钟时连同 agy 一起被杀。真卡住的工具仍显示为运行中的卡片，由用户停止。历史中的 `invoke_subagent` 同时支持单 Agent 的平铺参数和批量 `Subagents` 数组；启动回执支持单数 `Created the following subagent:` 与复数形式，按 planner 步号和工具位置绑定回执并还原与实时一致的 Agent 卡片身份。

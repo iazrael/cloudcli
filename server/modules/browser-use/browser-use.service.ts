@@ -8,7 +8,7 @@ import spawn from 'cross-spawn';
 
 import { appConfigDb } from '@/modules/database/index.js';
 import { providerMcpService } from '@/modules/providers/index.js';
-import { getModuleDirectory, resolveStableNodeExecPath } from '@/shared/utils.js';
+import { getCloudCliDataDir, getModuleDirectory, resolveStableNodeExecPath } from '@/shared/utils.js';
 
 import { getBrowserUseRuntime } from './browser-use-runtime.js';
 import { resolveBrowserPlaywright } from './browser-use-playwright.js';
@@ -126,7 +126,7 @@ const DEFAULT_SETTINGS: BrowserUseSettings = {
 const AGENT_OWNER_ID = 'agent';
 const USER_OWNER_ID = 'user';
 const BROWSER_USE_ROOT = path.join(os.homedir(), '.cloudcli', 'browser-use');
-const PROFILE_ROOT = path.join(BROWSER_USE_ROOT, 'profiles');
+const getProfileRoot = (): string => path.join(getCloudCliDataDir(), 'browser-use', 'profiles');
 // Dedicated out-of-repo npm project. Playwright installed here survives the
 // repository's npm install/prune cycles, which drop the --no-save copy.
 const RUNTIME_INSTALL_DIR = path.join(BROWSER_USE_ROOT, 'runtime');
@@ -244,7 +244,7 @@ function getProfilePath(profileName: string): string {
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 80) || 'default';
-  return path.join(PROFILE_ROOT, safeName);
+  return path.join(getProfileRoot(), safeName);
 }
 
 function probeRuntime(): RuntimeProbe {
@@ -709,7 +709,7 @@ export const browserUseService = {
     };
 
     if (profileName) {
-      fs.mkdirSync(PROFILE_ROOT, { recursive: true });
+      fs.mkdirSync(getProfileRoot(), { recursive: true });
       context = await readiness.playwright.chromium.launchPersistentContext(getProfilePath(profileName), {
         ...launchOptions,
         ...contextOptions,

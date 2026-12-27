@@ -22,8 +22,32 @@ import path from 'node:path';
  * (via this module) and by the sessions watcher (via the module barrel).
  */
 export function getAntigravityDataRoot(): string {
-  return process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR
-    ?? path.join(os.homedir(), '.gemini', 'antigravity-cli');
+  const override = process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR?.trim();
+  return override ? path.resolve(override) : path.join(os.homedir(), '.gemini', 'antigravity-cli');
+}
+
+/**
+ * Returns `--gemini-dir` / `--app-data-dir` CLI flags when
+ * `CLOUDCLI_ANTIGRAVITY_DATA_DIR` is explicitly set so spawned `agy acp`
+ * processes write conversations, summaries, and brain artifacts into the
+ * isolated root instead of the host `~/.gemini/antigravity-cli` tree.
+ * Returns `[]` in default (production) mode so CLI argv stays unchanged.
+ *
+ * Consumers: `antigravity-acp-session-manager.ts`, `antigravity-fork.provider.ts`,
+ * and unit tests.
+ */
+export function getAntigravityCliDataDirArgs(): string[] {
+  const override = process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR?.trim();
+  if (!override) {
+    return [];
+  }
+  const resolved = path.resolve(override);
+  const geminiDir = path.dirname(resolved);
+  const appDataDir = path.basename(resolved);
+  if (!appDataDir || geminiDir === resolved) {
+    return [];
+  }
+  return ['--gemini-dir', geminiDir, '--app-data-dir', appDataDir];
 }
 
 /** The runtime passes this Gemini-relative directory to agy when starting ACP. */
@@ -82,40 +106,49 @@ export function getAntigravityOauthTokenPath(): string {
  * Returns the brain directory roots whose contents the File Tree module may
  * read on the user's behalf: the print and ACP roots' `brain` directories plus
  * the pre-1.1 legacy `~/.gemini/antigravity/brain` tree kept for old
- * installations. Consumed by the File Tree composition root, which injects
- * them as the read-only allowlist for external plan documents that Antigravity
- * links to from chat messages.
+ * installations. Consumed by the File Tree composition root (read-only
+ * allowlist for external plan documents) and `session-synchronizer.service.ts`
+ * (orphan session mount-root check).
  */
 export function getAntigravityBrainRoots(): string[] {
-  return [
+  const roots = [
     path.join(getAntigravityDataRoot(), 'brain'),
     path.join(getAntigravityAcpDataRoot(), 'brain'),
-    path.join(os.homedir(), '.gemini', 'antigravity', 'brain'),
   ];
+  if (!process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR?.trim()) {
+    roots.push(path.join(os.homedir(), '.gemini', 'antigravity', 'brain'));
+  }
+  return roots;
 }
 
 /**
  * Returns transcript.jsonl candidates for one session, newest layout first:
  * the print and ACP brain directories, then the pre-1.1 legacy
- * `~/.gemini/antigravity` tree kept for old installations. Consumed by the
- * sessions provider's history loader. `safeSessionId` must already be
+ * `~/.gemini/antigravity` tree kept for old installations. When
+ * `CLOUDCLI_ANTIGRAVITY_DATA_DIR` is set, lookup stays inside the override
+ * tree instead of leaking into the host's legacy home directory. Consumed by
+ * the sessions provider's history loader. `safeSessionId` must already be
  * sanitized with `sanitizeLeafDirectoryName`.
  */
 export function getAntigravityTranscriptCandidates(safeSessionId: string): string[] {
-  return [
+  const candidates = [
     path.join(getAntigravityDataRoot(), 'brain', safeSessionId, '.system_generated', 'logs', 'transcript.jsonl'),
     // The ACP runtime's sessions live under the managed data directory.
     path.join(getAntigravityAcpDataRoot(), 'brain', safeSessionId, '.system_generated', 'logs', 'transcript.jsonl'),
-    path.join(os.homedir(), '.gemini', 'antigravity', 'brain', safeSessionId, '.system_generated', 'logs', 'transcript.jsonl'),
   ];
+  if (!process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR?.trim()) {
+    candidates.push(path.join(os.homedir(), '.gemini', 'antigravity', 'brain', safeSessionId, '.system_generated', 'logs', 'transcript.jsonl'));
+  }
+  return candidates;
 }
 
 /**
  * Returns `conversations/<id>.db` candidates for one session, newest layout
  * first. When `CLOUDCLI_ANTIGRAVITY_DATA_DIR` is set, lookup stays inside the
  * override tree instead of leaking into the host's legacy home directory.
- * Consumed by `antigravity-context-window.ts` to read the engine's recorded
- * `max_context_tokens`. `safeSessionId` must already be sanitized with
+ * Consumed by `antigravity-context-window.ts` (to read `max_context_tokens`)
+ * and `session-synchronizer.service.ts` (to spare sessions whose conversation
+ * DB still exists). `safeSessionId` must already be sanitized with
  * `sanitizeLeafDirectoryName`.
  */
 export function getAntigravityConversationDbCandidates(safeSessionId: string): string[] {

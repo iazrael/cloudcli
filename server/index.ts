@@ -12,7 +12,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import cors from 'cors';
 import compression from 'compression';
 
-import { findApplicationRoot, getErrorCode, getModuleDirectory, IS_PLATFORM, readTextFile, terminalTextStyles } from '@/shared/utils.js';
+import { findApplicationRoot, getCloudCliDataDir, getErrorCode, getModuleDirectory, IS_PLATFORM, readTextFile, terminalTextStyles } from '@/shared/utils.js';
 import {
     closeSessionsWatcher,
     initializeSessionsWatcher,
@@ -535,7 +535,7 @@ const SERVER_PORT = Number.parseInt(process.env.SERVER_PORT || '3001', 10);
 const HOST = process.env.HOST || '0.0.0.0';
 const DISPLAY_HOST = getConnectableHost(HOST);
 const VITE_PORT = process.env.VITE_PORT || 5173;
-const LOCAL_SERVER_MARKER_PATH = path.join(os.homedir(), '.cloudcli', 'local-server.json');
+const LOCAL_SERVER_MARKER_PATH = path.join(getCloudCliDataDir(), 'local-server.json');
 
 function getErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -758,6 +758,10 @@ async function startServer() {
             console.log('');
             console.log(`${terminalTextStyles.info('[INFO]')} Server URL:  ${terminalTextStyles.bright('http://' + DISPLAY_HOST + ':' + SERVER_PORT)}`);
             console.log(`${terminalTextStyles.info('[INFO]')} Installed at: ${terminalTextStyles.dim(appInstallPath)}`);
+            const rawDevSharedHome = process.env.CLOUDCLI_DEV_SHARED_HOME?.trim().toLowerCase();
+            if (installMode === 'git' && rawDevSharedHome !== '1' && rawDevSharedHome !== 'true') {
+                console.log(`${terminalTextStyles.info('[DEV]')} Isolated data & engine roots under ${terminalTextStyles.dim(getCloudCliDataDir())} (set CLOUDCLI_DEV_SHARED_HOME=1 to share ~/.cloudcli)`);
+            }
             console.log(`${terminalTextStyles.tip('[TIP]')}  Run "cloudcli status" for full configuration details`);
             console.log('');
 

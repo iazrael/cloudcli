@@ -1,4 +1,3 @@
-import os from 'node:os';
 import path from 'node:path';
 
 import { sessionsDb } from '@/modules/database/index.js';
@@ -19,6 +18,8 @@ import { admitsWorkspacePath } from '../../shared/sessions/workspace-admission.j
 import { applySessionWorktreePlacement } from '../../shared/sessions/session-worktree-placement.js';
 import { canonicalizeSessionProjectPath } from '../../shared/sessions/session-project-path-canonicalization.js';
 import { resolveSessionTitle, type DerivedSessionTitle } from '../../shared/sessions/session-title-resolution.js';
+
+import { getClaudeConfigDir } from './claude-data-root.js';
 
 type ParsedSession = {
   sessionId: string;
@@ -48,7 +49,7 @@ type TranscriptScanAccumulator = {
  */
 export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
   private readonly provider = 'claude' as const;
-  private readonly claudeHome = path.join(os.homedir(), '.claude');
+  private get claudeHome(): string { return getClaudeConfigDir(); }
 
   /**
    * One byte-offset cursor per transcript path. The watcher fires on every

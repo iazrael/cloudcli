@@ -42,10 +42,79 @@ try {
   }
 }
 
-// Keep the default database in a stable user-level location so rebuilding dist-server
-// never changes where the backend stores auth.db when DATABASE_PATH is not set explicitly.
-const DEFAULT_DATABASE_PATH = path.join(os.homedir(), '.cloudcli', 'auth.db');
-
-if (!process.env.DATABASE_PATH) {
-  process.env.DATABASE_PATH = DEFAULT_DATABASE_PATH;
+function isTruthyEnvFlag(value: string | undefined): boolean {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === '1' || normalized === 'true';
 }
+
+export type RuntimeEnvironmentDefaultsOptions = {
+  appRoot: string;
+  env: NodeJS.ProcessEnv;
+  homeDir: string;
+  isGitInstall: boolean;
+};
+
+/**
+ * Applies default runtime data and engine storage paths before any module
+ * opens SQLite or starts session watchers.
+ *
+ * In `git` checkouts (local dev / worktrees / smoke scripts), CloudCLI isolates
+ * its own data directory and every provider's storage root under a local
+ * sandbox by default so dev servers never overwrite `~/.cloudcli/` or write
+ * sessions into the user's live engine directories. Set
+ * `CLOUDCLI_DEV_SHARED_HOME=1` to opt back into the shared home directories.
+ *
+ * Consumers: `server/load-env.ts` bootstrap and unit tests.
+ */
+export function applyRuntimeEnvironmentDefaults({
+  appRoot,
+  env,
+  homeDir,
+  isGitInstall,
+}: RuntimeEnvironmentDefaultsOptions): { devIsolated: boolean; dataDir: string } {
+  const devIsolated = isGitInstall && !isTruthyEnvFlag(env.CLOUDCLI_DEV_SHARED_HOME);
+  const explicitDataDir = env.CLOUDCLI_DATA_DIR?.trim();
+  const explicitDbPath = env.DATABASE_PATH?.trim();
+
+  const dataDir = explicitDataDir
+    ? path.resolve(explicitDataDir)
+    : devIsolated
+      ? (explicitDbPath && explicitDbPath !== ':memory:'
+        ? path.dirname(path.resolve(explicitDbPath))
+        : path.join(appRoot, '.dev-runtime'))
+      : path.join(homeDir, '.cloudcli');
+
+  if (devIsolated && !explicitDataDir) {
+    env.CLOUDCLI_DATA_DIR = dataDir;
+  }
+
+  if (!explicitDbPath) {
+    env.DATABASE_PATH = path.join(dataDir, 'auth.db');
+  }
+
+  if (devIsolated) {
+    const enginesRoot = path.join(dataDir, 'engines');
+    const engineDefaults: Record<string, string> = {
+      CLOUDCLI_ANTIGRAVITY_DATA_DIR: path.join(enginesRoot, 'antigravity', 'antigravity-cli'),
+      ZCODE_STORAGE_DIR: path.join(enginesRoot, 'zcode'),
+      CODEX_HOME: path.join(enginesRoot, 'codex'),
+      CLAUDE_CONFIG_DIR: path.join(enginesRoot, 'claude'),
+      XDG_DATA_HOME: path.join(enginesRoot, 'xdg-data'),
+      CLOUDCLI_CURSOR_DATA_DIR: path.join(enginesRoot, 'cursor'),
+    };
+    for (const [key, fallbackPath] of Object.entries(engineDefaults)) {
+      if (!env[key]?.trim()) {
+        env[key] = fallbackPath;
+      }
+    }
+  }
+
+  return { devIsolated, dataDir };
+}
+
+applyRuntimeEnvironmentDefaults({
+  appRoot: APP_ROOT,
+  env: process.env,
+  homeDir: os.homedir(),
+  isGitInstall: fs.existsSync(path.join(APP_ROOT, '.git')),
+});

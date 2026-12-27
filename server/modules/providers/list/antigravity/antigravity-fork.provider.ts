@@ -27,6 +27,7 @@ import {
 } from './antigravity-acp-session-manager.js';
 import {
   getAntigravityBrainRoots,
+  getAntigravityCliDataDirArgs,
   getAntigravityConversationDbCandidates,
   getAntigravityDataRoot,
 } from './antigravity-data-root.js';
@@ -127,8 +128,8 @@ async function withFork<T>(
     cwd,
     env: buildAntigravitySubprocessEnv(),
     args: disposable
-      ? ['acp', '--cli_dir_name', SIDE_QUESTION_CLI_DIR_NAME, '--sandbox', '--include-default-customizations=false']
-      : ['acp', '--include-default-customizations=false'],
+      ? ['acp', ...getAntigravityCliDataDirArgs(), '--cli_dir_name', SIDE_QUESTION_CLI_DIR_NAME, '--sandbox', '--include-default-customizations=false']
+      : ['acp', ...getAntigravityCliDataDirArgs(), '--include-default-customizations=false'],
   });
   let child: string | undefined;
   let committed = false;

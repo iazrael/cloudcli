@@ -3231,6 +3231,25 @@ export function getCodexHome(): string {
 }
 
 // ---------------------------
+//----------------- CLOUDCLI DATA ROOT ------------
+// ---------------------------
+
+/**
+ * Resolves CloudCLI's own data root (`~/.cloudcli` by default, or
+ * `CLOUDCLI_DATA_DIR` when isolated in git dev mode / tests).
+ *
+ * Consumers: `server/index.ts`, `server/shared/image-attachments.ts`,
+ * `server/modules/execution/execution.module.ts`,
+ * `server/modules/task-continuations/services/task-storage.service.ts`,
+ * `server/modules/websocket/services/shell-websocket.service.ts`, and
+ * `server/modules/browser-use/browser-use.service.ts`.
+ */
+export function getCloudCliDataDir(): string {
+  const override = process.env.CLOUDCLI_DATA_DIR?.trim();
+  return override ? path.resolve(override) : path.join(os.homedir(), '.cloudcli');
+}
+
+// ---------------------------
 //----------------- QUEUED CHAT MESSAGE UTILITIES ------------
 /**
  * Reads a stored queued chat message (the parsed JSON of

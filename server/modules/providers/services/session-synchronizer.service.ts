@@ -2,8 +2,13 @@ import path from 'node:path';
 import { access } from 'node:fs/promises';
 
 import { scanStateDb, sessionsDb } from '@/modules/database/index.js';
+import {
+  getAntigravityBrainRoots,
+  getAntigravityConversationDbCandidates,
+} from '@/modules/providers/list/antigravity/antigravity-data-root.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import type { LLMProvider, ProviderSessionFileSynchronizationDelta } from '@/shared/types.js';
+import { sanitizeLeafDirectoryName } from '@/shared/utils.js';
 
 type SessionSynchronizeResult = {
   processedByProvider: Record<LLMProvider, number>;
@@ -22,6 +27,51 @@ const pathExists = async (target: string): Promise<boolean> => {
 };
 
 /**
+ * Resolves the mount-check root for an indexed transcript path.
+ *
+ * Most providers keep multiple session files in a shared project directory, so
+ * checking `path.dirname(jsonlPath)` distinguishes a deleted session from an
+ * unmounted volume. Antigravity gives every session its own subdirectory tree
+ * (`<brainRoot>/<id>/.system_generated/logs/transcript.jsonl`), which is
+ * removed wholesale on cleanup — check the enclosing `brain` root instead.
+ */
+const resolveOrphanCheckDirectory = (provider: string, jsonlPath: string): string => {
+  if (provider === 'antigravity') {
+    const normalizedPath = path.resolve(jsonlPath);
+    for (const brainRoot of getAntigravityBrainRoots()) {
+      const normalizedRoot = path.resolve(brainRoot);
+      const relative = path.relative(normalizedRoot, normalizedPath);
+      if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) {
+        return normalizedRoot;
+      }
+    }
+  }
+  return path.dirname(jsonlPath);
+};
+
+/**
+ * Antigravity keeps a durable `conversations/<id>.db` beside the per-session
+ * brain directory; a session whose brain transcript disappeared is only an
+ * orphan once its conversation database is gone too.
+ */
+const hasAntigravityConversationDb = async (nativeSessionId: string | null): Promise<boolean> => {
+  if (!nativeSessionId) {
+    return false;
+  }
+  try {
+    const safeId = sanitizeLeafDirectoryName(nativeSessionId, 'antigravity session id');
+    for (const candidate of getAntigravityConversationDbCandidates(safeId)) {
+      if (await pathExists(candidate)) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+};
+
+/**
  * Removes indexed sessions whose transcript file has disappeared from disk.
  *
  * Nothing else deletes these rows: the synchronizers only ever upsert, and the
@@ -29,20 +79,26 @@ const pathExists = async (target: string): Promise<boolean> => {
  * hand — or written by a test run that pointed at the real `~/.claude` — left a
  * permanent sidebar entry that opened an empty "Untitled" session.
  *
- * A row is only dropped when its *containing directory* still exists. That
- * keeps an unmounted or not-yet-created home from being read as "every
- * transcript was deleted" and wiping the whole index.
+ * A row is only dropped when its *containing directory* (or for Antigravity,
+ * its enclosing `brain` root) still exists. That keeps an unmounted or
+ * not-yet-created home from being read as "every transcript was deleted" and
+ * wiping the whole index.
  */
 const pruneOrphanedSessions = async (): Promise<number> => {
   const knownDirectoryExists = new Map<string, boolean>();
   let pruned = 0;
 
-  for (const { session_id: sessionId, jsonl_path: jsonlPath } of sessionsDb.getSessionsWithTranscriptPath()) {
+  for (const {
+    session_id: sessionId,
+    provider,
+    provider_session_id: providerSessionId,
+    jsonl_path: jsonlPath,
+  } of sessionsDb.getSessionsWithTranscriptPath()) {
     if (await pathExists(jsonlPath)) {
       continue;
     }
 
-    const directory = path.dirname(jsonlPath);
+    const directory = resolveOrphanCheckDirectory(provider, jsonlPath);
     let directoryExists = knownDirectoryExists.get(directory);
     if (directoryExists === undefined) {
       directoryExists = await pathExists(directory);
@@ -50,6 +106,10 @@ const pruneOrphanedSessions = async (): Promise<number> => {
     }
 
     if (!directoryExists) {
+      continue;
+    }
+
+    if (provider === 'antigravity' && await hasAntigravityConversationDb(providerSessionId ?? sessionId)) {
       continue;
     }
 

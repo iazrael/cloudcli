@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import os from 'node:os';
+import { getCursorDataDir } from './cursor-data-root.js';
 import path from 'node:path';
 
 import { parseFilesInputTag, parseImagesInputTag } from '@/shared/image-attachments.js';
@@ -239,7 +239,7 @@ export class CursorSessionsProvider implements IProviderSessions {
 
     const cwdId = crypto.createHash('md5').update(projectPath || process.cwd()).digest('hex');
     const safeSessionId = sanitizeLeafDirectoryName(sessionId, 'cursor session id');
-    const baseChatsPath = path.join(os.homedir(), '.cursor', 'chats', cwdId);
+    const baseChatsPath = path.join(getCursorDataDir(), 'chats', cwdId);
     const storeDbPath = path.join(baseChatsPath, safeSessionId, 'store.db');
     const resolvedBaseChatsPath = path.resolve(baseChatsPath);
     const resolvedStoreDbPath = path.resolve(storeDbPath);
@@ -637,7 +637,7 @@ export class CursorSessionsProvider implements IProviderSessions {
    * Cleans up Cursor native storage (JSONL file and subagent directory).
    */
   listStorageRoots(): string[] {
-    return ['chats', 'projects'].map((directory) => path.join(os.homedir(), '.cursor', directory));
+    return ['chats', 'projects'].map((directory) => path.join(getCursorDataDir(), directory));
   }
 
   async cleanupSession(nativeSessionId: string, jsonlPath?: string | null): Promise<boolean> {
@@ -669,7 +669,7 @@ export class CursorSessionsProvider implements IProviderSessions {
     if (!normalizedPath || normalizedPath === path.parse(normalizedPath).root) {
       return;
     }
-    const cursorProjectsRoot = path.join(os.homedir(), '.cursor', 'projects');
+    const cursorProjectsRoot = path.join(getCursorDataDir(), 'projects');
     const encodedCandidate = normalizedPath.replace(/[^a-zA-Z0-9_-]/g, '-');
     if (encodedCandidate && encodedCandidate !== '-') {
       const cursorProjectDir = path.join(cursorProjectsRoot, encodedCandidate);

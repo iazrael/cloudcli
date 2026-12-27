@@ -11,6 +11,7 @@ import {
   markEphemeralNativeSession,
   unmarkEphemeralNativeSession,
 } from '@/modules/providers/shared/sessions/ephemeral-native-sessions.js';
+import { setSessionWorktreeHomeResolver } from '@/modules/providers/shared/sessions/session-worktree-placement.js';
 import { SqliteSessionSynchronizer } from '@/modules/providers/shared/sessions/sqlite-session-synchronizer.provider.js';
 
 import { workspaceFixturePath } from './workspace-fixture.js';
@@ -424,6 +425,47 @@ test('synchronize skips provider-native ids registered in the ephemeral ignore s
     });
   } finally {
     unmarkEphemeralNativeSession('zcode', 'ephemeral_1');
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('synchronize skips rows marked or purged as ephemeral while async placement is in flight', async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'sqlite-synchronizer-ephemeral-race-'));
+  const dbPath = await createFixtureDatabase(tempDir, [
+    { id: 'ephemeral_mid_flight', title: 'Marked during await', updated_ms: 4_000 },
+    { id: 'ephemeral_purged_mid_flight', title: 'Purged during await', updated_ms: 3_000 },
+    { id: 'ephemeral_purged_earlier_in_batch', title: 'Purged while earlier row awaited', updated_ms: 2_000 },
+    { id: 'regular_after_race', title: 'Regular row', updated_ms: 1_000 },
+  ]);
+
+  setSessionWorktreeHomeResolver(async (workspacePath) => {
+    if (workspacePath.endsWith('ephemeral_mid_flight')) {
+      markEphemeralNativeSession('zcode', 'ephemeral_mid_flight');
+      // Simulate a later row in the same SQLite snapshot finishing purge while
+      // an earlier row is awaiting placement.
+      markEphemeralNativeSession('zcode', 'ephemeral_purged_earlier_in_batch');
+      unmarkEphemeralNativeSession('zcode', 'ephemeral_purged_earlier_in_batch');
+    } else if (workspacePath.endsWith('ephemeral_purged_mid_flight')) {
+      markEphemeralNativeSession('zcode', 'ephemeral_purged_mid_flight');
+      unmarkEphemeralNativeSession('zcode', 'ephemeral_purged_mid_flight');
+    }
+    return null;
+  });
+
+  try {
+    await withIsolatedDatabase(async () => {
+      const synchronizer = new FixtureSynchronizer(dbPath);
+      const processed = await synchronizer.synchronize();
+
+      assert.equal(processed, 1);
+      assert.equal(sessionsDb.getSessionByProviderSessionId('ephemeral_mid_flight'), null);
+      assert.equal(sessionsDb.getSessionByProviderSessionId('ephemeral_purged_mid_flight'), null);
+      assert.equal(sessionsDb.getSessionByProviderSessionId('ephemeral_purged_earlier_in_batch'), null);
+      assert.ok(sessionsDb.getSessionByProviderSessionId('regular_after_race'));
+    });
+  } finally {
+    setSessionWorktreeHomeResolver(null);
+    unmarkEphemeralNativeSession('zcode', 'ephemeral_mid_flight');
     await rm(tempDir, { recursive: true, force: true });
   }
 });

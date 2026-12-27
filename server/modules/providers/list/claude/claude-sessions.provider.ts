@@ -42,6 +42,7 @@ import {
   truncateSubagentActivity,
 } from '@/shared/utils.js';
 import { sessionsDb } from '@/modules/database/index.js';
+import { getClaudeConfigDir } from './claude-data-root.js';
 import { createTranscriptCache, detachFromSource } from '@/modules/providers/list/claude/claude-transcript-cache.js';
 import { getClaudeSDKSessionStartTime } from '@/modules/providers/list/claude/claude-runtime.provider.js';
 import {
@@ -2013,8 +2014,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
 
       const encodedProjectPath = input.projectPath.replace(/[^a-zA-Z0-9-]/g, '-');
       const projectDirectory = path.join(
-        os.homedir(),
-        '.claude',
+        getClaudeConfigDir(),
         'projects',
         encodedProjectPath,
       );
@@ -2047,7 +2047,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
    * Cleans up Claude native storage (JSONL file and subagent directory).
    */
   listStorageRoots(): string[] {
-    return [path.join(os.homedir(), '.claude', 'projects')];
+    return [path.join(getClaudeConfigDir(), 'projects')];
   }
 
   async cleanupSession(nativeSessionId: string, jsonlPath?: string | null): Promise<boolean> {
@@ -2079,7 +2079,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     if (!normalizedPath || normalizedPath === path.parse(normalizedPath).root) {
       return;
     }
-    const claudeProjectsRoot = path.join(os.homedir(), '.claude', 'projects');
+    const claudeProjectsRoot = path.join(getClaudeConfigDir(), 'projects');
     const encodedCandidate = normalizedPath.replace(/[^a-zA-Z0-9_-]/g, '-');
     if (encodedCandidate && encodedCandidate !== '-') {
       const claudeProjectDir = path.join(claudeProjectsRoot, encodedCandidate);

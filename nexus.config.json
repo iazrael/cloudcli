@@ -5,7 +5,7 @@
     "portBase": 3001,
     "portStep": 10,
     "share": [],
-    "disposable": [".husky/_", "dist-server", "dist-server.next", "dist-server.old", "release", ".desktop-build"],
+    "disposable": [".husky/_", ".dev-runtime", "dist-server", "dist-server.next", "dist-server.old", "release", ".desktop-build"],
     "postCreate": [["node", "scripts/dev/sync-worktree-deps.mjs", "post-create"]],
     "postMerge": [
       ["node", "scripts/dev/sync-worktree-deps.mjs", "post-merge"],

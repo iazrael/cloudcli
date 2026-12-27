@@ -196,7 +196,14 @@ test('Antigravity forks preserve turn boundaries and side questions use strict r
   // Normal fork closed cleanly via session/close + stdin EOF and passed --include-default-customizations=false.
   const forkArgvs = fs.readFileSync(path.join(dir, 'argv.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
   const lastForkArgv = forkArgvs[forkArgvs.length - 1];
-  assert.deepEqual(lastForkArgv, ['acp', '--include-default-customizations=false']);
+  assert.deepEqual(lastForkArgv, [
+    'acp',
+    '--gemini-dir',
+    path.dirname(dir),
+    '--app-data-dir',
+    path.basename(dir),
+    '--include-default-customizations=false',
+  ]);
   assert.ok(fs.readFileSync(path.join(dir, 'closed.log'), 'utf8').includes(child));
   assert.ok(fs.readFileSync(path.join(dir, 'exited.log'), 'utf8').includes('eof'));
 
@@ -308,16 +315,20 @@ test('Antigravity forks preserve turn boundaries and side questions use strict r
     frames.some((f) => f.method === 'session/cancel'),
     'side question abort must send session/cancel',
   );
-  // Side question spawn argv includes --cli_dir_name cloudcli-side-question --sandbox --include-default-customizations=false.
+  // Side question spawn argv includes data-dir isolation flags, --cli_dir_name cloudcli-side-question, --sandbox, and --include-default-customizations=false.
   const allArgvs = fs.readFileSync(path.join(dir, 'argv.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
   assert.ok(
     allArgvs.some((argv) =>
       argv[0] === 'acp'
+      && argv.includes('--gemini-dir')
+      && argv.includes(path.dirname(dir))
+      && argv.includes('--app-data-dir')
+      && argv.includes(path.basename(dir))
       && argv.includes('--cli_dir_name')
       && argv.includes(SIDE_QUESTION_CLI_DIR_NAME)
       && argv.includes('--sandbox')
       && argv.includes('--include-default-customizations=false'),
     ),
-    'side question must spawn with --cli_dir_name, --sandbox, and --include-default-customizations=false',
+    'side question must spawn with data-dir isolation flags, --cli_dir_name, --sandbox, and --include-default-customizations=false',
   );
 });

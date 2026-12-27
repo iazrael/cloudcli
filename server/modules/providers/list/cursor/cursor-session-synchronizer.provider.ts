@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import os from 'node:os';
+import { getCursorDataDir } from './cursor-data-root.js';
 import path from 'node:path';
 import readline from 'node:readline';
 
@@ -43,7 +43,7 @@ async function listDirectoryEntriesSafe(
  */
 export class CursorSessionSynchronizer implements IProviderSessionSynchronizer {
   private readonly provider = 'cursor' as const;
-  private readonly cursorHome = path.join(os.homedir(), '.cursor');
+  private get cursorHome(): string { return getCursorDataDir(); }
 
   /**
    * Declares the watched artifact layout: the projects directory holding the

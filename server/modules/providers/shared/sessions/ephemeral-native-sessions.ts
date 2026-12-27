@@ -12,6 +12,13 @@ const MAX_TRACKED_EPHEMERAL_SESSIONS = 500;
  */
 const trackedEphemeralNativeSessions = new Map<string, number>();
 
+/**
+ * Bounded record of when each ephemeral native session id was unmarked after
+ * native storage purge. Lets an in-flight synchronizer scan detect that a row
+ * it read before the purge was cleaned up while it awaited async work.
+ */
+const unmarkedEphemeralNativeSessions = new Map<string, number>();
+
 function buildTrackingKey(provider: LLMProvider, nativeSessionId: string): string | null {
   const normalized = nativeSessionId.trim();
   if (!normalized) {
@@ -62,14 +69,44 @@ export function isEphemeralNativeSession(provider: LLMProvider, nativeSessionId:
  * Removes a tracked ephemeral native session id after its native storage has
  * been purged.
  *
- * Consumers: `ephemeral-structured-prompt.service.ts`, `zcode-side-question.ts`, and unit tests.
+ * Consumers: `ephemeral-structured-prompt.service.ts`, `antigravity-fork.provider.ts`,
+ * `zcode-side-question.ts`, and unit tests.
  */
 export function unmarkEphemeralNativeSession(provider: LLMProvider, nativeSessionId: string): void {
   const key = buildTrackingKey(provider, nativeSessionId);
   if (!key) {
     return;
   }
-  trackedEphemeralNativeSessions.delete(key);
+  const wasTracked = trackedEphemeralNativeSessions.delete(key);
+  if (wasTracked) {
+    unmarkedEphemeralNativeSessions.delete(key);
+    unmarkedEphemeralNativeSessions.set(key, Date.now());
+    if (unmarkedEphemeralNativeSessions.size > MAX_TRACKED_EPHEMERAL_SESSIONS) {
+      const oldestKey = unmarkedEphemeralNativeSessions.keys().next().value;
+      if (oldestKey !== undefined) {
+        unmarkedEphemeralNativeSessions.delete(oldestKey);
+      }
+    }
+  }
+}
+
+/**
+ * Returns true when `nativeSessionId` finished its ephemeral purge at or after
+ * `sinceMs`. Used by `sqlite-session-synchronizer.provider.ts` after async
+ * placement lookups so a scan that read a pre-purge snapshot never resurrects
+ * the deleted shadow row.
+ */
+export function wasEphemeralNativeSessionUnmarkedSince(
+  provider: LLMProvider,
+  nativeSessionId: string,
+  sinceMs: number,
+): boolean {
+  const key = buildTrackingKey(provider, nativeSessionId);
+  if (!key) {
+    return false;
+  }
+  const unmarkedAt = unmarkedEphemeralNativeSessions.get(key);
+  return unmarkedAt !== undefined && unmarkedAt >= sinceMs;
 }
 
 /** One-shot prompts and side questions can race the SQLite session watcher. Returns true when a shadow row was removed. */

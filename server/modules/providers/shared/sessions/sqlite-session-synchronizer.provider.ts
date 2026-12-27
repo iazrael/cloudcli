@@ -27,7 +27,10 @@ import { normalizeProviderTimestamp, normalizeSessionName, readOptionalString } 
 import { admitsWorkspacePath } from './workspace-admission.js';
 import { applySessionWorktreePlacement } from './session-worktree-placement.js';
 import { canonicalizeSessionProjectPath } from './session-project-path-canonicalization.js';
-import { isEphemeralNativeSession } from './ephemeral-native-sessions.js';
+import {
+  isEphemeralNativeSession,
+  wasEphemeralNativeSessionUnmarkedSince,
+} from './ephemeral-native-sessions.js';
 import { resolveSessionTitle, type DerivedSessionTitle } from './session-title-resolution.js';
 
 /**
@@ -211,6 +214,7 @@ export abstract class SqliteSessionSynchronizer<Row extends SqliteSynchronizerRo
     let db: Database.Database | null = null;
     try {
       db = new Database(dbPath, { readonly: true, fileMustExist: true });
+      const scanStartedAt = Date.now();
       const rows = this.selectSessionRows(db, sinceMillis, limit);
 
       let processedCount = 0;
@@ -221,7 +225,7 @@ export abstract class SqliteSessionSynchronizer<Row extends SqliteSynchronizerRo
           continue;
         }
 
-        const sessionId = await this.upsertSession(db, row);
+        const sessionId = await this.upsertSession(db, row, scanStartedAt);
         if (sessionId) {
           processedCount += 1;
           firstSessionId ??= sessionId;
@@ -249,13 +253,16 @@ export abstract class SqliteSessionSynchronizer<Row extends SqliteSynchronizerRo
    * against the lock/generated protocol, resolves the worktree placement, and
    * writes the normalized session row.
    */
-  private async upsertSession(db: Database.Database, row: Row): Promise<string | null> {
+  private async upsertSession(db: Database.Database, row: Row, scanStartedAt: number): Promise<string | null> {
     const sessionId = this.getSessionId(row);
     if (!sessionId) {
       return null;
     }
 
-    if (isEphemeralNativeSession(this.provider, sessionId)) {
+    if (
+      isEphemeralNativeSession(this.provider, sessionId)
+      || wasEphemeralNativeSessionUnmarkedSince(this.provider, sessionId, scanStartedAt)
+    ) {
       return null;
     }
 
@@ -294,6 +301,15 @@ export abstract class SqliteSessionSynchronizer<Row extends SqliteSynchronizerRo
     });
     const { createdAtMs, updatedAtMs } = this.getRowTimestampsMs(row);
     const placement = await applySessionWorktreePlacement(projectPath);
+
+    // An ephemeral run can register or finish purging while placement was
+    // resolving; never write a stale snapshot back as a shadow sidebar row.
+    if (
+      isEphemeralNativeSession(this.provider, sessionId)
+      || wasEphemeralNativeSessionUnmarkedSince(this.provider, sessionId, scanStartedAt)
+    ) {
+      return null;
+    }
 
     // A clear while placement was resolving can supersede the row we read.
     if (this.provider === 'antigravity' && sessionsDb.isProviderSessionSuperseded(sessionId, this.provider)) {

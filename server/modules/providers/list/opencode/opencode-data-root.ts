@@ -17,7 +17,9 @@ import Database, { type Database as SqliteDatabase } from 'better-sqlite3';
 
 /** The shared OpenCode data directory (`auth.json`, `opencode.db`, model caches). */
 function getOpenCodeDataDirectory(): string {
-  return path.join(os.homedir(), '.local', 'share', 'opencode');
+  const xdgDataHome = process.env.XDG_DATA_HOME?.trim();
+  const baseDir = xdgDataHome ? path.resolve(xdgDataHome) : path.join(os.homedir(), '.local', 'share');
+  return path.join(baseDir, 'opencode');
 }
 
 /**

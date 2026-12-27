@@ -8,6 +8,7 @@ export {
   resolveCodexExecutionPolicy,
   resolveModelEffort,
   readCompactCommand,
+  getCloudCliDataDir,
   getCodexHome,
   AppError,
   readObjectRecord,

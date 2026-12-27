@@ -30,7 +30,7 @@ import path from 'node:path';
 import type { SessionDynamicMcpServer } from '@/shared/types.js';
 import { readObjectRecord, readOptionalString, sanitizeLeafDirectoryName } from '@/shared/utils.js';
 
-import { getAntigravityAcpDataRoot, getAntigravityDataRoot } from './antigravity-data-root.js';
+import { getAntigravityAcpDataRoot, getAntigravityCliDataDirArgs, getAntigravityDataRoot } from './antigravity-data-root.js';
 import { buildAntigravitySubprocessEnv } from './antigravity-subprocess-env.js';
 import {
   AntigravityAcpClient,
@@ -364,7 +364,7 @@ export class AntigravityAcpSessionManager {
       await ensureAcpPermissionsPinned(options.cwd);
       opening.signal.throwIfAborted();
 
-      const spawnArgs = ['acp', '--add-dir', options.cwd];
+      const spawnArgs = ['acp', ...getAntigravityCliDataDirArgs(), '--add-dir', options.cwd];
       if (skipPermissions) spawnArgs.push('--dangerously-skip-permissions');
       if (disableMcp) spawnArgs.push('--include-default-customizations=false');
       const env: NodeJS.ProcessEnv = { ...buildAntigravitySubprocessEnv() };

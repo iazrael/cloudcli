@@ -8,7 +8,7 @@ import { WebSocket, type RawData } from 'ws';
 
 import { resolveCodexCliLaunchSpec } from '@/modules/providers/index.js';
 import type { AuthenticatedWebSocketRequest } from '@/shared/types.js';
-import { parseIncomingJsonObject, stripAnsiSequences } from '@/shared/utils.js';
+import { getCloudCliDataDir, parseIncomingJsonObject, stripAnsiSequences } from '@/shared/utils.js';
 
 type ShellLaunchMode = 'interactive' | 'command' | 'agent';
 
@@ -849,7 +849,7 @@ function ensureClaudeThemeSettingsFile(theme: string): string | null {
   const contents = `${JSON.stringify({ theme })}\n`;
   let tempPath: string | null = null;
   try {
-    const filePath = path.join(os.homedir(), '.cloudcli', `claude-shell-theme-${theme}.json`);
+    const filePath = path.join(getCloudCliDataDir(), `claude-shell-theme-${theme}.json`);
     // Anything but the expected regular file is replaced; the rename never
     // opens what it replaces.
     if (readRegularConfigFile(filePath) !== contents) {

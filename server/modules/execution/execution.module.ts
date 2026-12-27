@@ -4,7 +4,7 @@
  * Consumers: `server/index.ts` and `server/modules/execution/tests/`.
  */
 
-import os from 'node:os';
+import { getCloudCliDataDir } from '@/shared/index.js';
 import path from 'node:path';
 
 import { projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
@@ -96,7 +96,7 @@ export function createExecutionModule(overrides: {
     if (kernelInstance) return kernelInstance;
     const directory = overrides.directory
       ?? process.env.CLOUDCLI_EXECUTION_DIR
-      ?? path.join(os.homedir(), '.cloudcli', 'executions');
+      ?? path.join(getCloudCliDataDir(), 'executions');
 
     kernelInstance = createExecutionKernel({
       directory,
