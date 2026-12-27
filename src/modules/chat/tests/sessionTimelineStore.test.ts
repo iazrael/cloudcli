@@ -1538,6 +1538,36 @@ test('a live provider echo merges into its optimistic user row before history re
   assert.deepEqual(userRows.map((row) => row.id), ['claude-user-uuid']);
 });
 
+test('a voice prompt keeps its attachments when an incomplete live echo adopts it', async () => {
+  const images = [{ path: '/api/assets/images/voice.png', name: 'voice.png' }];
+  const files = [{ path: '/api/assets/files/notes.txt', name: 'notes.txt' }];
+  const voicePrompt = msg(1, { id: 'local_voice_run-1', provider: 'codex', images, files });
+  const echo = msg(2, {
+    id: 'codex-user-1',
+    provider: 'codex',
+    role: 'user',
+    content: voicePrompt.content,
+    transcriptAnchorId: 'codex-user-1',
+    images: [],
+  });
+  const savedPrompt = { ...echo, images, files };
+  const store = new SessionTimelineStore({
+    fetchPage: async () => ({ messages: [savedPrompt], total: 1, hasMore: false }),
+  });
+  emit(store, voicePrompt);
+  assert.deepEqual(store.getMessages(SESSION_ID), [voicePrompt]);
+
+  emit(store, echo);
+  const [livePrompt] = store.getMessages(SESSION_ID);
+  assert.equal(livePrompt.transcriptAnchorId, echo.transcriptAnchorId);
+  assert.deepEqual(livePrompt.images, images);
+  assert.deepEqual(livePrompt.files, files);
+
+  await store.refreshLatestFromServer(SESSION_ID, { limit: 50 });
+  const userRows = store.getMessages(SESSION_ID).filter((row) => row.role === 'user');
+  assert.deepEqual(userRows.map((row) => [row.id, row.images, row.files]), [[echo.id, images, files]]);
+});
+
 test('a live assistant reply cannot overtake the optimistic user row when clocks disagree', async () => {
   const fetchPage = scriptedFetcher([
     {

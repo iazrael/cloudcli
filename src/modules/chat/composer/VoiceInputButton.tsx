@@ -81,7 +81,8 @@ export default function VoiceInputButton({state,disabled = false,meterRef,error,
       className="voice-action relative inline-flex h-10 w-10 shrink-0 touch-none select-none items-center justify-center rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       disabled={isDisabled}
       onPointerDown={event => {
-        if (isDisabled || event.button !== 0 || !event.isPrimary || pointer.current) return;
+        if (isDisabled || event.button !== 0 || !event.isPrimary) return;
+        // A fresh primary press can follow an interrupted hold whose end was never delivered.
         event.currentTarget.setPointerCapture?.(event.pointerId);
         clearHoldTimer();
         setZone(false);
@@ -117,10 +118,7 @@ export default function VoiceInputButton({state,disabled = false,meterRef,error,
       onPointerUp={event => {
         const current = pointer.current;
         if (!current || current.id !== event.pointerId) return;
-        clearHoldTimer();
-        pointer.current = null;
-        setZone(false);
-        onGestureHoldChangeRef.current?.(false);
+        releasePointer();
         if (current.inZone) {onCancel(); return;}
         if (!current.startedIdle) onToggle();
         else if (performance.now() - current.started >= HOLD_RELEASE_THRESHOLD_MS) onFinish();

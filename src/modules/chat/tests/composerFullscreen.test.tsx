@@ -211,7 +211,7 @@ describe('ChatComposer fullscreen editor', () => {
       voiceFixture.state=state; voiceFixture.text='real subtitle';
       rerender(<ChatComposer {...props} providerLabel={state}/>);
       assert.ok(body.querySelector('.voice-inline-row'));
-      assert.ok(body.classList.contains('voice-dictating'));
+      assert.ok(!textarea.classList.contains('composer-text-column'));
       assert.ok(textarea.readOnly && !textarea.disabled);
       assert.equal(textarea.value,'keep draft');
       assert.notEqual(document.activeElement,textarea);
@@ -359,7 +359,7 @@ describe('ChatComposer fullscreen editor', () => {
     assert.equal(input, '别的会话的草稿');
   });
   test('clear-text is an editor action even without ASR, disappears on empty draft and does not submit', () => {
-    const {container, props, rerender} = renderComposer({input:'draft text', hasInput:true});
+    const {container, props, rerender} = renderComposer({input:'draft text', hasInput:true, isTextareaExpanded:false});
     const body = container.querySelector('[data-slot="prompt-input-body"]')!;
     const button = screen.getByRole('button',{name:'Clear input'});
     assert.ok(body.contains(button));
@@ -370,6 +370,7 @@ describe('ChatComposer fullscreen editor', () => {
     assert.equal((props.onSubmit as ReturnType<typeof vi.fn>).mock.calls.length,0);
     rerender(<ChatComposer {...props} input="" hasInput={false}/>);
     assert.equal(screen.queryByRole('button',{name:'Clear input'}),null);
+    assert.ok(!screen.getByPlaceholderText('Type a message...').classList.contains('composer-text-column'));
   });
   test('exits fullscreen on submit, but stays fullscreen when user clicks Clear', () => {
     const { container, rerender, props } = renderComposer({ isTextareaExpanded: true });

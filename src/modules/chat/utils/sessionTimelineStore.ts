@@ -2571,7 +2571,13 @@ export class SessionTimelineStore {
         return null;
       }
       const next = [...overlay.rows];
-      next[index] = { ...message, timestamp: standIn.timestamp };
+      next[index] = {
+        ...message,
+        timestamp: standIn.timestamp,
+        // The live echo can omit attachments that the prompt already carries.
+        ...(sameBody && !message.images?.length && standIn.images?.length ? { images: standIn.images } : {}),
+        ...(sameBody && !message.files?.length && standIn.files?.length ? { files: standIn.files } : {}),
+      };
       return next;
     }
 

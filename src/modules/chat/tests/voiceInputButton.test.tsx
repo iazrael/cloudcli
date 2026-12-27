@@ -30,6 +30,20 @@ test('tap starts once; release does not finish; second tap toggles without synth
   fireEvent.click(v.button,{detail:1});
   expect(v.onToggle).toHaveBeenCalledTimes(1);
 });
+test('a fresh tap stops recording after the first press lost its release event', () => {
+  const v = setup();
+  v.pointer('pointerdown');
+  v.rerender('recording');
+
+  // A fresh primary press arrives without up, cancel or capture loss for the first press.
+  v.pointer('pointerdown');
+  v.pointer('pointerup');
+  fireEvent.click(v.button, { detail: 1 });
+  expect(v.onStart).toHaveBeenCalledTimes(1);
+  expect(v.onToggle).toHaveBeenCalledTimes(1);
+  expect(v.onFinish).not.toHaveBeenCalled();
+});
+
 test('hold-release finishes once; slide into cancel zone cancels only on release',()=>{
   const now=vi.spyOn(performance,'now');
   try {

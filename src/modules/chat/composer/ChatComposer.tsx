@@ -729,7 +729,9 @@ function ChatComposer({
       ? t('input.stop')
       : sendButtonLabel;
 
-  const showExpandTrigger = !isFullscreen && isTextareaExpanded;
+  const showExpandTrigger = !voiceBusy && !isFullscreen && isTextareaExpanded;
+  const showClearInput = !voiceBusy && hasInput;
+  const reserveEditorActionSpace = showExpandTrigger || showClearInput;
 
   const handleComposerSubmit = useCallback(
     (event: FormEvent<HTMLFormElement> | MouseEvent<HTMLButtonElement> | TouchEvent<HTMLButtonElement>) => {
@@ -1029,9 +1031,8 @@ function ChatComposer({
 
           <input {...getInputProps()} />
 
-          <PromptInputBody className={cn(isFullscreen && 'flex min-h-0 flex-1 flex-col', showVoiceAction && !isFullscreen && 'min-h-16',
-            voiceBusy && 'voice-dictating')}>
-            {!voiceBusy && showExpandTrigger && (
+          <PromptInputBody className={cn(isFullscreen && 'flex min-h-0 flex-1 flex-col', showVoiceAction && !isFullscreen && 'min-h-16')}>
+            {showExpandTrigger && (
               <div className="absolute right-2 top-2 z-10">
                 <PromptInputButton
                   tooltip={{ content: t('input.expandEditor', { defaultValue: 'Fullscreen editor' }) }}
@@ -1058,7 +1059,7 @@ function ChatComposer({
                 className={[
                   'chat-input-placeholder block w-full whitespace-pre-wrap break-words text-sm leading-6 text-transparent',
                   isFullscreen ? 'px-4 py-3' : 'px-4 py-2',
-                  'composer-text-column',
+                  reserveEditorActionSpace ? 'composer-text-column' : '',
                 ].join(' ')}
               >
                 {renderInputWithMentions(input)}
@@ -1075,7 +1076,7 @@ function ChatComposer({
               // -webkit-text-fill-color, which would tint the dictated transcript gray.
               readOnly={voiceBusy}
               tabIndex={voiceBusy ? -1 : undefined}
-              className={cn('composer-text-column', voiceBusy && 'pointer-events-none')}
+              className={cn(reserveEditorActionSpace && 'composer-text-column', voiceBusy && 'pointer-events-none')}
               onChange={handleComposerInputChange}
               onClick={onTextareaClick}
               onKeyDown={(event) => {
@@ -1106,7 +1107,7 @@ function ChatComposer({
                 isHolding={voiceGestureHold}
               />
             )}
-            {!voiceBusy && hasInput && (
+            {showClearInput && (
               <button
                 type="button"
                 className="composer-corner-action"

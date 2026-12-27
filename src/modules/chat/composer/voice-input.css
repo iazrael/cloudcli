@@ -143,19 +143,12 @@
 }
 
 
-/* Reserve the editor's action strip in both empty and populated states, so the
-   text, mention highlighting and scrollbar never run underneath clear/expand. */
+/* Keep text, mention highlighting and the scrollbar clear of visible editor actions. */
 [data-slot="prompt-input-textarea"].composer-text-column,
 .chat-input-placeholder.composer-text-column {
   width: calc(100% - 44px);
+  padding-right: 8px;
 }
-/* While dictating the expand/clear corner buttons are hidden, so the 44px column
-   reserved for them is pure dead space — let the transcript use the full width. */
-.voice-dictating [data-slot="prompt-input-textarea"].composer-text-column,
-.voice-dictating .chat-input-placeholder.composer-text-column {
-  width: 100%;
-}
-
 
 /* Both editor modes use exactly the same corner action and hitbox. */
 .composer-corner-action {
