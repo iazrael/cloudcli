@@ -315,6 +315,10 @@
     "editBlockedByBackgroundWork": "Não é possível editar uma mensagem já enviada enquanto houver tarefas em segundo plano. Aguarde a conclusão ou interrompa-as e tente novamente.",
     "editAndResend": "Editar e reenviar",
     "forkFromHere": "Bifurcar a partir daqui",
+    "forking": "Bifurcando…",
+    "forked": "Bifurcado com sucesso",
+    "forkFailed": "Falha ao bifurcar: {{message}}",
+    "forkInProgress": "Já existe uma bifurcação em andamento",
     "answeredBy": "Respondido por {{model}}"
   },
   "quote": {

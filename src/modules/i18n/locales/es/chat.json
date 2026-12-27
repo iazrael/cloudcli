@@ -333,6 +333,10 @@
     "editBlockedByBackgroundWork": "No se puede editar un mensaje enviado mientras haya tareas en segundo plano. Espera a que terminen o deténlas y vuelve a intentarlo.",
     "editAndResend": "Editar y reenviar",
     "forkFromHere": "Bifurcar desde aquí",
+    "forking": "Bifurcando…",
+    "forked": "Bifurcado correctamente",
+    "forkFailed": "Error al bifurcar: {{message}}",
+    "forkInProgress": "Ya hay una bifurcación en curso",
     "answeredBy": "Respondido por {{model}}"
   },
   "quote": {

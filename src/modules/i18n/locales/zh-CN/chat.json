@@ -520,6 +520,10 @@
     "editBlockedByBackgroundWork": "后台任务还在运行时不能编辑已发送的消息。请等它结束或先停掉后台任务，再重试。",
     "editAndResend": "编辑并重新发送",
     "forkFromHere": "从此处派生",
+    "forking": "派生中…",
+    "forked": "已派生到新会话",
+    "forkFailed": "派生失败：{{message}}",
+    "forkInProgress": "已有一个派生在进行中",
     "answeredBy": "由 {{model}} 回答"
   },
   "quote": {

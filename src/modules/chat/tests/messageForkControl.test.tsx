@@ -99,4 +99,27 @@ describe('per-turn fork control placement', () => {
     expect(onForkFromMessage).toHaveBeenCalledTimes(1);
     expect(onForkFromMessage).toHaveBeenCalledWith(userMessage);
   });
+
+  it('renders the in-flight turn pending and refuses clicks while its fork runs', () => {
+    const onForkFromMessage = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <MessageComponent
+          message={finalTextMessage}
+          prevMessage={midTextMessage}
+          turnAnchorMessage={userMessage}
+          isTurnFinalAssistant
+          createDiff={createDiff}
+          showThinking
+          provider="claude"
+          onForkFromMessage={onForkFromMessage}
+          forkingAnchorId="anchor-1"
+        />
+      </I18nextProvider>,
+    );
+    const fork = screen.getByTitle('Forking…') as HTMLButtonElement;
+    expect(fork.disabled).toBe(true);
+    fireEvent.click(fork);
+    expect(onForkFromMessage).not.toHaveBeenCalled();
+  });
 });

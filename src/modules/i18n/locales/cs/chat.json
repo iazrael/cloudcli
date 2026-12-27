@@ -336,7 +336,11 @@
   "message": {
     "editBlockedByBackgroundWork": "Během pozadí úlohy nelze upravit odeslanou zprávu. Počkejte, až skončí, nebo ji zastavte, a pak to zkuste znovu.",
     "editAndResend": "Upravit a znovu odeslat",
-    "forkFromHere": "Rozvětvit odsud"
+    "forkFromHere": "Rozvětvit odsud",
+    "forking": "Rozvětvuje se…",
+    "forked": "Úspěšně rozvětveno",
+    "forkFailed": "Rozvětvění selhalo: {{message}}",
+    "forkInProgress": "Rozvětvování už probíhá"
   },
   "quote": {
     "reply": "Citovat v odpovědi",

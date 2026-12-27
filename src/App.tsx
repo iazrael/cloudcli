@@ -1,9 +1,10 @@
 import { useEffect } from 'react';
 import { BrowserRouter as Router, Route, Routes } from 'react-router-dom';
 import { I18nextProvider } from 'react-i18next';
+import { Toaster } from 'sonner';
 
 import { DownloadHost } from '@/modules/downloads';
-import { ThemeProvider } from '@/shared/context/ThemeContext';
+import { ThemeProvider, useTheme } from '@/shared/context/ThemeContext';
 import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
 import { AuthProvider, ProtectedRoute } from '@/modules/auth';
 import { WebSocketProvider } from '@/shared/context/WebSocketContext';
@@ -118,6 +119,16 @@ function detectRouterBasename() {
   return detectedBasename;
 }
 
+/**
+ * The app-wide toast surface. Lives inside ThemeProvider so it can follow the
+ * resolved dark/light colour; the toast content itself is fired by feature
+ * code through sonner's `toast()` helper.
+ */
+function ThemedToaster() {
+  const { isDarkMode } = useTheme();
+  return <Toaster theme={isDarkMode ? 'dark' : 'light'} position="bottom-right" />;
+}
+
 /** Rendered by main.tsx; mounts the shared providers, the auth gate and the project workspace routes. */
 export default function App() {
   const routerBasename = detectRouterBasename();
@@ -148,6 +159,7 @@ export default function App() {
           </WebSocketProvider>
         </AuthProvider>
         </UiPreferencesProvider>
+        <ThemedToaster />
         </WorkspaceErrorBoundary>
       </ThemeProvider>
     </I18nextProvider>

@@ -384,6 +384,10 @@
     "editBlockedByBackgroundWork": "Arka planda çalışma sürerken gönderilmiş bir mesajı düzenleyemezsiniz. Çalışmanın bitmesini bekleyin veya durdurun, ardından yeniden deneyin.",
     "editAndResend": "Düzenle ve yeniden gönder",
     "forkFromHere": "Buradan çatalla",
+    "forking": "Çatallanıyor…",
+    "forked": "Çatallama başarılı",
+    "forkFailed": "Çatallama başarısız: {{message}}",
+    "forkInProgress": "Zaten bir çatallama sürüyor",
     "answeredBy": "{{model}} tarafından yanıtlandı"
   },
   "quote": {

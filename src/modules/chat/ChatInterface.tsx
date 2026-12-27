@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { toast } from 'sonner';
 import { ArrowDownIcon } from 'lucide-react';
 
 import { BotBootstrapEmptyState, BotMemoryPanel, BotSessionBar, useBotDetail } from '@/modules/bots';
@@ -66,6 +67,10 @@ function ChatInterface({
   const { providerAuthStatus, refreshProviderAuthStatuses } = useProviderAuthStatus();
   // Tracks which Bot's docked Workbench & Memory panel is open; automatically closes when switching sessions.
   const [memoryPanelBotId, setMemoryPanelBotId] = useState<string | null>(null);
+  // The turn anchor whose fork request is currently in flight. Forking copies
+  // the session server-side and can take seconds on large sessions; this keeps
+  // the Fork button honest (pending label, no repeat clicks) until it settles.
+  const [forkingAnchorId, setForkingAnchorId] = useState<string | null>(null);
 
   const activeBotId = selectedSession?.botId ?? null;
   const { bot: activeBot } = useBotDetail(activeBotId);
@@ -757,7 +762,16 @@ function ChatInterface({
     const anchorId = message.transcriptAnchorId;
     const sourceSessionId = selectedSession?.id;
     if (!anchorId || !sourceSessionId) return;
+    // One fork at a time: a second click while the copy runs would fight over
+    // the pending marker. The button is disabled in-session, but the user may
+    // have switched sessions where nothing looks pending — say why instead of
+    // swallowing the click.
+    if (forkingAnchorId) {
+      toast.info(t('message.forkInProgress', { defaultValue: 'A fork is already in progress' }));
+      return;
+    }
 
+    setForkingAnchorId(anchorId);
     try {
       const response = await api.forkSession(sourceSessionId, { upToAnchorId: anchorId });
       const payload = await response.json();
@@ -765,11 +779,19 @@ function ChatInterface({
       if (!response.ok || typeof forkedSessionId !== 'string') {
         throw new Error(payload?.message || `HTTP ${response.status}`);
       }
+      toast.success(t('message.forked', { defaultValue: 'Forked to a new session' }));
       onNavigateToSession?.(forkedSessionId);
     } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
       console.error('Error forking session:', error);
+      // The toast is what gets seen; the error row keeps a record in the
+      // transcript after it fades.
+      toast.error(t('message.forkFailed', { defaultValue: 'Fork failed: {{message}}', message: reason }));
+      addMessage({ type: 'error', content: t('message.forkFailed', { defaultValue: 'Fork failed: {{message}}', message: reason }), timestamp: new Date() });
+    } finally {
+      setForkingAnchorId(null);
     }
-  }, [onNavigateToSession, selectedSession?.id]);
+  }, [addMessage, forkingAnchorId, onNavigateToSession, selectedSession?.id, t]);
 
   // Stable adapter so ChatMessagesPane's React.memo is not defeated by an
   // inline arrow recreated on every render.
@@ -920,6 +942,7 @@ function ChatInterface({
             })
             : undefined}
           onForkFromMessage={supportsSessionForking ? handleForkFromMessage : undefined}
+          forkingAnchorId={forkingAnchorId}
           onQuoteInReply={handleQuoteInReply}
           onQuoteInNewSession={onStartNewSession ? handleQuoteInNewSession : undefined}
           onOpenQuoteSource={handleOpenQuoteSource}

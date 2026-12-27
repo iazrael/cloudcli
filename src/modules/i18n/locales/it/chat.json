@@ -254,6 +254,10 @@
     "editBlockedByBackgroundWork": "Non puoi modificare un messaggio già inviato mentre c’è del lavoro in background. Aspetta che finisca o interrompiolo, poi riprova.",
     "editAndResend": "Modifica e reinvia",
     "forkFromHere": "Dirama da qui",
+    "forking": "Fork in corso…",
+    "forked": "Diramato correttamente",
+    "forkFailed": "Fork non riuscito: {{message}}",
+    "forkInProgress": "Un fork è già in corso",
     "answeredBy": "Risposto da {{model}}"
   },
   "quote": {

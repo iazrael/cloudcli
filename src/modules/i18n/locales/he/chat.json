@@ -298,6 +298,10 @@
     "editBlockedByBackgroundWork": "לא ניתן לערוך הודעה שנשלחה בזמן שמשימת רקע עדיין רצה. חכה שתסתיים או עצור אותה, ונסה שוב.",
     "editAndResend": "עריכה ושליחה מחדש",
     "forkFromHere": "פיצול מכאן",
+    "forking": "מפצל…",
+    "forked": "הפיצול הצליח",
+    "forkFailed": "הפיצול נכשל: {{message}}",
+    "forkInProgress": "פיצול כבר מתבצע",
     "answeredBy": "נענה על ידי {{model}}"
   },
   "quote": {

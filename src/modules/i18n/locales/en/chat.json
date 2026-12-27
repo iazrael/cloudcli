@@ -524,6 +524,10 @@
     "editBlockedByBackgroundWork": "You can't edit a sent message while background work is still running. Wait for it to finish, or stop the background task, then try again.",
     "editAndResend": "Edit and resend",
     "forkFromHere": "Fork from here",
+    "forking": "Forking…",
+    "forked": "Forked to a new session",
+    "forkFailed": "Fork failed: {{message}}",
+    "forkInProgress": "A fork is already in progress",
     "answeredBy": "Answered by {{model}}"
   },
   "quote": {

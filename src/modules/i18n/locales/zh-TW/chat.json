@@ -460,6 +460,10 @@
     "editBlockedByBackgroundWork": "後台工作還在執行時無法編輯已送出的訊息。請等它結束或先停止後台工作，再重試。",
     "editAndResend": "編輯並重新傳送",
     "forkFromHere": "從此處分支",
+    "forking": "分支中…",
+    "forked": "已分支到新會話",
+    "forkFailed": "分支失敗：{{message}}",
+    "forkInProgress": "已有一個分支在進行中",
     "answeredBy": "由 {{model}} 回答"
   },
   "composer": {

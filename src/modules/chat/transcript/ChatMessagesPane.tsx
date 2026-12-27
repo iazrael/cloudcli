@@ -66,6 +66,8 @@ type ChatMessagesPaneProps = {
   editDisabledReason?: string;
   /** Present when the provider supports forking the session from a message. */
   onForkFromMessage?: (message: ChatMessage) => void;
+  /** The turn anchor whose fork request is in flight; its Fork row renders pending and disabled. */
+  forkingAnchorId?: string | null;
   /** Puts text selected in a reply into the composer as a quote. */
   onQuoteInReply: (selectedText: string) => void;
   /** Starts a new session with the selected text quoted in its composer; absent when one cannot be started from here. */
@@ -143,6 +145,7 @@ function ChatMessagesPane({
   onEditMessage,
   editDisabledReason,
   onForkFromMessage,
+  forkingAnchorId,
   onQuoteInReply,
   onQuoteInNewSession,
   onOpenQuoteSource,
@@ -374,6 +377,7 @@ function ChatMessagesPane({
             onEditMessage={onEditMessage}
             editDisabledReason={editDisabledReason}
             onForkFromMessage={onForkFromMessage}
+            forkingAnchorId={forkingAnchorId}
             onOpenQuoteSource={onOpenQuoteSource}
             asyncQuestionAnswers={asyncQuestionAnswers}
             answeringAsyncQuestionIds={answeringAsyncQuestionIds}
@@ -392,6 +396,7 @@ function ChatMessagesPane({
     editDisabledReason,
     onFileOpen,
     onForkFromMessage,
+    forkingAnchorId,
     onOpenQuoteSource,
     provider,
     rowContext,

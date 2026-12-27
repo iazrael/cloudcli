@@ -250,6 +250,10 @@
     "editBlockedByBackgroundWork": "Impossible de modifier un message envoyé tant qu’une tâche de fond est en cours. Attendez sa fin ou arrêtez-la, puis réessayez.",
     "editAndResend": "Modifier et renvoyer",
     "forkFromHere": "Dupliquer à partir d’ici",
+    "forking": "Duplication…",
+    "forked": "Duplication réussie",
+    "forkFailed": "Échec de la duplication : {{message}}",
+    "forkInProgress": "Une duplication est déjà en cours",
     "answeredBy": "Répondu par {{model}}"
   },
   "quote": {

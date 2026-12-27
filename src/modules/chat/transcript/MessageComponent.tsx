@@ -1,5 +1,5 @@
 import { memo, useCallback, useMemo, useRef } from 'react';
-import { Bot, ChevronDownIcon, CornerUpLeftIcon, GitBranchIcon, PencilIcon, XIcon } from 'lucide-react';
+import { Bot, ChevronDownIcon, CornerUpLeftIcon, GitBranchIcon, Loader2, PencilIcon, XIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import LLMProviderLogo from '@/shared/ui/LLMProviderLogo';
@@ -59,6 +59,8 @@ type MessageComponentProps = {
   /** Why the edit control is disabled right now; shown as its tooltip. */
   editDisabledReason?: string;
   onForkFromMessage?: (message: ChatMessage) => void;
+  /** The turn anchor whose fork request is in flight; its Fork row renders pending and disabled. */
+  forkingAnchorId?: string | null;
   /**
    * Goes to the reply a quote in this turn was taken from. The message comes
    * along because the source is looked for among the replies before it.
@@ -97,7 +99,7 @@ function SideQuestionDismissButton({ label, onDismiss }: { label: string; onDism
   );
 }
 
-const MessageComponent = memo(({ message, prevMessage, turnAnchorMessage, isTurnFinalAssistant = true, createDiff, onFileOpen, showRawParameters, showThinking, isThinkingStreaming, selectedProject, provider, onEditMessage, editDisabledReason, onForkFromMessage, onOpenQuoteSource, asyncQuestionAnswers, answeringAsyncQuestionIds, onAnswerAsyncQuestion, botMemoryEntries }: MessageComponentProps) => {
+const MessageComponent = memo(({ message, prevMessage, turnAnchorMessage, isTurnFinalAssistant = true, createDiff, onFileOpen, showRawParameters, showThinking, isThinkingStreaming, selectedProject, provider, onEditMessage, editDisabledReason, onForkFromMessage, forkingAnchorId, onOpenQuoteSource, asyncQuestionAnswers, answeringAsyncQuestionIds, onAnswerAsyncQuestion, botMemoryEntries }: MessageComponentProps) => {
   const { t } = useTranslation('chat');
   // Folds (thinking, compaction summary) render as native <details> here so
   // they stay expandable in the statically rendered exported document.
@@ -737,18 +739,33 @@ const MessageComponent = memo(({ message, prevMessage, turnAnchorMessage, isTurn
                     copy and speak it is not gated on the copy control, and an
                     exported transcript keeps it wherever the footer renders. */}
                 <MessageModelLabel model={message.model} />
-                {onForkFromMessage && turnAnchorMessage?.transcriptAnchorId && isTurnFinalAssistant && (
-                  <button
-                    type="button"
-                    onClick={() => onForkFromMessage(turnAnchorMessage)}
-                    title={t('message.forkFromHere', { defaultValue: 'Fork from here' })}
-                    aria-label={t('message.forkFromHere', { defaultValue: 'Fork from here' })}
-                    className="flex items-center gap-1 rounded px-1.5 py-1 text-xs opacity-70 transition-opacity hover:bg-muted hover:opacity-100 focus-visible:opacity-100"
-                  >
-                    <GitBranchIcon className="h-3.5 w-3.5" />
-                    <span>{t('message.fork', { defaultValue: 'Fork' })}</span>
-                  </button>
-                )}
+                {onForkFromMessage && turnAnchorMessage?.transcriptAnchorId && isTurnFinalAssistant && (() => {
+                  // This turn's copy is on its way to a new session; the row
+                  // shows the wait instead of looking silently dead.
+                  const isForking = forkingAnchorId === turnAnchorMessage.transcriptAnchorId;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => onForkFromMessage(turnAnchorMessage)}
+                      disabled={isForking}
+                      title={isForking
+                        ? t('message.forking', { defaultValue: 'Forking…' })
+                        : t('message.forkFromHere', { defaultValue: 'Fork from here' })}
+                      aria-label={isForking
+                        ? t('message.forking', { defaultValue: 'Forking…' })
+                        : t('message.forkFromHere', { defaultValue: 'Fork from here' })}
+                      aria-busy={isForking || undefined}
+                      className="flex items-center gap-1 rounded px-1.5 py-1 text-xs opacity-70 transition-opacity focus-visible:opacity-100 enabled:hover:bg-muted enabled:hover:opacity-100 disabled:cursor-wait disabled:opacity-70"
+                    >
+                      {isForking
+                        ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        : <GitBranchIcon className="h-3.5 w-3.5" />}
+                      <span>{isForking
+                        ? t('message.forking', { defaultValue: 'Forking…' })
+                        : t('message.fork', { defaultValue: 'Fork' })}</span>
+                    </button>
+                  );
+                })()}
                 {(!isGrouped || isTurnFinalAssistant) && <span>{formattedTime}</span>}
               </div>
             )}
