@@ -206,11 +206,10 @@ describe('ChatComposer fullscreen editor', () => {
     });
     const textarea=screen.getByPlaceholderText('Type a message...') as HTMLTextAreaElement;
     textarea.focus();
-    const body=container.querySelector('[data-slot="prompt-input-body"]')!;
     for (const state of ['connecting','recording','finalizing']) {
       voiceFixture.state=state; voiceFixture.text='real subtitle';
       rerender(<ChatComposer {...props} providerLabel={state}/>);
-      assert.ok(body.querySelector('.voice-inline-row'));
+      assert.ok(container.querySelector('.voice-dock-row'));
       assert.ok(!textarea.classList.contains('composer-text-column'));
       assert.ok(textarea.readOnly && !textarea.disabled);
       assert.equal(textarea.value,'keep draft');
@@ -221,7 +220,7 @@ describe('ChatComposer fullscreen editor', () => {
       assert.equal(screen.queryByRole('button',{name:'Clear input'}),null);
       if (state === 'recording') {
         const cancel = screen.getByRole('button',{name:'voice.cancel'});
-        assert.ok(cancel.className.includes('composer-corner-action'));
+        assert.ok(cancel.className.includes('voice-dock-cancel'));
         fireEvent.click(cancel);
       }
       fireEvent.submit(container.querySelector('form')!);
@@ -234,7 +233,7 @@ describe('ChatComposer fullscreen editor', () => {
     assert.equal((props.onSubmit as ReturnType<typeof vi.fn>).mock.calls.length,0);
     voiceFixture.state='uncertain'; voiceFixture.text=''; voiceFixture.error='uncertain';
     rerender(<ChatComposer {...props} providerLabel='uncertain'/>);
-    assert.equal(body.querySelector('.voice-inline-row'),null);
+    assert.equal(container.querySelector('.voice-dock-row'),null);
     assert.equal(textarea.disabled,false);
     assert.equal(textarea.value,'keep draft');
     assert.ok(screen.getAllByText('voice.checkStatus').length);

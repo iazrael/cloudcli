@@ -151,6 +151,7 @@
   },
   "voice": {
     "cancelShort": "Cancel",
+    "emptyShort": "No speech detected",
     "waitingForSpeech": "Speak now…",
     "gestureHint": "Release to send · Slide up to cancel",
     "tapHint": "Tap Stop to send",
@@ -173,6 +174,7 @@
       "microphone": "Microphone capture stopped unexpectedly. Check your microphone and try again.",
       "audio_context_failed": "Browser audio engine failed to start. Close other audio tabs or refresh the page and try again.",
       "empty": "No speech was detected. Speak closer to the microphone or hold a bit longer before releasing.",
+      "empty_audio": "No speech was detected. Speak closer to the microphone and try again.",
       "connect_timeout": "Voice connection timed out. Check your network and try again.",
       "connection": "Voice connection was lost. Check your network and try again.",
       "audio_timeout": "Reached the 90-second recording limit. Any recognized text has been kept in the input box so you can review and send.",

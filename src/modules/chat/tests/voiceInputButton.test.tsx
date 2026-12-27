@@ -115,10 +115,12 @@ test('lostpointercapture while recording keeps the recording alive',()=>{
   expect(v.onToggle).not.toHaveBeenCalled();
 });
 
-test('exposes a standalone stable control with state semantics, including non-spinning uncertain state', () => {
+test('exposes a standalone stable control with state semantics, modes, and non-spinning uncertain state', () => {
   const v=setup();
   expect(v.button.className).toContain('h-10 w-10');
+  expect(v.button.getAttribute('data-voice-mode')).toBe('primary');
   v.rerender('connecting');
+  expect(v.button.getAttribute('data-voice-mode')).toBe('dock');
   expect(v.button.getAttribute('aria-busy')).toBe('true');
   v.rerender('recording');
   expect(v.button.getAttribute('data-voice-state')).toBe('recording');
@@ -293,4 +295,39 @@ test('slow mobile tap during connecting warm-up enters hands-free tap mode inste
   } finally {
     now.mockRestore();
   }
+});
+
+test('streams continuous 0..1 cancel progress on upward slide and resets on release', () => {
+  const onStart = vi.fn();
+  const onFinish = vi.fn();
+  const onCancel = vi.fn();
+  const onToggle = vi.fn();
+  const onCancelZoneChange = vi.fn();
+  const onCancelProgressChange = vi.fn();
+  const view = render(
+    <VoiceInputButton
+      state="recording"
+      onStart={onStart}
+      onFinish={onFinish}
+      onCancel={onCancel}
+      onToggle={onToggle}
+      onCancelZoneChange={onCancelZoneChange}
+      onCancelProgressChange={onCancelProgressChange}
+    />,
+  );
+  const button = view.getByRole('button');
+  const fire = (type: string, y: number) => {
+    const event = new MouseEvent(type, { bubbles: true, button: 0, clientY: y });
+    Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } });
+    fireEvent(button, event);
+  };
+  fire('pointerdown', 100);
+  fire('pointermove', 64);
+  expect(onCancelProgressChange).toHaveBeenLastCalledWith(0.5);
+  fire('pointermove', 28);
+  expect(onCancelProgressChange).toHaveBeenLastCalledWith(1);
+  expect(onCancelZoneChange).toHaveBeenLastCalledWith(true);
+  fire('pointerup', 28);
+  expect(onCancelProgressChange).toHaveBeenLastCalledWith(0);
+  expect(onCancel).toHaveBeenCalledTimes(1);
 });

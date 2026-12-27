@@ -801,14 +801,21 @@ test('uncertain receipt blocks auto-resend until dismissed or expired, clears im
   } finally { vi.useRealTimers(); }
 });
 
-test('joins Chinese segments without extra spaces while preserving spaces between English segments', async () => {
+test('joins Chinese segments without extra spaces while preserving spaces between English segments and splitting finalText/partialText', async () => {
   const hook = await ready();
   act(() => latest().deliver({ type: 'segmentFinal', turnId: 'turn', segment: 0, revision: 1, text: '你好。' }));
-  act(() => latest().deliver({ type: 'segmentFinal', turnId: 'turn', segment: 1, revision: 1, text: '今天天气不错' }));
+  act(() => latest().deliver({ type: 'partial', turnId: 'turn', segment: 1, revision: 1, text: '今天天气' }));
+  expect(hook.result.current.finalText).toBe('你好。');
+  expect(hook.result.current.partialText).toBe('今天天气');
+  act(() => latest().deliver({ type: 'segmentFinal', turnId: 'turn', segment: 1, revision: 2, text: '今天天气不错' }));
   expect(hook.result.current.text).toBe('你好。今天天气不错');
+  expect(hook.result.current.finalText).toBe('你好。今天天气不错');
+  expect(hook.result.current.partialText).toBe('');
   act(() => latest().deliver({ type: 'segmentFinal', turnId: 'turn', segment: 2, revision: 1, text: 'hello' }));
-  act(() => latest().deliver({ type: 'segmentFinal', turnId: 'turn', segment: 3, revision: 1, text: 'world' }));
+  act(() => latest().deliver({ type: 'partial', turnId: 'turn', segment: 3, revision: 1, text: 'world' }));
   expect(hook.result.current.text).toBe('你好。今天天气不错hello world');
+  expect(hook.result.current.finalText).toBe('你好。今天天气不错hello');
+  expect(hook.result.current.partialText).toBe(' world');
   act(() => hook.result.current.cancel());
   hook.unmount();
 });

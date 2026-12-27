@@ -1,127 +1,496 @@
-/* The meter is scoped to this control and updated from existing PCM frames. */
+/* ─── Persistent Voice Action (Primary Hero / Secondary Linear / Dock Send) ─── */
 .voice-action {
   color: #fff;
-  background: linear-gradient(145deg, #087e81, #126255);
-  box-shadow: 0 2px 5px #0003;
-  transition: background 160ms, box-shadow 180ms, opacity 160ms;
+  background: linear-gradient(155deg, #16c18a, #0e9f77);
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.28);
+  transition:
+    background 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 160ms ease,
+    box-shadow 180ms ease,
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease,
+    width 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 180ms cubic-bezier(0.22, 1, 0.36, 1);
   -webkit-touch-callout: none;
 }
-.voice-action:disabled:not([data-voice-state="finalizing"]) {
-  opacity: 0.4;
+
+/* Primary empty-draft hero stays mounted and softly muted when temporarily unavailable (never flashes/unmounts). */
+.voice-action[data-voice-mode="primary"]:disabled:not([data-voice-state="finalizing"]) {
+  color: hsl(var(--muted-foreground));
+  background: hsl(var(--muted));
+  box-shadow: none;
+  opacity: 0.65;
   cursor: not-allowed;
+}
+
+/* Secondary mode: recedes into a clean linear icon button beside Send/Stop with zero solid fill competing for attention. */
+.voice-action[data-voice-mode="secondary"]:not([data-voice-state="uncertain"]):not([data-voice-state="error"]) {
+  color: hsl(var(--muted-foreground));
+  background: transparent;
   box-shadow: none;
 }
-.voice-action[data-voice-state="recording"] {
-  color: #fff;
-  background: linear-gradient(150deg, #ca2946, #a81c35);
-  box-shadow: 0 0 0 2px #f871858c, 0 0 12px #f43f5e65;
+.voice-action[data-voice-mode="secondary"]:not(:disabled):hover {
+  color: hsl(var(--foreground));
+  background: hsl(var(--muted) / 0.8);
 }
-.voice-action[data-voice-state="connecting"] { background: hsl(var(--muted)); color: hsl(var(--primary)); }
-.voice-action[data-voice-state="finalizing"] { color: hsl(var(--primary-foreground)); background: hsl(var(--primary)); }
+.voice-action[data-voice-mode="secondary"]:disabled {
+  opacity: 0.35;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+/* Active dock send anchor: unified emerald circle with `↑` arrow and soft breathing halo. */
+.voice-action[data-voice-mode="dock"][data-voice-state="connecting"],
+.voice-action[data-voice-mode="dock"][data-voice-state="recording"],
+.voice-action[data-voice-mode="dock"][data-voice-state="finalizing"] {
+  color: #fff;
+  background: linear-gradient(155deg, #17c48d, #0d9672);
+  box-shadow: 0 3px 10px rgba(16, 185, 129, 0.32);
+}
+
+.voice-action[data-voice-pressed="true"]:not([data-voice-state="cancelled"]):not(:disabled) {
+  transform: scale(1.06);
+}
+
 .voice-action[data-voice-state="uncertain"],
-.voice-action[data-voice-state="error"],
-.voice-action[data-voice-state="cancelled"] { color: #fff; background: #a34d12; }
+.voice-action[data-voice-state="error"] {
+  color: #fff;
+  background: #b45309;
+  box-shadow: 0 2px 6px rgba(180, 83, 9, 0.25);
+}
+
+.voice-action[data-voice-state="cancelled"] {
+  color: #fff;
+  background: linear-gradient(150deg, #e11d48, #be123c);
+  box-shadow: 0 0 0 4px rgba(244, 63, 94, 0.22), 0 3px 10px rgba(225, 29, 72, 0.32);
+  transform: scale(1.05);
+}
+
+.voice-dock-arrow {
+  animation: voice-arrow-rise 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes voice-arrow-rise {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.84);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Soft translucent emerald breathing halo around the dock send button. */
 .voice-meter {
   --voice-level: 0;
   position: absolute;
   inset: 0;
   pointer-events: none;
 }
-.voice-halo { display: none; }
+.voice-halo {
+  display: none;
+}
+.voice-action[data-voice-state="connecting"] .voice-halo,
 .voice-action[data-voice-state="recording"] .voice-halo {
   display: block;
   position: absolute;
-  inset: -3px;
-  border: 2px solid #fb7185;
-  border-radius: 14px;
-  opacity: calc(.25 + var(--voice-level) * .65);
-  transform: scale(calc(1 + var(--voice-level) * .13));
-  transition: transform 100ms linear, opacity 100ms linear;
+  inset: -6px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(16, 185, 129, 0.32) 45%, rgba(16, 185, 129, 0.14) 100%);
+  opacity: calc(0.45 + var(--voice-level, 0) * 0.55);
+  transform: scale(calc(1 + var(--voice-level, 0) * 0.2));
+  transition: transform 95ms linear, opacity 95ms linear;
 }
-.voice-status[data-voice-state="connecting"], .voice-status[data-voice-state="finalizing"] { border-color: hsl(var(--primary) / .65); }
-@media (prefers-reduced-motion: reduce) {
-  .voice-action, .voice-halo { transition: none !important; animation: none !important; }
-  .voice-action[data-voice-state="recording"] .voice-halo { transform: none; opacity: 1; }
-}
-@media (forced-colors: active) {
-  .voice-action { border: 2px solid ButtonText; color: ButtonText; background: ButtonFace !important; }
-  .voice-action[data-voice-state="recording"] { border-color: Highlight; }
+.voice-action[data-voice-state="connecting"] .voice-halo {
+  animation: voice-halo-breathe 1.3s ease-in-out infinite;
 }
 
+@keyframes voice-halo-breathe {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.7;
+    transform: scale(1.06);
+  }
+}
 
-/* Inline voice strip under the textarea: the dictated text lives in the textarea itself,
-   so the strip only carries the timer, the live waveform and the cancel hitbox. */
-.voice-inline-row {
+/* Gentle horizontal head-shake for zero-speech recordings (`empty` / `empty_audio`). */
+.voice-action[data-voice-shake="true"] {
+  animation: voice-head-shake 380ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes voice-head-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-5px); }
+  40% { transform: translateX(5px); }
+  60% { transform: translateX(-3.5px); }
+  80% { transform: translateX(2.5px); }
+}
+
+.voice-empty-pill {
+  animation: voice-pill-fade-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes voice-pill-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.composer-submit-enter {
+  animation: composer-submit-pop 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes composer-submit-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* ─── Bottom 3-Part Recording Dock (Left ✕ · Center Timer + Waveform · Right ↑) ─── */
+.voice-dock-row {
   --voice-level: 0;
+  --cancel-progress: 0;
   display: flex;
-  flex: 0 0 24px;
+  flex: 1 1 auto;
   min-width: 0;
   align-items: center;
-  gap: 8px;
-  /* Align the timer with the textarea text above (px-4). */
-  padding-left: 16px;
-  /* Keep the bars clear of the absolute cancel hitbox at the body's right edge. */
-  padding-right: 48px;
+  gap: 10px;
+  padding-right: 4px;
+  animation: voice-dock-reveal 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
-.voice-cancel-badge {
+
+@keyframes voice-dock-reveal {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.voice-dock-cancel {
+  position: relative;
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   width: 36px;
   height: 36px;
-  border-radius: 999px;
-  border: 2px solid hsl(var(--destructive) / .55);
-  background: hsl(var(--destructive) / .12);
+  border-radius: 9999px;
+  color: hsl(var(--muted-foreground));
+  background: hsl(var(--muted) / 0.85);
+  transform: scale(calc(1 + var(--cancel-progress, 0) * 0.16));
+  transition:
+    background 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease,
+    opacity 140ms ease;
 }
-/* WeChat-style release-to-cancel: covers the composer body while the gesture sits in the slide-cancel zone. */
-.voice-cancel-overlay {
+.dark .voice-dock-cancel {
+  background: hsl(var(--muted) / 0.65);
+}
+.voice-dock-cancel::after {
+  content: "";
   position: absolute;
   inset: 0;
-  z-index: 20;
   border-radius: inherit;
+  background: rgba(225, 29, 72, 0.16);
+  opacity: var(--cancel-progress, 0);
+  pointer-events: none;
+}
+.voice-dock-cancel:hover:not(:disabled) {
+  color: hsl(var(--foreground));
+  background: hsl(var(--muted));
+}
+.voice-dock-cancel:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+.voice-dock-cancel:disabled {
+  opacity: 0;
+  pointer-events: none;
+}
+.voice-dock-row[data-cancel-zone="true"] .voice-dock-cancel {
+  color: #fff;
+  background: #e11d48;
+  box-shadow: 0 0 0 4px rgba(244, 63, 94, 0.2);
+  transform: scale(1.16);
+}
+.voice-dock-row[data-cancel-zone="true"] .voice-dock-cancel::after {
+  opacity: 0;
+}
+
+.voice-dock-timer {
+  letter-spacing: 0.01em;
+  transition: color 180ms ease, opacity 140ms ease;
+  opacity: calc(1 - var(--cancel-progress, 0) * 0.55);
+}
+
+.voice-waveform-stage {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  align-items: center;
+}
+
+.voice-history {
+  pointer-events: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  padding: 0 4px;
+  transform: scaleY(calc(1 - var(--cancel-progress, 0) * 0.68));
+  opacity: calc(1 - var(--cancel-progress, 0) * 0.72);
+  transform-origin: center;
+  transition: opacity 90ms linear;
+}
+.voice-history i {
+  flex: 0 1 4px;
+  width: 4px;
+  min-width: 2.5px;
+  /* Quiet frames rest as crisp 4px dots; speech smoothly expands them into rounded emerald pills. */
+  height: calc(4px + var(--wave, 0) * 18px);
+  border-radius: 9999px;
+  background: #14b888;
+  opacity: calc(0.58 + var(--wave, 0) * 0.42);
+  transition: height 90ms linear, opacity 90ms linear, background-color 180ms ease;
+}
+.dark .voice-history i {
+  background: #34d399;
+}
+
+/* Right-to-left wake-up ripple during microphone initialization (`connecting`), replacing static spinners. */
+.voice-dock-row[data-voice-state="connecting"] .voice-history i {
+  animation: voice-wake-ripple 1.05s ease-in-out infinite;
+  animation-delay: calc(var(--bar-order, 0) * 26ms);
+}
+
+@keyframes voice-wake-ripple {
+  0%, 100% {
+    height: 4px;
+    opacity: 0.35;
+  }
+  45% {
+    height: 13px;
+    opacity: 0.92;
+  }
+}
+
+/* Convergence toward the right-hand `↑` send button while finalizing recognition. */
+.voice-dock-row[data-voice-state="finalizing"] .voice-history {
+  transform: translateX(6px) scaleX(0.94);
+  transform-origin: right center;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+  opacity: 0.55;
+}
+.voice-dock-row[data-voice-state="finalizing"] .voice-history i {
+  height: 5px;
+}
+
+/* Final 15 seconds: timer and waveform shift to warm amber breathing without text clutter. */
+.voice-dock-row[data-voice-warning="true"] .voice-history i {
+  background: #d97706;
+}
+.dark .voice-dock-row[data-voice-warning="true"] .voice-history i {
+  background: #fbbf24;
+}
+.voice-timer-warning {
+  color: #b45309;
+  animation: voice-warning-pulse 1s ease-in-out infinite;
+}
+.dark .voice-timer-warning {
+  color: #fbbf24;
+}
+
+@keyframes voice-warning-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.58; }
+}
+
+.voice-cancel-pill {
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  color: hsl(var(--destructive));
-  /* Opaque card base under the red tint, so the draft text underneath never bleeds through. */
-  background: linear-gradient(hsl(var(--destructive) / .12), hsl(var(--destructive) / .12)), hsl(var(--card));
-}
-.voice-history {
   pointer-events: none;
-  flex: 1;
-  min-width: 0;
-  height: 20px;
-  display: flex;
-  align-items: center;
-  justify-content: space-around;
-  gap: 2px;
+  animation: voice-pill-fade-in 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
-.voice-history i {
-  width: 100%;
-  max-width: 5px;
-  height: calc(18% + var(--wave, 0) * 82%);
-  border-radius: 999px;
-  background: #0d9488;
-  opacity: .72;
-  transition: height 100ms linear;
+.voice-cancel-pill > span {
+  border-radius: 9999px;
+  padding: 3px 12px;
+  color: #e11d48;
+  background: rgba(244, 63, 94, 0.12);
+  border: 1px solid rgba(244, 63, 94, 0.28);
 }
-.dark .voice-history i { background: #5eead4; opacity: .8; }
-.voice-inline-row[data-voice-warning="true"] .voice-history i { background: #d97706; }
-.dark .voice-inline-row[data-voice-warning="true"] .voice-history i { background: #fbbf24; }
-.voice-timer-warning { color: #b45309; }
-.dark .voice-timer-warning { color: #fbbf24; }
-.voice-hint { flex-shrink: 2; }
-.voice-inline-row[data-voice-state="connecting"] .voice-history,
-.voice-inline-row[data-voice-state="finalizing"] .voice-history { display: none; }
-@media (prefers-reduced-motion: reduce) {
-  .voice-history i { transition: none; }
-  .voice-history i { height: 18%; }
-}
-@media (forced-colors: active) {
-  .voice-history { visibility: hidden; }
+.dark .voice-cancel-pill > span {
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.2);
 }
 
+/* ─── Streaming Transcript Contrast & Breathing Emerald Tail Cursor ─── */
+.voice-dictating-textarea {
+  color: transparent !important;
+  caret-color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  scrollbar-width: none;
+}
+.voice-dictating-textarea::-webkit-scrollbar {
+  display: none;
+}
+
+.voice-mirror-active {
+  color: hsl(var(--foreground));
+}
+.voice-mirror-active .text-transparent {
+  color: inherit !important;
+}
+.voice-dictated-final {
+  color: hsl(var(--foreground));
+  transition: color 180ms ease;
+}
+.voice-dictated-partial {
+  color: hsl(var(--muted-foreground) / 0.88);
+  transition: color 160ms ease;
+}
+
+.voice-stream-cursor {
+  --voice-level: 0;
+  display: inline-flex;
+  position: relative;
+  width: 0;
+  height: 1em;
+  vertical-align: baseline;
+  pointer-events: none;
+}
+.voice-stream-cursor-dot {
+  position: absolute;
+  left: 5px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: #14b888;
+  box-shadow: 0 0 0 calc(3.5px + var(--voice-level, 0) * 4px) rgba(20, 184, 136, 0.24);
+  transform: translateY(-42%) scale(calc(0.92 + var(--voice-level, 0) * 0.34));
+  transition: transform 90ms linear, box-shadow 90ms linear;
+  animation: voice-cursor-idle-breathe 1.8s ease-in-out infinite;
+}
+.dark .voice-stream-cursor-dot {
+  background: #34d399;
+  box-shadow: 0 0 0 calc(3.5px + var(--voice-level, 0) * 4px) rgba(52, 211, 153, 0.26);
+}
+
+@keyframes voice-cursor-idle-breathe {
+  0%, 100% { opacity: 0.78; }
+  50% { opacity: 1; }
+}
+
+/* Directional settle ghosts: lift upward into chat on send, collapse down-left into `✕` on cancel. */
+.voice-exit-ghost {
+  pointer-events: none;
+}
+.voice-exit-send {
+  animation: voice-exit-up 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.voice-exit-cancel {
+  animation: voice-exit-left 190ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+@keyframes voice-exit-up {
+  from {
+    opacity: 0.92;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-14px);
+  }
+}
+
+@keyframes voice-exit-left {
+  from {
+    opacity: 0.85;
+    transform: translate(0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-22px, 12px) scale(0.95);
+  }
+}
+
+.voice-status[data-voice-state="connecting"],
+.voice-status[data-voice-state="finalizing"] {
+  border-color: hsl(var(--primary) / 0.65);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-action,
+  .voice-halo,
+  .voice-dock-row,
+  .voice-dock-cancel,
+  .voice-dock-arrow,
+  .voice-history,
+  .voice-history i,
+  .voice-stream-cursor-dot,
+  .voice-timer-warning,
+  .voice-empty-pill,
+  .composer-submit-enter,
+  .voice-exit-send,
+  .voice-exit-cancel {
+    transition: none !important;
+    animation: none !important;
+  }
+  .voice-action[data-voice-state="connecting"] .voice-halo,
+  .voice-action[data-voice-state="recording"] .voice-halo {
+    transform: none;
+    opacity: 0.65;
+  }
+  .voice-history i {
+    height: 6px;
+  }
+}
+
+@media (forced-colors: active) {
+  .voice-action,
+  .voice-dock-cancel {
+    border: 2px solid ButtonText;
+    color: ButtonText;
+    background: ButtonFace !important;
+  }
+  .voice-action[data-voice-state="recording"],
+  .voice-action[data-voice-state="connecting"] {
+    border-color: Highlight;
+  }
+  .voice-history {
+    visibility: hidden;
+  }
+  .voice-stream-cursor-dot {
+    background: Highlight;
+  }
+}
 
 /* Keep text, mention highlighting and the scrollbar clear of visible editor actions. */
 [data-slot="prompt-input-textarea"].composer-text-column,
@@ -134,7 +503,6 @@
 .composer-corner-action {
   position: absolute;
   right: 4px;
-  /* Row center is 2px bottom padding + half the 24px meter row = 14px. */
   bottom: -6px;
   z-index: 10;
   display: inline-flex;
@@ -145,7 +513,6 @@
   border-radius: 8px;
   color: hsl(var(--muted-foreground));
 }
-/* Keep hover/focus decoration inside the body even though the hitbox is larger. */
 .composer-corner-action::before {
   content: "";
   position: absolute;

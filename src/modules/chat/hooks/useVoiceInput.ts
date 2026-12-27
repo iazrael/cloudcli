@@ -72,6 +72,7 @@ const KNOWN_VOICE_ERROR_CODES = new Set([
   'audio_context_failed',
   'capture_stalled',
   'empty',
+  'empty_audio',
   'connect_timeout',
   'connection',
   'audio_timeout',
@@ -186,7 +187,24 @@ function joinSegments(parts: string[]): string {
   return result;
 }
 
-const subtitles = (turn: Turn) => joinSegments([...turn.segments].sort(([a], [b]) => a - b).map(([, segment]) => segment.text));
+function splitSubtitles(turn: Turn): { full: string; finalText: string; partialText: string } {
+  const ordered = [...turn.segments]
+    .sort(([a], [b]) => a - b)
+    .map(([, segment]) => segment)
+    .filter((segment) => segment.text.trim().length > 0);
+  const full = joinSegments(ordered.map((segment) => segment.text));
+  const leadingFinals: string[] = [];
+  for (const segment of ordered) {
+    if (!segment.final) break;
+    leadingFinals.push(segment.text);
+  }
+  const finalPrefix = joinSegments(leadingFinals);
+  return {
+    full,
+    finalText: finalPrefix,
+    partialText: full.slice(finalPrefix.length),
+  };
+}
 
 function isIosDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -217,11 +235,16 @@ export function useVoiceInput(
   const [state, setState] = useState<VoiceInputState>('idle');
   // Keep live subtitles separate from the user’s draft.
   const [text, setText] = useState('');
+  // Committed segment prefix from `segmentFinal` frames so the composer mirror renders settled clauses at full contrast.
+  const [finalText, setFinalText] = useState('');
+  // Active trailing partial suffix still being revised by the streaming recognizer.
+  const [partialText, setPartialText] = useState('');
   // Preserve the last failure for the status banner after teardown.
   const [error, setError] = useState<string | null>(null);
   // The meter is an ephemeral visual sink, not transcript or React state.
   const meterRef = useRef<HTMLSpanElement>(null);
   const waveformRef = useRef<HTMLDivElement>(null);
+  const cursorRef = useRef<HTMLSpanElement>(null);
   const meterClock = useRef(-Infinity);
   // A short display-only history of RMS values, reset when the recording ends.
   const waveLevels = useRef(new Float32Array(VOICE_WAVE_HISTORY_SIZE));
@@ -229,9 +252,23 @@ export function useVoiceInput(
   const sharedContextRef = useRef<AudioContext | null>(null);
   const workletLoadedContextRef = useRef<AudioContext | null>(null);
 
+  const syncTranscript = useCallback((sourceTurn?: Turn | null) => {
+    if (!sourceTurn) {
+      setText('');
+      setFinalText('');
+      setPartialText('');
+      return;
+    }
+    const next = splitSubtitles(sourceTurn);
+    setText(next.full);
+    setFinalText(next.finalText);
+    setPartialText(next.partialText);
+  }, []);
+
   const resetMeter = useCallback(() => {
     meterRef.current?.style.setProperty('--voice-level', '0');
     waveformRef.current?.style.setProperty('--voice-level', '0');
+    cursorRef.current?.style.setProperty('--voice-level', '0');
     waveLevels.current.fill(0);
     for (let i = 0; i < waveLevels.current.length; i++) {
       waveformRef.current?.style.setProperty(`--wave-${i}`, '0');
@@ -246,13 +283,15 @@ export function useVoiceInput(
     for (let i = 0; i < samples.length; i++) squares += (samples[i] / 32768) ** 2;
     const rms = Math.sqrt(squares / samples.length);
     const level = Math.min(1, Math.max(0, (20 * Math.log10(Math.max(rms, 0.00001)) + 50) / 38));
-    meterRef.current?.style.setProperty('--voice-level', level.toFixed(3));
+    const formatted = level.toFixed(3);
+    meterRef.current?.style.setProperty('--voice-level', formatted);
+    cursorRef.current?.style.setProperty('--voice-level', formatted);
     const wave = waveLevels.current;
     wave.copyWithin(0, 1);
     wave[wave.length - 1] = level;
     const surface = waveformRef.current;
     if (surface) {
-      surface.style.setProperty('--voice-level', level.toFixed(3));
+      surface.style.setProperty('--voice-level', formatted);
       for (let i = 0; i < wave.length; i++) surface.style.setProperty(`--wave-${i}`, wave[i].toFixed(3));
     }
   }, []);
@@ -347,8 +386,8 @@ export function useVoiceInput(
     }
     setState('idle');
     setError(reason ?? null);
-    setText(preserve ? subtitles(turn) : '');
-  }, [clearCaptureTimers, closeSharedContext, stopAudio]);
+    syncTranscript(preserve ? turn : null);
+  }, [clearCaptureTimers, closeSharedContext, stopAudio, syncTranscript]);
   const receiveReceipt = useCallback((turn: Turn, receipt: {status?: string; code?: string; sessionId?: string; clientRequestId?: string}) => {
     if (turnRef.current !== turn || accountRef.current !== turn.account || receipt.clientRequestId !== turn.requestId || receipt.sessionId !== turn.target?.sessionId) return false;
     if (!['accepted', 'uncertain', 'failed', 'rejected', 'cancelled'].includes(receipt.status ?? '')) return false;
@@ -374,13 +413,13 @@ export function useVoiceInput(
       stopAudio(turn);
       setState('uncertain');
       setError('uncertain');
-      setText('');
+      syncTranscript(null);
       return true;
     }
     if (turn.target) forgetVoiceReceipt(turn.account,turn.target.sessionId,turn.requestId);
     dispose(turn, receipt.status === 'cancelled' ? undefined : receipt.code || receipt.status, receipt.status !== 'cancelled');
     return true;
-  }, [dispose, stopAudio]);
+  }, [dispose, stopAudio, syncTranscript]);
   const checkReceipt = useCallback(async (turn: Turn) => {
     if (turnRef.current !== turn || accountRef.current !== turn.account || turn.checking) return;
     turn.checking = true;
@@ -518,7 +557,7 @@ export function useVoiceInput(
       lastAbortedRequestRef.current = null;
     }
     if (turnRef.current) return;
-    setText(''); setError(null);
+    syncTranscript(null); setError(null);
     const pending = readVoiceReceipt(account,scope);
     if (!account || !scope || !pending) return;
     const recovery: Turn = {
@@ -527,7 +566,7 @@ export function useVoiceInput(
     };
     turnRef.current = recovery;
     void checkReceipt(recovery);
-  }, [scope, account, cancel, dispose, checkReceipt]);
+  }, [scope, account, cancel, dispose, checkReceipt, syncTranscript]);
   useEffect(() => {
     // Close any cached running AudioContext before the page goes to background so iOS/WebKit
     // never suspends an active audio graph in the background. Desktop window focus shifts
@@ -600,7 +639,7 @@ export function useVoiceInput(
       return;
     }
     setError(null);
-    setText('');
+    syncTranscript(null);
     const AudioCtx = getAudioContextConstructor();
     if (!globalThis.isSecureContext || !crypto.randomUUID || !navigator.mediaDevices?.getUserMedia || !AudioCtx || typeof AudioWorkletNode === 'undefined') {
       setError('microphone_unavailable');
@@ -1003,7 +1042,7 @@ export function useVoiceInput(
             const old = turn.segments.get(message.segment);
             if (!old?.final && (!old || message.revision >= old.revision)) {
               turn.segments.set(message.segment,{revision:message.revision,text:String(message.text || ''),final:message.type === 'segmentFinal'});
-              setText(subtitles(turn));
+              syncTranscript(turn);
             }
           }
         } catch (e) {
@@ -1018,7 +1057,7 @@ export function useVoiceInput(
       }
       fail(classifyVoiceError(e, phase));
     }
-  }, [prepareTarget, checkReceipt, closeContextInstance, completeFlush, dispose, receiveReceipt, sendFinish, updateMeter]);
+  }, [prepareTarget, checkReceipt, closeContextInstance, completeFlush, dispose, receiveReceipt, sendFinish, syncTranscript, updateMeter]);
 
   const finish = useCallback(() => {
     const turn = turnRef.current;
@@ -1075,8 +1114,8 @@ export function useVoiceInput(
       dispose(turn);
       return;
     }
-    setText('');
+    syncTranscript(null);
     setError(null);
-  }, [dispose, state]);
-  return {state, text, error, meterRef, waveformRef, start, finish, cancel, interrupt, toggle, dismiss};
+  }, [dispose, state, syncTranscript]);
+  return {state, text, finalText, partialText, error, meterRef, waveformRef, cursorRef, start, finish, cancel, interrupt, toggle, dismiss};
 }

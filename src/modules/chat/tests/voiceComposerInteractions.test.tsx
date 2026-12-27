@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 import { createRef } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import ChatComposer from '@/modules/chat/composer/ChatComposer';
 import VoiceInputSurface from '@/modules/chat/composer/VoiceInputSurface';
@@ -50,6 +50,8 @@ vi.mock('react-i18next', async (importOriginal) => {
 const voiceFixture = vi.hoisted(() => ({
   state: 'idle',
   text: '',
+  finalText: '',
+  partialText: '',
   error: null as string | null,
   toggle: vi.fn(),
   cancel: vi.fn(),
@@ -177,11 +179,18 @@ function renderComposer(overrides: Partial<React.ComponentProps<typeof ChatCompo
   };
 }
 
+beforeEach(() => {
+  vi.stubGlobal('isSecureContext', true);
+});
+
 afterEach(() => {
   voiceFixture.state = 'idle';
   voiceFixture.text = '';
+  voiceFixture.finalText = '';
+  voiceFixture.partialText = '';
   voiceFixture.error = null;
   voiceFixture.lastPrepareTarget = null;
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
   vi.useRealTimers();
 });
@@ -282,7 +291,7 @@ describe('ChatComposer voice draft migration, persistence, and send gating', () 
     voiceFixture.state = 'recording';
     const onScheduleMessage = vi.fn();
     const onScheduleTask = vi.fn();
-    renderComposer({
+    const { container } = renderComposer({
       input: 'draft text',
       onScheduleMessage,
       onScheduleTask,
@@ -290,10 +299,16 @@ describe('ChatComposer voice draft migration, persistence, and send gating', () 
       onClearContext: vi.fn(),
     });
 
-    const sendMenuTrigger = screen.getByRole('button', { name: 'Send options' }) as HTMLButtonElement;
-    const overflowTrigger = screen.getByRole('button', { name: 'input.moreTools' }) as HTMLButtonElement;
-    expect(sendMenuTrigger.disabled).toBe(true);
-    expect(overflowTrigger.disabled).toBe(true);
+    // Active recording replaces the standard footer with the 3-part dock (left cancel X, center timer+wave, right send ↑).
+    const dock = container.querySelector('.voice-dock-row');
+    expect(dock).not.toBeNull();
+    expect(dock?.getAttribute('data-voice-state')).toBe('recording');
+    expect(screen.getByRole('button', { name: 'voice.cancel' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /voice\.stopRecording/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Send options' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'input.moreTools' })).toBeNull();
+    expect(screen.queryByText(/voice\.tapHint/)).toBeNull();
+    expect(screen.queryByText(/voice\.gestureHint/)).toBeNull();
   });
 
   test('does not show speak-now placeholder while connecting or finalizing', () => {
@@ -371,45 +386,140 @@ describe('ChatComposer voice draft migration, persistence, and send gating', () 
   });
 });
 
-describe('VoiceInputSurface hints and 90s last-15s reminder', () => {
-  test('shows connecting state, hold/tap gesture hints, and last-15s warning without auto-sending', () => {
+describe('VoiceInputSurface dock & 90s last-15s amber cue', () => {
+  test('renders sr-only status, timer, 24-bar waveform, wake ripple, and amber warning without auto-sending', () => {
     vi.useFakeTimers();
     const waveformRef = createRef<HTMLDivElement>();
     const onCancel = vi.fn();
 
-    const { rerender } = render(
+    const { container, rerender } = render(
       <VoiceInputSurface state="connecting" waveformRef={waveformRef} onCancel={onCancel} cancelZone={false} isHolding={false} />,
     );
-    expect(screen.getAllByText('voice.connecting').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole('status').textContent).toBe('voice.connecting');
+    expect(container.querySelector('.voice-dock-row')?.getAttribute('data-voice-state')).toBe('connecting');
+    expect(container.querySelectorAll('.voice-history i')).toHaveLength(24);
+    expect(screen.queryByText('voice.tapHint')).toBeNull();
 
     rerender(
       <VoiceInputSurface state="recording" waveformRef={waveformRef} onCancel={onCancel} cancelZone={false} isHolding={true} />,
     );
-    expect(screen.getByText('voice.gestureHint')).toBeTruthy();
+    expect(screen.queryByText('voice.gestureHint')).toBeNull();
 
     rerender(
       <VoiceInputSurface state="recording" waveformRef={waveformRef} onCancel={onCancel} cancelZone={false} isHolding={false} />,
     );
-    expect(screen.getByText('voice.tapHint')).toBeTruthy();
+    expect(screen.queryByText('voice.tapHint')).toBeNull();
 
     // Advance 74s (16s remaining): warning must not show yet.
     act(() => {
       vi.advanceTimersByTime(74_000);
     });
-    expect(screen.queryByText(/voice\.timeLimitWarning/)).toBeNull();
+    expect(container.querySelector('.voice-dock-row')?.getAttribute('data-voice-warning')).toBeNull();
 
-    // Advance to 75s (15s remaining): warning shows and does NOT auto-cancel/send.
+    // Advance to 75s (15s remaining): amber warning activates without auto-cancelling/sending.
     act(() => {
       vi.advanceTimersByTime(1_000);
     });
-    expect(screen.getAllByText('voice.timeLimitWarning:15').length).toBeGreaterThanOrEqual(2);
+    expect(container.querySelector('.voice-dock-row')?.getAttribute('data-voice-warning')).toBe('true');
 
     // Advance to 90s (0s remaining): still does not auto-cancel or trigger send from surface.
     act(() => {
       vi.advanceTimersByTime(15_000);
     });
-    expect(screen.getAllByText('voice.timeLimitWarning:0').length).toBeGreaterThanOrEqual(2);
+    expect(container.querySelector('.voice-dock-row')?.getAttribute('data-voice-warning')).toBe('true');
     expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  test('switches between primary hero mic on empty draft, secondary linear mic with text, and soft empty shake without red error banner', () => {
+    vi.useFakeTimers();
+    try {
+      voiceFixture.state = 'idle';
+      voiceFixture.text = '';
+      voiceFixture.finalText = '';
+      voiceFixture.partialText = '';
+      voiceFixture.error = null;
+      const { container, props, rerender } = renderComposer({ input: '', hasInput: false });
+
+      const heroMic = screen.getByRole('button', { name: /voice\.startHint/ });
+      expect(heroMic.getAttribute('data-voice-mode')).toBe('primary');
+      expect(screen.queryByRole('button', { name: 'Send options' })).toBeNull();
+
+      // Typing switches the SAME persistent button node to secondary linear mode beside Send/Stop.
+      rerender(<ChatComposer {...props} input="hello" hasInput={true} />);
+      const secondaryMic = screen.getByRole('button', { name: /voice\.startHint/ });
+      expect(secondaryMic).toBe(heroMic);
+      expect(secondaryMic.getAttribute('data-voice-mode')).toBe('secondary');
+      expect(screen.getByRole('button', { name: 'Send options' })).toBeTruthy();
+
+      // While AI is replying (isLoading), the secondary mic stays mounted (disabled) without unmounting/jumping.
+      rerender(<ChatComposer {...props} input="" hasInput={false} isLoading={true} canAbortSession={true} />);
+      const runningMic = screen.getByRole('button', { name: /voice\.startHint/ }) as HTMLButtonElement;
+      expect(runningMic).toBe(heroMic);
+      expect(runningMic.getAttribute('data-voice-mode')).toBe('secondary');
+      expect(runningMic.disabled).toBe(true);
+
+      // Entering recording from an empty draft keeps the exact same DOM button node (preserving pointer capture) in dock mode with settled/partial mirror contrast & breathing cursor.
+      let liveInput = '';
+      const onVoiceDraftReplace = vi.fn((nextText: string) => {
+        liveInput = nextText;
+      });
+      rerender(<ChatComposer {...props} input={liveInput} hasInput={false} onVoiceDraftReplace={onVoiceDraftReplace} />);
+      voiceFixture.state = 'recording';
+      voiceFixture.text = '已定稿前半句，正在说后半句';
+      voiceFixture.finalText = '已定稿前半句，';
+      voiceFixture.partialText = '正在说后半句';
+      rerender(
+        <ChatComposer
+          {...props}
+          input={liveInput}
+          hasInput={false}
+          onVoiceDraftReplace={onVoiceDraftReplace}
+          tokenBudget={{ usedTokens: 383_000, contextWindow: 500_000 }}
+        />,
+      );
+      rerender(
+        <ChatComposer
+          {...props}
+          input={liveInput}
+          hasInput={true}
+          onVoiceDraftReplace={onVoiceDraftReplace}
+          tokenBudget={{ usedTokens: 383_000, contextWindow: 500_000 }}
+        />,
+      );
+      const dockSendBtn = screen.getByRole('button', { name: /voice\.stopRecording/ });
+      expect(dockSendBtn).toBe(heroMic);
+      expect(dockSendBtn.getAttribute('data-voice-mode')).toBe('dock');
+      expect(container.querySelector('.voice-dictated-final')?.textContent).toBe('已定稿前半句，');
+      expect(container.querySelector('.voice-dictated-partial')?.textContent).toBe('正在说后半句');
+      expect(container.querySelector('.voice-stream-cursor-dot')).not.toBeNull();
+      // Context usage line hides while the recording dock owns the footer.
+      expect(screen.queryByText(/383K/)).toBeNull();
+
+      // Settling cleanly on empty origin draft renders a brief upward send exit ghost even across the parent draft-clear render.
+      voiceFixture.state = 'idle';
+      voiceFixture.text = '';
+      voiceFixture.finalText = '';
+      voiceFixture.partialText = '';
+      rerender(<ChatComposer {...props} input={liveInput} hasInput={true} onVoiceDraftReplace={onVoiceDraftReplace} providerLabel="settled-send-1" />);
+      rerender(<ChatComposer {...props} input={liveInput} hasInput={false} onVoiceDraftReplace={onVoiceDraftReplace} providerLabel="settled-send-2" />);
+      expect(container.querySelector('[data-voice-exit="send"]')?.textContent).toBe('已定稿前半句，正在说后半句');
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(container.querySelector('[data-voice-exit]')).toBeNull();
+
+      // Empty recording settles with soft shake and auto-dismisses without a red error alert.
+      voiceFixture.error = 'empty';
+      rerender(<ChatComposer {...props} input="" hasInput={false} providerLabel="empty-check" />);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByRole('button', { name: /voice\.startHint/ }).getAttribute('data-voice-shake')).toBe('true');
+      act(() => {
+        vi.advanceTimersByTime(1850);
+      });
+      expect(voiceFixture.dismiss).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

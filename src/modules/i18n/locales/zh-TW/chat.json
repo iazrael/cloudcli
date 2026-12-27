@@ -149,6 +149,7 @@
   },
   "voice": {
     "cancelShort": "取消",
+    "emptyShort": "未偵測到說話聲",
     "waitingForSpeech": "請開始說話…",
     "gestureHint": "鬆手傳送 · 上滑取消",
     "tapHint": "點按結束並傳送",
@@ -171,6 +172,7 @@
       "microphone": "麥克風擷取意外中斷，請檢查麥克風裝置後重試。",
       "audio_context_failed": "瀏覽器音訊引擎啟動失敗，請關閉其他佔用音訊的分頁或重新整理後重試。",
       "empty": "未偵測到語音，請靠近麥克風說話或稍微多按住一會再放開。",
+      "empty_audio": "未偵測到說話聲，請靠近麥克風再試一次。",
       "connect_timeout": "語音連線逾時，請檢查網路後重試。",
       "connection": "語音連線已中斷，請檢查網路後重試。",
       "audio_timeout": "已達 90 秒單次錄音上限，已辨識文字保留在輸入框中，請檢查後手動傳送。",
