@@ -184,7 +184,7 @@
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/addon-web-links": "^0.11.0",
     "@xterm/addon-webgl": "^0.18.0",
-    "@xterm/xterm": "file:vendor/xterm/xterm-xterm-5.5.1.tgz",
+    "@xterm/xterm": "npm:@azrael/xterm@^5.5.1",
     "bcrypt": "^6.0.0",
     "better-sqlite3": "^12.6.2",
     "chat": "4.49.0",
