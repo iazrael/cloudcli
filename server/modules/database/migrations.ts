@@ -593,6 +593,42 @@ const addSessionAutoTitleStatusColumn = (db: Database): void => {
 };
 
 /**
+ * Adds the `title_source` column recording the canonical owner of `custom_name`
+ * ('placeholder' | 'content' | 'engine' | 'ai' | 'engine_user' | 'user') and
+ * backfills existing rows once without altering legacy `name_locked` or
+ * `auto_title_status` columns.
+ */
+const addSessionTitleSourceColumn = (db: Database): void => {
+  const columnNames = getTableInfo(db, 'sessions').map((column) => column.name);
+  if (columnNames.includes('title_source')) {
+    return;
+  }
+  addColumnToTableIfNotExists(db, 'sessions', columnNames, 'title_source', 'TEXT DEFAULT NULL');
+  db.exec(`
+    UPDATE sessions
+    SET title_source = CASE
+      WHEN name_locked = 1 THEN 'user'
+      WHEN custom_name IS NULL OR trim(custom_name) IN (
+        '',
+        'New Session',
+        'Untitled Session',
+        'Untitled Claude Session',
+        'Untitled Codex Session',
+        'Untitled Cursor Session',
+        'Untitled OpenCode Session',
+        'Untitled ZCode Session',
+        'Untitled Antigravity Session',
+        'Antigravity Session'
+      ) THEN 'placeholder'
+      WHEN auto_title_status IN ('generated', 'legacy') THEN 'ai'
+      WHEN bot_id IS NOT NULL THEN 'ai'
+      ELSE 'engine'
+    END
+    WHERE title_source IS NULL
+  `);
+};
+
+/**
  * Adds the `bot_id` column binding a recurring scheduled job to one Bot.
  * Existing rows stay NULL (plain non-Bot scheduled jobs).
  */
@@ -1041,6 +1077,7 @@ export const runMigrations = (db: Database) => {
     addSessionBotIdColumn(db);
     addSessionBotL0SnapshotColumn(db);
     addSessionAutoTitleStatusColumn(db);
+    addSessionTitleSourceColumn(db);
     ensureProjectsForSessionPaths(db);
     db.exec(BOTS_TABLE_SCHEMA_SQL);
     db.exec(BOT_AGENDA_SCHEMA_SQL);

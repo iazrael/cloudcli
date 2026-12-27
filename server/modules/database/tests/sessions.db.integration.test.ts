@@ -341,6 +341,117 @@ test('auto_title_status persists one-shot outcomes and migration marks pre-exist
   });
 });
 
+test('applySessionTitle enforces full title_source precedence, same-rank rules, Bot protection, and emits [SessionTitle] logs', async (t) => {
+  await withIsolatedDatabase(() => {
+    const infoLogs: string[] = [];
+    const originalInfo = console.info;
+    t.after(() => { console.info = originalInfo; });
+    console.info = (...args: unknown[]) => {
+      infoLogs.push(args.map((a) => String(a)).join(' '));
+    };
+
+    // placeholder -> content -> engine -> ai -> engine_user -> user
+    sessionsDb.createAppSession('prio-1', 'antigravity', '/workspace/prio', 'New Session');
+    assert.equal(sessionsDb.getSessionById('prio-1')?.title_source, 'placeholder');
+
+    const r1 = sessionsDb.applySessionTitle({ sessionId: 'prio-1', name: '首句兜底', source: 'content', caller: 'test-content' });
+    assert.equal(r1.applied, true);
+    assert.equal(sessionsDb.getSessionById('prio-1')?.title_source, 'content');
+
+    // Same-rank content stays sticky.
+    const r2 = sessionsDb.applySessionTitle({ sessionId: 'prio-1', name: '第二句兜底', source: 'content', caller: 'test-content' });
+    assert.equal(r2.applied, false);
+    assert.equal(r2.reason, 'same_rank_sticky');
+    assert.equal(sessionsDb.getSessionById('prio-1')?.custom_name, '首句兜底');
+
+    // engine beats content and same-rank engine updates freely.
+    assert.equal(sessionsDb.applySessionTitle({ sessionId: 'prio-1', name: 'Native v1', source: 'engine', caller: 'sync:antigravity' }).applied, true);
+    assert.equal(sessionsDb.applySessionTitle({ sessionId: 'prio-1', name: 'Native v2', source: 'engine', caller: 'sync:antigravity' }).applied, true);
+    assert.equal(sessionsDb.getSessionById('prio-1')?.custom_name, 'Native v2');
+
+    // ai beats engine, stays sticky against ai, and blocks engine rollback.
+    assert.equal(sessionsDb.applySessionTitle({ sessionId: 'prio-1', name: '中文 AI 标题', source: 'ai', caller: 'antigravity-title' }).applied, true);
+    const rEngineBlocked = sessionsDb.applySessionTitle({ sessionId: 'prio-1', name: 'Native v3', source: 'engine', caller: 'sync:antigravity' });
+    assert.equal(rEngineBlocked.applied, false);
+    assert.equal(rEngineBlocked.reason, 'lower_rank_blocked');
+    const rAiSticky = sessionsDb.applySessionTitle({ sessionId: 'prio-1', name: '另一个 AI 标题', source: 'ai', caller: 'antigravity-title' });
+    assert.equal(rAiSticky.applied, false);
+    assert.equal(rAiSticky.reason, 'same_rank_sticky');
+    assert.equal(sessionsDb.getSessionById('prio-1')?.custom_name, '中文 AI 标题');
+
+    // engine_user beats ai and updates same-rank freely.
+    assert.equal(sessionsDb.applySessionTitle({ sessionId: 'prio-1', name: 'CLI Manual 1', source: 'engine_user', caller: 'sync:claude' }).applied, true);
+    assert.equal(sessionsDb.applySessionTitle({ sessionId: 'prio-1', name: 'CLI Manual 2', source: 'engine_user', caller: 'sync:claude' }).applied, true);
+    assert.equal(sessionsDb.getSessionById('prio-1')?.custom_name, 'CLI Manual 2');
+
+    // user beats engine_user, syncs name_locked=1, and blocks engine_user.
+    assert.equal(sessionsDb.applySessionTitle({ sessionId: 'prio-1', name: 'App Manual', source: 'user', caller: 'user-rename' }).applied, true);
+    assert.equal(sessionsDb.getSessionById('prio-1')?.name_locked, 1);
+    const rEngUserBlocked = sessionsDb.applySessionTitle({ sessionId: 'prio-1', name: 'CLI Manual 3', source: 'engine_user', caller: 'sync:claude' });
+    assert.equal(rEngUserBlocked.applied, false);
+    assert.equal(rEngUserBlocked.reason, 'locked_by_user');
+    assert.equal(sessionsDb.getSessionById('prio-1')?.custom_name, 'App Manual');
+
+    // Bot session with seeded `content` title refuses `engine`, accepts `ai`.
+    sessionsDb.createAppSession('bot-sess', 'antigravity', '/workspace/prio', 'New Session');
+    getConnection().prepare(`UPDATE sessions SET bot_id = 'bot-1' WHERE session_id = 'bot-sess'`).run();
+    assert.equal(sessionsDb.applySessionTitle({ sessionId: 'bot-sess', name: '发布检查清单', source: 'content', caller: 'bot-seed-title', expectedBotId: 'bot-1' }).applied, true);
+    const rBotBlocked = sessionsDb.applySessionTitle({ sessionId: 'bot-sess', name: 'English Auto Title', source: 'engine', caller: 'sync:antigravity' });
+    assert.equal(rBotBlocked.applied, false);
+    assert.equal(rBotBlocked.reason, 'bot_owns_title');
+    assert.equal(sessionsDb.applySessionTitle({ sessionId: 'bot-sess', name: '每周发布清单检查', source: 'ai', caller: 'bot-title', expectedBotId: 'bot-1' }).applied, true);
+    assert.equal(sessionsDb.getSessionById('bot-sess')?.custom_name, '每周发布清单检查');
+
+    // Explicit user rename to a placeholder string must still be honored and locked.
+    sessionsDb.createAppSession('user-ph', 'antigravity', '/workspace/prio', '中文 AI 标题');
+    const rUserPh = sessionsDb.applySessionTitle({ sessionId: 'user-ph', name: 'New Session', source: 'user', caller: 'user-rename' });
+    assert.equal(rUserPh.applied, true);
+    assert.equal(sessionsDb.getSessionById('user-ph')?.custom_name, 'New Session');
+    assert.equal(sessionsDb.getSessionById('user-ph')?.title_source, 'user');
+    assert.equal(sessionsDb.getSessionById('user-ph')?.name_locked, 1);
+
+    // Repeated identical rejections are deduplicated so periodic syncs do not spam logs.
+    const rejectedCountBefore = infoLogs.filter((line) => line.includes('session=prio-1') && line.includes('reason=locked_by_user')).length;
+    assert.equal(rejectedCountBefore, 1);
+    sessionsDb.applySessionTitle({ sessionId: 'prio-1', name: 'CLI Manual 3', source: 'engine_user', caller: 'sync:claude' });
+    const rejectedCountAfter = infoLogs.filter((line) => line.includes('session=prio-1') && line.includes('reason=locked_by_user')).length;
+    assert.equal(rejectedCountAfter, 1);
+
+    assert.ok(infoLogs.some((line) => line.includes('[SessionTitle]') && line.includes('action=applied') && line.includes('caller=antigravity-title')));
+    assert.ok(infoLogs.some((line) => line.includes('[SessionTitle]') && line.includes('action=rejected') && line.includes('reason=lower_rank_blocked')));
+    assert.ok(infoLogs.some((line) => line.includes('[SessionTitle]') && line.includes('action=rejected') && line.includes('reason=locked_by_user')));
+    assert.ok(infoLogs.some((line) => line.includes('[SessionTitle]') && line.includes('action=rejected') && line.includes('reason=bot_owns_title')));
+  });
+});
+
+test('title_source migration backfills legacy rows accurately', async () => {
+  await withIsolatedDatabase(async () => {
+    const db = getConnection();
+    db.exec(`INSERT OR IGNORE INTO projects (project_id, project_path) VALUES ('proj-w', '/w')`);
+    db.exec(`
+      INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, name_locked, auto_title_status, bot_id, project_path, isArchived)
+      VALUES
+        ('mig-user', 'antigravity', 'n1', '手动', 1, NULL, NULL, '/w', 0),
+        ('mig-ai', 'antigravity', 'n2', '中文标题', 0, 'generated', NULL, '/w', 0),
+        ('mig-legacy', 'antigravity', 'n3', '旧标题', 0, 'legacy', NULL, '/w', 0),
+        ('mig-bot', 'claude', 'n4', 'Bot 标题', 0, NULL, 'bot-1', '/w', 0),
+        ('mig-engine', 'codex', 'n5', 'Codex Thread', 0, NULL, NULL, '/w', 0),
+        ('mig-placeholder', 'codex', 'n6', 'Untitled Codex Session', 0, NULL, NULL, '/w', 0);
+    `);
+
+    db.exec('ALTER TABLE sessions DROP COLUMN title_source');
+    closeConnection();
+    await initializeDatabase();
+
+    assert.equal(sessionsDb.getSessionById('mig-user')?.title_source, 'user');
+    assert.equal(sessionsDb.getSessionById('mig-ai')?.title_source, 'ai');
+    assert.equal(sessionsDb.getSessionById('mig-legacy')?.title_source, 'ai');
+    assert.equal(sessionsDb.getSessionById('mig-bot')?.title_source, 'ai');
+    assert.equal(sessionsDb.getSessionById('mig-engine')?.title_source, 'engine');
+    assert.equal(sessionsDb.getSessionById('mig-placeholder')?.title_source, 'placeholder');
+  });
+});
+
 test('getLatestProjectSelection reads the newest session of that provider in the project', async () => {
   await withIsolatedDatabase(() => {
     const project = '/workspace/demo-project';

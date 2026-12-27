@@ -1,8 +1,20 @@
 import { getConnection } from '@/modules/database/connection.js';
 import { executionsDb } from '@/modules/database/repositories/executions.db.js';
 import { projectsDb } from '@/modules/database/repositories/projects.db.js';
-import type { ClearedContextSegment, SessionForkAncestor, SessionWorktreeInfo } from '@/shared/types.js';
-import { isDefaultProjectDisplayName, normalizeProjectPath } from '@/shared/utils.js';
+import type {
+  ClearedContextSegment,
+  SessionForkAncestor,
+  SessionTitleSource,
+  SessionTitleWriteResult,
+  SessionWorktreeInfo,
+} from '@/shared/types.js';
+import {
+  decideSessionTitle,
+  inferSessionTitleSource,
+  isDefaultProjectDisplayName,
+  isPlaceholderSessionTitle,
+  normalizeProjectPath,
+} from '@/shared/utils.js';
 
 type SessionRow = {
   session_id: string;
@@ -11,7 +23,9 @@ type SessionRow = {
   project_path: string | null;
   jsonl_path: string | null;
   custom_name: string | null;
-  /** 1 when the user renamed the session; engine titles never overwrite it. */
+  /** Canonical owner of custom_name; NULL only on pre-migration rows. */
+  title_source: SessionTitleSource | null;
+  /** 1 when the user renamed the session; kept in sync with title_source = 'user'. */
   name_locked: number;
   /** Local automatic title lifecycle: NULL | 'generated' | 'failed' | 'legacy'. */
   auto_title_status: string | null;
@@ -44,7 +58,70 @@ type RecentSessionsPage = {
 };
 
 const SESSION_ROW_COLUMNS =
-  'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, name_locked, auto_title_status, model, effort, permission_mode, forked_from_session_id, worktree_path, worktree_branch, isArchived, isPinned, bot_id, bot_l0_snapshot, created_at, updated_at';
+  'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, title_source, name_locked, auto_title_status, model, effort, permission_mode, forked_from_session_id, worktree_path, worktree_branch, isArchived, isPinned, bot_id, bot_l0_snapshot, created_at, updated_at';
+
+const LAST_REJECTED_TITLE_LOG = new Map<string, string>();
+const MAX_REJECTED_TITLE_LOG_KEYS = 500;
+
+function logSessionTitleEvent(input: {
+  sessionId: string;
+  provider: string;
+  caller: string;
+  fromSource: SessionTitleSource;
+  toSource: SessionTitleSource;
+  fromName: string | null;
+  toName: string | null;
+  action: 'applied' | 'rejected' | 'unchanged';
+  reason: string;
+}): void {
+  if (input.action === 'applied') {
+    for (const key of LAST_REJECTED_TITLE_LOG.keys()) {
+      if (key.startsWith(`${input.sessionId}:`)) {
+        LAST_REJECTED_TITLE_LOG.delete(key);
+      }
+    }
+    console.info(
+      `[SessionTitle] action=${input.action} reason=${input.reason} session=${input.sessionId} provider=${input.provider} caller=${input.caller} fromSource=${input.fromSource} toSource=${input.toSource} from=${JSON.stringify(input.fromName)} to=${JSON.stringify(input.toName)}`,
+    );
+    return;
+  }
+
+  const shouldLogRejected =
+    input.action === 'rejected'
+    && (input.reason === 'lower_rank_blocked'
+      || input.reason === 'locked_by_user'
+      || input.reason === 'bot_owns_title'
+      || (input.reason === 'same_rank_sticky' && input.fromSource === 'ai'));
+  if (!shouldLogRejected) {
+    return;
+  }
+
+  // Deduplicate identical repeated rejections (e.g. periodic syncs seeing the
+  // same native title) so logs stay actionable without flooding PM2 output.
+  const dedupeKey = `${input.sessionId}:${input.caller}:${input.reason}`;
+  const signature = `${input.fromSource}:${input.toSource}:${input.fromName ?? ''}->${input.toName ?? ''}`;
+  if (LAST_REJECTED_TITLE_LOG.get(dedupeKey) === signature) {
+    return;
+  }
+  if (LAST_REJECTED_TITLE_LOG.size >= MAX_REJECTED_TITLE_LOG_KEYS) {
+    LAST_REJECTED_TITLE_LOG.clear();
+  }
+  LAST_REJECTED_TITLE_LOG.set(dedupeKey, signature);
+
+  console.info(
+    `[SessionTitle] action=${input.action} reason=${input.reason} session=${input.sessionId} provider=${input.provider} caller=${input.caller} fromSource=${input.fromSource} toSource=${input.toSource} from=${JSON.stringify(input.fromName)} to=${JSON.stringify(input.toName)}`,
+  );
+}
+
+function resolveInsertedTitleSource(name: string | null | undefined, explicit?: SessionTitleSource): SessionTitleSource {
+  if (explicit === 'user' || explicit === 'engine_user') {
+    return explicit;
+  }
+  if (explicit === 'placeholder' || isPlaceholderSessionTitle(name)) {
+    return 'placeholder';
+  }
+  return explicit ?? 'engine';
+}
 
 /**
  * Archives the project row a session just moved away from, but only when it
@@ -142,107 +219,149 @@ export const sessionsDb = {
     createdAt?: string,
     updatedAt?: string,
     jsonlPath?: string | null,
-    worktree?: SessionWorktreeInfo | null
+    worktree?: SessionWorktreeInfo | null,
+    titleOptions?: { source?: SessionTitleSource; caller?: string },
   ): string {
     const db = getConnection();
     const createdAtValue = normalizeTimestamp(createdAt);
     const updatedAtValue = normalizeTimestamp(updatedAt);
-    const existing = db
-      .prepare(
-        `SELECT session_id, project_path FROM sessions
-         WHERE provider_session_id = ? AND provider = ?
-         LIMIT 1`
-      )
-      .get(providerSessionId, provider) as { session_id: string; project_path: string | null } | undefined;
+    const caller = titleOptions?.caller ?? `sync:${provider}`;
 
-    // Native transcript paths can point at a worker subdirectory. Keep its registered owner.
-    const task = existing ? executionsDb.getTaskByWorkerSessionId(existing.session_id) : null;
-    const normalizedProjectPath = task?.project_path ?? normalizeProjectPathForProvider(provider, projectPath);
-    if (task) {
-      worktree = task.worktree_path ? { path: task.worktree_path, branch: task.worktree_branch } : null;
-    }
-    projectsDb.ensureProjectPath(normalizedProjectPath);
+    return db.transaction(() => {
+      const existing = db
+        .prepare(
+          `SELECT session_id, provider, project_path, custom_name, title_source, name_locked, auto_title_status, bot_id
+           FROM sessions
+           WHERE (provider_session_id = ? AND provider = ?) OR session_id = ?
+           ORDER BY CASE WHEN provider_session_id = ? AND provider = ? THEN 0 ELSE 1 END
+           LIMIT 1`
+        )
+        .get(providerSessionId, provider, providerSessionId, providerSessionId, provider) as {
+          session_id: string;
+          provider: string;
+          project_path: string | null;
+          custom_name: string | null;
+          title_source: SessionTitleSource | null;
+          name_locked: number;
+          auto_title_status: string | null;
+          bot_id: string | null;
+        } | undefined;
 
-    if (existing) {
-      // CASE 意图: 只有时间前进（或旧行无时间戳）的事件才解除归档，防止迟到的
-      // watcher 旧事件误恢复刚归档的会话。`updated_at IS NULL` 兜底存量无时间戳
-      // 的旧行——否则与 NULL 比较恒为假，这类行永远无法解档。
-      db.prepare(
-        `UPDATE sessions SET
-           provider = ?,
-           updated_at = COALESCE(?, CURRENT_TIMESTAMP),
-           project_path = ?,
-           jsonl_path = ?,
-           worktree_path = ?,
-           worktree_branch = ?,
-           isArchived = CASE WHEN ? IS NULL OR updated_at IS NULL OR julianday(?) > julianday(updated_at) THEN 0 ELSE isArchived END,
-           custom_name = CASE
-             WHEN name_locked = 1 THEN custom_name
-             ELSE COALESCE(?, custom_name)
-           END
-         WHERE session_id = ?`
-      ).run(
-        provider,
-        updatedAtValue,
-        normalizedProjectPath,
-        jsonlPath ?? null,
-        worktree?.path ?? null,
-        worktree?.branch ?? null,
-        updatedAtValue,
-        updatedAtValue,
-        customName ?? null,
-        existing.session_id
-      );
+      // Native transcript paths can point at a worker subdirectory. Keep its registered owner.
+      const task = existing ? executionsDb.getTaskByWorkerSessionId(existing.session_id) : null;
+      const normalizedProjectPath = task?.project_path ?? normalizeProjectPathForProvider(provider, projectPath);
+      const effectiveWorktree = task
+        ? (task.worktree_path ? { path: task.worktree_path, branch: task.worktree_branch } : null)
+        : worktree;
+      projectsDb.ensureProjectPath(normalizedProjectPath);
 
-      // A session that moved between projects strands its old project row;
-      // when that row is an auto-registered default-named shell it is now
-      // empty and only litters the sidebar.
-      const previousProjectPath = existing.project_path;
-      if (previousProjectPath && previousProjectPath !== normalizedProjectPath) {
-        archiveOrphanedDefaultNamedProject(previousProjectPath);
+      const candidateSource = resolveInsertedTitleSource(customName, titleOptions?.source);
+
+      if (existing) {
+        const previousSource = inferSessionTitleSource(existing);
+        const decision = decideSessionTitle({
+          currentName: existing.custom_name,
+          currentSource: previousSource,
+          candidateName: customName,
+          candidateSource,
+          isBotSession: Boolean(existing.bot_id),
+        });
+        const nextName = decision.action === 'applied' ? decision.nextName : existing.custom_name;
+        const nextSource = decision.action === 'applied' ? decision.nextSource : previousSource;
+        const nextLocked = nextSource === 'user' || existing.name_locked === 1 ? 1 : 0;
+
+        // CASE 意图: 只有时间前进（或旧行无时间戳）的事件才解除归档，防止迟到的
+        // watcher 旧事件误恢复刚归档的会话。`updated_at IS NULL` 兜底存量无时间戳
+        // 的旧行——否则与 NULL 比较恒为假，这类行永远无法解档。
+        db.prepare(
+          `UPDATE sessions SET
+             provider = ?,
+             provider_session_id = ?,
+             updated_at = COALESCE(?, CURRENT_TIMESTAMP),
+             project_path = ?,
+             jsonl_path = ?,
+             worktree_path = ?,
+             worktree_branch = ?,
+             isArchived = CASE WHEN ? IS NULL OR updated_at IS NULL OR julianday(?) > julianday(updated_at) THEN 0 ELSE isArchived END,
+             custom_name = ?,
+             title_source = ?,
+             name_locked = ?
+           WHERE session_id = ?`
+        ).run(
+          provider,
+          providerSessionId,
+          updatedAtValue,
+          normalizedProjectPath,
+          jsonlPath ?? null,
+          effectiveWorktree?.path ?? null,
+          effectiveWorktree?.branch ?? null,
+          updatedAtValue,
+          updatedAtValue,
+          nextName,
+          nextSource,
+          nextLocked,
+          existing.session_id
+        );
+
+        logSessionTitleEvent({
+          sessionId: existing.session_id,
+          provider,
+          caller,
+          fromSource: previousSource,
+          toSource: candidateSource,
+          fromName: existing.custom_name,
+          toName: customName ?? null,
+          action: decision.action,
+          reason: decision.reason,
+        });
+
+        // A session that moved between projects strands its old project row;
+        // when that row is an auto-registered default-named shell it is now
+        // empty and only litters the sidebar.
+        const previousProjectPath = existing.project_path;
+        if (previousProjectPath && previousProjectPath !== normalizedProjectPath) {
+          archiveOrphanedDefaultNamedProject(previousProjectPath);
+        }
+
+        return existing.session_id;
       }
 
-      return existing.session_id;
-    }
+      // Sessions created outside the app (directly via the provider CLI) are
+      // keyed by the provider-native id for both columns.
+      const insertName = customName ?? null;
+      const insertLocked = candidateSource === 'user' ? 1 : 0;
+      db.prepare(
+        `INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, title_source, name_locked, project_path, jsonl_path, worktree_path, worktree_branch, isArchived, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))`
+      ).run(
+        providerSessionId,
+        provider,
+        providerSessionId,
+        insertName,
+        candidateSource,
+        insertLocked,
+        normalizedProjectPath,
+        jsonlPath ?? null,
+        effectiveWorktree?.path ?? null,
+        effectiveWorktree?.branch ?? null,
+        createdAtValue,
+        updatedAtValue,
+      );
 
-    // Sessions created outside the app (directly via the provider CLI) are
-    // keyed by the provider-native id for both columns. The ON CONFLICT path
-    // covers legacy rows that predate the provider_session_id mapping.
-    // CASE 意图: 只有时间前进（或旧行无时间戳）的事件才解除归档，防止迟到的
-    // watcher 旧事件误恢复刚归档的会话。`sessions.updated_at IS NULL` 兜底存量
-    // 的旧行——否则与 NULL 比较恒为假，这类行永远无法解档。
-    db.prepare(
-      `INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, project_path, jsonl_path, worktree_path, worktree_branch, isArchived, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
-       ON CONFLICT(session_id) DO UPDATE SET
-         provider = excluded.provider,
-         provider_session_id = excluded.provider_session_id,
-         updated_at = excluded.updated_at,
-         project_path = excluded.project_path,
-         jsonl_path = excluded.jsonl_path,
-         worktree_path = excluded.worktree_path,
-         worktree_branch = excluded.worktree_branch,
-         isArchived = CASE WHEN ? IS NULL OR sessions.updated_at IS NULL OR julianday(excluded.updated_at) > julianday(sessions.updated_at) THEN 0 ELSE sessions.isArchived END,
-         custom_name = CASE
-           WHEN sessions.name_locked = 1
-             THEN sessions.custom_name
-           ELSE COALESCE(excluded.custom_name, sessions.custom_name)
-         END`
-    ).run(
-      providerSessionId,
-      provider,
-      providerSessionId,
-      customName ?? null,
-      normalizedProjectPath,
-      jsonlPath ?? null,
-      worktree?.path ?? null,
-      worktree?.branch ?? null,
-      createdAtValue,
-      updatedAtValue,
-      updatedAtValue
-    );
+      logSessionTitleEvent({
+        sessionId: providerSessionId,
+        provider,
+        caller,
+        fromSource: 'placeholder',
+        toSource: candidateSource,
+        fromName: null,
+        toName: insertName,
+        action: 'applied',
+        reason: 'insert',
+      });
 
-    return providerSessionId;
+      return providerSessionId;
+    })();
   },
 
   /**
@@ -266,13 +385,15 @@ export const sessionsDb = {
 
     projectsDb.ensureProjectPath(normalizedProjectPath);
 
+    const initialSource: SessionTitleSource = isPlaceholderSessionTitle(customName) ? 'placeholder' : 'content';
     db.prepare(
-      `INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, project_path, jsonl_path, worktree_path, worktree_branch, isArchived, created_at, updated_at)
-       VALUES (?, ?, NULL, ?, ?, NULL, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+      `INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, title_source, project_path, jsonl_path, worktree_path, worktree_branch, isArchived, created_at, updated_at)
+       VALUES (?, ?, NULL, ?, ?, ?, NULL, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
     ).run(
       sessionId,
       provider,
       customName ?? null,
+      initialSource,
       normalizedProjectPath,
       worktree?.path ?? null,
       worktree?.branch ?? null,
@@ -314,14 +435,18 @@ export const sessionsDb = {
     db.transaction(() => {
       db.prepare('DELETE FROM sessions WHERE session_id = ? AND session_id <> ?')
         .run(input.providerSessionId, input.sessionId);
+      const forkTitleSource: SessionTitleSource = input.nameLocked
+        ? 'user'
+        : (isPlaceholderSessionTitle(input.customName) ? 'placeholder' : 'content');
       db.prepare(
-        `INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, name_locked, project_path, jsonl_path, model, effort, permission_mode, forked_from_session_id, isArchived, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+        `INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, title_source, name_locked, project_path, jsonl_path, model, effort, permission_mode, forked_from_session_id, isArchived, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
       ).run(
         input.sessionId,
         input.provider,
         input.providerSessionId,
         input.customName,
+        forkTitleSource,
         input.nameLocked ? 1 : 0,
         normalizedProjectPath,
         input.jsonlPath,
@@ -358,15 +483,45 @@ export const sessionsDb = {
         .get(providerSessionId, providerSessionId, sessionId) as SessionRow | undefined;
 
       if (duplicate) {
+        const appRow = db
+          .prepare(`SELECT ${SESSION_ROW_COLUMNS} FROM sessions WHERE session_id = ? LIMIT 1`)
+          .get(sessionId) as SessionRow | undefined;
+        const appSource = appRow ? inferSessionTitleSource(appRow) : 'placeholder';
+        const duplicateSource = inferSessionTitleSource(duplicate);
+        const decision = decideSessionTitle({
+          currentName: appRow?.custom_name ?? null,
+          currentSource: appSource,
+          candidateName: duplicate.custom_name,
+          candidateSource: duplicateSource,
+          isBotSession: Boolean(appRow?.bot_id ?? duplicate.bot_id),
+        });
+        const mergedName = decision.action === 'applied' ? decision.nextName : (appRow?.custom_name ?? null);
+        const mergedSource = decision.action === 'applied' ? decision.nextSource : appSource;
+        const mergedLocked = mergedSource === 'user' || appRow?.name_locked === 1 ? 1 : 0;
+
         db.prepare('DELETE FROM sessions WHERE session_id = ?').run(duplicate.session_id);
         db.prepare(
           `UPDATE sessions SET
              provider_session_id = ?,
              jsonl_path = COALESCE(jsonl_path, ?),
-             custom_name = COALESCE(custom_name, ?),
+             custom_name = ?,
+             title_source = ?,
+             name_locked = ?,
              updated_at = CURRENT_TIMESTAMP
            WHERE session_id = ?`
-        ).run(providerSessionId, duplicate.jsonl_path, duplicate.custom_name, sessionId);
+        ).run(providerSessionId, duplicate.jsonl_path, mergedName, mergedSource, mergedLocked, sessionId);
+
+        logSessionTitleEvent({
+          sessionId,
+          provider: appRow?.provider ?? duplicate.provider,
+          caller: 'merge-provider-session',
+          fromSource: appSource,
+          toSource: duplicateSource,
+          fromName: appRow?.custom_name ?? null,
+          toName: duplicate.custom_name,
+          action: decision.action,
+          reason: decision.reason,
+        });
         return;
       }
 
@@ -694,61 +849,198 @@ export const sessionsDb = {
   },
 
   /**
+   * Single atomic write gate for every session title mutation across user
+   * renames, engine-side manual renames, AI title generators, Bot titles, and
+   * provider synchronizers. Runs read + precedence check + conditional write in
+   * one synchronous SQLite transaction and emits `[SessionTitle]` audit logs.
+   */
+  applySessionTitle(input: {
+    sessionId: string;
+    name: string;
+    source: SessionTitleSource;
+    caller: string;
+    /** When provided, the target row must still match this provider. */
+    provider?: string;
+    /** When provided, the target row must still match this native session id. */
+    providerSessionId?: string;
+    /** When true, archived rows are rejected. */
+    requireActive?: boolean;
+    /** When true, forked rows are rejected. */
+    requireNonFork?: boolean;
+    /** When provided, the target row must still belong to this Bot. */
+    expectedBotId?: string;
+  }): SessionTitleWriteResult {
+    const db = getConnection();
+    return db.transaction(() => {
+      const row = db
+        .prepare(
+          `SELECT session_id, provider, provider_session_id, custom_name, title_source, name_locked, auto_title_status, isArchived, forked_from_session_id, bot_id
+           FROM sessions
+           WHERE session_id = ?
+           LIMIT 1`
+        )
+        .get(input.sessionId) as Pick<
+          SessionRow,
+          | 'session_id'
+          | 'provider'
+          | 'provider_session_id'
+          | 'custom_name'
+          | 'title_source'
+          | 'name_locked'
+          | 'auto_title_status'
+          | 'isArchived'
+          | 'forked_from_session_id'
+          | 'bot_id'
+        > | undefined;
+
+      if (!row) {
+        return {
+          action: 'rejected' as const,
+          reason: 'missing_session',
+          nextName: null,
+          nextSource: 'placeholder' as const,
+          textChanged: false,
+          sourceChanged: false,
+          applied: false,
+          previousName: null,
+          previousSource: 'placeholder' as const,
+        };
+      }
+
+      const previousSource = inferSessionTitleSource(row);
+      const effectiveToSource = resolveInsertedTitleSource(input.name, input.source);
+      const rejectGuard = (reason: string): SessionTitleWriteResult => {
+        logSessionTitleEvent({
+          sessionId: row.session_id,
+          provider: row.provider,
+          caller: input.caller,
+          fromSource: previousSource,
+          toSource: effectiveToSource,
+          fromName: row.custom_name,
+          toName: input.name,
+          action: 'rejected',
+          reason,
+        });
+        return {
+          action: 'rejected',
+          reason,
+          nextName: row.custom_name,
+          nextSource: previousSource,
+          textChanged: false,
+          sourceChanged: false,
+          applied: false,
+          previousName: row.custom_name,
+          previousSource,
+        };
+      };
+
+      if (input.provider !== undefined && row.provider !== input.provider) return rejectGuard('provider_mismatch');
+      if (input.providerSessionId !== undefined && row.provider_session_id !== input.providerSessionId) {
+        return rejectGuard('native_session_mismatch');
+      }
+      if (input.requireActive && row.isArchived !== 0) return rejectGuard('session_archived');
+      if (input.requireNonFork && row.forked_from_session_id !== null) return rejectGuard('session_is_fork');
+      if (input.expectedBotId !== undefined && row.bot_id !== input.expectedBotId) return rejectGuard('bot_mismatch');
+
+      const decision = decideSessionTitle({
+        currentName: row.custom_name,
+        currentSource: previousSource,
+        candidateName: input.name,
+        candidateSource: input.source,
+        isBotSession: Boolean(row.bot_id),
+      });
+
+      if (decision.action === 'applied') {
+        const nextLocked = decision.nextSource === 'user' || row.name_locked === 1 ? 1 : 0;
+        db.prepare(
+          `UPDATE sessions
+           SET custom_name = ?,
+               title_source = ?,
+               name_locked = ?
+           WHERE session_id = ?`
+        ).run(decision.nextName, decision.nextSource, nextLocked, row.session_id);
+      }
+
+      logSessionTitleEvent({
+        sessionId: row.session_id,
+        provider: row.provider,
+        caller: input.caller,
+        fromSource: previousSource,
+        toSource: decision.action === 'applied' ? decision.nextSource : effectiveToSource,
+        fromName: row.custom_name,
+        toName: input.name,
+        action: decision.action,
+        reason: decision.reason,
+      });
+
+      return {
+        ...decision,
+        applied: decision.action === 'applied',
+        previousName: row.custom_name,
+        previousSource,
+      };
+    })();
+  },
+
+  /**
    * Renames one session. Callers acting for the user (the rename API, the
-   * fork dialog's typed title) pass `lockName` so no synchronizer may
-   * overwrite the name afterwards; synchronizer-side name upgrades leave the
-   * lock untouched.
+   * fork dialog's typed title) pass `lockName` so `title_source` becomes `'user'`
+   * and `name_locked` becomes `1`.
    */
   updateSessionCustomName(
     sessionId: string,
     customName: string,
     options: { lockName?: boolean } = {}
   ): void {
-    const db = getConnection();
-    db.prepare(
-      `UPDATE sessions
-       SET custom_name = ?,
-           name_locked = CASE WHEN ? = 1 THEN 1 ELSE name_locked END
-       WHERE session_id = ?`
-    ).run(customName, options.lockName ? 1 : 0, sessionId);
+    this.applySessionTitle({
+      sessionId,
+      name: customName,
+      source: options.lockName ? 'user' : 'engine',
+      caller: options.lockName ? 'user-rename' : 'update-custom-name',
+    });
   },
 
   /**
-   * Applies a name the engine generated for one session.
-   *
-   * A user rename (`name_locked = 1`) is final, so the engine's name is
-   * dropped and the call reports that nothing was written — the caller then
-   * leaves the page showing the name the user chose.
-   *
-   * The row's activity time is left alone: a name is not something the user
-   * did in the conversation, so it must not move the session in a list that
-   * is ordered by activity.
-   *
-   * Returns true when the row was written.
+   * Applies a title from an engine or Bot helper through the unified title gate.
+   * Returns true when `custom_name` text changed.
    */
-  applyEngineSessionName(sessionId: string, customName: string): boolean {
-    const db = getConnection();
-    const result = db.prepare(
-      `UPDATE sessions
-       SET custom_name = ?
-       WHERE session_id = ? AND name_locked = 0`
-    ).run(customName, sessionId);
-    return result.changes > 0;
+  applyEngineSessionName(
+    sessionId: string,
+    customName: string,
+    options?: { source?: SessionTitleSource; caller?: string },
+  ): boolean {
+    const result = this.applySessionTitle({
+      sessionId,
+      name: customName,
+      source: options?.source ?? 'engine',
+      caller: options?.caller ?? 'engine-rename',
+    });
+    return result.textChanged;
   },
 
   /**
    * Providers' title jobs use this compare-and-write after inference. The
-   * mapping, provider, archive state and user lock must still match. Naming
-   * changes no activity/project fields and never inserts or revives a row.
+   * mapping, provider, archive state, fork state, and title precedence must all
+   * match atomically. Returns true when `custom_name` text changed.
    */
-  applyAutomaticSessionName(sessionId: string, provider: string, nativeThreadId: string, name: string): boolean {
-    const result = getConnection().prepare(
-      `UPDATE sessions SET custom_name = ?
-       WHERE session_id = ? AND provider = ? AND provider_session_id = ?
-         AND name_locked = 0 AND isArchived = 0 AND forked_from_session_id IS NULL
-         AND custom_name IS NOT ?`
-    ).run(name, sessionId, provider, nativeThreadId, name);
-    return result.changes > 0;
+  applyAutomaticSessionName(
+    sessionId: string,
+    provider: string,
+    nativeThreadId: string,
+    name: string,
+    options?: { source?: SessionTitleSource; caller?: string },
+  ): boolean {
+    const result = this.applySessionTitle({
+      sessionId,
+      provider,
+      providerSessionId: nativeThreadId,
+      requireActive: true,
+      requireNonFork: true,
+      name,
+      source: options?.source ?? 'ai',
+      caller: options?.caller ?? `${provider}-auto-title`,
+    });
+    return result.textChanged;
   },
 
   /**

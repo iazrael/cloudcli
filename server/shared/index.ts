@@ -20,6 +20,10 @@ export {
   isMcpToolName,
   normalizeMcpToolResult,
   normalizeMemoryFactBody,
+  SESSION_TITLE_SOURCE_RANK,
+  decideSessionTitle,
+  inferSessionTitleSource,
+  isPlaceholderSessionTitle,
 } from './utils.js';
 export type {
   AntigravitySessionTitleTarget,
@@ -29,6 +33,10 @@ export type {
   ProviderPermissionDecision,
   ProviderRuntimeContext,
   ProviderRuntimeWriter,
+  SessionTitleDecision,
+  SessionTitleSource,
+  SessionTitleWriteAction,
+  SessionTitleWriteResult,
   TaskContinuationTargetCheck,
   WeixinCredentials,
 } from './types.js';

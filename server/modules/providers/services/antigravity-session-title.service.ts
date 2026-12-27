@@ -90,12 +90,16 @@ function readNativeAntigravityTitle(nativeSessionId: string): string | null {
 async function fallbackToNativeTitle(target: AntigravitySessionTitleTarget): Promise<void> {
   const nativeTitle = readNativeAntigravityTitle(target.nativeSessionId);
   if (!nativeTitle) return;
-  const changed = sessionsDb.applyAutomaticSessionName(
-    target.appSessionId,
-    'antigravity',
-    target.nativeSessionId,
-    nativeTitle,
-  );
+  const changed = sessionsDb.applySessionTitle({
+    sessionId: target.appSessionId,
+    provider: 'antigravity',
+    providerSessionId: target.nativeSessionId,
+    requireActive: true,
+    requireNonFork: true,
+    name: nativeTitle,
+    source: 'engine',
+    caller: 'antigravity-title-fallback',
+  }).textChanged;
   if (changed) {
     const { broadcastSessionUpserted } = await import('@/modules/websocket/index.js');
     broadcastSessionUpserted(target.appSessionId, { metadataOnly: true });
@@ -202,19 +206,23 @@ async function apply(
   deadline: number,
 ): Promise<void> {
   if (!eligible(target, signal, deadline)) return;
-  const changed = sessionsDb.applyAutomaticSessionName(
-    target.appSessionId,
-    'antigravity',
-    target.nativeSessionId,
+  const result = sessionsDb.applySessionTitle({
+    sessionId: target.appSessionId,
+    provider: 'antigravity',
+    providerSessionId: target.nativeSessionId,
+    requireActive: true,
+    requireNonFork: true,
     name,
-  );
+    source: 'ai',
+    caller: 'antigravity-title',
+  });
   sessionsDb.markAutoTitleStatus(
     target.appSessionId,
     'antigravity',
     target.nativeSessionId,
     'generated',
   );
-  if (changed) {
+  if (result.textChanged) {
     try {
       const { broadcastSessionUpserted } = await import('@/modules/websocket/index.js');
       broadcastSessionUpserted(target.appSessionId, { metadataOnly: true });
@@ -287,30 +295,6 @@ export const antigravitySessionTitleService = {
     }
     titleModelAvailable = hasAntigravityTitleModel(models);
     return titleModelAvailable;
-  },
-
-  /**
-   * Returns true only when the local Chinese title generator is active, the
-   * title model is not known to be unavailable, and this session already has a
-   * settled local/legacy title (`'generated'` or `'legacy'`). Before local
-   * generation finishes (`NULL`), or when disabled / unavailable / `'failed'`,
-   * the synchronizer lets Antigravity's native title display immediately; once
-   * the Chinese title lands, `applyAutomaticSessionName` overwrites it and
-   * marks `'generated'` so subsequent sync passes keep the Chinese title.
-   */
-  shouldSuppressEngineTitle(nativeSessionId?: string | null): boolean {
-    if (!this.getSettings().enabled) {
-      return false;
-    }
-    if (titleModelAvailable === false) {
-      return false;
-    }
-    const normalizedId = nativeSessionId?.trim();
-    if (!normalizedId || !hasConnection()) {
-      return false;
-    }
-    const status = sessionsDb.getAutoTitleStatusByProviderSessionId('antigravity', normalizedId);
-    return status === 'generated' || status === 'legacy';
   },
 
   async generateTitle(input: {

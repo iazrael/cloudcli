@@ -16,7 +16,6 @@ import {
 } from '@/shared/utils.js';
 
 import { SqliteSessionSynchronizer } from '../../shared/sessions/sqlite-session-synchronizer.provider.js';
-import { antigravitySessionTitleService } from '../../services/antigravity-session-title.service.js';
 
 import {
   getAntigravityAcpDataRoot,
@@ -179,12 +178,15 @@ export class AntigravitySessionSynchronizer extends SqliteSessionSynchronizer<An
     const rawTitle = readOptionalString(row.title) ?? null;
     const stripped = rawTitle ? stripBotContextEnvelopeText(rawTitle).trim() : '';
     const title = stripped && !isBotContextPollutedTitle(stripped) ? stripped : null;
-    // Downgrade Antigravity's native (typically English) summary title to
-    // fallback-only once CloudCLI's Chinese title (or a pre-existing legacy
-    // title) has landed. While local generation is still pending, disabled,
-    // unavailable, or failed, let the faster native title display first.
-    const suppressEngineTitle = antigravitySessionTitleService.shouldSuppressEngineTitle(readOptionalString(row.id));
-    return { name: title, generated: !suppressEngineTitle && title !== null };
+    // Antigravity's native summary title is always tagged `source: 'engine'`.
+    // The unified title gate lets it display before local AI naming finishes,
+    // and atomically rejects it once an `ai`, `engine_user`, or `user` title
+    // owns the row.
+    return {
+      name: title,
+      generated: title !== null,
+      source: title !== null ? 'engine' as const : 'placeholder' as const,
+    };
   }
 
   /**

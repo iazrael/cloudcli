@@ -46,7 +46,7 @@ import type {
     BotMemoryDreamService,
 } from '@/shared/types.js';
 import { wrapWithBotContextEnvelope } from '@/shared/bot-context-envelope.js';
-import { AppError, readOptionalString } from '@/shared/utils.js';
+import { AppError, isPlaceholderSessionTitle, readOptionalString } from '@/shared/utils.js';
 
 import { pollAgendaChecks, touchBotAgendaNotifyUser } from './bot-agenda.service.js';
 import type { BotAuthService } from './bot-auth.service.js';
@@ -94,12 +94,6 @@ const NATIVE_SYSTEM_PROMPT_PROVIDERS: ReadonlySet<LLMProvider> = new Set([
 const SEGMENT_PREFIXED_CLEAR_PROVIDERS: ReadonlySet<LLMProvider> = new Set([
     'codex',
     'antigravity',
-]);
-
-const PLACEHOLDER_SESSION_NAMES: ReadonlySet<string> = new Set([
-    '',
-    'Untitled Session',
-    'New Session',
 ]);
 
 const FIRST_TURN_TITLE_MAX_CHARS = 40;
@@ -559,9 +553,16 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 const currentSession = sessionsDb.getSessionById(input.sessionId);
                 const existingTitle = currentSession?.custom_name?.trim() ?? '';
                 if (currentSession && currentSession.name_locked === 0) {
-                    if (PLACEHOLDER_SESSION_NAMES.has(existingTitle)) {
+                    if (isPlaceholderSessionTitle(existingTitle)) {
                         const derivedTitle = deriveBotFirstTurnSessionTitle(input.command);
-                        if (derivedTitle && sessionsDb.applyEngineSessionName(input.sessionId, derivedTitle)) {
+                        if (derivedTitle && sessionsDb.applySessionTitle({
+                            sessionId: input.sessionId,
+                            name: derivedTitle,
+                            source: 'content',
+                            caller: 'bot-seed-title',
+                            requireActive: true,
+                            expectedBotId: bot.botId,
+                        }).textChanged) {
                             void broadcastSessionUpserted(input.sessionId, { metadataOnly: true }).catch((error: unknown) => {
                                 console.warn('[BotsRuntime] Failed to broadcast seeded Bot session title:', error);
                             });

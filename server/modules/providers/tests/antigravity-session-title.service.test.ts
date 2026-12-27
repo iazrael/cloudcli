@@ -277,7 +277,7 @@ test('enqueue respects name lock, archive, fork, and disabled settings', async (
   assert.equal(sessionsDb.getSessionById('app-off')?.custom_name, '首句');
 });
 
-test('AntigravitySessionSynchronizer allows native title before Chinese title lands, then suppresses it after generated/legacy', async (t) => {
+test('AntigravitySessionSynchronizer tags native titles as engine and title_source protects ai/legacy/user regardless of titleModelAvailable or settings', async (t) => {
   const synchronizer = new AntigravitySessionSynchronizer() as unknown as {
     deriveSessionName(
       db: Database.Database,
@@ -289,7 +289,7 @@ test('AntigravitySessionSynchronizer allows native title before Chinese title la
         parent_conversation_id: string | null;
         nesting_depth: number | null;
       },
-    ): { name: string | null; generated: boolean };
+    ): { name: string | null; generated: boolean; source?: string };
   };
 
   sessionsDb.createAppSession('app-native-1', 'antigravity', directory, '首句');
@@ -305,19 +305,19 @@ test('AntigravitySessionSynchronizer allows native title before Chinese title la
   };
 
   antigravitySessionTitleService.updateSettings(true);
-  // While local Chinese title has not landed yet (auto_title_status IS NULL),
-  // let Antigravity's native title display first.
+  // Synchronizer always reports Antigravity native summaries as `engine`.
   assert.deepEqual(synchronizer.deriveSessionName({} as Database.Database, row), {
     name: 'Investigate WebSocket Reconnect',
     generated: true,
+    source: 'engine',
   });
 
-  // Simulate the synchronizer applying the native title before local generation finishes.
+  // Before local Chinese title lands, native `engine` title beats initial `content`.
   sessionsDb.applyEngineSessionName('app-native-1', 'Investigate WebSocket Reconnect');
   assert.equal(sessionsDb.getSessionById('app-native-1')?.custom_name, 'Investigate WebSocket Reconnect');
+  assert.equal(sessionsDb.getSessionById('app-native-1')?.title_source, 'engine');
 
-  // Once Chinese title generation succeeds, it overwrites the native title and
-  // subsequent sync passes downgrade the native title to fallback-only.
+  // Once Chinese title generation succeeds, it writes `source: 'ai'` and beats `engine`.
   t.mock.method(antigravitySessionTitleService, 'generateTitle', async () => '排查 WebSocket 重连');
   await antigravitySessionTitleService.enqueue({
     appSessionId: 'app-native-1',
@@ -328,30 +328,41 @@ test('AntigravitySessionSynchronizer allows native title before Chinese title la
     initialPrompt: '帮我查一下 WebSocket 重连问题',
   });
   assert.equal(sessionsDb.getSessionById('app-native-1')?.custom_name, '排查 WebSocket 重连');
+  assert.equal(sessionsDb.getSessionById('app-native-1')?.title_source, 'ai');
   assert.equal(sessionsDb.getSessionById('app-native-1')?.auto_title_status, 'generated');
 
-  assert.deepEqual(synchronizer.deriveSessionName({} as Database.Database, row), {
-    name: 'Investigate WebSocket Reconnect',
-    generated: false,
+  // Subsequent `engine` syncs — even when `titleModelAvailable` is false or the
+  // setting is toggled off — cannot overwrite an `ai`-owned title.
+  antigravitySessionTitleService.syncModelAvailability({
+    OPTIONS: [{ value: 'gemini-4-neon', label: 'Gemini Neon' }],
+    DEFAULT: 'gemini-4-neon',
   });
-
-  // Pre-existing legacy sessions also keep suppressing native overwrite.
-  sessionsDb.createAppSession('app-legacy-1', 'antigravity', directory, 'Legacy Title');
-  sessionsDb.assignProviderSessionId('app-legacy-1', 'agy-legacy-1');
-  getConnection().prepare(`UPDATE sessions SET auto_title_status = 'legacy' WHERE session_id = ?`).run('app-legacy-1');
-  assert.deepEqual(synchronizer.deriveSessionName({} as Database.Database, {
-    ...row,
-    id: 'agy-legacy-1',
-  }), {
-    name: 'Investigate WebSocket Reconnect',
-    generated: false,
+  sessionsDb.createSession('agy-native-1', 'antigravity', directory, 'Investigate WebSocket Reconnect', undefined, undefined, null, null, {
+    source: 'engine',
+    caller: 'sync:antigravity',
   });
+  assert.equal(sessionsDb.getSessionById('app-native-1')?.custom_name, '排查 WebSocket 重连');
+  assert.equal(sessionsDb.getSessionById('app-native-1')?.title_source, 'ai');
 
   antigravitySessionTitleService.updateSettings(false);
-  assert.deepEqual(synchronizer.deriveSessionName({} as Database.Database, row), {
-    name: 'Investigate WebSocket Reconnect',
-    generated: true,
+  sessionsDb.createSession('agy-native-1', 'antigravity', directory, 'Another Native Title', undefined, undefined, null, null, {
+    source: 'engine',
+    caller: 'sync:antigravity',
   });
+  assert.equal(sessionsDb.getSessionById('app-native-1')?.custom_name, '排查 WebSocket 重连');
+
+  // Pre-existing legacy sessions inferred as `ai` also block native overwrite.
+  sessionsDb.createAppSession('app-legacy-1', 'antigravity', directory, 'Legacy Title');
+  sessionsDb.assignProviderSessionId('app-legacy-1', 'agy-legacy-1');
+  getConnection().prepare(`UPDATE sessions SET title_source = NULL, auto_title_status = 'legacy' WHERE session_id = ?`).run('app-legacy-1');
+  sessionsDb.createSession('agy-legacy-1', 'antigravity', directory, 'Investigate WebSocket Reconnect', undefined, undefined, null, null, {
+    source: 'engine',
+    caller: 'sync:antigravity',
+  });
+  assert.equal(sessionsDb.getSessionById('app-legacy-1')?.custom_name, 'Legacy Title');
+
+  // Restore catalog state for sibling tests.
+  antigravitySessionTitleService.syncModelAvailability(CATALOG_WITH_HELIUM);
 });
 
 test('when gemini-helium-low is unavailable in live catalog, enqueue skips and synchronizer preserves native auto-titles', async (t) => {
@@ -401,6 +412,7 @@ test('when gemini-helium-low is unavailable in live catalog, enqueue skips and s
   }), {
     name: 'Fix Build Pipeline',
     generated: true,
+    source: 'engine',
   });
 });
 
@@ -447,7 +459,7 @@ test('when title generation fails once, it does not retry, persists across resta
       last_modified_time: string | null;
       parent_conversation_id: string | null;
       nesting_depth: number | null;
-    }): { name: string | null; generated: boolean };
+    }): { name: string | null; generated: boolean; source?: string };
   };
   assert.deepEqual(synchronizer.deriveSessionName({} as Database.Database, {
     id: 'native-fail',
@@ -459,22 +471,28 @@ test('when title generation fails once, it does not retry, persists across resta
   }), {
     name: 'Fix Build Pipeline',
     generated: true,
+    source: 'engine',
   });
   sessionsDb.createAppSession('app-generated-other', 'antigravity', directory, '已生成中文标题');
   sessionsDb.assignProviderSessionId('app-generated-other', 'native-generated-other');
+  sessionsDb.applySessionTitle({
+    sessionId: 'app-generated-other',
+    provider: 'antigravity',
+    providerSessionId: 'native-generated-other',
+    name: '已生成中文标题',
+    source: 'ai',
+    caller: 'antigravity-title',
+  });
   sessionsDb.markAutoTitleStatus('app-generated-other', 'antigravity', 'native-generated-other', 'generated');
 
-  assert.deepEqual(synchronizer.deriveSessionName({} as Database.Database, {
-    id: 'native-generated-other',
-    title: 'Other Session Title',
-    workspace_uris: null,
-    last_modified_time: null,
-    parent_conversation_id: null,
-    nesting_depth: 0,
-  }), {
-    name: 'Other Session Title',
-    generated: false,
+  // Even though deriveSessionName reports the native summary as `engine`,
+  // createSession atomically rejects it because the row is owned by `ai`.
+  sessionsDb.createSession('native-generated-other', 'antigravity', directory, 'Other Session Title', undefined, undefined, null, null, {
+    source: 'engine',
+    caller: 'sync:antigravity',
   });
+  assert.equal(sessionsDb.getSessionById('app-generated-other')?.custom_name, '已生成中文标题');
+  assert.equal(sessionsDb.getSessionById('app-generated-other')?.title_source, 'ai');
 });
 
 test('when title generation fails and agy already wrote a native title, it immediately applies and broadcasts the native title', async (t) => {

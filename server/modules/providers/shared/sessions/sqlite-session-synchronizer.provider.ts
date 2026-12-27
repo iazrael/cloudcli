@@ -31,7 +31,7 @@ import {
   isEphemeralNativeSession,
   wasEphemeralNativeSessionUnmarkedSince,
 } from './ephemeral-native-sessions.js';
-import { resolveSessionTitle, type DerivedSessionTitle } from './session-title-resolution.js';
+import { resolveDerivedTitleSource, type DerivedSessionTitle } from './session-title-resolution.js';
 
 /**
  * Minimal row contract every adapter's SQL must satisfy; adapters declare
@@ -290,15 +290,6 @@ export abstract class SqliteSessionSynchronizer<Row extends SqliteSynchronizerRo
     }
 
     const derivedTitle = this.deriveSessionName(db, row);
-    const existingSession = sessionsDb.getSessionByProviderSessionId(sessionId)
-      ?? sessionsDb.getSessionById(sessionId);
-    const nextName = resolveSessionTitle({
-      nameLocked: existingSession?.name_locked === 1,
-      isBotSession: Boolean(existingSession?.bot_id),
-      existingName: existingSession?.custom_name,
-      fallbackTitle: this.fallbackTitle,
-      derived: derivedTitle,
-    });
     const { createdAtMs, updatedAtMs } = this.getRowTimestampsMs(row);
     const placement = await applySessionWorktreePlacement(projectPath);
 
@@ -316,15 +307,22 @@ export abstract class SqliteSessionSynchronizer<Row extends SqliteSynchronizerRo
       return null;
     }
 
+    // Title precedence is decided atomically inside `sessionsDb.createSession`
+    // so concurrent AI/user/Bot renames during the await above can never be
+    // clobbered by a stale snapshot.
     return sessionsDb.createSession(
       sessionId,
       this.provider,
       placement.projectPath,
-      normalizeSessionName(nextName ?? undefined, this.fallbackTitle),
+      normalizeSessionName(derivedTitle.name ?? undefined, this.fallbackTitle),
       normalizeProviderTimestamp(createdAtMs),
       normalizeProviderTimestamp(updatedAtMs),
       this.resolveJsonlPath(row),
       placement.worktree,
+      {
+        source: resolveDerivedTitleSource(derivedTitle),
+        caller: `sync:${this.provider}`,
+      },
     );
   }
 

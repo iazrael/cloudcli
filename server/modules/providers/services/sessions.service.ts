@@ -1385,7 +1385,12 @@ export const sessionsService = {
       });
     }
 
-    sessionsDb.updateSessionCustomName(session.session_id, summary, { lockName: true });
+    sessionsDb.applySessionTitle({
+      sessionId: session.session_id,
+      name: summary,
+      source: 'user',
+      caller: 'user-rename',
+    });
     return { sessionId: session.session_id, summary };
   },
 

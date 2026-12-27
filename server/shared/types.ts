@@ -3516,3 +3516,44 @@ export type ModelSpec = {
   /** Final silence is model-specific; chosen with tail-word regression measurements. */
   tailPaddingMs?: number;
 };
+
+// ---------------------------
+//----------------- SESSION TITLE OWNERSHIP ------------
+/**
+ * Canonical owner of a session's `custom_name`, ordered from lowest to highest
+ * precedence: `placeholder < content < engine < ai < engine_user < user`.
+ *
+ * Consumed by `database` (`sessions.db.ts`, `migrations.ts`), `providers`
+ * (all synchronizers and AI title services), and `bots` (first-turn seed and
+ * consolidation title generator).
+ */
+export type SessionTitleSource =
+  | 'placeholder'
+  | 'content'
+  | 'engine'
+  | 'ai'
+  | 'engine_user'
+  | 'user';
+
+/** Outcome of evaluating one candidate title against the current session row. */
+export type SessionTitleWriteAction = 'applied' | 'rejected' | 'unchanged';
+
+/**
+ * Pure decision produced by `decideSessionTitle()` and persisted atomically
+ * by `sessionsDb.applySessionTitle()` and `sessionsDb.createSession()`.
+ */
+export type SessionTitleDecision = {
+  action: SessionTitleWriteAction;
+  reason: string;
+  nextName: string | null;
+  nextSource: SessionTitleSource;
+  textChanged: boolean;
+  sourceChanged: boolean;
+};
+
+/** Result returned by `sessionsDb.applySessionTitle()`. */
+export type SessionTitleWriteResult = SessionTitleDecision & {
+  applied: boolean;
+  previousName: string | null;
+  previousSource: SessionTitleSource;
+};

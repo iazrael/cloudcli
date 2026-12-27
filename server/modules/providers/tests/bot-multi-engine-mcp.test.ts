@@ -711,7 +711,8 @@ test('AntigravitySessionSynchronizer strips [CloudCLI Bot Context] envelope when
 
     assert.deepEqual(derived, {
       name: '请核对本周发布清单',
-      generated: false,
+      generated: true,
+      source: 'engine',
     });
 
     const pendingDerived = synchronizer.deriveSessionName({} as Database.Database, {
@@ -726,6 +727,7 @@ test('AntigravitySessionSynchronizer strips [CloudCLI Bot Context] envelope when
     assert.deepEqual(pendingDerived, {
       name: '请核对本周发布清单',
       generated: true,
+      source: 'engine',
     });
   } finally {
     closeConnection();
@@ -826,7 +828,10 @@ test('ClaudeSessionSynchronizer and CodexSessionSynchronizer strip [CloudCLI Bot
       'utf8',
     );
     const claudeKept = await claudeSync.processSessionFile(claudePollutedFile, new Map());
-    assert.equal(claudeKept?.sessionName, '排查路由挂载顺序');
+    assert.equal(claudeKept?.sessionName, 'Untitled Claude Session');
+    assert.equal((claudeKept as { titleSource?: string } | null)?.titleSource, 'placeholder');
+    await (claudeSync as unknown as ClaudeSessionSynchronizer).synchronizeFile(claudePollutedFile);
+    assert.equal(sessionsDb.getSessionById('app-claude-s2')?.custom_name, '排查路由挂载顺序');
 
     // 2) Codex synchronizer strips envelope from `thread_name` and ignores polluted `thread_name`.
     const codexSync = new CodexSessionSynchronizer() as unknown as {
@@ -853,7 +858,13 @@ test('ClaudeSessionSynchronizer and CodexSessionSynchronizer strip [CloudCLI Bot
       codexFile,
       new Map([['codex-s1', '调用 bot_memory_invalidate 作废旧记忆']]),
     );
-    assert.equal(codexKept?.sessionName, '修复内存泄漏');
+    assert.equal(codexKept?.sessionName, 'Untitled Codex Session');
+    assert.equal((codexKept as { titleSource?: string } | null)?.titleSource, 'placeholder');
+    sessionsDb.createSession('codex-s1', 'codex', workspaceDir, codexKept?.sessionName, undefined, undefined, codexFile, null, {
+      source: 'placeholder',
+      caller: 'sync:codex',
+    });
+    assert.equal(sessionsDb.getSessionById('app-codex-s1')?.custom_name, '修复内存泄漏');
   } finally {
     closeConnection();
     if (prevDbPath === undefined) {

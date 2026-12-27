@@ -12,12 +12,12 @@ import {
   type JsonlIncrementalState,
 } from '@/shared/utils.js';
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
-import type { ProviderSessionWatchTarget } from '@/shared/types.js';
+import type { ProviderSessionWatchTarget, SessionTitleSource } from '@/shared/types.js';
 
 import { admitsWorkspacePath } from '../../shared/sessions/workspace-admission.js';
 import { applySessionWorktreePlacement } from '../../shared/sessions/session-worktree-placement.js';
 import { canonicalizeSessionProjectPath } from '../../shared/sessions/session-project-path-canonicalization.js';
-import { resolveSessionTitle, type DerivedSessionTitle } from '../../shared/sessions/session-title-resolution.js';
+import { resolveDerivedTitleSource, type DerivedSessionTitle } from '../../shared/sessions/session-title-resolution.js';
 
 import { getClaudeConfigDir } from './claude-data-root.js';
 
@@ -25,6 +25,7 @@ type ParsedSession = {
   sessionId: string;
   projectPath: string;
   sessionName?: string;
+  titleSource?: SessionTitleSource;
   /** Latest record timestamp in the transcript; undefined when none carries one. */
   lastActivityAt?: string;
 };
@@ -119,7 +120,11 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
         timestamps.createdAt,
         parsed.lastActivityAt ?? timestamps.updatedAt,
         filePath,
-        placement.worktree
+        placement.worktree,
+        {
+          source: parsed.titleSource ?? 'placeholder',
+          caller: 'sync:claude',
+        },
       );
       processed += 1;
     }
@@ -158,7 +163,11 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
       timestamps.createdAt,
       parsed.lastActivityAt ?? timestamps.updatedAt,
       filePath,
-      placement.worktree
+      placement.worktree,
+      {
+        source: parsed.titleSource ?? 'placeholder',
+        caller: 'sync:claude',
+      },
     );
   }
 
@@ -232,27 +241,24 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
       return stripped;
     };
     const sanitizedExtracted = sanitizeCandidate(extractedTitle?.name);
-    const generated = Boolean(sanitizedExtracted && (extractedTitle?.generated ?? false));
     let derivedName = sanitizedExtracted;
-    if (!derivedName && !generated) {
-      derivedName = sanitizeCandidate(nameMap.get(parsed.sessionId));
+    let titleSource: SessionTitleSource = sanitizedExtracted && extractedTitle
+      ? resolveDerivedTitleSource({ ...extractedTitle, name: sanitizedExtracted })
+      : 'placeholder';
+    if (!derivedName) {
+      const historyCandidate = sanitizeCandidate(nameMap.get(parsed.sessionId));
+      if (historyCandidate) {
+        derivedName = historyCandidate;
+        titleSource = 'content';
+      }
     }
 
-    // App-created sessions are keyed by an app id, so disk-discovered provider
-    // ids must be resolved through the provider-id mapping first.
-    const existingSession = sessionsDb.getSessionByProviderSessionId(parsed.sessionId)
-      ?? sessionsDb.getSessionById(parsed.sessionId);
-    const resolvedName = resolveSessionTitle({
-      nameLocked: existingSession?.name_locked === 1,
-      isBotSession: Boolean(existingSession?.bot_id),
-      existingName: existingSession?.custom_name,
-      fallbackTitle: 'Untitled Claude Session',
-      derived: { name: derivedName ?? null, generated },
-    });
-
+    // Precedence is decided atomically inside `sessionsDb.createSession` so
+    // concurrent AI/user/Bot renames during async placement can never be overwritten.
     return {
       ...parsed,
-      sessionName: normalizeSessionName(resolvedName ?? undefined, 'Untitled Claude Session'),
+      sessionName: normalizeSessionName(derivedName, 'Untitled Claude Session'),
+      titleSource: derivedName ? titleSource : 'placeholder',
       lastActivityAt: scan.lastActivityAt,
     };
   }
@@ -328,11 +334,11 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
         : undefined;
       let title: DerivedSessionTitle | undefined;
       if (scan.customTitle) {
-        title = { name: scan.customTitle, generated: true };
+        title = { name: scan.customTitle, generated: true, source: 'engine_user' };
       } else if (scan.aiTitle) {
-        title = { name: scan.aiTitle, generated: true };
+        title = { name: scan.aiTitle, generated: true, source: 'engine' };
       } else if (scan.lastPrompt) {
-        title = { name: scan.lastPrompt, generated: false };
+        title = { name: scan.lastPrompt, generated: false, source: 'content' };
       }
       return { title, lastActivityAt };
     } catch {

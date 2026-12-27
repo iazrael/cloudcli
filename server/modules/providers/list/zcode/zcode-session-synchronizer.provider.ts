@@ -104,7 +104,14 @@ export class ZCodeSessionSynchronizer extends SqliteSessionSynchronizer<ZCodeSes
     // synced name — otherwise a session's compact title would balloon back to
     // the raw message until the generated title arrives.
     const generated = source === 'generated' || source === 'custom';
-    return { name: title, generated: title !== null && generated };
+    const titleSource = title === null
+      ? 'placeholder' as const
+      : source === 'custom'
+        ? 'engine_user' as const
+        : source === 'generated'
+          ? 'engine' as const
+          : 'content' as const;
+    return { name: title, generated: title !== null && generated, source: titleSource };
   }
 
   /**

@@ -1,8 +1,6 @@
 import { sessionsDb } from '@/modules/database/index.js';
 import { isBotContextPollutedTitle, stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
 
-import { resolveSessionTitle } from '../../shared/sessions/session-title-resolution.js';
-
 /** The name a session shows until OpenCode or the first message provides one. */
 export const OPENCODE_FALLBACK_TITLE = 'Untitled OpenCode Session';
 
@@ -82,8 +80,8 @@ export function noteEngineSessionEvent(providerSessionId: string, engineUpdatedA
  * so an event the app has not synced yet means the scan still has something
  * to announce.
  *
- * A Bot session keeps the name the app gave it, as the synchronizer rules it
- * (`resolveSessionTitle`).
+ * A Bot session keeps the name the app gave it, governed by the unified
+ * title-ownership rules (`decideSessionTitle` / `sessionsDb.applySessionTitle`).
  *
  * Returns whether the name was written and whether the engine's state was
  * recorded as applied.
@@ -105,14 +103,15 @@ export function applyEngineRename(input: {
     > (Number.isFinite(lastSyncedAtMs) ? lastSyncedAtMs : 0);
 
   const title = cleanEngineTitle(input.title);
-  const resolved = title === null ? null : resolveSessionTitle({
-    nameLocked: row.name_locked === 1,
-    isBotSession: Boolean(row.bot_id),
-    existingName: row.custom_name,
-    fallbackTitle: OPENCODE_FALLBACK_TITLE,
-    derived: { name: title, generated: true },
+  const result = title === null ? null : sessionsDb.applySessionTitle({
+    sessionId: row.session_id,
+    provider: 'opencode',
+    providerSessionId: input.providerSessionId,
+    name: title,
+    source: 'engine',
+    caller: 'opencode-engine-rename',
   });
-  const applied = title !== null && resolved === title && sessionsDb.applyEngineSessionName(row.session_id, title);
+  const applied = Boolean(result?.textChanged);
   if (!appIsBehind) {
     const now = Date.now();
     dropExpiredRecords(now);

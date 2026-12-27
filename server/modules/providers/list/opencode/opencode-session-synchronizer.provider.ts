@@ -137,11 +137,16 @@ export class OpenCodeSessionSynchronizer extends SqliteSessionSynchronizer<OpenC
       ? cleanEngineTitle(engineTitle)
       : null;
     if (title !== null) {
-      return { name: title, generated: true };
+      return { name: title, generated: true, source: 'engine' as const };
     }
     // No engine title yet: the first user text is only a placeholder, not a
     // name the engine generated, so it never replaces an existing synced name.
-    return { name: cleanEngineTitle(this.readFirstUserText(db, row.id) ?? ''), generated: false };
+    const fallbackName = cleanEngineTitle(this.readFirstUserText(db, row.id) ?? '');
+    return {
+      name: fallbackName,
+      generated: false,
+      source: fallbackName !== null ? 'content' as const : 'placeholder' as const,
+    };
   }
 
   /**

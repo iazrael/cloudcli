@@ -208,9 +208,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- id mid-run, or equals \`session_id\` for sessions discovered on disk.
     provider_session_id TEXT,
     custom_name TEXT,
-    -- 1 when the user renamed the session in the app: engine-generated titles
-    -- must never overwrite it. 0 (the default) means the name is app-derived
-    -- or engine-synced, so synchronizers keep following the engine's title.
+    -- Canonical owner of custom_name:
+    -- 'placeholder' < 'content' < 'engine' < 'ai' < 'engine_user' < 'user'.
+    -- Single arbiter for whether an incoming title write may overwrite custom_name.
+    title_source TEXT DEFAULT NULL,
+    -- 1 when the user renamed the session in the app: kept in sync with
+    -- title_source = 'user' for backward compatibility.
     name_locked INTEGER DEFAULT 0,
     -- Lifecycle state of CloudCLI's local automatic title generation:
     -- NULL (not yet attempted), 'generated' (applied), 'failed' (do not retry;

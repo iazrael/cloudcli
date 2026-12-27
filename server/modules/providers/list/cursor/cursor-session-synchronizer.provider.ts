@@ -6,12 +6,11 @@ import readline from 'node:readline';
 import { sessionsDb } from '@/modules/database/index.js';
 import { extractFirstValidJsonlData, findFilesRecursivelyCreatedAfter, normalizeSessionName, readFileTimestamps } from '@/shared/utils.js';
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
-import type { ProviderSessionWatchTarget } from '@/shared/types.js';
+import type { ProviderSessionWatchTarget, SessionTitleSource } from '@/shared/types.js';
 
 import { admitsWorkspacePath } from '../../shared/sessions/workspace-admission.js';
 import { applySessionWorktreePlacement } from '../../shared/sessions/session-worktree-placement.js';
 import { canonicalizeSessionProjectPath } from '../../shared/sessions/session-project-path-canonicalization.js';
-import { resolveSessionTitle } from '../../shared/sessions/session-title-resolution.js';
 
 import { getCursorDataDir } from './cursor-data-root.js';
 
@@ -19,6 +18,7 @@ type ParsedSession = {
   sessionId: string;
   projectPath: string;
   sessionName?: string;
+  titleSource?: SessionTitleSource;
 };
 
 /**
@@ -78,7 +78,11 @@ export class CursorSessionSynchronizer implements IProviderSessionSynchronizer {
         timestamps.createdAt,
         timestamps.updatedAt,
         filePath,
-        placement.worktree
+        placement.worktree,
+        {
+          source: parsed.titleSource ?? 'placeholder',
+          caller: 'sync:cursor',
+        },
       );
       processed += 1;
     }
@@ -109,7 +113,11 @@ export class CursorSessionSynchronizer implements IProviderSessionSynchronizer {
       timestamps.createdAt,
       timestamps.updatedAt,
       filePath,
-      placement.worktree
+      placement.worktree,
+      {
+        source: parsed.titleSource ?? 'placeholder',
+        caller: 'sync:cursor',
+      },
     );
   }
 
@@ -176,21 +184,13 @@ export class CursorSessionSynchronizer implements IProviderSessionSynchronizer {
         .trim()
         .split('\n')[0];
 
-      // Cursor generates no title of its own: the first line is a placeholder
-      // that fills a nameless row and never overwrites a synced or locked name.
-      const existingSession = sessionsDb.getSessionByProviderSessionId(sessionId)
-        ?? sessionsDb.getSessionById(sessionId);
-      const resolvedName = resolveSessionTitle({
-        nameLocked: existingSession?.name_locked === 1,
-        existingName: existingSession?.custom_name,
-        fallbackTitle: 'Untitled Cursor Session',
-        derived: { name: firstLine || null, generated: false },
-      });
-
+      // Cursor generates no title of its own: the first line is content-derived
+      // and precedence is decided atomically inside `sessionsDb.createSession`.
       return {
         sessionId,
         projectPath: canonicalProjectPath,
-        sessionName: normalizeSessionName(resolvedName ?? undefined, 'Untitled Cursor Session'),
+        sessionName: normalizeSessionName(firstLine || undefined, 'Untitled Cursor Session'),
+        titleSource: firstLine ? 'content' : 'placeholder',
       };
     });
   }

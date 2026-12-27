@@ -32,6 +32,8 @@ import type {
   ProviderQuotaResetCredit,
   ProviderSkillSource,
   QueuedChatMessage,
+  SessionTitleDecision,
+  SessionTitleSource,
   SubagentActivity,
   WorkspacePathValidationResult } from './types.js';
 
@@ -2025,6 +2027,226 @@ export function normalizeSessionName(rawValue: string | undefined, fallback: str
   }
 
   return normalized.slice(0, 120);
+}
+
+// ---------------------------
+//----------------- SESSION TITLE OWNERSHIP ------------
+const SESSION_TITLE_PLACEHOLDERS: ReadonlySet<string> = new Set([
+  '',
+  'New Session',
+  'Untitled Session',
+  'Untitled Claude Session',
+  'Untitled Codex Session',
+  'Untitled Cursor Session',
+  'Untitled OpenCode Session',
+  'Untitled ZCode Session',
+  'Untitled Antigravity Session',
+  'Antigravity Session',
+]);
+
+/**
+ * Precedence order for `SessionTitleSource`. Higher rank always overrides lower
+ * rank; same-rank updates are permitted only for `user`, `engine_user`, and
+ * `engine`. Consumed by `database`, `providers`, and `bots`.
+ */
+export const SESSION_TITLE_SOURCE_RANK: Record<SessionTitleSource, number> = {
+  placeholder: 0,
+  content: 1,
+  engine: 2,
+  ai: 3,
+  engine_user: 4,
+  user: 5,
+};
+
+const MUTABLE_SAME_RANK_TITLE_SOURCES: ReadonlySet<SessionTitleSource> = new Set([
+  'engine',
+  'engine_user',
+  'user',
+]);
+
+/**
+ * Returns true when `name` is empty or one of the app/provider placeholder titles.
+ * Consumed by `database`, `providers`, and `bots`.
+ */
+export function isPlaceholderSessionTitle(name: string | null | undefined): boolean {
+  return SESSION_TITLE_PLACEHOLDERS.has((name ?? '').trim());
+}
+
+/**
+ * Returns true when `value` is a valid `SessionTitleSource` enum string.
+ */
+function isSessionTitleSource(value: unknown): value is SessionTitleSource {
+  return typeof value === 'string' && value in SESSION_TITLE_SOURCE_RANK;
+}
+
+/**
+ * Resolves the effective `SessionTitleSource` for a persisted session row,
+ * falling back cleanly when a legacy row has `title_source = NULL`.
+ * Consumed by `database` (`sessions.db.ts`) and migration/title tests.
+ */
+export function inferSessionTitleSource(row: {
+  title_source?: string | null;
+  name_locked?: number | null;
+  auto_title_status?: string | null;
+  bot_id?: string | null;
+  custom_name?: string | null;
+}): SessionTitleSource {
+  if (row.name_locked === 1) {
+    return 'user';
+  }
+  if (isSessionTitleSource(row.title_source)) {
+    return row.title_source;
+  }
+  if (isPlaceholderSessionTitle(row.custom_name)) {
+    return 'placeholder';
+  }
+  if (row.auto_title_status === 'generated' || row.auto_title_status === 'legacy') {
+    return 'ai';
+  }
+  if (row.bot_id) {
+    return 'ai';
+  }
+  return 'engine';
+}
+
+/**
+ * Canonical title-ownership decision shared by all writers (user renames,
+ * engine-side manual renames, local AI title generators, Bot titles, provider
+ * synchronizers, and session merges). Pure and synchronous so callers can run
+ * it inside a SQLite transaction without TOCTOU races.
+ *
+ * Consumed by `database` (`sessions.db.ts`), `providers` (`session-title-resolution.ts`),
+ * and `bots` (via `sessionsDb.applySessionTitle`).
+ */
+export function decideSessionTitle(input: {
+  currentName: string | null | undefined;
+  currentSource: SessionTitleSource;
+  candidateName: string | null | undefined;
+  candidateSource: SessionTitleSource;
+  isBotSession?: boolean;
+}): SessionTitleDecision {
+  const currentName = input.currentName ?? null;
+  const currentSource = input.currentSource;
+  const candidateName = typeof input.candidateName === 'string'
+    ? input.candidateName.replace(/\s+/g, ' ').trim().slice(0, 120)
+    : '';
+  // Explicit user/engine_user renames may intentionally pick a string that
+  // matches a placeholder label (e.g. "New Session"); never downgrade them.
+  const isManualSource = input.candidateSource === 'user' || input.candidateSource === 'engine_user';
+  const candidateSource = !candidateName
+    || input.candidateSource === 'placeholder'
+    || (!isManualSource && isPlaceholderSessionTitle(candidateName))
+    ? 'placeholder'
+    : input.candidateSource;
+
+  if (!candidateName) {
+    return {
+      action: 'rejected',
+      reason: 'empty_candidate',
+      nextName: currentName,
+      nextSource: currentSource,
+      textChanged: false,
+      sourceChanged: false,
+    };
+  }
+
+  const textChanged = currentName !== candidateName;
+  const sourceChanged = currentSource !== candidateSource;
+  if (!textChanged && !sourceChanged) {
+    return {
+      action: 'unchanged',
+      reason: 'same_value',
+      nextName: currentName,
+      nextSource: currentSource,
+      textChanged: false,
+      sourceChanged: false,
+    };
+  }
+
+  const currentIsReal = !isPlaceholderSessionTitle(currentName);
+  const currentRank = SESSION_TITLE_SOURCE_RANK[currentSource];
+  const candidateRank = SESSION_TITLE_SOURCE_RANK[candidateSource];
+
+  if (candidateSource === 'user') {
+    return {
+      action: 'applied',
+      reason: 'user_override',
+      nextName: candidateName,
+      nextSource: candidateSource,
+      textChanged,
+      sourceChanged,
+    };
+  }
+
+  // Bot sessions keep their seeded or AI-generated non-placeholder titles
+  // against engine auto-titles and content fallbacks.
+  if (
+    input.isBotSession
+    && currentIsReal
+    && (candidateSource === 'engine' || candidateSource === 'content' || candidateSource === 'placeholder')
+  ) {
+    return {
+      action: 'rejected',
+      reason: 'bot_owns_title',
+      nextName: currentName,
+      nextSource: currentSource,
+      textChanged: false,
+      sourceChanged: false,
+    };
+  }
+
+  if (candidateRank > currentRank) {
+    return {
+      action: 'applied',
+      reason: textChanged ? 'higher_rank' : 'higher_rank_source_upgrade',
+      nextName: candidateName,
+      nextSource: candidateSource,
+      textChanged,
+      sourceChanged,
+    };
+  }
+
+  if (candidateRank < currentRank) {
+    return {
+      action: 'rejected',
+      reason: currentSource === 'user' ? 'locked_by_user' : 'lower_rank_blocked',
+      nextName: currentName,
+      nextSource: currentSource,
+      textChanged: false,
+      sourceChanged: false,
+    };
+  }
+
+  if (candidateSource === 'placeholder' && !currentName) {
+    return {
+      action: 'applied',
+      reason: 'empty_current',
+      nextName: candidateName,
+      nextSource: candidateSource,
+      textChanged: true,
+      sourceChanged,
+    };
+  }
+
+  if (MUTABLE_SAME_RANK_TITLE_SOURCES.has(candidateSource)) {
+    return {
+      action: 'applied',
+      reason: 'same_rank_mutable',
+      nextName: candidateName,
+      nextSource: candidateSource,
+      textChanged,
+      sourceChanged,
+    };
+  }
+
+  return {
+    action: 'rejected',
+    reason: 'same_rank_sticky',
+    nextName: currentName,
+    nextSource: currentSource,
+    textChanged: false,
+    sourceChanged: false,
+  };
 }
 
 // ---------------------------

@@ -58,9 +58,26 @@ async function findPrompt(target: CodexSessionTitleTarget, signal: AbortSignal):
   return null;
 }
 
-async function apply(target: CodexSessionTitleTarget, name: string, signal: AbortSignal, deadline: number): Promise<void> {
+async function apply(
+  target: CodexSessionTitleTarget,
+  name: string,
+  source: 'ai' | 'engine',
+  caller: string,
+  signal: AbortSignal,
+  deadline: number,
+): Promise<void> {
   if (!eligible(target, signal, deadline)) return;
-  if (sessionsDb.applyAutomaticSessionName(target.appSessionId, 'codex', target.nativeThreadId, name)) {
+  const result = sessionsDb.applySessionTitle({
+    sessionId: target.appSessionId,
+    provider: 'codex',
+    providerSessionId: target.nativeThreadId,
+    requireActive: true,
+    requireNonFork: true,
+    name,
+    source,
+    caller,
+  });
+  if (result.textChanged) {
     await awaitWithAbort(import('@/modules/websocket/index.js').then(({ broadcastSessionUpserted }) => broadcastSessionUpserted(target.appSessionId, { metadataOnly: true })), signal);
   }
 }
@@ -68,7 +85,7 @@ async function apply(target: CodexSessionTitleTarget, name: string, signal: Abor
 async function execute(target: CodexSessionTitleTarget, controller: AbortController, deadline: number): Promise<void> {
   if (!eligible(target, controller.signal, deadline)) return;
   const native = readNative(await awaitWithAbort(readCodexResidentMetadata({ ...target, appSessionId: target.residentKey ?? target.appSessionId, method: 'thread/read', timeoutMs: Math.max(1, deadline - Date.now()) }), controller.signal), target);
-  if (native.name) { await apply(target, native.name, controller.signal, deadline); return; }
+  if (native.name) { await apply(target, native.name, 'engine', 'codex-native-title', controller.signal, deadline); return; }
   if (typeof native.modelProvider !== 'string' || !native.modelProvider.trim()) throw new AppError('Codex title provider is unknown.', { code: 'CODEX_TITLE_PROVIDER', statusCode: 502 });
   const prompt = await findPrompt(target, controller.signal);
   if (!prompt || !eligible(target, controller.signal, deadline)) return;
@@ -82,9 +99,11 @@ async function execute(target: CodexSessionTitleTarget, controller: AbortControl
   await generateCodexThreadTitle({ target, prompt, model, modelProvider: native.modelProvider, effort, deadline, signal: controller.signal }, async (title, call) => {
     if (!eligible(target, controller.signal, deadline)) return;
     const latest = readNative(await call('thread/read', { threadId: target.nativeThreadId }), target);
-    if (latest.name) { await apply(target, latest.name, controller.signal, deadline); return; }
+    if (latest.name) { await apply(target, latest.name, 'engine', 'codex-native-title', controller.signal, deadline); return; }
     if (!eligible(target, controller.signal, deadline)) return;
     let saved = title;
+    let source: 'ai' | 'engine' = 'ai';
+    let caller = 'codex-title';
     try { await call('thread/name/set', { threadId: target.nativeThreadId, name: title }); }
     catch (error) {
       if (!eligible(target, controller.signal, deadline)) return;
@@ -92,8 +111,12 @@ async function execute(target: CodexSessionTitleTarget, controller: AbortControl
       const recovered = readNative(await call('thread/read', { threadId: target.nativeThreadId }), target);
       if (!recovered.name) throw new AppError('Codex title save was not confirmed.', { code: 'CODEX_TITLE_SAVE_UNKNOWN', statusCode: 502 });
       saved = recovered.name;
+      if (recovered.name !== title) {
+        source = 'engine';
+        caller = 'codex-title-recovered';
+      }
     }
-    await apply(target, saved, controller.signal, deadline);
+    await apply(target, saved, source, caller, controller.signal, deadline);
   });
 }
 

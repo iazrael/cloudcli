@@ -219,7 +219,7 @@ test('a content-derived name never overwrites an existing name but fills empty o
   try {
     await withIsolatedDatabase(async () => {
       sessionsDb.createSession('sess_derived_real', 'zcode', fixtureWorkspacePath('sess_derived_real'), 'Earlier real name');
-      sessionsDb.createSession('sess_derived_fallback', 'zcode', fixtureWorkspacePath('sess_derived_fallback'), 'Untitled Fixture');
+      sessionsDb.createSession('sess_derived_fallback', 'zcode', fixtureWorkspacePath('sess_derived_fallback'), 'Untitled Fixture', undefined, undefined, null, null, { source: 'placeholder' });
 
       const synchronizer = new FixtureSynchronizer(dbPath);
       await synchronizer.synchronize();
@@ -466,6 +466,60 @@ test('synchronize skips rows marked or purged as ephemeral while async placement
   } finally {
     setSessionWorktreeHomeResolver(null);
     unmarkEphemeralNativeSession('zcode', 'ephemeral_mid_flight');
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('synchronize never clobbers ai or user titles written while async placement is in flight', async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'sqlite-synchronizer-title-race-'));
+  const dbPath = await createFixtureDatabase(tempDir, [
+    { id: 'race_ai', title: 'English Native Title', updated_ms: 5_000 },
+    { id: 'race_user', title: 'Another Native Title', updated_ms: 4_000 },
+  ]);
+
+  try {
+    await withIsolatedDatabase(async () => {
+      sessionsDb.createAppSession('app-race-ai', 'zcode', fixtureWorkspacePath('race_ai'), 'New Session');
+      sessionsDb.assignProviderSessionId('app-race-ai', 'race_ai');
+      sessionsDb.createAppSession('app-race-user', 'zcode', fixtureWorkspacePath('race_user'), 'New Session');
+      sessionsDb.assignProviderSessionId('app-race-user', 'race_user');
+
+      setSessionWorktreeHomeResolver(async (workspacePath) => {
+        if (workspacePath.endsWith('race_ai')) {
+          sessionsDb.applySessionTitle({
+            sessionId: 'app-race-ai',
+            provider: 'zcode',
+            providerSessionId: 'race_ai',
+            name: '中文 AI 标题',
+            source: 'ai',
+            caller: 'test-ai-title',
+          });
+        } else if (workspacePath.endsWith('race_user')) {
+          sessionsDb.applySessionTitle({
+            sessionId: 'app-race-user',
+            name: '用户手动标题',
+            source: 'user',
+            caller: 'test-user-rename',
+          });
+        }
+        return null;
+      });
+
+      const synchronizer = new FixtureSynchronizer(dbPath);
+      await synchronizer.synchronize();
+
+      const aiRow = sessionsDb.getSessionById('app-race-ai');
+      assert.equal(aiRow?.custom_name, '中文 AI 标题');
+      assert.equal(aiRow?.title_source, 'ai');
+      assert.equal(aiRow?.name_locked, 0);
+
+      const userRow = sessionsDb.getSessionById('app-race-user');
+      assert.equal(userRow?.custom_name, '用户手动标题');
+      assert.equal(userRow?.title_source, 'user');
+      assert.equal(userRow?.name_locked, 1);
+    });
+  } finally {
+    setSessionWorktreeHomeResolver(null);
     await rm(tempDir, { recursive: true, force: true });
   }
 });

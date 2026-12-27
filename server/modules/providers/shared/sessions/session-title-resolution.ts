@@ -1,63 +1,65 @@
-/**
- * Shared decision for which session name a synchronizer write may land.
- *
- * Engines keep their own session titles (Claude's ai-title, Codex's
- * thread_name, the `title` column of the shared SQLite stores). A synchronizer
- * rescan sees the engine's current title on every pass, and the rule below
- * decides what belongs in `sessions.custom_name`:
- *
- * - a user rename (`name_locked`) is final — no engine title overwrites it;
- * - a Bot session (`isBotSession`) owns its title via `BotTitleGenerator` (with
- *   stripped first-prompt fallback), so no engine auto-title overwrites an
- *   existing non-placeholder Bot session name;
- * - an engine-generated title follows the engine, replacing even an earlier
- *   synced name;
- * - a content-derived name (first user prompt, rotating last prompt) only
- *   fills a nameless or placeholder row — following it would drift the title
- *   on every turn.
- */
+import type { SessionTitleSource } from '@/shared/types.js';
+import { decideSessionTitle, isPlaceholderSessionTitle } from '@/shared/utils.js';
 
+/**
+ * Shared title metadata returned by provider synchronizers.
+ *
+ * All writes converge on `decideSessionTitle()` / `sessionsDb.applySessionTitle()`
+ * using the canonical precedence order:
+ * `placeholder < content < engine < ai < engine_user < user`.
+ */
 export type DerivedSessionTitle = {
   /** Best title visible right now; null when the engine offers none. */
   name: string | null;
   /** True when the engine generated the title itself (its own naming). */
   generated: boolean;
+  /** Explicit ownership source; inferred from `generated` when omitted. */
+  source?: SessionTitleSource;
 };
 
-const GENERIC_PLACEHOLDER_TITLES: ReadonlySet<string> = new Set([
-  'Untitled Session',
-  'New Session',
-]);
+/**
+ * Resolves the canonical `SessionTitleSource` for a `DerivedSessionTitle`.
+ * Consumed by `SqliteSessionSynchronizer` and provider synchronizer tests.
+ */
+export function resolveDerivedTitleSource(derived: DerivedSessionTitle): SessionTitleSource {
+  if (!derived.name || isPlaceholderSessionTitle(derived.name)) {
+    return 'placeholder';
+  }
+  return derived.source ?? (derived.generated ? 'engine' : 'content');
+}
 
 export function resolveSessionTitle(input: {
   nameLocked: boolean;
   isBotSession?: boolean;
   existingName: string | null | undefined;
+  existingSource?: SessionTitleSource | null;
   fallbackTitle: string;
   derived: DerivedSessionTitle;
 }): string | null {
-  if (input.nameLocked) {
-    return input.existingName ?? null;
-  }
-
   const existingName = input.existingName ?? null;
-  const hasRealExistingName = Boolean(
-    existingName
-    && existingName !== input.fallbackTitle
-    && !GENERIC_PLACEHOLDER_TITLES.has(existingName),
-  );
+  const currentSource: SessionTitleSource = input.nameLocked
+    ? 'user'
+    : (input.existingSource ?? (isPlaceholderSessionTitle(existingName) ? 'placeholder' : 'engine'));
 
-  if (input.isBotSession && hasRealExistingName) {
+  if (input.nameLocked) {
     return existingName;
   }
 
-  if (input.derived.generated && input.derived.name) {
-    return input.derived.name;
-  }
+  const candidateName = input.derived.name ?? input.fallbackTitle;
+  const candidateSource = input.derived.name
+    ? resolveDerivedTitleSource(input.derived)
+    : 'placeholder';
 
-  if (hasRealExistingName) {
-    return existingName;
-  }
+  const decision = decideSessionTitle({
+    currentName: existingName,
+    currentSource,
+    candidateName,
+    candidateSource,
+    isBotSession: input.isBotSession,
+  });
 
-  return input.derived.name ?? input.fallbackTitle;
+  if (decision.action === 'applied') {
+    return decision.nextName;
+  }
+  return existingName ?? input.fallbackTitle;
 }

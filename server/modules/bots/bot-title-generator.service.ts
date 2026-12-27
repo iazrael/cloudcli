@@ -285,7 +285,15 @@ export function createBotTitleGenerator(options: {
             return;
           }
 
-          if (sessionsDb.applyEngineSessionName(sessionId, generatedTitle)) {
+          const result = sessionsDb.applySessionTitle({
+            sessionId,
+            name: generatedTitle,
+            source: 'ai',
+            caller: 'bot-title',
+            requireActive: true,
+            expectedBotId: bot.botId,
+          });
+          if (result.textChanged) {
             options.onTitleApplied?.(sessionId, generatedTitle);
             void broadcastSessionUpserted(sessionId, { metadataOnly: true }).catch((error: unknown) => {
               console.warn('[BotTitleGenerator] Failed to broadcast generated Bot session title:', error);

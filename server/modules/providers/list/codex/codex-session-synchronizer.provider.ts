@@ -13,17 +13,17 @@ import {
   readFileTimestamps,
 } from '@/shared/utils.js';
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
-import type { ProviderSessionWatchTarget } from '@/shared/types.js';
+import type { ProviderSessionWatchTarget, SessionTitleSource } from '@/shared/types.js';
 
 import { admitsWorkspacePath } from '../../shared/sessions/workspace-admission.js';
 import { applySessionWorktreePlacement } from '../../shared/sessions/session-worktree-placement.js';
 import { canonicalizeSessionProjectPath } from '../../shared/sessions/session-project-path-canonicalization.js';
-import { resolveSessionTitle } from '../../shared/sessions/session-title-resolution.js';
 
 type ParsedSession = {
   sessionId: string;
   projectPath: string;
   sessionName?: string;
+  titleSource?: SessionTitleSource;
 };
 
 /**
@@ -76,7 +76,11 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
         timestamps.createdAt,
         timestamps.updatedAt,
         filePath,
-        placement.worktree
+        placement.worktree,
+        {
+          source: parsed.titleSource ?? 'placeholder',
+          caller: 'sync:codex',
+        },
       );
       processed += 1;
     }
@@ -109,7 +113,11 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
       timestamps.createdAt,
       timestamps.updatedAt,
       filePath,
-      placement.worktree
+      placement.worktree,
+      {
+        source: parsed.titleSource ?? 'placeholder',
+        caller: 'sync:codex',
+      },
     );
   }
 
@@ -177,25 +185,21 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
     };
     const threadName = sanitizeCandidate(nameMap.get(parsed.sessionId));
     let sessionName = threadName;
+    let titleSource: SessionTitleSource = threadName ? 'engine' : 'placeholder';
     if (!sessionName) {
-      sessionName = sanitizeCandidate(await this.extractLastAgentMessageFromEnd(filePath));
+      const lastMessage = sanitizeCandidate(await this.extractLastAgentMessageFromEnd(filePath));
+      if (lastMessage) {
+        sessionName = lastMessage;
+        titleSource = 'content';
+      }
     }
 
-    // App-created sessions are keyed by an app id, so disk-discovered provider
-    // ids must be resolved through the provider-id mapping first.
-    const existingSession = sessionsDb.getSessionByProviderSessionId(parsed.sessionId)
-      ?? sessionsDb.getSessionById(parsed.sessionId);
-    const resolvedName = resolveSessionTitle({
-      nameLocked: existingSession?.name_locked === 1,
-      isBotSession: Boolean(existingSession?.bot_id),
-      existingName: existingSession?.custom_name,
-      fallbackTitle: 'Untitled Codex Session',
-      derived: { name: sessionName ?? null, generated: Boolean(threadName) },
-    });
-
+    // Precedence is decided atomically inside `sessionsDb.createSession` so
+    // concurrent AI/user/Bot renames during async placement can never be overwritten.
     return {
       ...parsed,
-      sessionName: normalizeSessionName(resolvedName ?? undefined, 'Untitled Codex Session'),
+      sessionName: normalizeSessionName(sessionName, 'Untitled Codex Session'),
+      titleSource: sessionName ? titleSource : 'placeholder',
     };
   }
 
