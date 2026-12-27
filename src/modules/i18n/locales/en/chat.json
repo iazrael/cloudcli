@@ -160,6 +160,7 @@
     "uncertain": "Delivery uncertain; do not resend",
     "cancel": "Cancel recording",
     "error": "Voice operation did not complete ({{code}})",
+    "captureStalled": "Microphone produced no audio ({{code}}). Refresh the page and try again.",
     "dismiss": "Dismiss",
     "checkStatus": "Check delivery",
     "input": "Voice input",

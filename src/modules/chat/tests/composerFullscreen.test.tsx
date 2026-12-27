@@ -210,6 +210,7 @@ describe('ChatComposer fullscreen editor', () => {
       voiceFixture.state=state; voiceFixture.text='real subtitle';
       rerender(<ChatComposer {...props} providerLabel={state}/>);
       assert.ok(body.querySelector('.voice-inline-row'));
+      assert.ok(body.classList.contains('voice-dictating'));
       assert.ok(textarea.readOnly && !textarea.disabled);
       assert.equal(textarea.value,'keep draft');
       assert.notEqual(document.activeElement,textarea);
@@ -238,6 +239,9 @@ describe('ChatComposer fullscreen editor', () => {
     assert.ok(screen.getAllByText('voice.checkStatus').length);
     fireEvent.click(screen.getByRole('button',{name:'voice.dismiss'}));
     assert.equal(voiceFixture.dismiss.mock.calls.length,1);
+    voiceFixture.state='idle'; voiceFixture.error='capture_stalled';
+    rerender(<ChatComposer {...props} providerLabel='capture_stalled'/>);
+    assert.equal(screen.getByRole('alert').textContent, 'voice.captureStalled');
     voiceFixture.state='idle'; voiceFixture.error=null;
     rerender(<ChatComposer {...props}/>);
     assert.equal(screen.getByPlaceholderText('Type a message...'),textarea);

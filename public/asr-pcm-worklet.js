@@ -12,13 +12,20 @@ class AsrPcmProcessor extends AudioWorkletProcessor {
     this.frame = new Int16Array(640);
     this.offset = 0;
     this.active = true;
+    this.processCalls = 0;
+    this.emptyInputCalls = 0;
+    this.reportedStart = false;
     this.port.onmessage = ({data}) => {
       if (data !== 'flush' || !this.active) return;
       this.active = false;
       this.buffer.push(...new Array(radius).fill(0));
       this.consume();
       this.emit();
-      this.port.postMessage({type:'flushed'});
+      this.port.postMessage({
+        type: 'flushed',
+        processCalls: this.processCalls,
+        emptyInputCalls: this.emptyInputCalls,
+      });
     };
   }
   emit() {
@@ -54,14 +61,25 @@ class AsrPcmProcessor extends AudioWorkletProcessor {
   }
   process(inputs) {
     if (!this.active) return false;
+    this.processCalls++;
     const channels = inputs[0];
-    if (channels?.length) {
+    if (channels?.length && channels[0]?.length) {
+      if (!this.reportedStart) {
+        this.reportedStart = true;
+        this.port.postMessage({ type: 'process_started', emptyInput: false });
+      }
       for (let i = 0; i < channels[0].length; i++) {
         let sum = 0;
         for (const channel of channels) sum += channel[i];
         this.buffer.push(sum / channels.length);
       }
       this.consume();
+    } else {
+      this.emptyInputCalls++;
+      if (!this.reportedStart) {
+        this.reportedStart = true;
+        this.port.postMessage({ type: 'process_started', emptyInput: true });
+      }
     }
     return true;
   }

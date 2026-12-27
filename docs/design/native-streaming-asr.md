@@ -157,8 +157,11 @@ sequenceDiagram
 
 - **按钮稳定占位**：仅在安全上下文（HTTPS 或本机 localhost）下展示语音入口；非 HTTPS 页面不显示、不轮询。安全上下文中模型就绪后麦克风按钮常驻占位，断网（WS 未连或短时轮询失败）、AI 回复、提交或存在审批/提问卡期间保持占位并淡色禁用，不再卸载 DOM。
 - **按下即录与连接并行**：
-  - 麦克风授权后初始化 `AudioContext`，正常停录后停轨断连，保留运行中的上下文和已加载的 Worklet。诊断中曾出现复用的上下文显示 `running`，连续多次录音却没有产生 PCM 帧。收尾确认没有采到 PCM 后，关闭并丢弃缓存的上下文，下次录音重新初始化。无音频的回合仍报原错误，极短录音也可能触发一次重建。用回归测试覆盖零帧收尾、零帧收尾超时和下一次正常提交，iPhone 上连续录音的表现待真机验证。
+  - 麦克风授权后初始化 `AudioContext`，桌面端正常停录后停轨断连并保留运行中的上下文与已加载的 Worklet；切后台（`visibilitychange` 不可见或 `pagehide`）与任意零帧失败（含 `empty`、`flush_timeout`、`audio_idle`、`capture_stalled`）时关闭并丢弃缓存上下文，避免把活跃 `AudioContext` 带入后台；iOS/iPadOS 端每回合停录后直接关闭 `AudioContext`（实测重建仅 ~6ms），避免跨回合常驻在切后台后毒化页面音频会话。
+  - 本地 Worklet 启动采音后若 2s 内未收到首帧 PCM，前端立即中止本回合（必要时先发 `cancel`）、丢弃缓存上下文并报 `capture_stalled` 提示刷新页面重试，不再干等服务端 10s `audio_idle`。Worklet 在 `flushed` 事件中附带 `processCalls` / `emptyInputCalls` 计数写入 `voiceTrace`，并在 `dispose` 关闭 socket 前先解绑事件监听，避免每次回合收尾向诊断日志写入假的 `fail: connection`。
   - 获取麦克风流后立即启动本地 Worklet 采音、驱动电平波形并进入录音态，在服务端 `ready` 到达前将 PCM 帧保存在有界预缓冲（上限 300 帧 ≈ 12s，客户端 WS `bufferedAmount` 上限 512KB）内；同时并行执行 `prepareTarget`、`asrTicket` 与 `/ws/voice` 建连。`ready` 到达后按序补发缓冲帧，不丢首字；若在 `getUserMedia` 阶段取消，不申请票据并立即停轨。
+  - 听写态下（`.voice-dictating`）输入框文本与高亮层以更高权重占满 100% 宽度，不再被非听写态 `calc(100% - 44px)` 同权重规则覆盖。
+  - 回归测试覆盖 iOS 每回合关闭、切后台关闭共享上下文、2s 无帧快速报 `capture_stalled`、`audio_idle` 丢弃上下文、`dispose` 后不再写入假 `fail: connection`、Worklet 回调计数及听写态 `.voice-dictating` 挂载；iPhone 切后台恢复后的连续录音表现仍需真机验证。
 - **收尾兜底与诊断细分**：
   - 点停止后若 2s 内未收到 Worklet `flushed` 事件但已有已采/已发音频帧，直接按已发出的 `lastSeq` 正常 `finish`，不再误报 `timeout` 丢弃已说内容；拆分超时码为 `connect_timeout` / `flush_timeout` / `audio_timeout`，拆分过载码为 `socket_overload` / `prebuffer_overload` / `frame_size_invalid`。
   - 前端关键节点（起录、mic 就绪、WS ready、补发、收尾、失败，仅含耗时/计数/状态/错误码，不含音频和字幕）写入诊断报告 `voiceTrace`，支持在「设置 -> 诊断」导出。

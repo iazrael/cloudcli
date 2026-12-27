@@ -224,6 +224,7 @@
     "uncertain": "提交状态待核对，请勿重复发送",
     "cancel": "取消录音",
     "error": "语音操作未完成（{{code}}）",
+    "captureStalled": "麦克风未采集到音频（{{code}}），请刷新页面后重试",
     "dismiss": "关闭",
     "checkStatus": "查询发送状态",
     "input": "语音输入",

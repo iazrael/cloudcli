@@ -888,7 +888,13 @@ function ChatComposer({
               <span role="status" className="font-medium">{voice.state === 'uncertain' ? t('voice.uncertain') : t('voice.input')}</span>
             </div>
             {/* Dictated text lives in the draft itself now; the banner only reports errors. */}
-            {voice.error && <p role="alert" className="text-destructive">{t('voice.error', {code: voice.error})}</p>}
+            {voice.error && (
+              <p role="alert" className="text-destructive">
+                {voice.error === 'capture_stalled'
+                  ? t('voice.captureStalled', { code: voice.error })
+                  : t('voice.error', { code: voice.error })}
+              </p>
+            )}
             {voice.state === 'idle' && (
               <div className="mt-2 flex flex-wrap gap-3">
                 <button type="button" className="underline" onClick={voice.dismiss}>{t('voice.dismiss')}</button>

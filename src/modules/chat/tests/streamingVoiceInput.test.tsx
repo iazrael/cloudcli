@@ -244,6 +244,11 @@ test.each(['permission','ticket'])('setup timeout releases even late audio durin
     else api.asrTicket.mockImplementationOnce(() => new Promise(() => {}));
     const hook = renderHook(() => useVoiceInput('session-1',target,vi.fn(),'1'));
     await act(async () => { void hook.result.current.start(); });
+    // During ticket fetch, local capture is already active; feed a PCM frame so stall detection does not preempt connect_timeout.
+    if (phase === 'ticket') {
+      await act(async () => { await Promise.resolve(); });
+      act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(12) }));
+    }
     await act(async () => vi.advanceTimersByTimeAsync(15001).then(() => undefined));
     expect(hook.result.current.error).toBe('connect_timeout');
     if (phase === 'permission') await act(async () => resolve(stream));
@@ -474,4 +479,171 @@ test('does not create or cache AudioContext when the first start is cancelled du
   expect(hook.result.current.state).toBe('recording');
   act(() => hook.result.current.cancel());
   hook.unmount();
+});
+
+test('closes shared AudioContext on background visibilitychange and pagehide', async () => {
+  const hook = await ready();
+  act(() => hook.result.current.cancel());
+  expect(FakeContext.instances).toHaveLength(1);
+  expect(FakeContext.instances[0].close).not.toHaveBeenCalled();
+
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+  try {
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  } finally {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+  }
+  expect(FakeContext.instances[0].close).toHaveBeenCalledTimes(1);
+
+  // Next recording creates a fresh AudioContext; pagehide also closes it.
+  await act(async () => hook.result.current.start());
+  expect(FakeContext.instances).toHaveLength(2);
+  act(() => hook.result.current.cancel());
+  expect(FakeContext.instances[1].close).not.toHaveBeenCalled();
+  act(() => { window.dispatchEvent(new Event('pagehide')); });
+  expect(FakeContext.instances[1].close).toHaveBeenCalledTimes(1);
+  hook.unmount();
+});
+
+test('does not keep a shared AudioContext alive across turns on iOS devices', async () => {
+  const originalUa = navigator.userAgent;
+  Object.defineProperty(navigator, 'userAgent', {
+    configurable: true,
+    value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+  });
+  try {
+    const hook = await ready();
+    act(() => hook.result.current.cancel());
+    expect(FakeContext.instances).toHaveLength(1);
+    expect(FakeContext.instances[0].close).toHaveBeenCalledTimes(1);
+
+    await act(async () => hook.result.current.start());
+    expect(FakeContext.instances).toHaveLength(2);
+    expect(FakeContext.instances[1].audioWorklet.addModule).toHaveBeenCalledTimes(1);
+    act(() => hook.result.current.cancel());
+    expect(FakeContext.instances[1].close).toHaveBeenCalledTimes(1);
+    hook.unmount();
+  } finally {
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: originalUa });
+  }
+});
+
+test('fails fast with capture_stalled when zero PCM arrives within 2s and records worklet start diagnostics', async () => {
+  vi.useFakeTimers();
+  try {
+    const hook = renderHook(() => useVoiceInput('session-1', target, vi.fn(), '1'));
+    await act(async () => { await hook.result.current.start(); });
+    act(() => latest().open());
+    await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-stalled', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+    // Case 1: worklet never invoked process().
+    await act(async () => { await vi.advanceTimersByTimeAsync(2001); });
+    expect(hook.result.current.state).toBe('idle');
+    expect(hook.result.current.error).toBe('capture_stalled');
+    expect(JSON.parse(latest().sent.at(-1) as string)).toEqual({ type: 'cancel', turnId: 'turn-stalled' });
+    expect(FakeContext.instances[0].close).toHaveBeenCalledTimes(1);
+    const stalledEvents = readVoiceDiagnostics().filter(e => e.event === 'capture_stalled');
+    expect(stalledEvents).toHaveLength(1);
+    expect(stalledEvents[0]).toMatchObject({ processStarted: false });
+    expect(readVoiceDiagnostics().filter(e => e.event === 'fail')).toHaveLength(0);
+
+    // Case 2: worklet ran process() but received empty input channels.
+    clearVoiceDiagnostics();
+    await act(async () => { await hook.result.current.start(); });
+    act(() => node().emit({ type: 'process_started', emptyInput: true }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2001); });
+    expect(hook.result.current.error).toBe('capture_stalled');
+    expect(readVoiceDiagnostics().find(e => e.event === 'capture_stalled')).toMatchObject({
+      processStarted: true,
+      emptyInput: true,
+    });
+    hook.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('receiving PCM within 2s cancels capture_stalled detection', async () => {
+  vi.useFakeTimers();
+  try {
+    const hook = renderHook(() => useVoiceInput('session-1', target, vi.fn(), '1'));
+    await act(async () => { await hook.result.current.start(); });
+    act(() => latest().open());
+    await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-ok', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(42) }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(hook.result.current.state).toBe('recording');
+    expect(hook.result.current.error).toBeNull();
+    act(() => hook.result.current.cancel());
+    hook.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('closes shared AudioContext on audio_idle zero-frame receipt and never logs spurious fail:connection on teardown', async () => {
+  const accepted = vi.fn();
+  const hook = await ready(accepted);
+  const firstCtx = FakeContext.instances[0];
+  act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(50) }));
+  act(() => hook.result.current.finish());
+  act(() => node().emit({ type: 'flushed', processCalls: 12, emptyInputCalls: 0 }));
+  const firstReq = JSON.parse(latest().sent[0] as string).clientRequestId;
+  act(() => latest().deliver({ type: 'receipt', clientRequestId: firstReq, sessionId: 'session-1', status: 'accepted' }));
+  expect(accepted).toHaveBeenCalledTimes(1);
+  // Closing the socket during dispose must not record a spurious fail:connection event.
+  expect(readVoiceDiagnostics().filter(e => e.event === 'fail')).toHaveLength(0);
+  expect(readVoiceDiagnostics().find(e => e.event === 'flush_done')).toMatchObject({
+    processCalls: 12,
+    emptyInputCalls: 0,
+  });
+
+  // Server audio_idle on a zero-frame turn must discard the cached context.
+  clearVoiceDiagnostics();
+  await act(async () => hook.result.current.start());
+  expect(FakeContext.instances).toHaveLength(1);
+  act(() => latest().open());
+  act(() => latest().deliver({ type: 'ready', turnId: 'turn-idle', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+  const idleReq = JSON.parse(latest().sent[0] as string).clientRequestId;
+  act(() => latest().deliver({ type: 'receipt', clientRequestId: idleReq, sessionId: 'session-1', status: 'failed', code: 'audio_idle' }));
+  expect(hook.result.current.error).toBe('audio_idle');
+  expect(firstCtx.close).toHaveBeenCalledTimes(1);
+  expect(readVoiceDiagnostics().filter(e => e.event === 'fail')).toHaveLength(0);
+  hook.unmount();
+});
+
+test('production worklet reports process_started and process/emptyInput counts on flush', () => {
+  let Processor: new () => {
+    port: { onmessage: (event: { data: string }) => void; postMessage: (message: Record<string, unknown>) => void };
+    process: (input: Float32Array[][]) => boolean;
+  };
+  const posted: Array<Record<string, unknown>> = [];
+  class Worklet {
+    port = {
+      onmessage: () => {},
+      postMessage: (message: Record<string, unknown>) => { posted.push(message); },
+    };
+  }
+  vm.runInNewContext(fs.readFileSync('public/asr-pcm-worklet.js', 'utf8'), {
+    AudioWorkletProcessor: Worklet,
+    sampleRate: 48000,
+    registerProcessor: (_: string, ctor: typeof Processor) => { Processor = ctor; },
+  });
+  const processor = new Processor!();
+  processor.process([[]]);
+  processor.process([[new Float32Array(0)]]);
+  processor.process([]);
+  processor.port.onmessage({ data: 'flush' });
+  expect(posted).toEqual([
+    { type: 'process_started', emptyInput: true },
+    { type: 'flushed', processCalls: 3, emptyInputCalls: 3 },
+  ]);
+
+  const nonEmptyPosted: Array<Record<string, unknown>> = [];
+  const processor2 = new Processor!();
+  processor2.port.postMessage = (message: Record<string, unknown>) => { nonEmptyPosted.push(message); };
+  processor2.process([[new Float32Array(128).fill(0.1)]]);
+  processor2.port.onmessage({ data: 'flush' });
+  expect(nonEmptyPosted[0]).toEqual({ type: 'process_started', emptyInput: false });
+  expect(nonEmptyPosted.at(-1)).toEqual({ type: 'flushed', processCalls: 1, emptyInputCalls: 0 });
 });

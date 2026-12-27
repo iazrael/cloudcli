@@ -31,6 +31,9 @@ type Turn = {
   intent: 'record' | 'flush' | 'finished';
   segments: Map<number, { revision: number; text: string; final: boolean }>;
   timer?: ReturnType<typeof setTimeout>;
+  firstFrameTimer?: ReturnType<typeof setTimeout>;
+  processStarted?: boolean;
+  emptyInput?: boolean;
   checking?: boolean;
   confirmedUnknown?: boolean;
 };
@@ -40,11 +43,18 @@ const MAX_PREBUFFER_FRAMES = 300;
 // Must exceed full preBuffer drain (~300 * 1288B = 386KB) so ready burst never trips false overload.
 const MAX_SOCKET_BUFFERED_BYTES = 512 * 1024;
 const CONNECT_TIMEOUT_MS = 15_000;
+const CAPTURE_STALL_MS = 2_000;
 const FLUSH_TIMEOUT_MS = 2_000;
 const RECEIPT_TIMEOUT_MS = 8_000;
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const subtitles = (turn: Turn) => [...turn.segments].sort(([a], [b]) => a - b).map(([, segment]) => segment.text).filter(Boolean).join(' ');
+
+function isIosDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  if (/iPad|iPhone|iPod/i.test(navigator.userAgent || '')) return true;
+  return navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1;
+}
 
 function packFrame(seq: number, samples: Int16Array): ArrayBuffer {
   const binary = new ArrayBuffer(VOICE_HEADER_BYTES + samples.length * 2);
@@ -131,6 +141,8 @@ export function useVoiceInput(
 
   const stopAudio = useCallback((turn: Turn) => {
     resetMeter();
+    clearTimeout(turn.firstFrameTimer);
+    turn.firstFrameTimer = undefined;
     turn.stream?.getTracks().forEach((track) => {track.onended = null; track.onmute = null; track.stop();});
     turn.stream = undefined;
     if (turn.capture) {turn.capture.port.onmessage = null; turn.capture.disconnect(); turn.capture = undefined;}
@@ -139,9 +151,10 @@ export function useVoiceInput(
       const ctx = turn.context;
       ctx.onstatechange = null;
       turn.context = undefined;
-      // Keep the shared AudioContext running (only tracks & graph nodes are stopped);
-      // repeatedly calling suspend/resume on iOS Safari/PWA can wedge the context in suspended/interrupted.
+      // Keep the shared AudioContext running on desktop (only tracks & graph nodes are stopped);
+      // on iOS, sharedContextRef is not populated so every turn closes its context cleanly.
       if (ctx !== sharedContextRef.current && ctx.state !== 'closed') {
+        if (workletLoadedContextRef.current === ctx) workletLoadedContextRef.current = null;
         void ctx.close().catch(() => console.warn('[voice] Audio context did not close'));
       }
     }
@@ -151,11 +164,21 @@ export function useVoiceInput(
     turnRef.current = null;
     turn.abort.abort();
     clearTimeout(turn.timer);
+    clearTimeout(turn.firstFrameTimer);
+    turn.firstFrameTimer = undefined;
     turn.preBuffer.length = 0;
     stopAudio(turn);
-    // A running context can still produce zero PCM on iOS. Rebuild it on the next recording.
-    if (!turn.seq && (reason === 'empty' || reason === 'flush_timeout')) closeSharedContext();
-    if (turn.socket && turn.socket.readyState < WebSocket.CLOSING) turn.socket.close();
+    // Any failure with zero sent frames (empty, flush_timeout, audio_idle, capture_stalled, etc.) invalidates the cached context.
+    if (!turn.seq && reason) closeSharedContext();
+    if (turn.socket) {
+      const sock = turn.socket;
+      sock.onopen = null;
+      sock.onmessage = null;
+      sock.onerror = null;
+      sock.onclose = null;
+      turn.socket = undefined;
+      if (sock.readyState < WebSocket.CLOSING) sock.close();
+    }
     setState('idle');
     setError(reason ?? null);
     setText(preserve ? subtitles(turn) : '');
@@ -315,7 +338,18 @@ export function useVoiceInput(
     void checkReceipt(recovery);
   }, [scope, account, cancel, dispose, checkReceipt]);
   useEffect(() => {
-    const invisible = () => { if (document.visibilityState !== 'visible') cancel(); };
+    // Close any cached running AudioContext before the page goes to background so iOS/WebKit
+    // never suspends an active audio graph in the background.
+    const invisible = () => {
+      if (document.visibilityState !== 'visible') {
+        cancel();
+        closeSharedContext();
+      }
+    };
+    const pageHide = () => {
+      cancel();
+      closeSharedContext();
+    };
     const blur = () => { if (turnRef.current?.capture) cancel(); };
     const generation = getChatDraftSessionGeneration();
     const unsubscribe = subscribeToChatDrafts(() => {
@@ -337,13 +371,13 @@ export function useVoiceInput(
     authEvents.forEach(event=>window.addEventListener(event,authChanged));
     document.addEventListener('visibilitychange', invisible);
     window.addEventListener('blur', blur);
-    window.addEventListener('pagehide', cancel);
+    window.addEventListener('pagehide', pageHide);
     return () => {
       unsubscribe();
       authEvents.forEach(event=>window.removeEventListener(event,authChanged));
       document.removeEventListener('visibilitychange', invisible);
       window.removeEventListener('blur', blur);
-      window.removeEventListener('pagehide', cancel);
+      window.removeEventListener('pagehide', pageHide);
       const turn = turnRef.current;
       if (turn) dispose(turn);
       closeSharedContext();
@@ -368,6 +402,7 @@ export function useVoiceInput(
     turnRef.current = turn;
     const live = () => turnRef.current === turn && accountRef.current === turn.account && !turn.abort.signal.aborted;
     const fail = (code: string) => {
+      if (!live()) return;
       recordVoiceDiagnostic('fail', {
         elapsedMs: Math.round(performance.now() - turn.startedAt),
         code,
@@ -440,9 +475,12 @@ export function useVoiceInput(
         workletLoadedContextRef.current = context;
         recordVoiceDiagnostic('worklet_done', { elapsedMs: Math.round(performance.now() - turn.startedAt) });
       }
-      // Only promote to the shared cache once mic + running context + worklet all succeeded cleanly.
-      sharedContextRef.current = context;
-      workletLoadedContextRef.current = context;
+      // Only promote to the shared cache on non-iOS once mic + running context + worklet all succeeded cleanly.
+      // On iOS PWA, leaving a running AudioContext alive across turns/background can wedge the page audio session.
+      if (!isIosDevice()) {
+        sharedContextRef.current = context;
+        workletLoadedContextRef.current = context;
+      }
       recordVoiceDiagnostic('mic_ready', {
         elapsedMs: Math.round(performance.now() - turn.startedAt),
         contextState: context.state,
@@ -459,7 +497,16 @@ export function useVoiceInput(
       const source = turn.source = context.createMediaStreamSource(stream);
       capture.port.onmessage = ({data: frame}) => {
         if (!live()) return;
+        if (frame.type === 'process_started') {
+          turn.processStarted = true;
+          turn.emptyInput = Boolean(frame.emptyInput);
+          return;
+        }
         if (frame.type === 'pcm') {
+          if (turn.firstFrameTimer) {
+            clearTimeout(turn.firstFrameTimer);
+            turn.firstFrameTimer = undefined;
+          }
           if (turn.intent === 'finished') return;
           const samples = frame.samples as Int16Array;
           if (!samples.length || samples.length > VOICE_FRAME_SAMPLES) { fail('frame_size_invalid'); return; }
@@ -475,6 +522,8 @@ export function useVoiceInput(
             elapsedMs: Math.round(performance.now() - turn.startedAt),
             seq: turn.seq,
             preBuffer: turn.preBuffer.length,
+            ...(typeof frame.processCalls === 'number' ? { processCalls: frame.processCalls } : {}),
+            ...(typeof frame.emptyInputCalls === 'number' ? { emptyInputCalls: frame.emptyInputCalls } : {}),
           });
           completeFlush(turn);
         }
@@ -485,6 +534,21 @@ export function useVoiceInput(
       };
       source.connect(capture);
       capture.connect(context.destination); // worklet output is silent, and must be pulled.
+      // Fail fast when the audio render thread or mic input stalls with zero PCM frames
+      // instead of letting the user speak into a silent box until server audio_idle (10s).
+      turn.firstFrameTimer = setTimeout(() => {
+        if (!live() || turn.intent !== 'record' || turn.seq > 0 || turn.preBuffer.length > 0) return;
+        recordVoiceDiagnostic('capture_stalled', {
+          elapsedMs: Math.round(performance.now() - turn.startedAt),
+          contextState: turn.context?.state,
+          processStarted: Boolean(turn.processStarted),
+          ...(turn.processStarted ? { emptyInput: Boolean(turn.emptyInput) } : {}),
+        });
+        if (turn.turnId && turn.socket?.readyState === WebSocket.OPEN) {
+          try { turn.socket.send(JSON.stringify({ type: 'cancel', turnId: turn.turnId })); } catch { /* closing socket also cancels */ }
+        }
+        dispose(turn, 'capture_stalled');
+      }, CAPTURE_STALL_MS);
       setState('recording');
 
       // Prepare target session and request single-use voice ticket in parallel while recording locally.
@@ -566,6 +630,8 @@ export function useVoiceInput(
     // Release while permission/worklet setup is pending: never submit unseen audio.
     if (!turn.capture) { cancel(); return; }
     resetMeter();
+    clearTimeout(turn.firstFrameTimer);
+    turn.firstFrameTimer = undefined;
     turn.intent = 'flush';
     setState('finalizing');
     clearTimeout(turn.timer);
