@@ -1124,7 +1124,8 @@ function ChatComposer({
           className={[
             !isFullscreen && isTextareaExpanded ? 'chat-input-expanded' : '',
             !isFullscreen && hasActivityIndicator ? 'rounded-t-none' : '',
-            !isFullscreen && voiceBusy ? 'voice-composer-active rounded-2xl border-border/60 bg-card shadow-md' : '',
+            voiceBusy ? 'voice-composer-active' : '',
+            !isFullscreen && voiceBusy ? 'rounded-2xl border-border/60 bg-card shadow-md' : '',
           ].filter(Boolean).join(' ')}
           {...getRootProps()}
         >
@@ -1383,12 +1384,12 @@ function ChatComposer({
 
           <div
             key="composer-action-cluster"
-            className={cn("flex shrink-0 items-center sm:gap-2", showVoiceAction ? "gap-1.5" : "gap-2")}
+            className="flex shrink-0 items-center"
           >
             {isSoftEmptyVoiceError && (
               <span
                 role="status"
-                className="voice-empty-pill shrink-0 rounded-full bg-muted/85 px-2.5 py-1 text-xs text-muted-foreground"
+                className="voice-empty-pill mr-1.5 shrink-0 rounded-full bg-muted/85 px-2.5 py-1 text-xs text-muted-foreground sm:mr-2"
               >
                 {t('voice.emptyShort', { defaultValue: 'No speech detected' })}
               </span>
@@ -1410,57 +1411,65 @@ function ChatComposer({
                 onGestureHoldChange={setVoiceGestureHold}
               />
             )}
-            {showSubmitCluster && (
-              <div className={cn("flex shrink-0 items-center", showVoiceAction && "composer-submit-enter")}>
-                <PromptInputSubmit
-                  onClick={
-                    canQueueDraft
-                      ? (e: MouseEvent<HTMLButtonElement>) => {
-                          e.preventDefault();
-                          handleComposerSubmit(e);
-                        }
-                      : offersStop
-                        ? onAbortSession
-                        : undefined
-                  }
-                  // Attachments win over Stop: a button the user reached for to send
-                  // must not turn into one that interrupts the turn. Stop stays in
-                  // the activity bar.
-                  disabled={
-                    isSubmitting || voiceBusy || attachmentBlock
-                      ? true
-                      : offersStop
-                        ? false
-                        : !input.trim() && attachments.length === 0
-                  }
-                  aria-label={submitAriaLabel}
-                  title={submitAriaLabel}
-                  className="h-10 w-10 rounded-r-none"
-                >
-                  {isSubmitting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : canQueueDraft ? (
-                    <ArrowUpIcon className="h-4 w-4" />
-                  ) : undefined}
-                </PromptInputSubmit>
+            {!voiceBusy && (
+              <div
+                data-submit-rail="true"
+                data-collapsed={!showSubmitCluster ? 'true' : undefined}
+                data-standalone={!showVoiceAction ? 'true' : undefined}
+                aria-hidden={!showSubmitCluster || undefined}
+                className="composer-submit-rail"
+              >
+                <div className="composer-submit-rail-inner">
+                  <PromptInputSubmit
+                    onClick={
+                      canQueueDraft
+                        ? (e: MouseEvent<HTMLButtonElement>) => {
+                            e.preventDefault();
+                            handleComposerSubmit(e);
+                          }
+                        : offersStop
+                          ? onAbortSession
+                          : undefined
+                    }
+                    // Attachments win over Stop: a button the user reached for to send
+                    // must not turn into one that interrupts the turn. Stop stays in
+                    // the activity bar.
+                    disabled={
+                      !showSubmitCluster || isSubmitting || voiceBusy || attachmentBlock
+                        ? true
+                        : offersStop
+                          ? false
+                          : !input.trim() && attachments.length === 0
+                    }
+                    aria-label={submitAriaLabel}
+                    title={submitAriaLabel}
+                    className="h-10 w-10 rounded-r-none"
+                  >
+                    {isSubmitting ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : canQueueDraft ? (
+                      <ArrowUpIcon className="h-4 w-4" />
+                    ) : undefined}
+                  </PromptInputSubmit>
 
-                <ComposerSendMenu
-                  variant="attached"
-                  disabled={voiceBusy}
-                  state={isReplyInFlight ? 'responding' : hasActiveBackgroundTasks ? 'background' : 'idle'}
-                  hasInput={canSendDraft && !voiceBusy}
-                  hasText={Boolean(input.trim()) && !isSubmitting && !attachmentBlock && !voiceBusy}
-                  canAbortSession={canAbortSession}
-                  supportsSteering={canOfferSteer}
-                  supportsSideQuestions={supportsSideQuestions && !hasPendingPermissions && Boolean(sideQuestionSessionId) && Boolean(onAskSideQuestion)}
-                  sendByCtrlEnter={sendByCtrlEnter}
-                  canSchedule={Boolean(input.trim()) && !voiceBusy}
-                  onScheduleMessage={(scheduledFor) => { if (!voiceBusy) onScheduleMessage(scheduledFor); }}
-                  onScheduleTask={(schedule) => { if (!voiceBusy) onScheduleTask(schedule); }}
-                  supportsNativeScheduling={supportsNativeScheduling}
-                  recurringEnabled={scheduledJobsEnabled}
-                  onSelect={(choice) => {if (!voiceBusy) handleSendMenuSelect(choice);}}
-                />
+                  <ComposerSendMenu
+                    variant="attached"
+                    disabled={!showSubmitCluster || voiceBusy}
+                    state={isReplyInFlight ? 'responding' : hasActiveBackgroundTasks ? 'background' : 'idle'}
+                    hasInput={canSendDraft && !voiceBusy}
+                    hasText={Boolean(input.trim()) && !isSubmitting && !attachmentBlock && !voiceBusy}
+                    canAbortSession={canAbortSession}
+                    supportsSteering={canOfferSteer}
+                    supportsSideQuestions={supportsSideQuestions && !hasPendingPermissions && Boolean(sideQuestionSessionId) && Boolean(onAskSideQuestion)}
+                    sendByCtrlEnter={sendByCtrlEnter}
+                    canSchedule={Boolean(input.trim()) && !voiceBusy}
+                    onScheduleMessage={(scheduledFor) => { if (!voiceBusy) onScheduleMessage(scheduledFor); }}
+                    onScheduleTask={(schedule) => { if (!voiceBusy) onScheduleTask(schedule); }}
+                    supportsNativeScheduling={supportsNativeScheduling}
+                    recurringEnabled={scheduledJobsEnabled}
+                    onSelect={(choice) => {if (!voiceBusy) handleSendMenuSelect(choice);}}
+                  />
+                </div>
               </div>
             )}
           </div>

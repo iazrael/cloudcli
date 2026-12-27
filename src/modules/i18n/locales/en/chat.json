@@ -153,7 +153,7 @@
     "cancelShort": "Cancel",
     "emptyShort": "No speech detected",
     "waitingForSpeech": "Speak now…",
-    "gestureHint": "Release to send · Slide up to cancel",
+    "gestureHint": "Release to send · Slide left or up to cancel",
     "tapHint": "Tap Stop to send",
     "timeLimitWarning": "{{seconds}}s left · tap Stop to send",
     "slideCancelHint": "Release to cancel",

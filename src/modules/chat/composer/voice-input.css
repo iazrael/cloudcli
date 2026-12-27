@@ -1,69 +1,137 @@
 /* ─── Persistent Voice Action (Primary Hero / Secondary Linear / Dock Send) ─── */
 .voice-action {
+  --cancel-progress: 0;
+  --drag-x: 0px;
+  --drag-y: 0px;
   color: #fff;
+  background-color: transparent;
+  transform: translate3d(var(--drag-x, 0px), var(--drag-y, 0px), 0);
+  transition:
+    color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease,
+    opacity 160ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  overscroll-behavior: none;
+}
+
+/* Primary/Dock emerald orb surface lives on ::before so transitioning primary <-> secondary
+   interpolates scale + opacity smoothly instead of snapping gradient -> transparent in 0ms. */
+.voice-action::before,
+.voice-action::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.voice-action::before {
   background: linear-gradient(155deg, #16c18a, #0e9f77);
   box-shadow: 0 2px 8px rgba(16, 185, 129, 0.28);
+  opacity: 1;
+  transform: scale(1);
   transition:
-    background 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    color 160ms ease,
-    box-shadow 180ms ease,
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 160ms ease,
-    width 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 180ms cubic-bezier(0.22, 1, 0.36, 1);
-  -webkit-touch-callout: none;
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms ease,
+    background 180ms ease;
+}
+
+/* Crimson cancel surface cross-fades continuously with --cancel-progress as the thumb slides left/up. */
+.voice-action::after {
+  background: linear-gradient(150deg, #f43f5e, #be123c);
+  box-shadow: 0 4px 16px rgba(225, 29, 72, 0.38);
+  opacity: var(--cancel-progress, 0);
+  transform: scale(1);
+  transition:
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 80ms linear;
 }
 
 /* Primary empty-draft hero stays mounted and softly muted when temporarily unavailable (never flashes/unmounts). */
 .voice-action[data-voice-mode="primary"]:disabled:not([data-voice-state="finalizing"]) {
   color: hsl(var(--muted-foreground));
-  background: hsl(var(--muted));
-  box-shadow: none;
   opacity: 0.65;
   cursor: not-allowed;
 }
-
-/* Secondary mode: recedes into a clean linear icon button beside Send/Stop with zero solid fill competing for attention. */
-.voice-action[data-voice-mode="secondary"]:not([data-voice-state="uncertain"]):not([data-voice-state="error"]) {
-  color: hsl(var(--muted-foreground));
-  background: transparent;
+.voice-action[data-voice-mode="primary"]:disabled:not([data-voice-state="finalizing"])::before {
+  background: hsl(var(--muted));
   box-shadow: none;
+}
+
+/* Secondary mode: emerald orb shrinks inward & fades out while glyph shifts to clean muted gray. */
+.voice-action[data-voice-mode="secondary"]:not([data-voice-state="uncertain"]):not([data-voice-state="error"]):not([data-voice-pressed="true"]) {
+  color: hsl(var(--muted-foreground));
+}
+.voice-action[data-voice-mode="secondary"]:not([data-voice-state="uncertain"]):not([data-voice-state="error"]):not([data-voice-pressed="true"])::before {
+  opacity: 0;
+  transform: scale(0.62);
+  box-shadow: none;
+}
+.voice-action[data-voice-mode="secondary"]:not([data-voice-pressed="true"]) .voice-mic-glyph {
+  transform: scale(0.9);
 }
 .voice-action[data-voice-mode="secondary"]:not(:disabled):hover {
   color: hsl(var(--foreground));
-  background: hsl(var(--muted) / 0.8);
+  background-color: hsl(var(--muted) / 0.8);
 }
 .voice-action[data-voice-mode="secondary"]:disabled {
   opacity: 0.35;
-  box-shadow: none;
   cursor: not-allowed;
 }
 
-/* Active dock send anchor: unified emerald circle with `↑` arrow and soft breathing halo. */
-.voice-action[data-voice-mode="dock"][data-voice-state="connecting"],
-.voice-action[data-voice-mode="dock"][data-voice-state="recording"],
-.voice-action[data-voice-mode="dock"][data-voice-state="finalizing"] {
-  color: #fff;
+/* Active dock send anchor: unified emerald circle with `↑` arrow and breathing halo. */
+.voice-action[data-voice-mode="dock"] {
+  z-index: 25;
+}
+.voice-action[data-voice-mode="dock"][data-voice-state="connecting"]::before,
+.voice-action[data-voice-mode="dock"][data-voice-state="recording"]::before,
+.voice-action[data-voice-mode="dock"][data-voice-state="finalizing"]::before {
   background: linear-gradient(155deg, #17c48d, #0d9672);
-  box-shadow: 0 3px 10px rgba(16, 185, 129, 0.32);
+  box-shadow: 0 3px 12px rgba(16, 185, 129, 0.34);
 }
 
-.voice-action[data-voice-pressed="true"]:not([data-voice-state="cancelled"]):not(:disabled) {
-  transform: scale(1.06);
-}
-
-.voice-action[data-voice-state="uncertain"],
-.voice-action[data-voice-state="error"] {
+/* Pressed hold-to-talk floating orb: pops to 58px (40px * 1.45) above the thumb with zero drag latency. */
+.voice-action[data-voice-pressed="true"]:not(:disabled) {
+  z-index: 35;
   color: #fff;
+  transition:
+    color 120ms ease,
+    transform 45ms linear;
+}
+.voice-action[data-voice-pressed="true"]:not(:disabled)::before {
+  opacity: 1;
+  transform: scale(1.45);
+  box-shadow: 0 6px 20px rgba(16, 185, 129, 0.42);
+}
+.voice-action[data-voice-pressed="true"]:not(:disabled)::after {
+  transform: scale(1.45);
+}
+.voice-action[data-voice-pressed="true"]:not(:disabled) .voice-action-icon {
+  transform: scale(1.14);
+}
+
+.voice-action[data-voice-state="uncertain"]::before,
+.voice-action[data-voice-state="error"]::before {
+  opacity: 1;
+  transform: scale(1);
   background: #b45309;
   box-shadow: 0 2px 6px rgba(180, 83, 9, 0.25);
 }
 
 .voice-action[data-voice-state="cancelled"] {
   color: #fff;
-  background: linear-gradient(150deg, #e11d48, #be123c);
-  box-shadow: 0 0 0 4px rgba(244, 63, 94, 0.22), 0 3px 10px rgba(225, 29, 72, 0.32);
-  transform: scale(1.05);
+}
+.voice-action[data-voice-state="cancelled"]::after {
+  opacity: 1;
+  box-shadow: 0 0 0 5px rgba(244, 63, 94, 0.24), 0 6px 20px rgba(225, 29, 72, 0.42);
+}
+
+.voice-action-icon {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .voice-dock-arrow {
@@ -81,29 +149,83 @@
   }
 }
 
-/* Soft translucent emerald breathing halo around the dock send button. */
+/* Thumb-proof dual acoustic halo:
+   - Hands-free tap mode (!pressed): compact 54–66px breathing halo around the 40px `↑` button.
+   - Hold-to-talk mode (pressed): expands to an 80–120px dual-ring aura that clears a 56px thumb on all sides,
+     smoothly shifting from emerald green to coral crimson as --cancel-progress approaches 1. */
 .voice-meter {
   --voice-level: 0;
   position: absolute;
   inset: 0;
   pointer-events: none;
+  z-index: 0;
 }
-.voice-halo {
+.voice-halo,
+.voice-halo-outer {
   display: none;
 }
+
 .voice-action[data-voice-state="connecting"] .voice-halo,
-.voice-action[data-voice-state="recording"] .voice-halo {
+.voice-action[data-voice-state="recording"] .voice-halo,
+.voice-action[data-voice-pressed="true"]:not(:disabled) .voice-halo {
   display: block;
   position: absolute;
-  inset: -6px;
+  inset: -7px;
   border-radius: 9999px;
-  background: radial-gradient(circle, rgba(16, 185, 129, 0.32) 45%, rgba(16, 185, 129, 0.14) 100%);
-  opacity: calc(0.45 + var(--voice-level, 0) * 0.55);
-  transform: scale(calc(1 + var(--voice-level, 0) * 0.2));
-  transition: transform 95ms linear, opacity 95ms linear;
+  background: radial-gradient(circle, rgba(16, 185, 129, 0.34) 42%, rgba(16, 185, 129, 0.12) 100%);
+  opacity: calc(0.46 + var(--voice-level, 0) * 0.54);
+  transform: scale(calc(1 + var(--voice-level, 0) * 0.22));
+  transition:
+    inset 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 85ms linear,
+    opacity 85ms linear;
 }
-.voice-action[data-voice-state="connecting"] .voice-halo {
+
+/* Expand inner halo to 84–104px while physically holding the button. */
+.voice-action[data-voice-pressed="true"]:not(:disabled) .voice-halo {
+  inset: -22px;
+  background: radial-gradient(circle, rgba(16, 185, 129, 0.38) 38%, rgba(16, 185, 129, 0.14) 76%, rgba(16, 185, 129, 0) 100%);
+  opacity: calc(0.62 + var(--voice-level, 0) * 0.38);
+  transform: scale(calc(1 + var(--voice-level, 0) * 0.24));
+}
+
+/* Crimson tint layer inside .voice-halo driven continuously by slide-to-cancel progress. */
+.voice-action[data-voice-pressed="true"]:not(:disabled) .voice-halo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(circle, rgba(244, 63, 94, 0.44) 38%, rgba(225, 29, 72, 0.18) 76%, rgba(225, 29, 72, 0) 100%);
+  opacity: var(--cancel-progress, 0);
+}
+
+/* Outer 104–124px acoustic ring visible around the user's thumb throughout the hold gesture. */
+.voice-action[data-voice-pressed="true"]:not(:disabled) .voice-halo-outer {
+  display: block;
+  position: absolute;
+  inset: -32px;
+  border-radius: 9999px;
+  border: 1.5px solid rgba(16, 185, 129, 0.42);
+  background: radial-gradient(circle, rgba(16, 185, 129, 0.14) 55%, rgba(16, 185, 129, 0.03) 100%);
+  opacity: calc(0.58 + var(--voice-level, 0) * 0.42);
+  transform: scale(calc(0.94 + var(--voice-level, 0) * 0.22 + var(--cancel-progress, 0) * 0.08));
+  transition: transform 85ms linear, opacity 85ms linear;
+}
+.voice-action[data-voice-pressed="true"]:not(:disabled) .voice-halo-outer::after {
+  content: "";
+  position: absolute;
+  inset: -1.5px;
+  border-radius: inherit;
+  border: 2px solid rgba(244, 63, 94, 0.65);
+  background: radial-gradient(circle, rgba(244, 63, 94, 0.2) 55%, rgba(244, 63, 94, 0.04) 100%);
+  opacity: var(--cancel-progress, 0);
+}
+
+.voice-action[data-voice-state="connecting"]:not([data-voice-pressed="true"]) .voice-halo {
   animation: voice-halo-breathe 1.3s ease-in-out infinite;
+}
+.voice-action[data-voice-state="connecting"][data-voice-pressed="true"] .voice-halo-outer {
+  animation: voice-halo-outer-breathe 1.15s ease-in-out infinite;
 }
 
 @keyframes voice-halo-breathe {
@@ -114,6 +236,17 @@
   50% {
     opacity: 0.7;
     transform: scale(1.06);
+  }
+}
+
+@keyframes voice-halo-outer-breathe {
+  0%, 100% {
+    opacity: 0.48;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.04);
   }
 }
 
@@ -145,19 +278,46 @@
   }
 }
 
-.composer-submit-enter {
-  animation: composer-submit-pop 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+/* Bidirectional slide-rail for the Send/Stop split button:
+   smoothly pushes the persistent mic button left on first character typed and glides it
+   back to the bottom-right corner when draft is sent or cleared. */
+.composer-submit-rail {
+  display: grid;
+  grid-template-columns: 1fr;
+  margin-left: 6px;
+  opacity: 1;
+  transition:
+    grid-template-columns 230ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin-left 230ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
 }
-
-@keyframes composer-submit-pop {
-  from {
-    opacity: 0;
-    transform: scale(0.86);
+@media (min-width: 640px) {
+  .composer-submit-rail {
+    margin-left: 8px;
   }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
+}
+.composer-submit-rail[data-standalone="true"] {
+  margin-left: 0;
+}
+.composer-submit-rail[data-collapsed="true"] {
+  grid-template-columns: 0fr;
+  margin-left: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.composer-submit-rail-inner {
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  padding-block: 2px;
+  margin-block: -2px;
+  transform: translateX(0) scale(1);
+  transform-origin: right center;
+  transition: transform 230ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.composer-submit-rail[data-collapsed="true"] .composer-submit-rail-inner {
+  transform: translateX(14px) scale(0.86);
 }
 
 /* ─── Bottom 3-Part Recording Dock (Left ✕ · Center Timer + Waveform · Right ↑) ─── */
@@ -354,10 +514,16 @@
   background: rgba(244, 63, 94, 0.2);
 }
 
-/* Tear down the root form's backdrop-filter CABackdropLayer while the opaque voice dock owns the composer. */
+/* Tear down the root form's backdrop-filter CABackdropLayer while the opaque voice dock owns the composer,
+   and unclip overflow so the 58px pressed orb and 104px+ breathing halo expand past the bottom-right border. */
 .voice-composer-active {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
+  overflow: visible !important;
+  overscroll-behavior: none;
+}
+[data-slot="prompt-input"]:has(.voice-action[data-voice-pressed="true"]) {
+  overflow: visible !important;
 }
 
 /* ─── Streaming Transcript Contrast & Breathing Emerald Tail Cursor ─── */
@@ -468,7 +634,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .voice-action,
+  .voice-action::before,
+  .voice-action::after,
+  .voice-action-icon,
   .voice-halo,
+  .voice-halo-outer,
   .voice-dock-row,
   .voice-dock-cancel,
   .voice-dock-arrow,
@@ -477,19 +647,21 @@
   .voice-stream-cursor-dot,
   .voice-timer-warning,
   .voice-empty-pill,
-  .composer-submit-enter,
+  .composer-submit-rail,
+  .composer-submit-rail-inner,
   .voice-exit-send,
   .voice-exit-cancel {
     transition: none !important;
     animation: none !important;
   }
   .voice-action[data-voice-state="connecting"] .voice-halo,
-  .voice-action[data-voice-state="recording"] .voice-halo {
+  .voice-action[data-voice-state="recording"] .voice-halo,
+  .voice-action[data-voice-pressed="true"]:not(:disabled) .voice-halo-outer {
     transform: none;
     opacity: 0.65;
   }
   .voice-history i {
-    height: 6px;
+    transform: scaleY(0.28);
   }
 }
 
@@ -499,6 +671,10 @@
     border: 2px solid ButtonText;
     color: ButtonText;
     background: ButtonFace !important;
+  }
+  .voice-action::before,
+  .voice-action::after {
+    display: none;
   }
   .voice-action[data-voice-state="recording"],
   .voice-action[data-voice-state="connecting"] {

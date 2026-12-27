@@ -151,7 +151,7 @@
     "cancelShort": "取消",
     "emptyShort": "未偵測到說話聲",
     "waitingForSpeech": "請開始說話…",
-    "gestureHint": "鬆手傳送 · 上滑取消",
+    "gestureHint": "鬆手傳送 · 左滑或上滑取消",
     "tapHint": "點按結束並傳送",
     "timeLimitWarning": "剩餘 {{seconds}} 秒 · 請及時結束傳送",
     "slideCancelHint": "鬆開手指，取消傳送",

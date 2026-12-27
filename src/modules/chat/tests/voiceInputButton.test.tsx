@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 
 import VoiceInputButton from '@/modules/chat/composer/VoiceInputButton';
@@ -11,8 +11,8 @@ function setup(state:VoiceInputState='idle'){
   const callbacks={onStart:vi.fn(),onFinish:vi.fn(),onCancel:vi.fn(),onToggle:vi.fn(),onCancelZoneChange:vi.fn()};
   const view=render(<VoiceInputButton state={state} {...callbacks}/>);
   const button=screen.getByRole('button');
-  const pointer=(type:string,y=100)=>{
-    const event=new MouseEvent(type,{bubbles:true,button:0,clientY:y});
+  const pointer=(type:string,y=100,x=200)=>{
+    const event=new MouseEvent(type,{bubbles:true,button:0,clientX:x,clientY:y});
     Object.defineProperties(event,{pointerId:{value:1},isPrimary:{value:true}});
     fireEvent(button,event);
   };
@@ -86,14 +86,14 @@ test('slight movement never cancels and hold-release still finishes',()=>{
 test('sliding back out of the cancel zone restores send-on-release (hysteresis band holds)',()=>{
   const v=setup('recording');
   v.pointer('pointerdown'); // press resets the zone first
-  v.pointer('pointermove',20);
+  v.pointer('pointermove',30); // rise = 70 >= 56 -> enters cancel zone
   expect(v.onCancelZoneChange).toHaveBeenLastCalledWith(true);
-  v.pointer('pointermove',60);
+  v.pointer('pointermove',70); // rise = 30 < 36 -> exits cancel zone
   expect(v.onCancelZoneChange).toHaveBeenLastCalledWith(false);
-  // Between the 48px exit and 72px enter thresholds the zone keeps its previous state.
-  v.pointer('pointermove',40);
+  // Between the 36px exit and 56px enter thresholds the zone keeps its previous state.
+  v.pointer('pointermove',55); // rise = 45
   expect(v.onCancelZoneChange).toHaveBeenCalledTimes(3);
-  v.pointer('pointerup',40);
+  v.pointer('pointerup',55);
   expect(v.onCancel).not.toHaveBeenCalled();
   expect(v.onToggle).toHaveBeenCalledTimes(1);
 });
@@ -257,10 +257,10 @@ test('delays hold-to-send hint until crossing 300ms on initial start and cleans 
   }
 });
 
-test('slow mobile tap during connecting warm-up enters hands-free tap mode instead of aborting with mic_not_ready', () => {
+test('measures 300ms hold-to-send from physical press start while keeping connecting warm-up releases safe', () => {
   const now = vi.spyOn(performance, 'now');
   try {
-    // Case 1: Finger stays down 450ms while iOS AudioContext/Worklet is still connecting, then releases -> keeps recording!
+    // Case 1: Finger lifts at 450ms while iOS AudioContext/Worklet is still connecting -> keeps recording instead of firing mic_not_ready.
     const slowConnecting = setup('idle');
     now.mockReturnValue(0);
     slowConnecting.pointer('pointerdown');
@@ -271,19 +271,31 @@ test('slow mobile tap during connecting warm-up enters hands-free tap mode inste
     expect(slowConnecting.onFinish).not.toHaveBeenCalled();
     slowConnecting.view.unmount();
 
-    // Case 2: Connecting took 400ms, button turned red (recording), user lifted 150ms later -> <300ms in recording, keeps recording!
-    const slowTransition = setup('idle');
+    // Case 2: Connecting took 400ms, state reached recording, user spoke briefly and lifted at 550ms -> physical hold >=300ms sends on release!
+    const holdAcrossWarmup = setup('idle');
     now.mockReturnValue(0);
-    slowTransition.pointer('pointerdown');
-    slowTransition.rerender('connecting');
+    holdAcrossWarmup.pointer('pointerdown');
+    holdAcrossWarmup.rerender('connecting');
     now.mockReturnValue(400);
-    slowTransition.rerender('recording');
+    holdAcrossWarmup.rerender('recording');
     now.mockReturnValue(550);
-    slowTransition.pointer('pointerup');
-    expect(slowTransition.onFinish).not.toHaveBeenCalled();
-    slowTransition.view.unmount();
+    holdAcrossWarmup.pointer('pointerup');
+    expect(holdAcrossWarmup.onFinish).toHaveBeenCalledTimes(1);
+    holdAcrossWarmup.view.unmount();
 
-    // Case 3: Connecting hung for >=1200ms while user held and released -> triggers finish so mic_not_ready is surfaced.
+    // Case 3: Crisp tap (<300ms physical press, even after entering recording at 120ms) stays in hands-free tap mode.
+    const crispTap = setup('idle');
+    now.mockReturnValue(0);
+    crispTap.pointer('pointerdown');
+    crispTap.rerender('connecting');
+    now.mockReturnValue(120);
+    crispTap.rerender('recording');
+    now.mockReturnValue(220);
+    crispTap.pointer('pointerup');
+    expect(crispTap.onFinish).not.toHaveBeenCalled();
+    crispTap.view.unmount();
+
+    // Case 4: Connecting hung for >=1200ms while user held and released -> triggers finish so mic_not_ready is surfaced.
     const hungConnecting = setup('idle');
     now.mockReturnValue(0);
     hungConnecting.pointer('pointerdown');
@@ -297,37 +309,116 @@ test('slow mobile tap during connecting warm-up enters hands-free tap mode inste
   }
 });
 
-test('streams continuous 0..1 cancel progress on upward slide and resets on release', () => {
-  const onStart = vi.fn();
-  const onFinish = vi.fn();
-  const onCancel = vi.fn();
-  const onToggle = vi.fn();
-  const onCancelZoneChange = vi.fn();
-  const onCancelProgressChange = vi.fn();
-  const view = render(
-    <VoiceInputButton
-      state="recording"
-      onStart={onStart}
-      onFinish={onFinish}
-      onCancel={onCancel}
-      onToggle={onToggle}
-      onCancelZoneChange={onCancelZoneChange}
-      onCancelProgressChange={onCancelProgressChange}
-    />,
-  );
-  const button = view.getByRole('button');
-  const fire = (type: string, y: number) => {
-    const event = new MouseEvent(type, { bubbles: true, button: 0, clientY: y });
-    Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } });
-    fireEvent(button, event);
-  };
-  fire('pointerdown', 100);
-  fire('pointermove', 64);
-  expect(onCancelProgressChange).toHaveBeenLastCalledWith(0.5);
-  fire('pointermove', 28);
-  expect(onCancelProgressChange).toHaveBeenLastCalledWith(1);
-  expect(onCancelZoneChange).toHaveBeenLastCalledWith(true);
-  fire('pointerup', 28);
-  expect(onCancelProgressChange).toHaveBeenLastCalledWith(0);
-  expect(onCancel).toHaveBeenCalledTimes(1);
+test('streams continuous 0..1 cancel progress across up, left, and diagonal slides and locks iOS touchmove scroll', () => {
+  const now = vi.spyOn(performance, 'now');
+  try {
+    const onStart = vi.fn();
+    const onFinish = vi.fn();
+    const onCancel = vi.fn();
+    const onToggle = vi.fn();
+    const onCancelZoneChange = vi.fn();
+    const onCancelProgressChange = vi.fn();
+    const view = render(
+      <VoiceInputButton
+        state="recording"
+        onStart={onStart}
+        onFinish={onFinish}
+        onCancel={onCancel}
+        onToggle={onToggle}
+        onCancelZoneChange={onCancelZoneChange}
+        onCancelProgressChange={onCancelProgressChange}
+      />,
+    );
+    const button = view.getByRole('button');
+    expect(button.querySelector('.voice-halo-outer')).not.toBeNull();
+    const fire = (type: string, x: number, y: number) => {
+      const event = new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
+      Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } });
+      fireEvent(button, event);
+    };
+
+    // 1. Upward slide: 28px = 0.5 progress, 56px = 1.0 progress + cancel on release.
+    fire('pointerdown', 200, 100);
+    expect(button.getAttribute('data-voice-pressed')).toBe('true');
+    fire('pointermove', 200, 72);
+    expect(onCancelProgressChange).toHaveBeenLastCalledWith(0.5);
+    fire('pointermove', 200, 44);
+    expect(onCancelProgressChange).toHaveBeenLastCalledWith(1);
+    expect(onCancelZoneChange).toHaveBeenLastCalledWith(true);
+    fire('pointerup', 200, 44);
+    expect(onCancelProgressChange).toHaveBeenLastCalledWith(0);
+    expect(button.style.getPropertyValue('--cancel-progress')).toBe('0');
+    expect(onCancel).toHaveBeenCalledTimes(1);
+
+    // 2. Leftward slide toward `✕` and upper-left diagonal thumb arc both cancel cleanly.
+    fire('pointerdown', 200, 100);
+    fire('pointermove', 140, 100); // 60px left
+    expect(onCancelZoneChange).toHaveBeenLastCalledWith(true);
+    fire('pointerup', 140, 100);
+    expect(onCancel).toHaveBeenCalledTimes(2);
+
+    fire('pointerdown', 200, 100);
+    fire('pointermove', 158, 58); // hypot(42, 42) ≈ 59.4px diagonal arc
+    expect(onCancelZoneChange).toHaveBeenLastCalledWith(true);
+    fire('pointerup', 158, 58);
+    expect(onCancel).toHaveBeenCalledTimes(3);
+
+    // 3. iOS touch lock: non-passive touchmove calls preventDefault(), survives lostpointercapture outside the 40px rect, and finishes once on touchend.
+    view.rerender(
+      <VoiceInputButton
+        state="idle"
+        onStart={onStart}
+        onFinish={onFinish}
+        onCancel={onCancel}
+        onToggle={onToggle}
+        onCancelZoneChange={onCancelZoneChange}
+        onCancelProgressChange={onCancelProgressChange}
+      />,
+    );
+    now.mockReturnValue(1000);
+    fire('pointerdown', 320, 600);
+    fireEvent.touchStart(button, {
+      changedTouches: [{ identifier: 7, clientX: 320, clientY: 600 }],
+      touches: [{ identifier: 7, clientX: 320, clientY: 600 }],
+    });
+    expect(onStart).toHaveBeenCalledTimes(1);
+    view.rerender(
+      <VoiceInputButton
+        state="recording"
+        onStart={onStart}
+        onFinish={onFinish}
+        onCancel={onCancel}
+        onToggle={onToggle}
+        onCancelZoneChange={onCancelZoneChange}
+        onCancelProgressChange={onCancelProgressChange}
+      />,
+    );
+    // Simulate iOS WebKit dropping pointer capture when the thumb drifts outside the 40px hitbox.
+    fire('lostpointercapture', 305, 585);
+    expect(button.getAttribute('data-voice-pressed')).toBe('true');
+
+    const touchMoveEvent = new Event('touchmove', { bubbles: true, cancelable: true });
+    Object.defineProperties(touchMoveEvent, {
+      changedTouches: { value: [{ identifier: 7, clientX: 305, clientY: 585 }] },
+      touches: { value: [{ identifier: 7, clientX: 305, clientY: 585 }] },
+    });
+    act(() => {
+      button.dispatchEvent(touchMoveEvent);
+    });
+    expect(touchMoveEvent.defaultPrevented).toBe(true);
+
+    now.mockReturnValue(1650);
+    const touchEndEvent = new Event('touchend', { bubbles: true, cancelable: true });
+    Object.defineProperties(touchEndEvent, {
+      changedTouches: { value: [{ identifier: 7, clientX: 305, clientY: 585 }] },
+      touches: { value: [] },
+    });
+    act(() => {
+      button.dispatchEvent(touchEndEvent);
+    });
+    expect(onFinish).toHaveBeenCalledTimes(1);
+    expect(button.getAttribute('data-voice-pressed')).toBeNull();
+  } finally {
+    now.mockRestore();
+  }
 });

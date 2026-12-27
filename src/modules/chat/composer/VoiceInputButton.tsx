@@ -7,16 +7,29 @@ import '@/modules/chat/composer/voice-input.css';
 import type { VoiceButtonMode, VoiceInputState } from '@/shared/types';
 import { cn } from '@/shared/utils';
 
-// WeChat-style slide-to-cancel: crossing the enter threshold only arms the visual
-// state; the cancel itself fires on release inside the zone. The lower exit
-// threshold is hysteresis so jitter around the boundary cannot flicker the state.
-const CANCEL_SLIDE_ENTER_PX = 72;
-const CANCEL_SLIDE_EXIT_PX = 48;
-// Holding past this threshold after entering `recording` turns release into finish;
-// releasing earlier (or during a normal mobile `connecting` warm-up) keeps recording in hands-free tap mode.
+// Omnidirectional slide-to-cancel (up, left toward `✕`, or natural right-thumb upper-left arc):
+// crossing the enter threshold arms the cancel state; releasing inside the zone fires cancel.
+// The lower exit threshold provides hysteresis so boundary jitter cannot flicker the state.
+const CANCEL_SLIDE_ENTER_PX = 56;
+const CANCEL_SLIDE_EXIT_PX = 36;
+// Total physical press duration from pointerdown/touchstart that turns release into send (`onFinish`);
+// crisp taps shorter than 300ms keep recording in hands-free tap mode.
 const HOLD_RELEASE_THRESHOLD_MS = 300;
 // Only when a press is held for >=1.2s into a stalled `connecting` setup do we treat release as an aborted hold.
 const CONNECTING_ABORT_HOLD_MS = 1200;
+// Subtle rubber-band finger-follow offset while dragging the pressed orb toward cancel.
+const MAX_DRAG_OFFSET_PX = 14;
+const DRAG_FOLLOW_FACTOR = 0.22;
+
+type ActiveGesture = {
+  id: number;
+  started: number;
+  x: number;
+  y: number;
+  startedIdle: boolean;
+  inZone: boolean;
+  holdArmed: boolean;
+};
 
 type Props = {
   state: VoiceInputState;
@@ -33,15 +46,15 @@ type Props = {
   onToggle: () => void;
   /** Reports whether the held gesture sits in the slide-cancel zone, so VoiceInputSurface can show the release-to-cancel cue. */
   onCancelZoneChange?: (inZone: boolean) => void;
-  /** Streams continuous 0..1 upward slide progress directly to a DOM sink without triggering React re-renders. */
+  /** Streams continuous 0..1 slide-to-cancel progress directly to a DOM sink without triggering React re-renders. */
   onCancelProgressChange?: (progress: number) => void;
-  /** Reports whether an initial press has crossed the hold-to-send threshold. */
+  /** Reports whether an initial press has crossed the hold-to-send threshold while recording. */
   onGestureHoldChange?: (holding: boolean) => void;
 };
 
-/** ChatComposer's persistent voice control: stays mounted in one footer slot across
+/** ChatComposer's persistent voice control: stays mounted in one 40x40 footer slot across
  * empty-draft primary hero, typing/running secondary linear icon, and active recording dock
- * so pointer capture survives seamlessly across hold-release and upward slide-to-cancel. */
+ * while locking iOS touch scroll so hold-to-send and left/up slide-to-cancel stay reliable. */
 export default function VoiceInputButton({
   state,
   mode,
@@ -58,66 +71,267 @@ export default function VoiceInputButton({
   onGestureHoldChange,
 }: Props) {
   const { t } = useTranslation('chat');
-  const pointer = useRef<{ id: number; started: number; recordingAt: number | null; y: number; startedIdle: boolean; inZone: boolean } | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const pointer = useRef<ActiveGesture | null>(null);
+  const activeTouchIdRef = useRef<number | null>(null);
   const holdTimerRef = useRef<number | null>(null);
-  const onGestureHoldChangeRef = useRef(onGestureHoldChange);
-  onGestureHoldChangeRef.current = onGestureHoldChange;
-  const onCancelProgressChangeRef = useRef(onCancelProgressChange);
-  onCancelProgressChangeRef.current = onCancelProgressChange;
-  // Mirrors pointer.current.inZone so the button keeps its cancel look while the zone is armed.
-  const [inZone, setInZone] = useState(false);
-  // Tracks active pointer press so the dock button renders physical hold tension immediately on touch.
-  const [isPressed, setIsPressed] = useState(false);
-  const clearHoldTimer = () => {
-    if (holdTimerRef.current !== null) {
-      window.clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
-  };
-  const setZone = (zone: boolean) => {
-    setInZone(zone);
-    onCancelZoneChange?.(zone);
-  };
-  const releasePointer = () => {
-    clearHoldTimer();
-    pointer.current = null;
-    setIsPressed(false);
-    setZone(false);
-    onCancelProgressChangeRef.current?.(0);
-    onGestureHoldChangeRef.current?.(false);
-  };
+
   const active = state === 'connecting' || state === 'recording';
   const dockActive = active || state === 'finalizing';
   const effectiveMode: VoiceButtonMode = dockActive ? 'dock' : (mode ?? 'primary');
   const isDisabled = disabled || state === 'finalizing';
   const isSoftEmptyError = error === 'empty' || error === 'empty_audio';
   const hasHardError = Boolean(error && !isSoftEmptyError);
+
+  const stateRef = useRef(state);
+  const activeRef = useRef(active);
+  const isDisabledRef = useRef(isDisabled);
+  const onStartRef = useRef(onStart);
+  const onFinishRef = useRef(onFinish);
+  const onCancelRef = useRef(onCancel);
+  const onToggleRef = useRef(onToggle);
+  const onCancelZoneChangeRef = useRef(onCancelZoneChange);
+  const onGestureHoldChangeRef = useRef(onGestureHoldChange);
+  const onCancelProgressChangeRef = useRef(onCancelProgressChange);
+
+  useLayoutEffect(() => {
+    stateRef.current = state;
+    activeRef.current = active;
+    isDisabledRef.current = isDisabled;
+    onStartRef.current = onStart;
+    onFinishRef.current = onFinish;
+    onCancelRef.current = onCancel;
+    onToggleRef.current = onToggle;
+    onCancelZoneChangeRef.current = onCancelZoneChange;
+    onGestureHoldChangeRef.current = onGestureHoldChange;
+    onCancelProgressChangeRef.current = onCancelProgressChange;
+  });
+
+  // Mirrors pointer.current.inZone so the button renders its crimson cancel state while armed.
+  const [inZone, setInZone] = useState(false);
+  // Tracks active physical press so the floating 58px orb and ~104px halo bloom immediately on touch.
+  const [isPressed, setIsPressed] = useState(false);
+
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  };
+
+  const resetButtonDragStyles = () => {
+    const el = buttonRef.current;
+    if (!el) return;
+    el.style.setProperty('--cancel-progress', '0');
+    el.style.setProperty('--drag-x', '0px');
+    el.style.setProperty('--drag-y', '0px');
+  };
+
+  const setZone = (zone: boolean) => {
+    setInZone(zone);
+    onCancelZoneChangeRef.current?.(zone);
+  };
+
+  const releasePointer = () => {
+    clearHoldTimer();
+    pointer.current = null;
+    setIsPressed(false);
+    setZone(false);
+    resetButtonDragStyles();
+    onCancelProgressChangeRef.current?.(0);
+    onGestureHoldChangeRef.current?.(false);
+  };
+
+  const scheduleHoldTimer = (pointerId: number, delayMs: number) => {
+    clearHoldTimer();
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
+      const live = pointer.current;
+      if (live && live.id === pointerId && live.startedIdle && !live.holdArmed && stateRef.current === 'recording') {
+        live.holdArmed = true;
+        onGestureHoldChangeRef.current?.(true);
+      }
+    }, delayMs);
+  };
+
+  const beginGesture = (pointerId: number, clientX: number, clientY: number) => {
+    clearHoldTimer();
+    setIsPressed(true);
+    setZone(false);
+    resetButtonDragStyles();
+    onCancelProgressChangeRef.current?.(0);
+    onGestureHoldChangeRef.current?.(false);
+    const currentState = stateRef.current;
+    const startedIdle = currentState === 'idle';
+    pointer.current = {
+      id: pointerId,
+      started: performance.now(),
+      x: clientX,
+      y: clientY,
+      startedIdle,
+      inZone: false,
+      holdArmed: false,
+    };
+    if (startedIdle) {
+      scheduleHoldTimer(pointerId, HOLD_RELEASE_THRESHOLD_MS);
+      onStartRef.current();
+    }
+  };
+
+  const updateGestureMove = (clientX: number, clientY: number) => {
+    const current = pointer.current;
+    if (!current || !(activeRef.current || current.startedIdle)) return;
+    const rise = Math.max(0, current.y - clientY);
+    const slideLeft = Math.max(0, current.x - clientX);
+    const distance = Math.hypot(rise, slideLeft);
+    const progress = Math.min(1, Math.max(0, distance / CANCEL_SLIDE_ENTER_PX));
+    const el = buttonRef.current;
+    if (el) {
+      el.style.setProperty('--cancel-progress', progress.toFixed(3));
+      el.style.setProperty('--drag-x', `${(-Math.min(MAX_DRAG_OFFSET_PX, slideLeft * DRAG_FOLLOW_FACTOR)).toFixed(2)}px`);
+      el.style.setProperty('--drag-y', `${(-Math.min(MAX_DRAG_OFFSET_PX, rise * DRAG_FOLLOW_FACTOR)).toFixed(2)}px`);
+    }
+    onCancelProgressChangeRef.current?.(progress);
+    const zone = distance >= CANCEL_SLIDE_ENTER_PX
+      ? true
+      : distance < CANCEL_SLIDE_EXIT_PX
+        ? false
+        : current.inZone;
+    if (zone !== current.inZone) {
+      current.inZone = zone;
+      setZone(zone);
+    }
+  };
+
+  const settleGesture = () => {
+    const current = pointer.current;
+    activeTouchIdRef.current = null;
+    if (!current) return false;
+    const heldMs = performance.now() - current.started;
+    const currentState = stateRef.current;
+    releasePointer();
+    if (current.inZone) {
+      onCancelRef.current();
+      return true;
+    }
+    if (!current.startedIdle) {
+      onToggleRef.current();
+      return true;
+    }
+    if (currentState === 'recording') {
+      if (heldMs >= HOLD_RELEASE_THRESHOLD_MS) {
+        onFinishRef.current();
+      }
+    } else if (heldMs >= CONNECTING_ABORT_HOLD_MS) {
+      onFinishRef.current();
+    }
+    return true;
+  };
+
   const prevActiveRef = useRef(active);
   useLayoutEffect(() => {
     const current = pointer.current;
-    if (state === 'recording' && current && current.startedIdle && current.recordingAt === null) {
-      current.recordingAt = performance.now();
-      const pointerId = current.id;
-      clearHoldTimer();
-      holdTimerRef.current = window.setTimeout(() => {
-        holdTimerRef.current = null;
-        if (pointer.current?.id === pointerId && pointer.current.startedIdle) {
-          onGestureHoldChangeRef.current?.(true);
-        }
-      }, HOLD_RELEASE_THRESHOLD_MS);
+    if (state === 'recording' && current && current.startedIdle && !current.holdArmed) {
+      const elapsed = performance.now() - current.started;
+      if (elapsed >= HOLD_RELEASE_THRESHOLD_MS) {
+        clearHoldTimer();
+        current.holdArmed = true;
+        onGestureHoldChangeRef.current?.(true);
+      } else if (holdTimerRef.current === null) {
+        scheduleHoldTimer(current.id, HOLD_RELEASE_THRESHOLD_MS - elapsed);
+      }
     }
   }, [state]);
+
   useEffect(() => {
     const failedOrSettled = isDisabled || (prevActiveRef.current && !active);
     prevActiveRef.current = active;
     if (failedOrSettled) {
+      activeTouchIdRef.current = null;
       clearHoldTimer();
+      pointer.current = null;
       setIsPressed(false);
+      setInZone(false);
+      resetButtonDragStyles();
+      onCancelZoneChangeRef.current?.(false);
       onCancelProgressChangeRef.current?.(0);
       onGestureHoldChangeRef.current?.(false);
     }
   }, [active, isDisabled]);
+
+  // Native non-passive touch listeners stay bound for the lifetime of the button so iOS WebKit
+  // never claims vertical/diagonal thumb movement as a page scroll pan or drops release outside the 40px rect.
+  useEffect(() => {
+    const el = buttonRef.current;
+    if (!el) return undefined;
+
+    const findTouch = (list: ArrayLike<Touch> | undefined, id: number): Touch | null => {
+      if (!list) return null;
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (item && item.identifier === id) return item;
+      }
+      return null;
+    };
+
+    const handleTouchStart = (event: TouchEvent) => {
+      if (isDisabledRef.current) return;
+      const first = event.changedTouches?.[0];
+      if (!first) return;
+      activeTouchIdRef.current = first.identifier;
+      if (!pointer.current) {
+        beginGesture(-1, first.clientX, first.clientY);
+      }
+    };
+
+    const handleTouchMove = (event: TouchEvent) => {
+      const touchId = activeTouchIdRef.current;
+      if (touchId === null && !pointer.current) return;
+      if (event.cancelable) {
+        event.preventDefault();
+      }
+      if (touchId !== null) {
+        const tracked = findTouch(event.changedTouches, touchId) ?? findTouch(event.touches, touchId);
+        if (tracked) {
+          updateGestureMove(tracked.clientX, tracked.clientY);
+        }
+      }
+    };
+
+    const handleTouchEnd = (event: TouchEvent) => {
+      const touchId = activeTouchIdRef.current;
+      if (touchId === null) return;
+      const ended = findTouch(event.changedTouches, touchId);
+      if (!ended) return;
+      updateGestureMove(ended.clientX, ended.clientY);
+      const handled = settleGesture();
+      if (handled && event.cancelable) {
+        event.preventDefault();
+      }
+    };
+
+    const handleTouchCancel = (event: TouchEvent) => {
+      const touchId = activeTouchIdRef.current;
+      if (touchId === null) return;
+      if (!findTouch(event.changedTouches, touchId)) return;
+      activeTouchIdRef.current = null;
+      releasePointer();
+    };
+
+    el.addEventListener('touchstart', handleTouchStart, { passive: true });
+    el.addEventListener('touchmove', handleTouchMove, { passive: false });
+    el.addEventListener('touchend', handleTouchEnd, { passive: false });
+    el.addEventListener('touchcancel', handleTouchCancel, { passive: true });
+    return () => {
+      el.removeEventListener('touchstart', handleTouchStart);
+      el.removeEventListener('touchmove', handleTouchMove);
+      el.removeEventListener('touchend', handleTouchEnd);
+      el.removeEventListener('touchcancel', handleTouchCancel);
+    };
+  }, []);
+
   useEffect(() => () => clearHoldTimer(), []);
+
   const label = inZone
     ? t('voice.cancel')
     : active
@@ -127,8 +341,10 @@ export default function VoiceInputButton({
         : state === 'uncertain'
           ? t('voice.checkStatus')
           : t('voice.startHint');
+
   return (
     <button
+      ref={buttonRef}
       type="button"
       title={label}
       data-voice-mode={effectiveMode}
@@ -139,87 +355,70 @@ export default function VoiceInputButton({
       aria-label={label}
       aria-pressed={active}
       className={cn(
-        'voice-action relative inline-flex shrink-0 touch-none select-none items-center justify-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
-        effectiveMode === 'secondary' ? 'h-9 w-9' : 'h-10 w-10',
+        'voice-action relative inline-flex h-10 w-10 shrink-0 touch-none select-none items-center justify-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
       )}
       disabled={isDisabled}
+      onContextMenu={event => {
+        // Suppress mobile long-press context menu on the voice trigger.
+        event.preventDefault();
+      }}
       onPointerDown={event => {
         if (isDisabled || event.button !== 0 || !event.isPrimary) return;
-        // A fresh primary press can follow an interrupted hold whose end was never delivered.
         event.currentTarget.setPointerCapture?.(event.pointerId);
-        clearHoldTimer();
-        setIsPressed(true);
-        setZone(false);
-        onCancelProgressChangeRef.current?.(0);
-        onGestureHoldChangeRef.current?.(false);
-        const startedIdle = state === 'idle';
-        pointer.current = {
-          id: event.pointerId,
-          started: performance.now(),
-          recordingAt: state === 'recording' ? performance.now() : null,
-          y: event.clientY,
-          startedIdle,
-          inZone: false,
-        };
-        if (startedIdle) {
-          onStart();
+        if (activeTouchIdRef.current !== null && pointer.current?.id === -1) {
+          pointer.current.id = event.pointerId;
+          return;
         }
+        // A fresh primary press can follow an interrupted hold whose end was never delivered.
+        beginGesture(event.pointerId, event.clientX, event.clientY);
       }}
       onPointerMove={event => {
         const current = pointer.current;
-        if (!current || current.id !== event.pointerId || !(active || current.startedIdle)) return;
-        const rise = current.y - event.clientY;
-        const progress = Math.min(1, Math.max(0, rise / CANCEL_SLIDE_ENTER_PX));
-        onCancelProgressChangeRef.current?.(progress);
-        const zone = rise >= CANCEL_SLIDE_ENTER_PX ? true : rise < CANCEL_SLIDE_EXIT_PX ? false : current.inZone;
-        if (zone !== current.inZone) {
-          current.inZone = zone;
-          setZone(zone);
-        }
+        if (!current || current.id !== event.pointerId) return;
+        updateGestureMove(event.clientX, event.clientY);
       }}
       onPointerCancel={event => {
-        if (pointer.current?.id === event.pointerId) releasePointer();
+        if (pointer.current?.id === event.pointerId) {
+          activeTouchIdRef.current = null;
+          releasePointer();
+        }
       }}
       onLostPointerCapture={event => {
-        // System pointer steals (iOS permission prompts, edge gestures) only end the gesture;
-        // the recording itself survives and a follow-up tap on the button still finishes it.
+        // On iOS touch, moving outside the 40px button or dock layout transitions can drop pointer capture
+        // while the finger is still down (`activeTouchIdRef.current !== null`); native touchmove/touchend owns it.
+        if (activeTouchIdRef.current !== null) return;
         if (pointer.current?.id === event.pointerId) releasePointer();
       }}
       onPointerUp={event => {
         const current = pointer.current;
         if (!current || current.id !== event.pointerId) return;
-        releasePointer();
-        if (current.inZone) { onCancel(); return; }
-        if (!current.startedIdle) onToggle();
-        else if (current.recordingAt !== null) {
-          if (performance.now() - current.recordingAt >= HOLD_RELEASE_THRESHOLD_MS) onFinish();
-        } else if (performance.now() - current.started >= CONNECTING_ABORT_HOLD_MS) {
-          onFinish();
-        }
+        updateGestureMove(event.clientX, event.clientY);
+        settleGesture();
       }}
       onClick={event => {
         event.preventDefault();
-        // Pointer gestures were already handled. Keyboard/AT clicks have no pointer count.
+        // Pointer/touch gestures were already handled. Keyboard/AT clicks have no pointer count.
         if (event.detail === 0) onToggle();
       }}
     >
       <span ref={meterRef} className="voice-meter" aria-hidden="true">
+        <span className="voice-halo-outer" />
         <span className="voice-halo" />
       </span>
       {inZone ? (
-        <X className="relative size-5" strokeWidth={2.3} />
+        <X className="voice-action-icon relative z-[2] size-5" strokeWidth={2.35} />
       ) : state === 'finalizing' ? (
-        <Loader2 className="relative size-5 motion-safe:animate-spin" />
+        <Loader2 className="voice-action-icon relative z-[2] size-5 motion-safe:animate-spin" />
       ) : active ? (
-        <ArrowUp className="voice-dock-arrow relative size-5" strokeWidth={2.5} />
+        <ArrowUp className="voice-action-icon voice-dock-arrow relative z-[2] size-5" strokeWidth={2.5} />
       ) : state === 'uncertain' ? (
-        <History className="relative size-[18px]" />
+        <History className="voice-action-icon relative z-[2] size-[18px]" />
       ) : hasHardError ? (
-        <CircleAlert className="relative size-[18px]" />
+        <CircleAlert className="voice-action-icon relative z-[2] size-[18px]" />
       ) : (
         <Mic
-          className={effectiveMode === 'secondary' ? 'relative size-[18px]' : 'relative size-5'}
-          strokeWidth={effectiveMode === 'secondary' ? 2 : 2.25}
+          className="voice-action-icon voice-mic-glyph relative z-[2] size-5"
+          strokeWidth={2.15}
         />
       )}
     </button>

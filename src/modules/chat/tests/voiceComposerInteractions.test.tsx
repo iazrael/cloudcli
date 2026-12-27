@@ -442,14 +442,21 @@ describe('VoiceInputSurface dock & 90s last-15s amber cue', () => {
       const { container, props, rerender } = renderComposer({ input: '', hasInput: false });
 
       const heroMic = screen.getByRole('button', { name: /voice\.startHint/ });
+      const submitRail = container.querySelector('[data-submit-rail="true"]');
       expect(heroMic.getAttribute('data-voice-mode')).toBe('primary');
+      expect(submitRail).not.toBeNull();
+      expect(submitRail?.getAttribute('data-collapsed')).toBe('true');
+      expect(submitRail?.getAttribute('aria-hidden')).toBe('true');
       expect(screen.queryByRole('button', { name: 'Send options' })).toBeNull();
 
-      // Typing switches the SAME persistent button node to secondary linear mode beside Send/Stop.
+      // Typing switches the SAME persistent button node to secondary linear mode while expanding the SAME submit rail node smoothly.
       rerender(<ChatComposer {...props} input="hello" hasInput={true} />);
       const secondaryMic = screen.getByRole('button', { name: /voice\.startHint/ });
       expect(secondaryMic).toBe(heroMic);
       expect(secondaryMic.getAttribute('data-voice-mode')).toBe('secondary');
+      expect(container.querySelector('[data-submit-rail="true"]')).toBe(submitRail);
+      expect(submitRail?.getAttribute('data-collapsed')).toBeNull();
+      expect(submitRail?.getAttribute('aria-hidden')).toBeNull();
       expect(screen.getByRole('button', { name: 'Send options' })).toBeTruthy();
 
       // While AI is replying (isLoading), the secondary mic stays mounted (disabled) without unmounting/jumping.
