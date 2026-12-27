@@ -17,11 +17,13 @@ import { truncateNestedOutput } from '@/shared/message-unification.js';
 import { enforceNormalizedMessageContract } from '@/shared/normalized-message-contract.js';
 import {
   createCompleteMessage,
+  createNormalizedMessage,
   compactProviderPayload,
   hasVisibleText,
   isMcpToolName,
   normalizeMcpToolResult,
 } from '@/shared/utils.js';
+import { ANTIGRAVITY_THINKING_STATUS } from '../../../../shared/protocol/chatEvents.js';
 
 type ChatSessionWriterOptions = {
   connection: RealtimeClientConnection | null;
@@ -131,6 +133,8 @@ type ChatSessionWriterOptions = {
    * replies and permission requests without spoofing a WebSocket connection).
    */
   onOutboundEvent?: (message: NormalizedMessage) => void;
+  /** Current-run guard for the non-replayable WebSocket-only activity signal. */
+  canSendThinkingProgress?: () => boolean;
 };
 
 /**
@@ -200,6 +204,20 @@ export class ChatSessionWriter {
     if (options.appSessionId) {
       clearSessionReplyPreview(options.appSessionId);
     }
+  }
+
+  /** Only current Antigravity chat runs may signal activity to connected web clients.
+   * No payload supplied by the engine is copied; bypasses replay and outbound observers. */
+  sendThinkingProgress({ id, active }: { id: string; active: boolean }): void {
+    if (this.options.provider !== 'antigravity' || !this.options.appSessionId
+      || this.options.canSendThinkingProgress?.() !== true) return;
+    this.forward(createNormalizedMessage({
+      id,
+      kind: 'status',
+      text: active ? ANTIGRAVITY_THINKING_STATUS.started : ANTIGRAVITY_THINKING_STATUS.ended,
+      provider: 'antigravity',
+      sessionId: this.options.appSessionId,
+    }));
   }
 
   send(data: unknown): void {

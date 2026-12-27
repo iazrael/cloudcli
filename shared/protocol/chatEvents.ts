@@ -473,6 +473,12 @@ export type ScheduledJobsChangedEvent = {
   timestamp: string;
 };
 
+/** Web-only Antigravity activity status. These markers carry no reasoning text and are never sequenced or replayed. */
+export const ANTIGRAVITY_THINKING_STATUS = {
+  started: 'antigravity_thinking_started',
+  ended: 'antigravity_thinking_ended',
+} as const;
+
 /**
  * Provider-neutral message envelope used in REST responses and realtime channels.
  *

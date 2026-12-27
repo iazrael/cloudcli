@@ -41,7 +41,7 @@
 - [通知与权限](archive/通知与权限_2026-12-25.md) 通知内容、权限审批与跨工作区跳转。
 - [侧栏-Git-插件-PWA与移动端](archive/侧栏-Git-插件-PWA与移动端_2026-12-25.md) 会话来源、Git 操作、插件与设置。
 - [工作区-文件编辑器与预览](archive/工作区-文件编辑器与预览_2026-12-25.md) 内置终端、文件树、编辑器与媒体预览。
-- [引擎-Antigravity](archive/引擎-Antigravity_2026-12-25.md) ACP、步骤展示与会话恢复。
+- [引擎-Antigravity](archive/引擎-Antigravity_2026-12-25.md) ACP 会话模型与账号能力、步骤展示与会话恢复。
 - [引擎-Claude](archive/引擎-Claude_2026-12-25.md) 常驻会话、SDK 与历史记录。
 - [引擎-Codex](archive/引擎-Codex_2026-12-25.md) 线程、授权、标题与交互。
 - [引擎-OpenCode与通用能力](archive/引擎-OpenCode与通用能力_2026-12-25.md) 旁问、能力矩阵、配额与上下文。

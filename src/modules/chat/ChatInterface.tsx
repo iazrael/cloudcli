@@ -121,6 +121,7 @@ function ChatInterface({
     providerModelsError,
     modelSaveFailed,
     providerModelsReload,
+    reloadSessionCatalog,
     providerModelActions,
     selectProviderModel,
     selectProviderEffort,
@@ -647,6 +648,7 @@ function ChatInterface({
   useEffect(() => {
     if (wasProcessingRef.current && !isProcessing) {
       void refreshScheduledMessages();
+      void reloadSessionCatalog();
       // Refresh docked Bot workbench & memory panels after a Bot turn settles
       // so MCP tool writes (`bot_state_patch` / `bot_memory_retain`) show immediately.
       if (activeBotId && typeof window !== 'undefined') {
@@ -654,7 +656,7 @@ function ChatInterface({
       }
     }
     wasProcessingRef.current = isProcessing;
-  }, [activeBotId, isProcessing, refreshScheduledMessages]);
+  }, [activeBotId, isProcessing, refreshScheduledMessages, reloadSessionCatalog]);
 
   const { capabilities: providerCapabilities } = useProviderCapabilitiesMap();
   // Informational only: engines that schedule inside their own session get a

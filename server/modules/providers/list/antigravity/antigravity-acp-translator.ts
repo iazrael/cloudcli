@@ -7,8 +7,8 @@
  * probe-verified against agy 1.5.14 (docs/archive/引擎-Antigravity_2026-12-25.md).
  *
  * Parity decisions:
- * - `agent_thought_chunk` is dropped: the print stream exposes no thought
- *   events, so showing them here only would fork the two runtimes' output.
+ * - `agent_thought_chunk` payloads are never translated into messages. An
+ *   active prompt may expose generic, transient thinking activity only.
  * - `invoke_subagent` rows are suppressed like the print path's spawn rows.
  *   The engine names each agent's conversation id only in the parent
  *   transcript's spawn receipt, never on the frame, so the runtime binds
@@ -100,6 +100,29 @@ export class AntigravityAcpTranslator {
    */
   private questionEchoHold = false;
 
+  /** Activity for one contiguous thought segment; no engine text is stored. */
+  private thinkingProgressId: string | null = null;
+
+  /** Only the live run invokes this method, with replay/abort gating. It never
+   * receives the frame's content: ACP thought chunks aren't documented summaries. */
+  updateThinkingProgress(kind: string | null | undefined, enabled: boolean): { id: string; active: boolean } | null {
+    if (!enabled || this.questionEchoHold || kind === 'agent_message_chunk'
+      || kind === 'tool_call' || kind === 'tool_call_update') {
+      return this.closeThinkingProgress();
+    }
+    if (kind !== 'agent_thought_chunk' || this.thinkingProgressId !== null) return null;
+    this.thinkingProgressId = generateMessageId(PROVIDER);
+    return { id: this.thinkingProgressId, active: true };
+  }
+
+  /** Ends the activity on response/failure/cancel, even without a final text frame. */
+  closeThinkingProgress(): { id: string; active: boolean } | null {
+    if (this.thinkingProgressId === null) return null;
+    const id = this.thinkingProgressId;
+    this.thinkingProgressId = null;
+    return { id, active: false };
+  }
+
   /** Starts dropping message chunks (call when a question card is emitted). */
   holdQuestionEcho(): void {
     this.questionEchoHold = true;
@@ -167,7 +190,7 @@ export class AntigravityAcpTranslator {
         }
         return { messages: [...(closedByThisUpdate ? [closedByThisUpdate] : []), ...this.translateTextChunk(update)] };
       case 'agent_thought_chunk':
-        // Dropped for print parity (module comment).
+        // Never expose provider thought content in a normalized message.
         return { messages: closedByThisUpdate ? [closedByThisUpdate] : [] };
       case 'tool_call':
       case 'tool_call_update':

@@ -36,6 +36,7 @@
 import { SessionEventReplay } from '@/modules/chat/utils/sessionEventReplay';
 import { sideQuestionStore } from '@/modules/chat/hooks/useSideQuestions';
 import { isVolatileMessageId } from '@shared/protocol/messageKinds';
+import { ANTIGRAVITY_THINKING_STATUS } from '@shared/protocol/chatEvents';
 import { authenticatedFetch } from '@/shared/api';
 import type {
   ActiveBackgroundTask,
@@ -164,6 +165,8 @@ export type SessionSlot = {
   offset: number;
   tokenUsage: unknown;
   backgroundTasks: ActiveBackgroundTask[];
+  /** Non-transcript activity indicator, scoped to the current live socket. */
+  thinkingProgressId?: string;
   /** Reply completion is separate from card removal, so queued input cannot interrupt it. */
   backgroundWorkPending?: boolean;
   /** Client clock when the session last entered background waiting; set exactly while it waits. */
@@ -1757,7 +1760,26 @@ export class SessionTimelineStore {
     msg: ServerEvent,
     options: ApplyServerEventOptions = {},
   ): ServerEventDirective | null {
+    // Web-only activity frames are intentionally unsequenced. Never attach
+    // them to a fallback session or let them enter replay/history processing.
+    if (isNormalizedMessageEvent(msg) && msg.kind === 'status'
+      && msg.provider === 'antigravity'
+      && (msg.text === ANTIGRAVITY_THINKING_STATUS.started || msg.text === ANTIGRAVITY_THINKING_STATUS.ended)) {
+      const sessionId = readFrameSessionId(msg);
+      if (!sessionId || readFrameSeq(msg) !== null || typeof msg.id !== 'string' || !msg.id) return null;
+      if (msg.text === ANTIGRAVITY_THINKING_STATUS.started) {
+        const slot = this.getSlot(sessionId);
+        if (slot.thinkingProgressId !== msg.id) {
+          slot.thinkingProgressId = msg.id;
+          this.notify(sessionId);
+        }
+      } else {
+        this.clearThinkingProgress(sessionId, msg.id);
+      }
+      return null;
+    }
     const sid = readFrameSessionId(msg) || options.fallbackSessionId || null;
+    if (sid && isChatSubscribedEvent(msg) && !msg.isProcessing) this.clearThinkingProgress(sid);
     if (sid && isChatSubscribedEvent(msg)) this.endReplayBacklog(sid);
     try {
       return this.receiveServerEvent(msg, options, sid);
@@ -1869,7 +1891,19 @@ export class SessionTimelineStore {
   }
 
   /** A new socket must establish its epoch through a fresh subscription ack. */
-  beginConnection(): void { this.eventReplay.beginConnection(); }
+  beginConnection(): void {
+    this.eventReplay.beginConnection();
+    // Without replay the last live end marker may have been missed.
+    for (const sessionId of this.slots.keys()) this.clearThinkingProgress(sessionId);
+  }
+
+  private clearThinkingProgress(sessionId: string, id?: string): void {
+    const slot = this.slots.get(sessionId);
+    if (slot?.thinkingProgressId && (id === undefined || slot.thinkingProgressId === id)) {
+      delete slot.thinkingProgressId;
+      this.notify(sessionId);
+    }
+  }
 
   /** The chat subscription carries the namespace of its proven replay cursor. */
   getStreamEpoch(sessionId: string): string | undefined { return this.eventReplay.epoch(sessionId); }
@@ -2088,6 +2122,7 @@ export class SessionTimelineStore {
       }
 
       case 'complete': {
+        if (sid) this.clearThinkingProgress(sid);
         const success = message?.success !== false;
         const aborted = message?.aborted === true;
         if (sid) {
@@ -2818,6 +2853,11 @@ export class SessionTimelineStore {
   /** Session slot (for status, pagination info, etc.). */
   getSessionSlot(sessionId: string): SessionSlot | undefined {
     return this.slots.get(sessionId);
+  }
+
+  /** A current, live Antigravity thought segment (no transcript content). */
+  hasThinkingProgress(sessionId: string): boolean {
+    return Boolean(this.slots.get(sessionId)?.thinkingProgressId);
   }
 
   /** Active background tasks for a session. */

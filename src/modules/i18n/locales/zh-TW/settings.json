@@ -630,7 +630,14 @@
       "disconnected": "已中斷連線",
       "checkingAuth": "正在檢查驗證狀態...",
       "loggedInAs": "登入為 {{email}}",
-      "authenticatedUser": "已驗證使用者"
+      "authenticatedUser": "已驗證使用者",
+      "antigravity": {
+        "stored": {"badge": "本機已登入", "description": "已找到本機登入憑證，尚未通過 ACP 驗證。"},
+        "verified": {"badge": "ACP 已驗證", "description": "最近一次 ACP 工作階段已成功建立。"},
+        "auth_required": {"badge": "需要登入", "description": "ACP 要求重新登入。"},
+        "unknown": {"badge": "未驗證", "description": "當前 ACP 登入狀態未知。"},
+        "lastTier": "最近偵測到的方案"
+      }
     },
     "account": {
       "claude": {

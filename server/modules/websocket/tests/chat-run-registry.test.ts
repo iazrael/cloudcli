@@ -8,6 +8,7 @@ import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/datab
 import { clearRunOutcomes, readRunOutcomes } from '@/modules/diagnostics/index.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import { connectedClients } from '@/modules/websocket/services/websocket-state.service.js';
+import { ANTIGRAVITY_THINKING_STATUS } from '../../../../shared/protocol/chatEvents.js';
 
 /**
  * Minimal stand-in for a websocket connection: collects every JSON frame the
@@ -43,6 +44,45 @@ test('gateway stamps one epoch across runs and replay declares its complete lowe
     // are still replayable and the lower bound stays at the session's start.
     assert.equal((nextReplay as any).replayFromSeq, 1);
     assert.equal(nextReplay.events[0].seq, 3);
+  } finally { chatRunRegistry.clearAll(); }
+});
+
+test('Antigravity thinking progress reaches only live web subscribers and never a replay or IM observer', () => {
+  chatRunRegistry.clearAll();
+  try {
+    const connection = new FakeConnection();
+    const observer: unknown[] = [];
+    const run = chatRunRegistry.startRun({ appSessionId: 'agy-thinking', provider: 'antigravity', providerSessionId: 'native-id',
+      connection, userId: null, onOutboundEvent: (message) => observer.push(message),
+    });
+    assert.ok(run);
+    const otherConnection = new FakeConnection();
+    const other = chatRunRegistry.startRun({ appSessionId: 'other-thinking', provider: 'antigravity', providerSessionId: 'other-native-id',
+      connection: otherConnection, userId: null,
+    });
+    assert.ok(other);
+    run.writer.sendThinkingProgress({ id: 'segment-one', active: true });
+    run.writer.sendThinkingProgress({ id: 'segment-one', active: false });
+    run.writer.send({ kind: 'stream_delta', provider: 'antigravity', content: 'visible answer' });
+    assert.equal(connection.frames.length, 3);
+    for (const frame of connection.frames.slice(0, 2)) {
+      assert.equal(frame.sessionId, 'agy-thinking');
+      assert.equal(frame.id, 'segment-one');
+      assert.equal(frame.seq, undefined);
+      assert.equal(frame.content, undefined);
+    }
+    assert.equal(connection.frames[0].text, ANTIGRAVITY_THINKING_STATUS.started);
+    assert.equal(connection.frames[1].text, ANTIGRAVITY_THINKING_STATUS.ended);
+    assert.equal(otherConnection.frames.length, 0);
+    assert.equal(observer.length, 1);
+    const replay = chatRunRegistry.replayEvents('agy-thinking', 0);
+    assert.equal(replay.lastSeq, 1);
+    assert.deepEqual(replay.events.map((event) => event.content), ['visible answer']);
+    run.writer.sendComplete({ exitCode: 0, aborted: true });
+    const frameCount = connection.frames.length;
+    run.writer.sendThinkingProgress({ id: 'late', active: true });
+    assert.equal(connection.frames.length, frameCount);
+    assert.equal(chatRunRegistry.replayEvents('agy-thinking', 0).lastSeq, 2);
   } finally { chatRunRegistry.clearAll(); }
 });
 

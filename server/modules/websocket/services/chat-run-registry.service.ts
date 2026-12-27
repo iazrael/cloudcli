@@ -613,6 +613,7 @@ export const chatRunRegistry = {
         recordProviderSessionId(run, providerSessionId, replacement);
       },
       decorateOutboundEvent: (message) => decorateAndRecordEvent(run, message),
+      canSendThinkingProgress: () => runs.get(run.appSessionId) === run && run.status === 'running',
       ...(input.onPermissionLifecycle ? { onPermissionLifecycle: input.onPermissionLifecycle } : {}),
       ...(input.onCompactionLifecycle ? { onCompactionLifecycle: input.onCompactionLifecycle } : {}),
       ...(input.onOutboundEvent ? { onOutboundEvent: input.onOutboundEvent } : {}),

@@ -24,7 +24,7 @@ import type {
   ProviderRuntimeWriter,
 } from '@/shared/types.js';
 
-import { AntigravityRuntimeProvider, closeAntigravityAcpSessions } from '../list/antigravity/antigravity-runtime.provider.js';
+import { AntigravityRuntimeProvider, closeAntigravityAcpSessions, readAntigravitySessionCatalog } from '../list/antigravity/antigravity-runtime.provider.js';
 
 // os.homedir() reads HOME on POSIX and USERPROFILE on Windows: point both at
 // the fixture, or the runtime pins settings and writes transcripts in the
@@ -78,6 +78,33 @@ function handle(frame) {
     }
     return;
   }
+  if (mode === 'acp-config-options') {
+    const beta = global.__model === 'beta';
+    const cfg = () => [
+      { id: 'model', type: 'select', currentValue: global.__model || 'alpha', options: [{value:'alpha'}, {value:'beta'}] },
+      { id: 'thought_level', type: 'select', currentValue: global.__level || 'low', options: (global.__model === 'beta' ? ['low', 'deep'] : ['low']).map(value => ({value})) },
+    ];
+    if (frame.method === 'session/new') {
+      send({jsonrpc:'2.0', id:frame.id, result:{sessionId:'acp-conf', modes:{availableModes:[{id:'default'}]}, configOptions:cfg()}});
+      return;
+    }
+    if (frame.method === 'session/set_config_option') {
+      if (frame.params.configId === 'model') global.__model = frame.params.value;
+      if (frame.params.configId === 'thought_level') {
+        if (!beta || frame.params.value !== 'deep') {
+          send({jsonrpc:'2.0', id:frame.id, error:{code:-32602,message:'out of order'}}); return;
+        }
+        global.__level = frame.params.value;
+      }
+      send({jsonrpc:'2.0', id:frame.id, result:{configOptions:cfg()}}); return;
+    }
+    if (frame.method === 'session/prompt') {
+      if (!beta || global.__level !== 'deep') {
+        send({jsonrpc:'2.0', id:frame.id, error:{code:-32603,message:'wrong selection'}}); return;
+      }
+      finish(frame.id); return;
+    }
+  }
   if (frame.method === 'session/new' || frame.method === 'session/load') {
     send({ jsonrpc: '2.0', id: frame.id, result: { sessionId: 'acp-conv-1', modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'accept-edits' }] }, models: { currentModelId: 'gemini-4-neon-high' } } });
     return;
@@ -104,12 +131,25 @@ function handle(frame) {
       const replayTail = process.env.AGY_ACP_REPLAY_TAIL || '';
       setTimeout(() => {
         if (replayTail) {
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'synthetic-replay-hidden-marker' } } } });
           send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: replayTail } } } });
         }
         send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '已' } } } });
         send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '把 zcode 和 opencode 一并对齐完成。' } } } });
         finish(frame.id);
       }, 250);
+      return;
+    }
+    if (mode === 'acp-thinking' || mode === 'acp-thinking-cancel') {
+      const thought = (text) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text } } } });
+      thought('synthetic-hidden-marker-1');
+      thought('synthetic-hidden-marker-2');
+      if (mode === 'acp-thinking-cancel') return;
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Visible reply' } } } });
+      thought('synthetic-hidden-marker-3');
+      finish(frame.id);
+      thought('synthetic-hidden-marker-same-batch');
+      setTimeout(() => thought('synthetic-hidden-marker-late'), 100);
       return;
     }
     if (mode === 'acp-cancel') return; // wait for session/cancel
@@ -294,6 +334,7 @@ function handle(frame) {
   }
   if (frame.method === 'session/cancel' && promptId !== null) {
     send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'cancelled' } });
+    if (mode === 'acp-thinking-cancel') send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'synthetic-hidden-marker-late' } } } });
     promptId = null;
   }
 }
@@ -347,14 +388,16 @@ const context = {
   },
 } as unknown as ProviderRuntimeContext;
 
-const createWriter = (): { messages: NormalizedMessage[]; writer: ProviderRuntimeWriter } => {
+const createWriter = (): { messages: NormalizedMessage[]; writer: ProviderRuntimeWriter; thinkingProgress: Array<{ id: string; active: boolean }> } => {
   const messages: NormalizedMessage[] = [];
+  const thinkingProgress: Array<{ id: string; active: boolean }> = [];
   const writer: ProviderRuntimeWriter = {
+    sendThinkingProgress: (progress) => { thinkingProgress.push(progress); },
     userId: null,
     send: (data: unknown) => messages.push(data as NormalizedMessage),
     setSessionId: () => undefined,
   };
-  return { messages, writer };
+  return { messages, writer, thinkingProgress };
 };
 
 const runtime = new AntigravityRuntimeProvider();
@@ -424,6 +467,48 @@ test('an ACP turn streams updates and settles with a complete frame', async () =
   };
   assert.equal(secondMid.used, 900);
   assert.deepEqual(secondMid.cumulative, { used: 105, inputTokens: 100, outputTokens: 5 });
+});
+
+test('live ACP thought progress is generic, separated from reply and terminated before late resident frames', async () => {
+  process.env.AGY_ACP_STUB_MODE = 'acp-thinking';
+  const { messages, writer, thinkingProgress } = createWriter();
+  const publishedBefore = published.length;
+  const result = await runtime.run('think', { sessionId: 'sess-acp-thought', cwd: workspaceDir }, writer, context);
+  assert.deepEqual(result, { sessionId: 'acp-conv-1', success: true });
+  assert.equal(thinkingProgress.length, 4);
+  const [first, firstEnd, second, secondEnd] = thinkingProgress;
+  assert.deepEqual(firstEnd, { id: first.id, active: false });
+  assert.deepEqual(secondEnd, { id: second.id, active: false });
+  assert.equal(first.active, true);
+  assert.equal(second.active, true);
+  assert.notEqual(first.id, second.id);
+  assert.equal(messages.filter((message) => message.kind === 'stream_delta').map((message) => message.content).join(''), 'Visible reply');
+  assert.equal(messages.filter((message) => message.kind === 'thinking').length, 0);
+  assert.doesNotMatch(JSON.stringify({ messages, thinkingProgress }), /synthetic-hidden-marker/);
+  assert.equal(getSessionReplyPreview('sess-acp-thought'), 'Visible reply');
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(thinkingProgress.length, 4);
+  assert.doesNotMatch(JSON.stringify(published.slice(publishedBefore)), /synthetic-hidden-marker|antigravity_thinking/);
+});
+
+test('aborted thinking emits one matching end and cannot reopen from late ACP notifications', async () => {
+  process.env.AGY_ACP_STUB_MODE = 'acp-thinking-cancel';
+  const first = createWriter();
+  const second = createWriter();
+  const firstRun = runtime.run('think one', { sessionId: 'sess-acp-thought-cancel-1', cwd: workspaceDir }, first.writer, context);
+  const secondRun = runtime.run('think two', { sessionId: 'sess-acp-thought-cancel-2', cwd: workspaceDir }, second.writer, context);
+  await waitFor(() => first.thinkingProgress.length === 1 && second.thinkingProgress.length === 1);
+  assert.notEqual(first.thinkingProgress[0].id, second.thinkingProgress[0].id);
+  await runtime.abort('sess-acp-thought-cancel-1');
+  const firstResult = await firstRun;
+  assert.deepEqual(firstResult, { sessionId: 'acp-conv-1', success: true, aborted: true });
+  assert.deepEqual(first.thinkingProgress, [{ id: first.thinkingProgress[0].id, active: true }, { id: first.thinkingProgress[0].id, active: false }]);
+  assert.equal(second.thinkingProgress.length, 1);
+  await runtime.abort('sess-acp-thought-cancel-2');
+  const secondResult = await secondRun;
+  assert.deepEqual(secondResult, { sessionId: 'acp-conv-1', success: true, aborted: true });
+  assert.deepEqual(second.thinkingProgress, [{ id: second.thinkingProgress[0].id, active: true }, { id: second.thinkingProgress[0].id, active: false }]);
+  assert.doesNotMatch(JSON.stringify([first.messages, second.messages]), /synthetic-hidden-marker/);
 });
 
 test('abort cancels the in-flight turn over session/cancel', async () => {
@@ -899,7 +984,7 @@ test('a resumed turn keeps the fresh reply intact while swallowing the replay', 
     ...context,
     resolveProviderSessionId: (sessionId: string) => (sessionId === 'sess-acp-replay' ? 'acp-conv-1' : null),
   } as unknown as ProviderRuntimeContext;
-  const { messages, writer } = createWriter();
+  const { messages, writer, thinkingProgress } = createWriter();
   const result = await runtime.run('继续', { sessionId: 'sess-acp-replay', cwd: workspaceDir }, writer, resumedContext);
   assert.deepEqual(result, { sessionId: 'acp-conv-1', success: true });
 
@@ -908,6 +993,7 @@ test('a resumed turn keeps the fresh reply intact while swallowing the replay', 
     .map((message) => String(message.content ?? ''))
     .join('');
   assert.ok(!streamed.includes(tail), 'replayed history text is swallowed');
+  assert.deepEqual(thinkingProgress, [], 'replayed thought chunks cannot open a visible activity segment');
   assert.equal(streamed, '已把 zcode 和 opencode 一并对齐完成。', 'the fresh reply keeps every chunk including its first');
   assert.ok(messages.some((message) => message.kind === 'complete'), 'terminal frame present');
 });
@@ -1179,4 +1265,15 @@ test('forceNewSession skips resume lookup for synthetic ephemeral session IDs', 
 
   assert.deepEqual(result, { sessionId: 'acp-conv-1', success: true });
   assert.deepEqual(capturedIds, ['acp-conv-1']);
+});
+
+test('composer model and effort reach the actual ACP subprocess, in order; snapshot is session-only', async () => {
+  process.env.AGY_ACP_STUB_MODE = 'acp-config-options';
+  const sessionId = 'acp-options-app';
+  assert.equal(readAntigravitySessionCatalog(sessionId), null);
+  const { writer } = createWriter();
+  const result = await runtime.run('fixture only', { sessionId, cwd: workspaceDir, model: 'beta', effort: 'deep' }, writer, context);
+  assert.deepEqual(result, { sessionId: 'acp-conf', success: true });
+  assert.equal(readAntigravitySessionCatalog(sessionId)?.OPTIONS.find(o => o.value === 'beta')?.effort?.default, 'deep');
+  assert.equal(readAntigravitySessionCatalog('another-app-id'), null);
 });

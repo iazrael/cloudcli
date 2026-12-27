@@ -502,6 +502,8 @@ export type ProviderSessionIdReplacement = {
  */
 export type ProviderRuntimeWriter = {
   send(data: unknown): void;
+  /** Optional web-only transient activity signal. No transcript, replay or IM/SSE delivery. */
+  sendThinkingProgress?(progress: { id: string; active: boolean }): void;
   /**
    * Records the provider-native session id the run is using.
    *
@@ -964,6 +966,19 @@ export type ProviderAuthStatus = {
    * existing consumers that never look for it are unaffected.
    */
   subscriptionOverride?: ProviderAuthSubscriptionOverride;
+  /**
+   * Antigravity-only account evidence. 'stored' means local credentials
+   * exist but ACP has not verified this generation. 'verified' is the most
+   * recent successful real session handshake, not a fresh online check.
+   * 'auth_required' denotes an explicit ACP rejection; 'unknown' is absent
+   * or inconclusive evidence. Optional tier is provider-reported, never
+   * inferred from quota or email. observedAt is epoch milliseconds.
+   */
+  antigravityAccount?: {
+    state: 'stored' | 'verified' | 'auth_required' | 'unknown';
+    tier?: string;
+    observedAt?: number;
+  };
 };
 
 // ---------------------------

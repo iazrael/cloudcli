@@ -41,6 +41,8 @@ const multiSegmentMarkerPath = path.join(stubDir, 'multi-segment');
 
 const stubScript = `#!/usr/bin/env node
 const fs = require('fs');
+if (process.argv[2] === '--version') { process.stdout.write('agy e2e'); process.exit(0); }
+if (process.argv[2] === 'models') { process.stdout.write('gemini-4-neon-high'); process.exit(0); }
 fs.writeFileSync(process.env.AGY_ARGS_FILE, process.argv.slice(2).join('\\n') + '\\n');
 if (process.env.AGY_CWD_FILE) fs.writeFileSync(process.env.AGY_CWD_FILE, process.cwd() + '\\n');
 
@@ -76,6 +78,7 @@ function handle(frame) {
       id,
       result: {
         sessionId,
+        _meta: { antigravity: { tier: { name: 'Fixture Pro' } } },
         modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] },
         models: { currentModelId: 'gemini-4-neon-high', availableModels: [{ modelId: 'gemini-4-neon-high' }] },
       },
@@ -88,6 +91,7 @@ function handle(frame) {
       id,
       result: {
         sessionId,
+        _meta: { antigravity: { tier: { name: 'Fixture Pro' } } },
         modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] },
         models: { currentModelId: 'gemini-4-neon-high', availableModels: [{ modelId: 'gemini-4-neon-high' }] },
       },
@@ -125,6 +129,7 @@ function handle(frame) {
       send({ id, result: { stopReason: 'end_turn', usage: { totalTokens: 7 } } });
       return;
     }
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'PRIVATE-FIXTURE-DO-NOT-FORWARD' } } } });
     send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OK' } } } });
     send({ id, result: { stopReason: 'end_turn', usage: { totalTokens: 42 } } });
   }
@@ -137,6 +142,7 @@ fsSync.writeFileSync(stubPath, stubScript, { mode: 0o755 });
 const e2eHome = fsSync.mkdtempSync(path.join(os.tmpdir(), 'agy-e2e-home-'));
 const agyDataDir = path.join(e2eHome, 'agy-data');
 fsSync.mkdirSync(agyDataDir, { recursive: true });
+fsSync.writeFileSync(path.join(agyDataDir, 'antigravity-oauth-token'), JSON.stringify({ email: 'tester@example.test', refresh_token: 'test-fixture-only' }), { mode: 0o600 });
 
 let serverProcess: ChildProcess | null = null;
 let serverPort = 0;
@@ -347,6 +353,25 @@ test('chat.send drives the full WebUI path over ACP: REST session → WS stream 
       false,
       'session_created events are swallowed by the gateway writer',
     );
+
+    const frames = (ws as WebSocket & { messages: WireMessage[] }).messages;
+    assert.doesNotMatch(JSON.stringify(frames), /PRIVATE-FIXTURE-DO-NOT-FORWARD/);
+    const started = frames.find(frame => frame.text === 'antigravity_thinking_started');
+    const ended = frames.find(frame => frame.text === 'antigravity_thinking_ended');
+    assert.ok(started?.id && ended?.id === started.id);
+    const getProvider = async (route: string) => {
+      const response = await fetch(`http://127.0.0.1:${serverPort}/api/providers/antigravity/${route}`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      assert.equal(response.status, 200);
+      const body = await response.json() as { data: {
+        antigravityAccount: { tier?: string }; models: { OPTIONS: Array<{ value: string }> } | null;
+      } };
+      return body.data;
+    };
+    assert.equal((await getProvider('auth/status')).antigravityAccount.tier, 'Fixture Pro');
+    assert.equal((await getProvider(`sessions/${appSessionId}/models`)).models?.OPTIONS[0].value, 'gemini-4-neon-high');
+    assert.equal((await getProvider(`sessions/${await createAppSession('not started')}/models`)).models, null);
 
     const args = await readRecordedArgs();
     assert.equal(args[0], 'acp', `expected acp subcommand in stub argv: ${JSON.stringify(args)}`);

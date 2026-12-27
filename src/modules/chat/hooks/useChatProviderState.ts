@@ -495,6 +495,35 @@ export function useChatProviderState({
   const selectedSessionKeyRef = useRef<string | null>(selectedSessionKey);
   selectedSessionKeyRef.current = selectedSessionKey;
 
+  // A resident ACP engine may expose a different selection for each
+  // conversation. Do not put that view in the global catalog/localStorage.
+  const [liveCatalog, setLiveCatalog] = useState<{ key: string; data: ProviderModelsDefinition } | null>(null);
+  const liveCatalogRequest = useRef(0);
+  const agyDefaults = providerModelCatalog.antigravity;
+  const reloadSessionCatalog = useCallback(async () => {
+    const request = ++liveCatalogRequest.current;
+    if (!selectedSessionId || selectedSessionProvider !== 'antigravity' || !selectedSessionKey) return;
+    try {
+      const response = await authenticatedFetch(
+        `/api/providers/antigravity/sessions/${encodeURIComponent(selectedSessionId)}/models`,
+      );
+      const body = await response.json() as ProviderModelsApiResponse;
+      if (selectedSessionKeyRef.current !== selectedSessionKey || request !== liveCatalogRequest.current) return;
+      setLiveCatalog(body.success && body.data?.models ? { key: selectedSessionKey, data: body.data.models } : null);
+    } catch {
+      if (selectedSessionKeyRef.current === selectedSessionKey && request === liveCatalogRequest.current) setLiveCatalog(null);
+    }
+  }, [selectedSessionId, selectedSessionKey, selectedSessionProvider]);
+  useEffect(() => {
+    let cancelled = false;
+    // Catalog mutations replace the global object; re-read the merged session
+    // view without writing the scoped choices into the global picker.
+    void Promise.resolve().then(() => { if (!cancelled) void reloadSessionCatalog(); });
+    return () => { cancelled = true; };
+  }, [agyDefaults, reloadSessionCatalog]);
+  const sessionCatalog = liveCatalog?.key === selectedSessionKey && provider === selectedSessionProvider
+    ? liveCatalog?.data : null;
+
   const activeSessionSelection = sessionSelection
     && selectedSessionId
     && sessionSelection.sessionId === selectedSessionId
@@ -724,22 +753,18 @@ export function useChatProviderState({
   // The open session's model wins over the per-provider default, so switching
   // sessions shows (and sends) what each session actually runs with.
   const pendingModel = selectedSessionKey ? pendingModels[selectedSessionKey] : undefined;
-  const currentProviderModel = pendingModel ?? sessionModel ?? providerModels[provider];
+  const currentProviderModel = pendingModel ?? sessionModel ?? sessionCatalog?.DEFAULT ?? providerModels[provider];
   const currentProviderEffortOptions = useMemo(() => {
+    if (sessionCatalog) return findCatalogModelOption(sessionCatalog.OPTIONS, currentProviderModel)?.effort?.values ?? [];
     return getEffortOptionsForModel(provider, currentProviderModel);
-  }, [currentProviderModel, getEffortOptionsForModel, provider]);
+  }, [currentProviderModel, getEffortOptionsForModel, provider, sessionCatalog]);
   const currentProviderEffort = useMemo(() => {
-    return reconcileStoredEffort(
-      provider,
-      currentProviderModel,
-      activeSessionSelection?.effort
-        ?? providerEfforts[provider]
-        ?? DEFAULT_EFFORT_VALUE,
-    );
-  }, [activeSessionSelection?.effort, currentProviderModel, provider, providerEfforts, reconcileStoredEffort]);
+    const preferred = activeSessionSelection?.effort ?? providerEfforts[provider] ?? DEFAULT_EFFORT_VALUE;
+    return currentProviderEffortOptions.some(level => level.value === preferred) ? preferred : DEFAULT_EFFORT_VALUE;
+  }, [activeSessionSelection?.effort, currentProviderEffortOptions, provider, providerEfforts]);
   const currentProviderModelOptions = useMemo(
-    () => providerModelCatalog[provider]?.OPTIONS ?? [],
-    [provider, providerModelCatalog],
+    () => sessionCatalog?.OPTIONS ?? providerModelCatalog[provider]?.OPTIONS ?? [],
+    [provider, providerModelCatalog, sessionCatalog],
   );
 
   // Capability gates for the transcript affordances (edit & resend, fork from
@@ -924,6 +949,7 @@ export function useChatProviderState({
     providerModelsLoading: providerModelsLoading && !providerModelCatalog[provider],
     providerModelsError,
     providerModelsReload: loadProviderModels,
+    reloadSessionCatalog,
     providerModelActions,
     selectProviderModel,
     selectProviderEffort,

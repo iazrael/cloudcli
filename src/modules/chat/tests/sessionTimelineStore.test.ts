@@ -18,6 +18,7 @@ import type { SessionHistoryPage, SessionPageFetcher } from '@/modules/chat/util
 import { SessionTimelineStore } from '@/modules/chat/utils/sessionTimelineStore';
 import type { SessionMessagesRequestOptions } from '@/modules/chat/utils/sessionMessagePagination';
 import { SESSION_MESSAGES_PAGE_SIZE } from '@/modules/chat/utils/sessionMessagePagination';
+import { ANTIGRAVITY_THINKING_STATUS } from '@shared/protocol/chatEvents';
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -72,6 +73,36 @@ const tickThrottle = () => new Promise((resolve) => setTimeout(resolve, 130));
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+test('Antigravity thought progress is scoped, ephemeral, cleared on terminal and reconnect, and ignores replay', () => {
+  const notify = vi.fn();
+  const store = new SessionTimelineStore({ notify });
+  store.setActiveSession(SESSION_ID);
+  const marker = (id: string, active: boolean, sessionId = SESSION_ID, more: Record<string, unknown> = {}) =>
+    emitAntigravity(store, { kind: 'status', provider: 'antigravity', id, sessionId,
+      text: active ? ANTIGRAVITY_THINKING_STATUS.started : ANTIGRAVITY_THINKING_STATUS.ended, ...more,
+    });
+  marker('replayed', true, SESSION_ID, { seq: 1 });
+  assert.equal(store.hasThinkingProgress(SESSION_ID), false);
+  marker('first', true);
+  marker('first', true);
+  assert.equal(notify.mock.calls.length, 1);
+  assert.equal(store.hasThinkingProgress(SESSION_ID), true);
+  marker('second', true);
+  marker('first', false);
+  assert.equal(store.hasThinkingProgress(SESSION_ID), true, 'an old end must not clear a new segment');
+  marker('other', true, 'other');
+  assert.equal(store.getMessages(SESSION_ID).length, 0);
+  assert.equal(store.getResumeSeq(SESSION_ID), 0);
+  marker('second', false);
+  assert.equal(store.hasThinkingProgress(SESSION_ID), false);
+  assert.equal(store.hasThinkingProgress('other'), true);
+  marker('third', true);
+  emitAntigravity(store, { kind: 'complete', sessionId: SESSION_ID, provider: 'antigravity', aborted: true });
+  assert.equal(store.hasThinkingProgress(SESSION_ID), false);
+  store.beginConnection();
+  assert.equal(store.hasThinkingProgress('other'), false);
 });
 
 // ─── Latest refresh: bail-out and prune ordering ─────────────────────────────

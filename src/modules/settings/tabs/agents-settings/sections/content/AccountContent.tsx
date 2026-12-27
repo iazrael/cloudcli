@@ -117,6 +117,10 @@ function SubscriptionOverrideNotice({ override }: SubscriptionOverrideNoticeProp
 export default function AccountContent({ agent, authStatus, onLogin }: AccountContentProps) {
   const { t } = useTranslation('settings');
   const config = agentConfig[agent];
+  const antigravityAccount = agent === 'antigravity' && !authStatus.loading
+    ? authStatus.antigravityAccount
+    : undefined;
+  const verifiedAcp = antigravityAccount?.state === 'verified';
 
   return (
     <div className="space-y-6">
@@ -142,6 +146,8 @@ export default function AccountContent({ agent, authStatus, onLogin }: AccountCo
               <div className={`text-sm ${config.subtextClass}`}>
                 {authStatus.loading ? (
                   t('agents.authStatus.checkingAuth')
+                ) : antigravityAccount ? (
+                  t(`agents.authStatus.antigravity.${antigravityAccount.state}.description`)
                 ) : authStatus.authenticated ? (
                   t('agents.authStatus.loggedInAs', {
                     email: authStatus.email || t('agents.authStatus.authenticatedUser'),
@@ -150,11 +156,20 @@ export default function AccountContent({ agent, authStatus, onLogin }: AccountCo
                   t('agents.authStatus.notConnected')
                 )}
               </div>
+              {antigravityAccount && authStatus.email && (
+                <div className={`text-sm ${config.subtextClass}`}>{authStatus.email}</div>
+              )}
             </div>
             <div>
               {authStatus.loading ? (
                 <Badge variant="secondary" className="bg-muted">
                   {t('agents.authStatus.checking')}
+                </Badge>
+              ) : antigravityAccount ? (
+                <Badge variant="secondary" className={verifiedAcp
+                  ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300'
+                  : 'bg-muted text-muted-foreground'}>
+                  {t(`agents.authStatus.antigravity.${antigravityAccount.state}.badge`)}
                 </Badge>
               ) : authStatus.authenticated ? (
                 <Badge variant="secondary" className="bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300">
@@ -167,6 +182,17 @@ export default function AccountContent({ agent, authStatus, onLogin }: AccountCo
               )}
             </div>
           </div>
+
+          {verifiedAcp && antigravityAccount?.tier && (
+            <div className="flex items-center justify-between gap-3">
+              <span className={`font-medium ${config.textClass}`}>
+                {t('agents.authStatus.antigravity.lastTier')}
+              </span>
+              <Badge variant="secondary" className="min-w-0 break-all" data-testid="antigravity-account-tier">
+                {antigravityAccount.tier}
+              </Badge>
+            </div>
+          )}
 
           <ProviderCliVersion
             key={agent}

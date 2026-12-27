@@ -31,7 +31,9 @@ import type { SessionDynamicMcpServer } from '@/shared/types.js';
 import { readObjectRecord, readOptionalString, sanitizeLeafDirectoryName } from '@/shared/utils.js';
 
 import { getAntigravityAcpDataRoot, getAntigravityCliDataDirArgs, getAntigravityDataRoot } from './antigravity-data-root.js';
+import { AntigravityAcpModelConfig } from './antigravity-acp-model-config.js';
 import { buildAntigravitySubprocessEnv } from './antigravity-subprocess-env.js';
+import { beginAntigravityAccountObservation } from './antigravity-account-observation.js';
 import {
   AntigravityAcpClient,
   AcpConnectionClosedError,
@@ -168,9 +170,8 @@ type AcpSessionHandle = {
   /** agy conversation id (equals the ACP session id). */
   sessionId: string;
   availableModeIds: string[];
-  currentModelId: string | null;
-  /** The engine's settable model ids (tier-suffixed families included). */
-  availableModelIds: string[];
+  readonly currentModelId: string | null;
+  modelConfig: AntigravityAcpModelConfig;
   /**
    * How this turn got its conversation: `started` (session/new), `resumed`
    * (session/load, which replays the history as live frames), or `reused`
@@ -356,6 +357,7 @@ export class AntigravityAcpSessionManager {
 
     const opening = new AbortController();
     this.opening.set(appSessionId, opening);
+    let accountObservation: ReturnType<typeof beginAntigravityAccountObservation> | undefined;
     try {
       if (existing) await this.stopAndWait(existing);
       opening.signal.throwIfAborted();
@@ -375,6 +377,7 @@ export class AntigravityAcpSessionManager {
         // from agy's own config reads its caller's session id from here.
         env[EXECUTION_SESSION_ENV] = appSessionId;
       }
+      accountObservation = beginAntigravityAccountObservation(this.enginePath);
       const client = new AntigravityAcpClient({
         enginePath: this.enginePath,
         args: spawnArgs,
@@ -404,9 +407,11 @@ export class AntigravityAcpSessionManager {
       opening.signal.throwIfAborted();
       if (client.isClosed()) throw new Error('Antigravity ACP closed during setup');
       session.handle = this.toHandle(client, payload, resumeId);
+      accountObservation.succeeded(payload);
       this.trackBackgroundCommands(appSessionId, session, session.handle.sessionId);
       return session.handle;
     } catch (error) {
+      if (!opening.signal.aborted) accountObservation?.failed(error);
       const failed = this.sessions.get(appSessionId);
       if (failed && failed !== existing) {
         failed.busy = false;
@@ -553,12 +558,21 @@ export class AntigravityAcpSessionManager {
     }
   }
 
+  /** The models facet reads a live handle only; discovery never starts or revives a process. */
+  getSessionCatalog(appSessionId: string) {
+    return this.sessions.get(appSessionId)?.handle?.modelConfig.catalog() ?? null;
+  }
+
   private trackBackgroundCommands(appSessionId: string, session: ManagedSession, sessionId: string): void {
     session.client.onNotification(({ method, params }) => {
       if (method !== 'session/update') return;
       const payload = readObjectRecord(params);
       if (payload?.sessionId !== sessionId) return;
       const update = readObjectRecord(payload.update);
+      if (update?.sessionUpdate === 'config_option_update') {
+        session.handle?.modelConfig.update(update.configOptions);
+        return;
+      }
       const callId = readOptionalString(update?.toolCallId);
       if (!callId || !update) return;
       const kind = update.sessionUpdate;
@@ -588,18 +602,15 @@ export class AntigravityAcpSessionManager {
     }
     const modes = readObjectRecord(payload?.modes);
     const modeList = Array.isArray(modes?.availableModes) ? modes.availableModes : [];
-    const models = readObjectRecord(payload?.models);
-    const modelList = Array.isArray(models?.availableModels) ? models.availableModels : [];
+    const modelConfig = new AntigravityAcpModelConfig(payload);
     return {
       client,
       sessionId,
       availableModeIds: modeList
         .map((mode) => readOptionalString(readObjectRecord(mode)?.id))
         .filter((id): id is string => Boolean(id)),
-      currentModelId: readOptionalString(models?.currentModelId) ?? null,
-      availableModelIds: modelList
-        .map((model) => readOptionalString(readObjectRecord(model)?.modelId))
-        .filter((id): id is string => Boolean(id)),
+      get currentModelId() { return modelConfig.currentModelId; },
+      modelConfig,
       continuity: resumeId ? 'resumed' : 'started',
     };
   }

@@ -20,6 +20,11 @@ vi.mock('@/shared/api', () => ({
     },
   },
   authenticatedFetch: async (url: string) => {
+    if (url.endsWith('/sessions/live-one/models')) return Response.json({success: true, data: {
+      models: { DEFAULT: 'live-model', OPTIONS: [{ value: 'live-model', label: 'Live', effort: {values:[{value:'deep'}]} }] },
+    }});
+    if (url.endsWith('/sessions/live-two/models')) return Response.json({success: true, data: {models: null}});
+    if (url.includes('/sessions/live-') && url.endsWith('/active-model')) return Response.json({success: true, data: {source:'default'}});
     if (url.endsWith('/active-model')) {
       if (url.includes('/bot-default/')) {
         return Response.json({
@@ -157,4 +162,18 @@ test('Bot sessions inherit server permissionMode instead of leaking global provi
   expect(result.current.permissionMode).toBe('bypassPermissions');
   expect(localStorage.getItem('permissionMode-bot-accept')).toBe('bypassPermissions');
   expect(savePermissionMode).toHaveBeenCalledWith('claude', 'bot-accept', 'bypassPermissions');
+});
+
+test('resident Antigravity capabilities belong only to the open composer; global model library remains unchanged', async () => {
+  const { result, rerender } = renderHook((id: string) => useChatProviderState({
+    selectedSession: { id, __provider: 'antigravity' }, selectedProject: null,
+  }), { initialProps: 'live-one' });
+  act(() => { result.current.setProvider('antigravity'); });
+  await waitFor(() => expect(result.current.currentProviderModelOptions.map(row => row.value)).toEqual(['live-model']));
+  expect(result.current.currentProviderEffortOptions.map(row => row.value)).toEqual(['deep']);
+  expect(result.current.providerModelCatalog.antigravity?.DEFAULT).toBe('other');
+  expect(localStorage.getItem('antigravity-model')).not.toBe('live-model');
+  rerender('live-two');
+  await waitFor(() => expect(result.current.currentProviderModelOptions.map(row => row.value)).toContain('other'));
+  expect(result.current.currentProviderModelOptions.map(row => row.value)).not.toContain('live-model');
 });

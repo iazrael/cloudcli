@@ -190,7 +190,11 @@ export class AntigravityProviderModels implements IProviderModels {
    *   full five-minute window.
    * @param load Catalog reader; defaults to the real `agy models` probe.
    */
-  constructor(fallbackTtlMs: number = 10_000, load: AntigravityCatalogLoader = fetchModelsFromCli) {
+  constructor(
+    fallbackTtlMs: number = 10_000,
+    load: AntigravityCatalogLoader = fetchModelsFromCli,
+    readonly getSessionCatalog?: (sessionId: string) => ProviderModelsDefinition | null,
+  ) {
     this.catalog = createStaleWhileRefreshValue<ProviderModelsDefinition>({
       load: async () => (await load()) ?? ANTIGRAVITY_BUILTIN_MODELS,
       ttlMs: (models) => (models === ANTIGRAVITY_BUILTIN_MODELS ? fallbackTtlMs : 5 * 60 * 1000),

@@ -55,13 +55,37 @@ test('closeOpenSegment emits the final stream_end at a turn boundary', () => {
   assert.equal(translator.closeOpenSegment(), null, 'second close is a no-op');
 });
 
-test('thought chunks are dropped for print parity', () => {
+test('thought content is never translated into normal messages', () => {
   const translator = new AntigravityAcpTranslator();
   const thought = translator.translate(update({
     sessionUpdate: 'agent_thought_chunk',
     content: { type: 'text', text: 'thinking' },
   }));
   assert.equal(thought.messages.length, 0);
+});
+
+test('thought progress is contiguous, transcript-independent and opt-in for verified live frames', () => {
+  const translator = new AntigravityAcpTranslator();
+  const concurrent = new AntigravityAcpTranslator();
+  assert.equal(translator.updateThinkingProgress('agent_thought_chunk', false), null);
+  const first = translator.updateThinkingProgress('agent_thought_chunk', true);
+  assert.ok(first?.active);
+  assert.equal(translator.updateThinkingProgress('agent_thought_chunk', true), null);
+  assert.equal(translator.updateThinkingProgress('usage_update', true), null);
+  assert.deepEqual(translator.updateThinkingProgress('agent_message_chunk', true), { id: first.id, active: false });
+  const second = translator.updateThinkingProgress('agent_thought_chunk', true);
+  assert.ok(second?.active);
+  assert.notEqual(first.id, second.id);
+  const other = concurrent.updateThinkingProgress('agent_thought_chunk', true);
+  assert.ok(other?.active);
+  assert.notEqual(second.id, other.id);
+  assert.deepEqual(translator.updateThinkingProgress('tool_call', true), { id: second.id, active: false });
+  assert.equal(translator.closeThinkingProgress(), null);
+  assert.deepEqual(concurrent.closeThinkingProgress(), { id: other.id, active: false });
+  const late = translator.updateThinkingProgress('agent_thought_chunk', true);
+  assert.ok(late);
+  assert.deepEqual(translator.updateThinkingProgress('agent_thought_chunk', false), { id: late.id, active: false });
+  assert.equal(translator.updateThinkingProgress('agent_thought_chunk', false), null);
 });
 
 test('tool_call_update completed flattens text and diff content blocks', () => {

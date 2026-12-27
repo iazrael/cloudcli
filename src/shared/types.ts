@@ -1665,6 +1665,12 @@ export type ProviderAuthStatus = {
   loginCommand: string | null;
   loading: boolean;
   subscriptionOverride?: ProviderAuthSubscriptionOverride;
+  /** Antigravity-only local credential or passive ACP handshake evidence. */
+  antigravityAccount?: {
+    state: 'stored' | 'verified' | 'auth_required' | 'unknown';
+    tier?: string;
+    observedAt?: number;
+  };
 };
 
 /** The authentication state of every CLI provider at once, keyed by LLMProvider, so onboarding and settings can render each provider's connected, loading and error state from one object returned by useProviderAuthStatus. */

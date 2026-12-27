@@ -323,6 +323,10 @@ export function classifyBufferedReplay(
  * lifetime (an engine reinstall takes effect on restart).
  */
 let acpManagerInstance: AntigravityAcpSessionManager | null = null;
+/** Models facet queries the resident manager without initializing a CLI subprocess. */
+export const readAntigravitySessionCatalog = (appSessionId: string) =>
+  acpManagerInstance?.getSessionCatalog(appSessionId) ?? null;
+
 const getAcpManager = (): AntigravityAcpSessionManager => {
   if (!acpManagerInstance) {
     const enginePath = tryResolveEnginePath() ?? '';
@@ -620,6 +624,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
     let release: (() => Promise<void> | void) | undefined;
     let finishAgentTails: (() => Promise<void>) | undefined;
     let stopAbortedOutput: (() => Promise<void>) | undefined;
+    let stopThinkingProgress: (() => void) | undefined;
     let cleanupApprovalNotes: ((reason: 'cancelled' | 'ended') => void) | undefined;
     let capturedSessionId = sessionId ?? null;
     const finishAborted = async () => {
@@ -727,8 +732,10 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       // Start Chinese title generation in parallel as soon as the native
       // session id is bound so it does not wait for the entire first turn.
       enqueueSessionTitle();
-      const resolvedModel = model && catalog
-        ? findCatalogOptionForModelString(model, catalog.OPTIONS)
+      const liveOptions = handle.modelConfig.catalog()?.OPTIONS;
+      const resolvedModel = model
+        ? (liveOptions ? findCatalogOptionForModelString(model, liveOptions) : null)
+          ?? (catalog ? findCatalogOptionForModelString(model, catalog.OPTIONS) : null)
         : null;
       const modelArgs = resolveAntigravityModelArgs(
         model,
@@ -754,31 +761,13 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       }
       cancellation.signal.throwIfAborted();
 
-      // Model selection, best effort: agy's ACP model ids carry the effort
-      // tier as a suffix, so the catalog-resolved family and tier are joined
-      // and matched against the session's available list; an unknown
-      // combination keeps the engine's current model. The real-engine
-      // acceptance pass verifies the switch actually takes effect.
-      let modelChangedForTurn = false;
-      if (modelArgs.model) {
-        const candidates = [
-          modelArgs.effort ? `${modelArgs.model}-${modelArgs.effort}` : null,
-          modelArgs.model,
-        ].filter((id): id is string => Boolean(id));
-        const target = handle.availableModelIds.length > 0
-          ? candidates.find((id) => handle.availableModelIds.includes(id)) ?? null
-          : null;
-        if (target && handle.currentModelId !== target) {
-          try {
-            await handle.client.request('session/set_model', { sessionId: handle.sessionId, modelId: target });
-            handle.currentModelId = target;
-            modelChangedForTurn = true;
-          } catch (error) {
-            if (handle.client.isClosed()) throw error;
-            console.warn(`[AntigravityAcp] set_model ${target} failed; keeping ${handle.currentModelId}:`, error);
-          }
-        }
-      }
+      // The current handshake is the authority for this resident session; do
+      // not use the options of another model or session for this turn.
+      let modelChangedForTurn = await handle.modelConfig.select(
+        handle.sessionId, (method, params) => handle.client.request(method, params), cancellation.signal,
+        { model, base: resolvedModel?.option.value, effort: effort ?? resolvedModel?.labelTier ?? undefined,
+          legacy: modelArgs.model, legacyEffort: modelArgs.effort },
+      );
 
       // Baseline for the engine's recorded active context window (`gen_metadata`
       // in `conversations/<id>.db`). After a mid-session model switch the DB
@@ -942,6 +931,15 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
 
       const translator = new AntigravityAcpTranslator();
       translator.setSessionId(capturedSessionId);
+      // Only direct, live prompt activity is reliable; the resident router,
+      // history replay and late daemon notifications cannot open a segment.
+      let thinkingPromptActive = false;
+      stopThinkingProgress = () => {
+        thinkingPromptActive = false;
+        const progress = translator.closeThinkingProgress();
+        if (progress) writer.sendThinkingProgress?.(progress);
+      };
+      cancellation.signal.addEventListener('abort', stopThinkingProgress, { once: true });
       // This run's translator is fresh each turn, but the bill is the
       // session's: seed it so mid-turn frames re-report the previous turn's
       // bill instead of zeroing the halves.
@@ -1277,6 +1275,11 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
             lastKnownContextWindow = dbWindow.maxContextTokens;
           }
         }
+        const progress = translator.updateThinkingProgress(
+          updateKind,
+          thinkingPromptActive && !replayGuard && !settled && !cancellation.signal.aborted,
+        );
+        if (progress) writer.sendThinkingProgress?.(progress);
         const translation = translator.translate(notification);
         for (const message of translation.messages) {
           if (message.kind === 'status' && message.text === 'token_budget' && lastKnownContextWindow !== null) {
@@ -1553,13 +1556,14 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       const sendPrompt = (text: string) => {
         cancellation.signal.throwIfAborted();
         touchWatchdog();
+        thinkingPromptActive = true;
         return handle.client.request('session/prompt', {
           sessionId: handle.sessionId,
           prompt: [{ type: 'text', text }],
-        }).catch((error: Error) => {
+        }, undefined, stopThinkingProgress).catch((error: Error) => {
           promptFailure.error = error;
           return null;
-        });
+        }).finally(() => stopThinkingProgress?.());
       };
       // Every receipt already in the transcript belongs to an earlier turn;
       // from here on, an unbound receipt can only be this run's own spawn.
@@ -1942,6 +1946,8 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       settled = true;
       throw error instanceof Error ? error : new Error(failure);
     } finally {
+      stopThinkingProgress?.();
+      if (stopThinkingProgress) cancellation.signal.removeEventListener('abort', stopThinkingProgress);
       cleanupApprovalNotes?.(cancellation.signal.aborted ? 'cancelled' : 'ended');
       settled = true;
       clearWatchdog();

@@ -81,6 +81,7 @@ export class AntigravityAcpClient {
     resolve: (value: unknown) => void;
     reject: (error: Error) => void;
     timer?: NodeJS.Timeout;
+    onResponse?: () => void;
   }>();
   private readonly requestHandlers = new Map<string, AcpServerRequestHandler>();
   private readonly notificationSubscribers = new Set<(notification: AcpNotification) => void>();
@@ -151,8 +152,10 @@ export class AntigravityAcpClient {
     return () => this.notificationSubscribers.delete(subscriber);
   }
 
-  /** Sends a client->server request and resolves with the result frame. */
-  request(method: string, params: unknown, timeoutMs = method === 'session/prompt' ? undefined : 30_000): Promise<unknown> {
+  /** Sends a client->server request and resolves with the result frame.
+   * The optional payload-free response boundary runs synchronously, before
+   * subsequent notifications in the same stdout chunk. */
+  request(method: string, params: unknown, timeoutMs = method === 'session/prompt' ? undefined : 30_000, onResponse?: () => void): Promise<unknown> {
     if (this.closed || !this.child.stdin || this.child.stdin.writableEnded || this.exitInfo) {
       return Promise.reject(new AcpConnectionClosedError(`agy acp is not running (method: ${method})`, -32000));
     }
@@ -165,7 +168,7 @@ export class AntigravityAcpClient {
         this.close();
       }, timeoutMs);
       timer?.unref();
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, onResponse });
       this.child.stdin!.write(`${JSON.stringify(frame)}\n`, (writeError) => {
         if (writeError) {
           clearTimeout(timer);
@@ -279,8 +282,13 @@ export class AntigravityAcpClient {
     const error = readObjectRecord(frame.error);
     clearTimeout(pending.timer);
     this.pending.delete(frame.id);
+    try {
+      pending.onResponse?.();
+    } catch {
+      this.onDiagnostic?.('[agy acp] response boundary callback failed');
+    }
     if (typeof error?.code === 'number' && typeof error.message === 'string') {
-      pending.reject(new Error(`agy acp ${error.code}: ${error.message}`));
+      pending.reject(Object.assign(new Error(`agy acp ${error.code}: ${error.message}`), { code: error.code }));
     } else if (Object.hasOwn(frame, 'result') && !Object.hasOwn(frame, 'error')) {
       pending.resolve(frame.result);
     } else {

@@ -212,6 +212,11 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     isCustomModelsOnly(provider),
   );
 
+  const getSessionCatalog = (provider: LLMProvider, sessionId: string): ProviderModelsDefinition | null => {
+    const snapshot = resolveProvider(provider).models.getSessionCatalog?.(sessionId);
+    return snapshot ? readMergedCatalog(provider, snapshot) : null;
+  };
+
   const getProviderModels = async (provider: LLMProvider): Promise<ProviderModelsDefinition> => {
     const predefined = await resolveProvider(provider).models.getSupportedModels();
     return readMergedCatalog(provider, predefined);
@@ -630,6 +635,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
 
   return {
     getProviderModels,
+    getSessionCatalog,
     setCustomModelsOnly,
     createCustomModel,
     updateCustomModel,

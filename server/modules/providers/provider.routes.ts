@@ -700,6 +700,16 @@ router.get(
   }),
 );
 
+/** Only live session choices; null leaves the provider-wide catalog in use. */
+router.get(
+  '/:provider/sessions/:sessionId/models',
+  asyncHandler(async (req: Request, res: Response) => {
+    const provider = parseProvider(req.params.provider);
+    const sessionId = parseSessionId(req.params.sessionId);
+    res.json(createApiSuccessResponse({ models: providerModelsService.getSessionCatalog(provider, sessionId) }));
+  }),
+);
+
 /** Turns "use only my models" on or off for one provider and returns its new catalog. */
 router.put(
   '/:provider/models/custom-only',

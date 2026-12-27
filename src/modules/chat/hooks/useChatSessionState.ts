@@ -242,7 +242,13 @@ export function useChatSessionState({
   // placeholder entry exists anymore.
   const backgroundTasks = activeSessionId ? sessionStore.getBackgroundTasks(activeSessionId) : [];
   const hasActiveBackgroundTasks = activeSessionId ? sessionStore.hasPendingBackgroundWork(activeSessionId) : false;
-  const processingActivity = (activeSessionId && processingSessions?.get(activeSessionId)) || null;
+  const baseProcessingActivity = (activeSessionId && processingSessions?.get(activeSessionId)) || null;
+  // Engine thought frames only refine the existing busy pill. Never create a
+  // processing session, force Stop on, or turn the status into a history row.
+  const processingActivity = baseProcessingActivity && activeSessionId
+    && !baseProcessingActivity.background && sessionStore.hasThinkingProgress(activeSessionId)
+    ? { ...baseProcessingActivity, statusText: t('claudeStatus.actions.thinking') }
+    : baseProcessingActivity;
   const backgroundStartedAt = activeSessionId ? sessionStore.getBackgroundWorkStartedAt(activeSessionId) : undefined;
   const backgroundCanInterrupt = activeSessionId ? sessionStore.canInterruptBackgroundWork(activeSessionId) : true;
   // A response turn keeps its own activity. The background phase times from

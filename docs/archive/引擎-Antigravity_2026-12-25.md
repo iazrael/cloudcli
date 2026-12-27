@@ -2,7 +2,7 @@
 > 已存档：由原 16 篇已落地设计/归档原稿按模块合并而成，供历史决策与实测记录检索。现行文档见 [docs/core/providers.md](../core/providers.md) · [docs/core/chat.md](../core/chat.md)
 > 合并日期：2026-12-25
 
-## 收录目录（16 篇）
+## 收录目录（17 篇）
 
 - [1. agy 步骤清单卡](#entry-1)
 - [2. agy 重置卡显示（banked quota resets 只读接入）](#entry-2)
@@ -20,6 +20,7 @@
 - [14. Antigravity 上下文清除](#entry-14)
 - [15. Antigravity 旁路与分叉重构及移除 Print 模式](#entry-15)
 - [16. Antigravity 自动中文标题](#entry-16)
+- [17. 从 ACP 握手读取账号、模型与活动状态](#entry-17)
 
 ---
 
@@ -816,3 +817,8 @@ Antigravity（`agy`）原生在 `conversation_summaries.db` 中自动写入的�
 
 - **额外请求与清理**：每次新会话首轮会额外触发一次 `gemini-helium-low` 临时请求；已复用 `ephemeral-structured-prompt` 的防索引标记与磁盘清理逻辑，若失败或超时自动保留首句标题并放行 agy 原生标题。
 - **模型下线降级**：当账号动态目录不再提供 `gemini-helium-low` 时，自动跳过生成并恢复跟随 agy 原生标题；也可随时通过 `PUT /api/providers/antigravity/session-titles/settings` 手动关闭。
+
+<a id="entry-17"></a>
+## 17. 从 ACP 握手读取账号、模型与活动状态
+
+来源：本次 `docs/design/Antigravity-ACP-capabilities.md`；参考 [上游 #1988](https://github.com/siteboon/claudecodeui/pull/1988)。保留本仓常驻引擎、权限卡与原生历史，未复制上游按次启动、保存聊天副本或清理探针会话的实现。设置轮询不创建会话；新协议先模型后力度，旧协议保留前向兼容；主会话原始思考内容不可转发。自动验收使用隔离 HOME、模拟 ACP 子进程及真实本地 HTTP/WebSocket 服务，不使用生产账号或外部推理。实际约束见 [Provider 架构](../core/providers.md#antigravity-的-acp-握手能力) 与 [聊天链路](../core/chat.md#antigravity-思考指示)。

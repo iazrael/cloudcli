@@ -235,6 +235,9 @@ export interface IProviderModels {
    */
   getSupportedModels(): Promise<ProviderModelsDefinition>;
 
+  /** Passive, session-scoped capability advertisement; unlike getSupportedModels this never starts a process. */
+  getSessionCatalog?(sessionId: string): ProviderModelsDefinition | null;
+
   /**
    * Reads the model the provider itself believes one session is running with.
    *

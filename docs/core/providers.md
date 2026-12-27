@@ -81,6 +81,13 @@ flowchart TD
 
 需求与开关接口见 [引擎 · Codex（存档汇总）](../archive/引擎-Codex_2026-12-25.md)。验证使用 providers 模块的标题客户端、任务服务和 runtime 测试，以及 `scripts/probe/codex-title-service.probe.ts` 的隔离引擎探针；探针支持可控模型、真实账号与临时工作进程路径。
 
+## Antigravity 的 ACP 握手能力
+
+- 设置页轮询不新建会话、不发 prompt。正常 `session/new` / `session/load` 的结果可补充账号状态及 `_meta.antigravity.tier.name`（仅套餐标签，不推断邮箱、额度）。仅在引擎路径、数据目录和 token 文件代次一致时复用。成功证据 5 分钟、明确要求登录或暂时未知 15 秒；仅系统钥匙串可见时仍可登录，但不冒充已验证。没有单独的主动验证请求。
+- 模型与力度能力归属于一个**常驻 app session**。`GET /api/providers/:provider/sessions/:sessionId/models` 只读该句柄；无活动句柄返回 `models: null`，前端继续用既有 CLI/内置目录。数据只作用于当前会话选择器，不回写全局目录。与全局模型库一致地合并自定义行、尊重「仅自定义模型」。
+- 可识别的新 `configOptions` 优先于旧 `models`；展开分组选项，忽略未知项。切模型先发 `session/set_config_option`，必须从回执确认新模型再按其返回的 `thought_level` 选择力度；独立力度不复制给其他模型。仅明确 method-not-found 且有旧协议列出的等价目标时才降级。原生 `config_option_update` 更新同一会话，未确认的改变不作为成功；旧引擎没有可切模型广告时保留其原默认行为。
+- 主会话思考通知只驱动 Web 临时状态，见[聊天链路](./chat.md#antigravity-思考指示)。
+
 ## Antigravity 自动标题
 
 Antigravity 引擎写入 `conversation_summaries.db` 的原生标题多为英文。`antigravity-session-title.ts` 封装独立的 `generateAntigravitySessionTitle`，复用 `runEphemeralAgentPrompt` 的 `antigravity-oneshot` 通道（关闭 MCP、不驻留、不入侧栏、结束后清理临时存储），固定调用 `gemini-helium-low` 生成简洁中文单行标题。`antigravitySessionTitleService`（`services/antigravity-session-title.service.ts`）对外提供 `generateTitle`、进程内串行 `enqueue` 与持久化开关（`GET/PUT /api/providers/antigravity/session-titles/settings`，默认开启）。
