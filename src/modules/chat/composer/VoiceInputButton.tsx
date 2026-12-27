@@ -12,6 +12,11 @@ import { cn } from '@/shared/utils';
 // The lower exit threshold provides hysteresis so boundary jitter cannot flicker the state.
 const CANCEL_SLIDE_ENTER_PX = 56;
 const CANCEL_SLIDE_EXIT_PX = 36;
+// Sustained press duration before blooming the 58px floating orb and dual acoustic rings,
+// so crisp tap-to-record gestures (< 240ms) never flash the large hold aura.
+const HOLD_VISUAL_DELAY_MS = 240;
+// Dragging toward cancel before 240ms wakes the floating hold orb immediately so slide feedback never lags.
+const HOLD_SLIDE_WAKE_PX = 14;
 // Total physical press duration from pointerdown/touchstart that turns release into send (`onFinish`);
 // crisp taps shorter than 300ms keep recording in hands-free tap mode.
 const HOLD_RELEASE_THRESHOLD_MS = 300;
@@ -29,6 +34,7 @@ type ActiveGesture = {
   startedIdle: boolean;
   inZone: boolean;
   holdArmed: boolean;
+  visualBloomed: boolean;
 };
 
 type Props = {
@@ -75,6 +81,7 @@ export default function VoiceInputButton({
   const pointer = useRef<ActiveGesture | null>(null);
   const activeTouchIdRef = useRef<number | null>(null);
   const holdTimerRef = useRef<number | null>(null);
+  const holdVisualTimerRef = useRef<number | null>(null);
 
   const active = state === 'connecting' || state === 'recording';
   const dockActive = active || state === 'finalizing';
@@ -109,13 +116,33 @@ export default function VoiceInputButton({
 
   // Mirrors pointer.current.inZone so the button renders its crimson cancel state while armed.
   const [inZone, setInZone] = useState(false);
-  // Tracks active physical press so the floating 58px orb and ~104px halo bloom immediately on touch.
+  // Tracks immediate physical contact for subtle inward press depression without flashing the large hold aura on taps.
   const [isPressed, setIsPressed] = useState(false);
+  // Blooms the 58px floating orb and dual acoustic rings only once a press is sustained into an active hold.
+  const [isHoldBloomed, setIsHoldBloomed] = useState(false);
 
   const clearHoldTimer = () => {
     if (holdTimerRef.current !== null) {
       window.clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
+    }
+    if (holdVisualTimerRef.current !== null) {
+      window.clearTimeout(holdVisualTimerRef.current);
+      holdVisualTimerRef.current = null;
+    }
+  };
+
+  const clearAmbientSelection = () => {
+    if (typeof window === 'undefined') return;
+    const activeTag = document.activeElement?.tagName;
+    if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+    try {
+      const selection = window.getSelection?.();
+      if (selection && selection.rangeCount > 0) {
+        selection.removeAllRanges();
+      }
+    } catch {
+      // Selection APIs may throw in restricted WebViews; ignore safely.
     }
   };
 
@@ -136,19 +163,21 @@ export default function VoiceInputButton({
     clearHoldTimer();
     pointer.current = null;
     setIsPressed(false);
+    setIsHoldBloomed(false);
     setZone(false);
     resetButtonDragStyles();
     onCancelProgressChangeRef.current?.(0);
     onGestureHoldChangeRef.current?.(false);
   };
 
-  const scheduleHoldTimer = (pointerId: number, delayMs: number) => {
-    clearHoldTimer();
+  const scheduleHoldSendTimer = (gesture: ActiveGesture, delayMs: number) => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+    }
     holdTimerRef.current = window.setTimeout(() => {
       holdTimerRef.current = null;
-      const live = pointer.current;
-      if (live && live.id === pointerId && live.startedIdle && !live.holdArmed && stateRef.current === 'recording') {
-        live.holdArmed = true;
+      if (pointer.current === gesture && gesture.startedIdle && !gesture.holdArmed && stateRef.current === 'recording') {
+        gesture.holdArmed = true;
         onGestureHoldChangeRef.current?.(true);
       }
     }, delayMs);
@@ -156,14 +185,16 @@ export default function VoiceInputButton({
 
   const beginGesture = (pointerId: number, clientX: number, clientY: number) => {
     clearHoldTimer();
+    clearAmbientSelection();
     setIsPressed(true);
+    setIsHoldBloomed(false);
     setZone(false);
     resetButtonDragStyles();
     onCancelProgressChangeRef.current?.(0);
     onGestureHoldChangeRef.current?.(false);
     const currentState = stateRef.current;
     const startedIdle = currentState === 'idle';
-    pointer.current = {
+    const gesture: ActiveGesture = {
       id: pointerId,
       started: performance.now(),
       x: clientX,
@@ -171,9 +202,19 @@ export default function VoiceInputButton({
       startedIdle,
       inZone: false,
       holdArmed: false,
+      visualBloomed: false,
     };
+    pointer.current = gesture;
+    holdVisualTimerRef.current = window.setTimeout(() => {
+      holdVisualTimerRef.current = null;
+      if (pointer.current === gesture && !gesture.visualBloomed) {
+        gesture.visualBloomed = true;
+        clearAmbientSelection();
+        setIsHoldBloomed(true);
+      }
+    }, HOLD_VISUAL_DELAY_MS);
     if (startedIdle) {
-      scheduleHoldTimer(pointerId, HOLD_RELEASE_THRESHOLD_MS);
+      scheduleHoldSendTimer(gesture, HOLD_RELEASE_THRESHOLD_MS);
       onStartRef.current();
     }
   };
@@ -184,6 +225,15 @@ export default function VoiceInputButton({
     const rise = Math.max(0, current.y - clientY);
     const slideLeft = Math.max(0, current.x - clientX);
     const distance = Math.hypot(rise, slideLeft);
+    if (distance >= HOLD_SLIDE_WAKE_PX && !current.visualBloomed) {
+      current.visualBloomed = true;
+      if (holdVisualTimerRef.current !== null) {
+        window.clearTimeout(holdVisualTimerRef.current);
+        holdVisualTimerRef.current = null;
+      }
+      clearAmbientSelection();
+      setIsHoldBloomed(true);
+    }
     const progress = Math.min(1, Math.max(0, distance / CANCEL_SLIDE_ENTER_PX));
     const el = buttonRef.current;
     if (el) {
@@ -234,11 +284,14 @@ export default function VoiceInputButton({
     if (state === 'recording' && current && current.startedIdle && !current.holdArmed) {
       const elapsed = performance.now() - current.started;
       if (elapsed >= HOLD_RELEASE_THRESHOLD_MS) {
-        clearHoldTimer();
+        if (holdTimerRef.current !== null) {
+          window.clearTimeout(holdTimerRef.current);
+          holdTimerRef.current = null;
+        }
         current.holdArmed = true;
         onGestureHoldChangeRef.current?.(true);
       } else if (holdTimerRef.current === null) {
-        scheduleHoldTimer(current.id, HOLD_RELEASE_THRESHOLD_MS - elapsed);
+        scheduleHoldSendTimer(current, HOLD_RELEASE_THRESHOLD_MS - elapsed);
       }
     }
   }, [state]);
@@ -251,6 +304,7 @@ export default function VoiceInputButton({
       clearHoldTimer();
       pointer.current = null;
       setIsPressed(false);
+      setIsHoldBloomed(false);
       setInZone(false);
       resetButtonDragStyles();
       onCancelZoneChangeRef.current?.(false);
@@ -259,8 +313,9 @@ export default function VoiceInputButton({
     }
   }, [active, isDisabled]);
 
-  // Native non-passive touch listeners stay bound for the lifetime of the button so iOS WebKit
-  // never claims vertical/diagonal thumb movement as a page scroll pan or drops release outside the 40px rect.
+  // Native non-passive touch listeners block iOS WebKit's long-press text-selection magnifier loupe
+  // and page scroll pan, while window-level move/end/cancel tracking guarantees touch release is never
+  // lost when SVG icons swap or the secondary mic shifts into the right-edge dock slot.
   useEffect(() => {
     const el = buttonRef.current;
     if (!el) return undefined;
@@ -276,6 +331,10 @@ export default function VoiceInputButton({
 
     const handleTouchStart = (event: TouchEvent) => {
       if (isDisabledRef.current) return;
+      if (event.cancelable) {
+        event.preventDefault();
+      }
+      clearAmbientSelection();
       const first = event.changedTouches?.[0];
       if (!first) return;
       activeTouchIdRef.current = first.identifier;
@@ -286,24 +345,29 @@ export default function VoiceInputButton({
 
     const handleTouchMove = (event: TouchEvent) => {
       const touchId = activeTouchIdRef.current;
-      if (touchId === null && !pointer.current) return;
+      if (touchId === null) {
+        if (pointer.current && event.target instanceof Node && el.contains(event.target) && event.cancelable) {
+          event.preventDefault();
+        }
+        return;
+      }
+      const tracked = findTouch(event.changedTouches, touchId) ?? findTouch(event.touches, touchId);
+      if (!tracked) return;
       if (event.cancelable) {
         event.preventDefault();
       }
-      if (touchId !== null) {
-        const tracked = findTouch(event.changedTouches, touchId) ?? findTouch(event.touches, touchId);
-        if (tracked) {
-          updateGestureMove(tracked.clientX, tracked.clientY);
-        }
-      }
+      updateGestureMove(tracked.clientX, tracked.clientY);
     };
 
     const handleTouchEnd = (event: TouchEvent) => {
       const touchId = activeTouchIdRef.current;
       if (touchId === null) return;
       const ended = findTouch(event.changedTouches, touchId);
-      if (!ended) return;
-      updateGestureMove(ended.clientX, ended.clientY);
+      const disappearedFromTouches = Boolean(event.touches) && findTouch(event.touches, touchId) === null;
+      if (!ended && !disappearedFromTouches) return;
+      if (ended) {
+        updateGestureMove(ended.clientX, ended.clientY);
+      }
       const handled = settleGesture();
       if (handled && event.cancelable) {
         event.preventDefault();
@@ -313,20 +377,32 @@ export default function VoiceInputButton({
     const handleTouchCancel = (event: TouchEvent) => {
       const touchId = activeTouchIdRef.current;
       if (touchId === null) return;
-      if (!findTouch(event.changedTouches, touchId)) return;
+      const cancelled = findTouch(event.changedTouches, touchId);
+      const disappearedFromTouches = Boolean(event.touches) && findTouch(event.touches, touchId) === null;
+      if (!cancelled && !disappearedFromTouches) return;
       activeTouchIdRef.current = null;
       releasePointer();
     };
 
-    el.addEventListener('touchstart', handleTouchStart, { passive: true });
-    el.addEventListener('touchmove', handleTouchMove, { passive: false });
-    el.addEventListener('touchend', handleTouchEnd, { passive: false });
-    el.addEventListener('touchcancel', handleTouchCancel, { passive: true });
+    const handleWindowBlur = (event: FocusEvent) => {
+      if (event.target !== window) return;
+      if (activeTouchIdRef.current !== null || pointer.current !== null) {
+        activeTouchIdRef.current = null;
+        releasePointer();
+      }
+    };
+
+    el.addEventListener('touchstart', handleTouchStart, { passive: false });
+    window.addEventListener('touchmove', handleTouchMove, { passive: false });
+    window.addEventListener('touchend', handleTouchEnd, { passive: false });
+    window.addEventListener('touchcancel', handleTouchCancel, { passive: true });
+    window.addEventListener('blur', handleWindowBlur);
     return () => {
       el.removeEventListener('touchstart', handleTouchStart);
-      el.removeEventListener('touchmove', handleTouchMove);
-      el.removeEventListener('touchend', handleTouchEnd);
-      el.removeEventListener('touchcancel', handleTouchCancel);
+      window.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('touchend', handleTouchEnd);
+      window.removeEventListener('touchcancel', handleTouchCancel);
+      window.removeEventListener('blur', handleWindowBlur);
     };
   }, []);
 
@@ -350,6 +426,7 @@ export default function VoiceInputButton({
       data-voice-mode={effectiveMode}
       data-voice-state={inZone ? 'cancelled' : state === 'idle' && hasHardError ? 'error' : state}
       data-voice-pressed={isPressed ? 'true' : undefined}
+      data-voice-holding={isHoldBloomed ? 'true' : undefined}
       data-voice-shake={shake ? 'true' : undefined}
       aria-busy={state === 'connecting' || state === 'finalizing'}
       aria-label={label}

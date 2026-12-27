@@ -13,7 +13,14 @@
     transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
   -webkit-touch-callout: none;
   -webkit-user-select: none;
+  user-select: none;
   overscroll-behavior: none;
+}
+
+/* Keep SVG glyphs and meter spans transparent to hit-testing so iOS touchstart always anchors
+   to the persistent <button> itself and never detaches when <Mic> swaps to <ArrowUp>. */
+.voice-action > * {
+  pointer-events: none;
 }
 
 /* Primary/Dock emerald orb surface lives on ::before so transitioning primary <-> secondary
@@ -34,9 +41,9 @@
   opacity: 1;
   transform: scale(1);
   transition:
-    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 200ms ease,
+    box-shadow 220ms ease,
     background 180ms ease;
 }
 
@@ -47,7 +54,7 @@
   opacity: var(--cancel-progress, 0);
   transform: scale(1);
   transition:
-    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 80ms linear;
 }
 
@@ -62,24 +69,33 @@
   box-shadow: none;
 }
 
-/* Secondary mode: emerald orb shrinks inward & fades out while glyph shifts to clean muted gray. */
-.voice-action[data-voice-mode="secondary"]:not([data-voice-state="uncertain"]):not([data-voice-state="error"]):not([data-voice-pressed="true"]) {
-  color: hsl(var(--muted-foreground));
+/* Secondary mode: solid emerald fill shrinks away cleanly; enabled mic lines shine emerald green
+   so users clearly see voice is ready alongside Send, while truly disabled states recede to muted gray. */
+.voice-action[data-voice-mode="secondary"]:not([data-voice-state="uncertain"]):not([data-voice-state="error"]):not([data-voice-holding="true"]):not(:disabled) {
+  color: #0d9f75;
 }
-.voice-action[data-voice-mode="secondary"]:not([data-voice-state="uncertain"]):not([data-voice-state="error"]):not([data-voice-pressed="true"])::before {
+.dark .voice-action[data-voice-mode="secondary"]:not([data-voice-state="uncertain"]):not([data-voice-state="error"]):not([data-voice-holding="true"]):not(:disabled) {
+  color: #34d399;
+}
+.voice-action[data-voice-mode="secondary"]:not([data-voice-state="uncertain"]):not([data-voice-state="error"]):not([data-voice-holding="true"])::before {
   opacity: 0;
   transform: scale(0.62);
   box-shadow: none;
 }
-.voice-action[data-voice-mode="secondary"]:not([data-voice-pressed="true"]) .voice-mic-glyph {
-  transform: scale(0.9);
+.voice-action[data-voice-mode="secondary"]:not([data-voice-holding="true"]) .voice-mic-glyph {
+  transform: scale(0.92);
 }
 .voice-action[data-voice-mode="secondary"]:not(:disabled):hover {
-  color: hsl(var(--foreground));
-  background-color: hsl(var(--muted) / 0.8);
+  color: #0b8a65;
+  background-color: rgba(16, 185, 129, 0.1);
+}
+.dark .voice-action[data-voice-mode="secondary"]:not(:disabled):hover {
+  color: #6ee7b7;
+  background-color: rgba(52, 211, 153, 0.14);
 }
 .voice-action[data-voice-mode="secondary"]:disabled {
-  opacity: 0.35;
+  color: hsl(var(--muted-foreground));
+  opacity: 0.38;
   cursor: not-allowed;
 }
 
@@ -94,24 +110,45 @@
   box-shadow: 0 3px 12px rgba(16, 185, 129, 0.34);
 }
 
-/* Pressed hold-to-talk floating orb: pops to 58px (40px * 1.45) above the thumb with zero drag latency. */
-.voice-action[data-voice-pressed="true"]:not(:disabled) {
+/* Pre-hold tactile press (0..240ms): subtle inward cushion without flashing the giant hold orb on quick taps. */
+.voice-action[data-voice-pressed="true"]:not([data-voice-holding="true"]):not(:disabled)::before {
+  transform: scale(0.92);
+  transition: transform 120ms ease-out, opacity 160ms ease;
+}
+.voice-action[data-voice-mode="secondary"][data-voice-pressed="true"]:not([data-voice-holding="true"]):not(:disabled) {
+  background-color: rgba(16, 185, 129, 0.14);
+}
+.voice-action[data-voice-pressed="true"]:not([data-voice-holding="true"]):not(:disabled) .voice-action-icon {
+  transform: scale(0.9);
+  transition: transform 120ms ease-out;
+}
+
+/* Confirmed hold-to-talk floating orb (>=240ms hold-ing): blooms gently over ~380ms to ~57px above the thumb. */
+.voice-action[data-voice-holding="true"]:not(:disabled) {
   z-index: 35;
   color: #fff;
   transition:
-    color 120ms ease,
-    transform 45ms linear;
+    color 180ms ease,
+    transform 55ms linear;
 }
-.voice-action[data-voice-pressed="true"]:not(:disabled)::before {
+.voice-action[data-voice-holding="true"]:not(:disabled)::before {
   opacity: 1;
-  transform: scale(1.45);
+  transform: scale(1.42);
   box-shadow: 0 6px 20px rgba(16, 185, 129, 0.42);
+  transition:
+    transform 380ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 260ms ease,
+    box-shadow 340ms ease;
 }
-.voice-action[data-voice-pressed="true"]:not(:disabled)::after {
-  transform: scale(1.45);
+.voice-action[data-voice-holding="true"]:not(:disabled)::after {
+  transform: scale(1.42);
+  transition:
+    transform 380ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 80ms linear;
 }
-.voice-action[data-voice-pressed="true"]:not(:disabled) .voice-action-icon {
-  transform: scale(1.14);
+.voice-action[data-voice-holding="true"]:not(:disabled) .voice-action-icon {
+  transform: scale(1.12);
+  transition: transform 360ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .voice-action[data-voice-state="uncertain"]::before,
@@ -150,9 +187,9 @@
 }
 
 /* Thumb-proof dual acoustic halo:
-   - Hands-free tap mode (!pressed): compact 54–66px breathing halo around the 40px `↑` button.
-   - Hold-to-talk mode (pressed): expands to an 80–120px dual-ring aura that clears a 56px thumb on all sides,
-     smoothly shifting from emerald green to coral crimson as --cancel-progress approaches 1. */
+   - Hands-free tap mode (!data-voice-holding): compact 52–64px breathing halo around the 40px `↑` button.
+   - Confirmed hold-to-talk mode (data-voice-holding="true"): gently blooms an 84–120px dual-ring aura
+     over ~400ms that clears a 56px thumb on all sides and shifts from emerald to coral crimson on cancel slide. */
 .voice-meter {
   --voice-level: 0;
   position: absolute;
@@ -167,30 +204,31 @@
 
 .voice-action[data-voice-state="connecting"] .voice-halo,
 .voice-action[data-voice-state="recording"] .voice-halo,
-.voice-action[data-voice-pressed="true"]:not(:disabled) .voice-halo {
+.voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo {
   display: block;
   position: absolute;
-  inset: -7px;
+  inset: -6px;
   border-radius: 9999px;
   background: radial-gradient(circle, rgba(16, 185, 129, 0.34) 42%, rgba(16, 185, 129, 0.12) 100%);
-  opacity: calc(0.46 + var(--voice-level, 0) * 0.54);
-  transform: scale(calc(1 + var(--voice-level, 0) * 0.22));
+  opacity: calc(0.44 + var(--voice-level, 0) * 0.54);
+  transform: scale(calc(1 + var(--voice-level, 0) * 0.2));
   transition:
-    inset 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 85ms linear,
-    opacity 85ms linear;
+    inset 380ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 90ms linear,
+    opacity 120ms linear;
 }
 
-/* Expand inner halo to 84–104px while physically holding the button. */
-.voice-action[data-voice-pressed="true"]:not(:disabled) .voice-halo {
+/* Expand inner halo smoothly to 84–104px only once hold-ing is confirmed. */
+.voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo {
   inset: -22px;
   background: radial-gradient(circle, rgba(16, 185, 129, 0.38) 38%, rgba(16, 185, 129, 0.14) 76%, rgba(16, 185, 129, 0) 100%);
   opacity: calc(0.62 + var(--voice-level, 0) * 0.38);
   transform: scale(calc(1 + var(--voice-level, 0) * 0.24));
+  animation: voice-hold-aura-bloom 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 /* Crimson tint layer inside .voice-halo driven continuously by slide-to-cancel progress. */
-.voice-action[data-voice-pressed="true"]:not(:disabled) .voice-halo::after {
+.voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -199,8 +237,8 @@
   opacity: var(--cancel-progress, 0);
 }
 
-/* Outer 104–124px acoustic ring visible around the user's thumb throughout the hold gesture. */
-.voice-action[data-voice-pressed="true"]:not(:disabled) .voice-halo-outer {
+/* Outer 104–124px acoustic ring blooms unhurriedly around the thumb only during confirmed hold gestures. */
+.voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo-outer {
   display: block;
   position: absolute;
   inset: -32px;
@@ -209,9 +247,10 @@
   background: radial-gradient(circle, rgba(16, 185, 129, 0.14) 55%, rgba(16, 185, 129, 0.03) 100%);
   opacity: calc(0.58 + var(--voice-level, 0) * 0.42);
   transform: scale(calc(0.94 + var(--voice-level, 0) * 0.22 + var(--cancel-progress, 0) * 0.08));
-  transition: transform 85ms linear, opacity 85ms linear;
+  transition: transform 90ms linear, opacity 120ms linear;
+  animation: voice-hold-outer-bloom 430ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
-.voice-action[data-voice-pressed="true"]:not(:disabled) .voice-halo-outer::after {
+.voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo-outer::after {
   content: "";
   position: absolute;
   inset: -1.5px;
@@ -221,11 +260,30 @@
   opacity: var(--cancel-progress, 0);
 }
 
-.voice-action[data-voice-state="connecting"]:not([data-voice-pressed="true"]) .voice-halo {
+.voice-action[data-voice-state="connecting"]:not([data-voice-holding="true"]) .voice-halo {
   animation: voice-halo-breathe 1.3s ease-in-out infinite;
 }
-.voice-action[data-voice-state="connecting"][data-voice-pressed="true"] .voice-halo-outer {
-  animation: voice-halo-outer-breathe 1.15s ease-in-out infinite;
+
+@keyframes voice-hold-aura-bloom {
+  from {
+    opacity: 0;
+    transform: scale(0.58);
+  }
+  to {
+    opacity: 0.68;
+    transform: scale(1);
+  }
+}
+
+@keyframes voice-hold-outer-bloom {
+  from {
+    opacity: 0;
+    transform: scale(0.62);
+  }
+  to {
+    opacity: 0.62;
+    transform: scale(0.94);
+  }
 }
 
 @keyframes voice-halo-breathe {
@@ -236,17 +294,6 @@
   50% {
     opacity: 0.7;
     transform: scale(1.06);
-  }
-}
-
-@keyframes voice-halo-outer-breathe {
-  0%, 100% {
-    opacity: 0.48;
-    transform: scale(0.92);
-  }
-  50% {
-    opacity: 0.85;
-    transform: scale(1.04);
   }
 }
 
@@ -330,7 +377,15 @@
   align-items: center;
   gap: 10px;
   padding-right: 4px;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   animation: voice-dock-reveal 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.voice-dock-row * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 @keyframes voice-dock-reveal {
@@ -515,14 +570,25 @@
 }
 
 /* Tear down the root form's backdrop-filter CABackdropLayer while the opaque voice dock owns the composer,
-   and unclip overflow so the 58px pressed orb and 104px+ breathing halo expand past the bottom-right border. */
+   unclip overflow so the floating hold orb and 104px+ breathing halo expand past the bottom-right border,
+   and suppress iOS long-press text selection / magnifier loupe across the active recording surface. */
 .voice-composer-active {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
   overflow: visible !important;
   overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
-[data-slot="prompt-input"]:has(.voice-action[data-voice-pressed="true"]) {
+.voice-composer-active [data-slot="prompt-input-footer"],
+[data-slot="prompt-input"]:has(.voice-action[data-voice-pressed="true"]),
+[data-slot="prompt-input"]:has(.voice-action[data-voice-pressed="true"]) * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+[data-slot="prompt-input"]:has(.voice-action[data-voice-holding="true"]) {
   overflow: visible !important;
 }
 
@@ -531,6 +597,9 @@
   color: transparent !important;
   caret-color: transparent !important;
   -webkit-text-fill-color: transparent !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
   scrollbar-width: none;
 }
 .voice-dictating-textarea::-webkit-scrollbar {
@@ -539,6 +608,9 @@
 
 .voice-mirror-active {
   color: hsl(var(--foreground));
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 .voice-mirror-active .text-transparent {
   color: inherit !important;
@@ -656,7 +728,7 @@
   }
   .voice-action[data-voice-state="connecting"] .voice-halo,
   .voice-action[data-voice-state="recording"] .voice-halo,
-  .voice-action[data-voice-pressed="true"]:not(:disabled) .voice-halo-outer {
+  .voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo-outer {
     transform: none;
     opacity: 0.65;
   }

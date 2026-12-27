@@ -53,7 +53,7 @@ export default function VoiceInputSurface({ state, waveformRef, onCancel, cancel
     <>
       <div role="status" className="sr-only">{status}</div>
       <div
-        className="voice-dock-row voice-inline-row"
+        className="voice-dock-row voice-inline-row select-none"
         ref={waveformRef}
         data-voice-state={state}
         data-voice-warning={isTimeLimitWarning ? 'true' : undefined}
@@ -74,8 +74,8 @@ export default function VoiceInputSurface({ state, waveformRef, onCancel, cancel
         <span
           className={
             isTimeLimitWarning
-              ? 'voice-dock-timer voice-timer-warning shrink-0 text-[13px] font-medium tabular-nums'
-              : 'voice-dock-timer shrink-0 text-[13px] font-medium tabular-nums text-muted-foreground'
+              ? 'voice-dock-timer voice-timer-warning shrink-0 select-none text-[13px] font-medium tabular-nums'
+              : 'voice-dock-timer shrink-0 select-none text-[13px] font-medium tabular-nums text-muted-foreground'
           }
           aria-label={timerText}
         >

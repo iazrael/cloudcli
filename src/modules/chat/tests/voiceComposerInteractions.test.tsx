@@ -459,6 +459,40 @@ describe('VoiceInputSurface dock & 90s last-15s amber cue', () => {
       expect(submitRail?.getAttribute('aria-hidden')).toBeNull();
       expect(screen.getByRole('button', { name: 'Send options' })).toBeTruthy();
 
+      // Attachment-only draft (no typed text): keeps Send available for 1-tap file/image submit while keeping secondary mic enabled (emerald linear) once uploaded, and disabled only while uploading.
+      const attachedDoc = {
+        id: 'att-doc-1',
+        file: new File(['report'], 'report.txt', { type: 'text/plain' }),
+        status: 'uploading' as const,
+      };
+      rerender(
+        <ChatComposer
+          {...props}
+          input=""
+          hasInput={false}
+          attachments={[attachedDoc]}
+          attachmentBlock="uploading"
+        />,
+      );
+      const uploadingMic = screen.getByRole('button', { name: /voice\.startHint/ }) as HTMLButtonElement;
+      expect(uploadingMic.getAttribute('data-voice-mode')).toBe('secondary');
+      expect(uploadingMic.disabled).toBe(true);
+      expect(submitRail?.getAttribute('data-collapsed')).toBeNull();
+
+      rerender(
+        <ChatComposer
+          {...props}
+          input=""
+          hasInput={false}
+          attachments={[{ ...attachedDoc, status: 'done', uploaded: { path: 'report.txt' } }]}
+          attachmentBlock={null}
+        />,
+      );
+      const readyAttachmentMic = screen.getByRole('button', { name: /voice\.startHint/ }) as HTMLButtonElement;
+      expect(readyAttachmentMic.getAttribute('data-voice-mode')).toBe('secondary');
+      expect(readyAttachmentMic.disabled).toBe(false);
+      expect(submitRail?.getAttribute('data-collapsed')).toBeNull();
+
       // While AI is replying (isLoading), the secondary mic stays mounted (disabled) without unmounting/jumping.
       rerender(<ChatComposer {...props} input="" hasInput={false} isLoading={true} canAbortSession={true} />);
       const runningMic = screen.getByRole('button', { name: /voice\.startHint/ }) as HTMLButtonElement;
@@ -497,6 +531,8 @@ describe('VoiceInputSurface dock & 90s last-15s amber cue', () => {
       const dockSendBtn = screen.getByRole('button', { name: /voice\.stopRecording/ });
       expect(dockSendBtn).toBe(heroMic);
       expect(dockSendBtn.getAttribute('data-voice-mode')).toBe('dock');
+      expect(container.querySelector('.voice-dock-row')?.className).toContain('select-none');
+      expect(container.querySelector('.voice-dock-timer')?.className).toContain('select-none');
       expect(container.querySelector('.voice-dictated-final')?.textContent).toBe('已定稿前半句，');
       expect(container.querySelector('.voice-dictated-partial')?.textContent).toBe('正在说后半句');
       expect(container.querySelector('.voice-stream-cursor-dot')).not.toBeNull();

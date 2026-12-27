@@ -377,10 +377,16 @@ test('streams continuous 0..1 cancel progress across up, left, and diagonal slid
     );
     now.mockReturnValue(1000);
     fire('pointerdown', 320, 600);
-    fireEvent.touchStart(button, {
-      changedTouches: [{ identifier: 7, clientX: 320, clientY: 600 }],
-      touches: [{ identifier: 7, clientX: 320, clientY: 600 }],
+    const touchStartEvent = new Event('touchstart', { bubbles: true, cancelable: true });
+    Object.defineProperties(touchStartEvent, {
+      changedTouches: { value: [{ identifier: 7, clientX: 320, clientY: 600 }] },
+      touches: { value: [{ identifier: 7, clientX: 320, clientY: 600 }] },
     });
+    act(() => {
+      button.dispatchEvent(touchStartEvent);
+    });
+    // Non-passive touchstart preventDefault() suppresses iOS WebKit's native long-press magnifier loupe & selection handles.
+    expect(touchStartEvent.defaultPrevented).toBe(true);
     expect(onStart).toHaveBeenCalledTimes(1);
     view.rerender(
       <VoiceInputButton
@@ -393,7 +399,7 @@ test('streams continuous 0..1 cancel progress across up, left, and diagonal slid
         onCancelProgressChange={onCancelProgressChange}
       />,
     );
-    // Simulate iOS WebKit dropping pointer capture when the thumb drifts outside the 40px hitbox.
+    // Simulate iOS WebKit dropping pointer capture when the thumb drifts outside the 40px hitbox or <Mic> swaps to <ArrowUp>.
     fire('lostpointercapture', 305, 585);
     expect(button.getAttribute('data-voice-pressed')).toBe('true');
 
@@ -403,10 +409,11 @@ test('streams continuous 0..1 cancel progress across up, left, and diagonal slid
       touches: { value: [{ identifier: 7, clientX: 305, clientY: 585 }] },
     });
     act(() => {
-      button.dispatchEvent(touchMoveEvent);
+      window.dispatchEvent(touchMoveEvent);
     });
     expect(touchMoveEvent.defaultPrevented).toBe(true);
 
+    // Even when touchend fires on window/outside the moved button, it settles cleanly and never leaves pressed/holding stuck.
     now.mockReturnValue(1650);
     const touchEndEvent = new Event('touchend', { bubbles: true, cancelable: true });
     Object.defineProperties(touchEndEvent, {
@@ -414,11 +421,73 @@ test('streams continuous 0..1 cancel progress across up, left, and diagonal slid
       touches: { value: [] },
     });
     act(() => {
-      button.dispatchEvent(touchEndEvent);
+      window.dispatchEvent(touchEndEvent);
     });
     expect(onFinish).toHaveBeenCalledTimes(1);
     expect(button.getAttribute('data-voice-pressed')).toBeNull();
+    expect(button.getAttribute('data-voice-holding')).toBeNull();
   } finally {
     now.mockRestore();
+  }
+});
+
+test('keeps quick taps free of the large hold aura and blooms data-voice-holding only after sustained hold (>=240ms) or active cancel drag', () => {
+  vi.useFakeTimers();
+  try {
+    const callbacks = {
+      onStart: vi.fn(),
+      onFinish: vi.fn(),
+      onCancel: vi.fn(),
+      onToggle: vi.fn(),
+      onCancelZoneChange: vi.fn(),
+    };
+    const view = render(<VoiceInputButton state="idle" {...callbacks} />);
+    const button = view.getByRole('button');
+    const fire = (type: string, x = 200, y = 100) => {
+      const event = new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
+      Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } });
+      fireEvent(button, event);
+    };
+
+    // 1. Crisp tap (<240ms) never sets data-voice-holding, even after transitioning to hands-free recording.
+    fire('pointerdown');
+    expect(button.getAttribute('data-voice-pressed')).toBe('true');
+    expect(button.getAttribute('data-voice-holding')).toBeNull();
+    view.rerender(<VoiceInputButton state="recording" {...callbacks} />);
+    act(() => {
+      vi.advanceTimersByTime(140);
+    });
+    expect(button.getAttribute('data-voice-holding')).toBeNull();
+    fire('pointerup');
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(button.getAttribute('data-voice-pressed')).toBeNull();
+    expect(button.getAttribute('data-voice-holding')).toBeNull();
+
+    // 2. Sustained hold crosses 240ms -> blooms data-voice-holding="true", then clears cleanly on release.
+    view.rerender(<VoiceInputButton state="idle" {...callbacks} />);
+    fire('pointerdown');
+    act(() => {
+      vi.advanceTimersByTime(239);
+    });
+    expect(button.getAttribute('data-voice-holding')).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(button.getAttribute('data-voice-holding')).toBe('true');
+    fire('pointerup');
+    expect(button.getAttribute('data-voice-holding')).toBeNull();
+
+    // 3. Immediate slide >=14px toward cancel wakes data-voice-holding before 240ms so drag feedback is instant.
+    view.rerender(<VoiceInputButton state="recording" {...callbacks} />);
+    fire('pointerdown', 200, 100);
+    expect(button.getAttribute('data-voice-holding')).toBeNull();
+    fire('pointermove', 180, 100); // 20px left >= 14px
+    expect(button.getAttribute('data-voice-holding')).toBe('true');
+    fire('pointerup', 180, 100);
+    expect(button.getAttribute('data-voice-holding')).toBeNull();
+  } finally {
+    vi.useRealTimers();
   }
 });
