@@ -143,19 +143,25 @@ test('details include source, path and explicit remove confirmation; import and 
 });
 
 
-test('selecting a catalog entry is inert until explicitly switched and uses the selected model id', async () => {
-  const original = { modelId: 'test-model', label:'Zipformer', revision:'abc123', source:'https://example.com/model', totalBytes:100*1048576, downloadBytes:100*1048576, importDirectory:'/test/import' };
-  const next = { ...original, modelId:'x-asr', label:'X-ASR 160ms', totalBytes:120*1048576, downloadBytes:80*1048576 };
-  state = {...state, ...original, status:'ready', catalog:[original,next]};
+test('selecting a catalog entry is inert until explicitly switched and shows model-specific ready status and action', async () => {
+  const original = { modelId: 'test-model', label:'Zipformer', revision:'abc123', source:'https://example.com/model', totalBytes:100*1048576, downloadBytes:100*1048576, importDirectory:'/test/import', cached: true };
+  const uncached = { ...original, modelId:'x-asr-480', label:'X-ASR 480ms', totalBytes:120*1048576, downloadBytes:80*1048576, cached: false };
+  const cachedNext = { ...original, modelId:'x-asr-160', label:'X-ASR 160ms', totalBytes:120*1048576, downloadBytes:80*1048576, cached: true };
+  state = {...state, ...original, status:'ready', catalog:[original, uncached, cachedNext]};
   render(<LocalAsrSettingsCard/>);
-  const select = await screen.findByRole('combobox', {name:'Model'});
+  expect(await screen.findByText('Zipformer ready')).toBeTruthy();
+  const select = screen.getByRole('combobox', {name:'Model'});
   expect(screen.getByRole('option', {name:'X-ASR 160ms · 80.0 MiB'})).toBeTruthy();
-  fireEvent.change(select, {target:{value:next.modelId}});
-  expect(writes).toEqual([]);
-  expect(screen.getByText('Current: Zipformer')).toBeTruthy();
   expect(screen.getByText('Installed 100.0 MiB')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button',{name:'Switch model'}));
-  await waitFor(() => expect(requested).toEqual(['x-asr']));
+  fireEvent.change(select, {target:{value:uncached.modelId}});
+  expect(writes).toEqual([]);
+  expect(screen.getByRole('button',{name:'Download and switch'})).toBeTruthy();
+  fireEvent.change(select, {target:{value:cachedNext.modelId}});
+  expect(writes).toEqual([]);
+  const switchButton = screen.getByRole('button',{name:'Switch model'});
+  expect(switchButton.querySelector('svg.lucide-arrow-left-right')).toBeTruthy();
+  fireEvent.click(switchButton);
+  await waitFor(() => expect(requested).toEqual(['x-asr-160']));
   expect(writes).toEqual(['enable']);
 });
 

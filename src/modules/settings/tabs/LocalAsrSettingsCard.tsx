@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronDown, Download, FolderInput, Info, Loader2, Mic, RotateCw, Trash2, X } from 'lucide-react';
+import { ArrowLeftRight, Check, ChevronDown, Download, FolderInput, Info, Loader2, Mic, RotateCw, Trash2, X } from 'lucide-react';
 
 import SettingsCard from '@/modules/settings/SettingsCard';
 import SettingsToggle from '@/modules/settings/SettingsToggle';
@@ -127,22 +127,13 @@ export default function LocalAsrSettingsCard() {
 
           {toggleChecked && (
             <>
-              {model?.catalog && (
-                <div className="space-y-1.5">
-                  <label htmlFor="asr-model-choice" className="text-xs font-medium text-muted-foreground">{t('voiceSettings.asrModel')}</label>
-                  <select id="asr-model-choice" className="min-h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground" value={target?.modelId ?? model.modelId} disabled={busy || active || model.active} onChange={(event) => setSelectedId(event.target.value)}>
-                    {model.catalog.map(option => <option key={option.modelId} value={option.modelId}>{option.label} · {t('voiceSettings.asrDownloadSize', { size: sizeMiB(option.downloadBytes) })}</option>)}
-                  </select>
-                  {(status === 'ready' || active) && different && <p className="text-xs text-muted-foreground">{t('voiceSettings.asrCurrentModel', { model: model.label ?? model.modelId })}</p>}
-                </div>
-              )}
-              {available && (
-                <div className="space-y-1 rounded-lg border border-border/70 bg-background/60 px-3 py-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-sm text-muted-foreground">{t('voiceSettings.asrFirstDownload')}</span>
-                    <span className="shrink-0 text-base font-semibold tabular-nums">{total !== null ? sizeMiB(total) : modelSize} {total !== null && <span className="text-xs font-medium text-muted-foreground">MiB</span>}</span>
-                  </div>
-                  <p className="text-xs text-muted-foreground">{t('voiceSettings.asrReuseCache')}</p>
+              {status === 'ready' && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-3">
+                  <span role="status" className="flex min-w-0 items-center gap-2 text-sm font-medium text-teal-700 dark:text-teal-300">
+                    <Check size={15} className="shrink-0" aria-hidden="true"/>
+                    <span className="truncate">{model?.label ? t('voiceSettings.asrModelReady', { model: model.label }) : statusText}</span>
+                  </span>
+                  <span className="shrink-0 text-sm tabular-nums text-muted-foreground">{model ? t('voiceSettings.asrInstalledSize', { size: sizeMiB(model.totalBytes) }) : modelSize}</span>
                 </div>
               )}
               {status === 'downloading' && (
@@ -169,10 +160,31 @@ export default function LocalAsrSettingsCard() {
                   {t('voiceSettings.asrWarming')}
                 </p>
               )}
-              {status === 'ready' && (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-3">
-                  <span role="status" className="flex items-center gap-2 text-sm font-medium text-teal-700 dark:text-teal-300"><Check size={15} aria-hidden="true"/>{statusText}</span>
-                  <span className="shrink-0 text-sm tabular-nums text-muted-foreground">{model ? t('voiceSettings.asrInstalledSize', { size: sizeMiB(model.totalBytes) }) : modelSize}</span>
+              {status === 'error' && <p className="text-sm text-destructive">{t('voiceSettings.asrErrorHint')}</p>}
+              {model?.catalog && (
+                <div className="space-y-2">
+                  <div className="space-y-1.5">
+                    <label htmlFor="asr-model-choice" className="text-xs font-medium text-muted-foreground">{t('voiceSettings.asrModel')}</label>
+                    <select id="asr-model-choice" className="min-h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground" value={target?.modelId ?? model.modelId} disabled={busy || active || model.active} onChange={(event) => setSelectedId(event.target.value)}>
+                      {model.catalog.map(option => <option key={option.modelId} value={option.modelId}>{option.label} · {t('voiceSettings.asrDownloadSize', { size: sizeMiB(option.downloadBytes) })}</option>)}
+                    </select>
+                    {active && different && <p className="text-xs text-muted-foreground">{t('voiceSettings.asrCurrentModel', { model: model.label ?? model.modelId })}</p>}
+                  </div>
+                  {status === 'ready' && different && (
+                    <Button type="button" size="lg" className="w-full rounded-lg" disabled={busy || model?.active} onClick={() => void action('enable')}>
+                      {target?.cached ? <ArrowLeftRight/> : <Download/>}
+                      {t(target?.cached ? 'voiceSettings.asrSwitch' : 'voiceSettings.asrDownloadAndSwitch')}
+                    </Button>
+                  )}
+                </div>
+              )}
+              {available && (
+                <div className="space-y-1 rounded-lg border border-border/70 bg-background/60 px-3 py-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-sm text-muted-foreground">{t('voiceSettings.asrFirstDownload')}</span>
+                    <span className="shrink-0 text-base font-semibold tabular-nums">{total !== null ? sizeMiB(total) : modelSize} {total !== null && <span className="text-xs font-medium text-muted-foreground">MiB</span>}</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground">{t('voiceSettings.asrReuseCache')}</p>
                 </div>
               )}
               {model?.punctuation && (
@@ -204,7 +216,6 @@ export default function LocalAsrSettingsCard() {
                   )}
                 </div>
               )}
-              {status === 'error' && <p className="text-sm text-destructive">{t('voiceSettings.asrErrorHint')}</p>}
             </>
           )}
 
@@ -224,7 +235,6 @@ export default function LocalAsrSettingsCard() {
               {available && <Button type="button" size="lg" className="w-full rounded-lg" disabled={busy} onClick={() => void action('enable')}><Download/>{t('voiceSettings.asrAction.enable')}</Button>}
               {status === 'error' && <Button type="button" size="lg" className="w-full rounded-lg" disabled={busy} onClick={() => void action('retry')}><RotateCw/>{t('voiceSettings.asrAction.retry')}</Button>}
               {active && <Button type="button" size="lg" variant="outline" className="w-full rounded-lg" disabled={busy} onClick={() => void action('cancel')}><X/>{t(status === 'warming' ? 'voiceSettings.asrAction.cancelWarmup' : 'voiceSettings.asrAction.cancel')}</Button>}
-              {status === 'ready' && different && <Button type="button" size="lg" className="w-full rounded-lg" disabled={busy || model?.active} onClick={() => void action('enable')}><Download/>{t('voiceSettings.asrSwitch')}</Button>}
             </>
           )}
         </div>
