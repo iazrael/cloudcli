@@ -2,7 +2,7 @@ import { History, RefreshCw } from 'lucide-react';
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import type { GitDiffMap, GitCommitSummary } from '@/shared/types';
+import type { ConfirmationRequest, GitDiffMap, GitCommitSummary } from '@/shared/types';
 import { computeCommitGraph } from '@/modules/git-panel/utils/commitGraph';
 import CommitHistoryItem from '@/modules/git-panel/history/CommitHistoryItem';
 
@@ -12,6 +12,9 @@ type HistoryViewProps = {
   recentCommits: GitCommitSummary[];
   commitDiffs: GitDiffMap;
   wrapText: boolean;
+  isRevertingLocalCommit: boolean;
+  onRevertLocalCommit: () => Promise<void>;
+  onRequestConfirmation: (request: ConfirmationRequest) => void;
   onFetchCommitDiff: (commitHash: string) => Promise<void>;
 };
 
@@ -22,6 +25,9 @@ export default function HistoryView({
   recentCommits,
   commitDiffs,
   wrapText,
+  isRevertingLocalCommit,
+  onRevertLocalCommit,
+  onRequestConfirmation,
   onFetchCommitDiff,
 }: HistoryViewProps) {
   const { t } = useTranslation();
@@ -60,6 +66,14 @@ export default function HistoryView({
     [commitDiffs, expandedCommits, onFetchCommitDiff, setExpandedCommits],
   );
 
+  const requestRevertLocalCommitConfirmation = useCallback(() => {
+    onRequestConfirmation({
+      type: 'revertLocalCommit',
+      message: t('git:header.confirmRevert'),
+      onConfirm: onRevertLocalCommit,
+    });
+  }, [onRequestConfirmation, onRevertLocalCommit, t]);
+
   return (
     <div className="flex-1 overflow-y-auto">
       {isLoading ? (
@@ -82,6 +96,8 @@ export default function HistoryView({
               isMobile={isMobile}
               wrapText={wrapText}
               graphRow={graphRows?.[index]}
+              isRevertingLocalCommit={index === 0 ? isRevertingLocalCommit : undefined}
+              onRevertLocalCommit={index === 0 ? requestRevertLocalCommitConfirmation : undefined}
               onToggle={() => toggleCommitExpanded(commit.hash)}
             />
           ))}

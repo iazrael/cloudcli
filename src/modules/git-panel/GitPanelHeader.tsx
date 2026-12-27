@@ -1,4 +1,4 @@
-import { AlertCircle, Check, ChevronDown, ChevronRight, Download, GitBranch, Globe, Plus, RefreshCw, RotateCcw, Search, Upload, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, ChevronRight, CloudDownload, Download, GitBranch, Globe, Plus, RefreshCw, Search, Upload, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -17,10 +17,8 @@ type GitPanelHeaderProps = {
   isPulling: boolean;
   isPushing: boolean;
   isPublishing: boolean;
-  isRevertingLocalCommit: boolean;
   operationError: string | null;
   onRefresh: () => void;
-  onRevertLocalCommit: () => Promise<void>;
   onSwitchBranch: (branchName: string) => Promise<boolean>;
   onCreateBranch: (branchName: string) => Promise<boolean>;
   onFetch: () => Promise<void>;
@@ -31,7 +29,7 @@ type GitPanelHeaderProps = {
   onRequestConfirmation: (request: ConfirmationRequest) => void;
 };
 
-/** Rendered by GitPanel to host the branch switcher and the fetch/pull/push/publish/revert actions. */
+/** Rendered by GitPanel to host the branch switcher and the fetch/pull/push/publish/refresh actions. */
 export default function GitPanelHeader({
   isMobile,
   currentBranch,
@@ -44,10 +42,8 @@ export default function GitPanelHeader({
   isPulling,
   isPushing,
   isPublishing,
-  isRevertingLocalCommit,
   operationError,
   onRefresh,
-  onRevertLocalCommit,
   onSwitchBranch,
   onCreateBranch,
   onFetch,
@@ -126,14 +122,6 @@ export default function GitPanelHeader({
       type: 'publish',
       message: t('git:header.confirmPublish', { branch: currentBranch, remote: remoteName }),
       onConfirm: onPublish,
-    });
-  };
-
-  const requestRevertLocalCommitConfirmation = () => {
-    onRequestConfirmation({
-      type: 'revertLocalCommit',
-      message: t('git:header.confirmRevert'),
-      onConfirm: onRevertLocalCommit,
     });
   };
 
@@ -305,6 +293,7 @@ export default function GitPanelHeader({
                   disabled={anyPending}
                   className="flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1 text-sm text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
                   title={t('git:header.publishTitle', { branch: currentBranch, remote: remoteName })}
+                  aria-label={t('git:header.publishTitle', { branch: currentBranch, remote: remoteName })}
                 >
                   <Upload className={`h-3 w-3 ${isPublishing ? 'animate-pulse' : ''}`} />
                   {!isMobile && <span>{isPublishing ? t('git:header.publishing') : t('git:header.publish')}</span>}
@@ -315,10 +304,13 @@ export default function GitPanelHeader({
                   <button
                     onClick={() => void onFetch()}
                     disabled={anyPending}
-                    className="flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1 text-sm text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+                    className={`flex items-center gap-1 rounded-lg bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50 ${
+                      isMobile ? 'px-2 py-1 text-xs' : 'px-2.5 py-1 text-sm'
+                    }`}
                     title={t('git:header.fetchTitle', { remote: remoteName })}
+                    aria-label={t('git:header.fetchTitle', { remote: remoteName })}
                   >
-                    <RefreshCw className={`h-3 w-3 ${isFetching ? 'animate-spin' : ''}`} />
+                    <CloudDownload className={`${isMobile ? 'h-3.5 w-3.5' : 'h-3 w-3'} ${isFetching ? 'animate-pulse' : ''}`} />
                     {!isMobile && <span>{isFetching ? t('git:header.fetching') : t('git:header.fetch')}</span>}
                   </button>
 
@@ -326,11 +318,20 @@ export default function GitPanelHeader({
                     <button
                       onClick={requestPullConfirmation}
                       disabled={anyPending}
-                      className="flex items-center gap-1 rounded-lg bg-green-600 px-2.5 py-1 text-sm text-white transition-colors hover:bg-green-700 disabled:opacity-50"
+                      className={`flex items-center gap-1 rounded-lg bg-green-600 text-white transition-colors hover:bg-green-700 disabled:opacity-50 ${
+                        isMobile ? 'px-2 py-1 text-xs font-medium' : 'px-2.5 py-1 text-sm'
+                      }`}
                       title={t('git:header.pullTitle', { n: behindCount, remote: remoteName })}
+                      aria-label={t('git:header.pullTitle', { n: behindCount, remote: remoteName })}
                     >
                       <Download className={`h-3 w-3 ${isPulling ? 'animate-pulse' : ''}`} />
-                      {!isMobile && <span>{isPulling ? t('git:header.pulling') : t('git:header.pullCount', { n: behindCount })}</span>}
+                      <span>
+                        {isMobile
+                          ? behindCount
+                          : isPulling
+                            ? t('git:header.pulling')
+                            : t('git:header.pullCount', { n: behindCount })}
+                      </span>
                     </button>
                   )}
 
@@ -338,11 +339,20 @@ export default function GitPanelHeader({
                     <button
                       onClick={requestPushConfirmation}
                       disabled={anyPending}
-                      className="flex items-center gap-1 rounded-lg bg-orange-600 px-2.5 py-1 text-sm text-white transition-colors hover:bg-orange-700 disabled:opacity-50"
+                      className={`flex items-center gap-1 rounded-lg bg-orange-600 text-white transition-colors hover:bg-orange-700 disabled:opacity-50 ${
+                        isMobile ? 'px-2 py-1 text-xs font-medium' : 'px-2.5 py-1 text-sm'
+                      }`}
                       title={t('git:header.pushTitle', { n: aheadCount, remote: remoteName })}
+                      aria-label={t('git:header.pushTitle', { n: aheadCount, remote: remoteName })}
                     >
                       <Upload className={`h-3 w-3 ${isPushing ? 'animate-pulse' : ''}`} />
-                      {!isMobile && <span>{isPushing ? t('git:header.pushing') : t('git:header.pushCount', { n: aheadCount })}</span>}
+                      <span>
+                        {isMobile
+                          ? aheadCount
+                          : isPushing
+                            ? t('git:header.pushing')
+                            : t('git:header.pushCount', { n: aheadCount })}
+                      </span>
                     </button>
                   )}
                 </>
@@ -351,23 +361,13 @@ export default function GitPanelHeader({
           )}
 
           <button
-            onClick={requestRevertLocalCommitConfirmation}
-            disabled={isRevertingLocalCommit}
-            className={`rounded-lg transition-colors hover:bg-accent disabled:opacity-50 ${isMobile ? 'p-1' : 'p-1.5'}`}
-            title={t('git:header.revertTitle')}
-          >
-            <RotateCcw
-              className={`text-muted-foreground ${isRevertingLocalCommit ? 'animate-pulse' : ''} ${isMobile ? 'h-3 w-3' : 'h-4 w-4'}`}
-            />
-          </button>
-
-          <button
             onClick={onRefresh}
             disabled={isLoading}
             className={`rounded-lg transition-colors hover:bg-accent ${isMobile ? 'p-1' : 'p-1.5'}`}
             title={t('git:header.refreshTitle')}
+            aria-label={t('git:header.refreshTitle')}
           >
-            <RefreshCw className={`text-muted-foreground ${isLoading ? 'animate-spin' : ''} ${isMobile ? 'h-3 w-3' : 'h-4 w-4'}`} />
+            <RefreshCw className={`text-muted-foreground ${isLoading ? 'animate-spin' : ''} ${isMobile ? 'h-3.5 w-3.5' : 'h-4 w-4'}`} />
           </button>
         </div>
       </div>

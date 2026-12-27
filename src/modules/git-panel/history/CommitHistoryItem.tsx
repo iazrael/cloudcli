@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, GitBranch, Tag } from 'lucide-react';
+import { ChevronDown, ChevronRight, GitBranch, Tag, Undo2 } from 'lucide-react';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -48,6 +48,8 @@ type CommitHistoryItemProps = {
   isMobile: boolean;
   wrapText: boolean;
   graphRow?: CommitGraphRow;
+  isRevertingLocalCommit?: boolean;
+  onRevertLocalCommit?: () => void;
   onToggle: () => void;
 };
 
@@ -59,6 +61,8 @@ export default function CommitHistoryItem({
   isMobile,
   wrapText,
   graphRow,
+  isRevertingLocalCommit = false,
+  onRevertLocalCommit,
   onToggle,
 }: CommitHistoryItemProps) {
   const { t, i18n } = useTranslation();
@@ -75,38 +79,53 @@ export default function CommitHistoryItem({
     <div className="flex border-b border-border last:border-0">
       {graphRow && <CommitGraphStrip row={graphRow} />}
       <div className="min-w-0 flex-1">
-      <button
-        type="button"
-        aria-expanded={isExpanded}
-        className="flex w-full cursor-pointer items-start border-0 bg-transparent p-3 text-left transition-colors hover:bg-accent/50"
-        onClick={onToggle}
-      >
-        <span className="mr-2 mt-1 rounded p-0.5 hover:bg-accent">
-          {isExpanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0 flex-1">
-              {commit.refs && commit.refs.length > 0 && (
-                <span className="mb-0.5 flex flex-wrap gap-1">
-                  {commit.refs.map((refName) => (
-                    <RefBadge key={refName} refName={refName} color={badgeColor} />
-                  ))}
-                </span>
-              )}
-              <p className="truncate text-sm font-medium text-foreground">{commit.message}</p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {commit.author}
-                {' \u2022 '}
-                {formatDate(commit.date, i18n.language)}
-              </p>
+      <div className="flex items-start transition-colors hover:bg-accent/50">
+        <button
+          type="button"
+          aria-expanded={isExpanded}
+          className="flex min-w-0 flex-1 cursor-pointer items-start border-0 bg-transparent p-3 text-left"
+          onClick={onToggle}
+        >
+          <span className="mr-2 mt-1 rounded p-0.5 hover:bg-accent">
+            {isExpanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                {commit.refs && commit.refs.length > 0 && (
+                  <span className="mb-0.5 flex flex-wrap gap-1">
+                    {commit.refs.map((refName) => (
+                      <RefBadge key={refName} refName={refName} color={badgeColor} />
+                    ))}
+                  </span>
+                )}
+                <p className="truncate text-sm font-medium text-foreground">{commit.message}</p>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {commit.author}
+                  {' \u2022 '}
+                  {formatDate(commit.date, i18n.language)}
+                </p>
+              </div>
+              <span className="flex-shrink-0 font-mono text-sm text-muted-foreground/60">
+                {commit.hash.substring(0, 7)}
+              </span>
             </div>
-            <span className="flex-shrink-0 font-mono text-sm text-muted-foreground/60">
-              {commit.hash.substring(0, 7)}
-            </span>
           </div>
-        </div>
-      </button>
+        </button>
+
+        {onRevertLocalCommit && (
+          <button
+            type="button"
+            onClick={onRevertLocalCommit}
+            disabled={isRevertingLocalCommit}
+            aria-label={t('git:header.revertTitle')}
+            title={t('git:header.revertTitle')}
+            className="mr-3 mt-3 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-amber-300 bg-amber-50 text-amber-700 transition-colors hover:bg-amber-100 disabled:opacity-50 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-900/50"
+          >
+            <Undo2 className={`h-3.5 w-3.5 ${isRevertingLocalCommit ? 'animate-pulse' : ''}`} />
+          </button>
+        )}
+      </div>
 
       {isExpanded && diff && (
         <div className="bg-muted/50">

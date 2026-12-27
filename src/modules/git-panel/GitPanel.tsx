@@ -133,10 +133,8 @@ export default function GitPanel({
           isPulling={isPulling}
           isPushing={isPushing}
           isPublishing={isPublishing}
-          isRevertingLocalCommit={isRevertingLocalCommit}
           operationError={operationError}
           onRefresh={refreshAll}
-          onRevertLocalCommit={revertLatestLocalCommit}
           onSwitchBranch={switchBranch}
           onCreateBranch={createBranch}
           onFetch={handleFetch}
@@ -218,6 +216,9 @@ export default function GitPanel({
               recentCommits={recentCommits}
               commitDiffs={commitDiffs}
               wrapText={wrapText}
+              isRevertingLocalCommit={isRevertingLocalCommit}
+              onRevertLocalCommit={revertLatestLocalCommit}
+              onRequestConfirmation={setConfirmAction}
               onFetchCommitDiff={fetchCommitDiff}
             />
           )}
