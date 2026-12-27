@@ -431,7 +431,7 @@ test('streams continuous 0..1 cancel progress across up, left, and diagonal slid
   }
 });
 
-test('keeps quick taps free of the large hold aura and blooms data-voice-holding only after sustained hold (>=240ms) or active cancel drag', () => {
+test('keeps quick taps free of the large hold aura and blooms data-voice-holding only after sustained recording hold (>=340ms) or deliberate cancel drag (>=28px)', () => {
   vi.useFakeTimers();
   try {
     const callbacks = {
@@ -449,13 +449,13 @@ test('keeps quick taps free of the large hold aura and blooms data-voice-holding
       fireEvent(button, event);
     };
 
-    // 1. Crisp tap (<240ms) never sets data-voice-holding, even after transitioning to hands-free recording.
+    // 1. Tap (<340ms, even a slower 290ms thumb tap) never sets data-voice-holding.
     fire('pointerdown');
     expect(button.getAttribute('data-voice-pressed')).toBe('true');
     expect(button.getAttribute('data-voice-holding')).toBeNull();
     view.rerender(<VoiceInputButton state="recording" {...callbacks} />);
     act(() => {
-      vi.advanceTimersByTime(140);
+      vi.advanceTimersByTime(290);
     });
     expect(button.getAttribute('data-voice-holding')).toBeNull();
     fire('pointerup');
@@ -465,11 +465,12 @@ test('keeps quick taps free of the large hold aura and blooms data-voice-holding
     expect(button.getAttribute('data-voice-pressed')).toBeNull();
     expect(button.getAttribute('data-voice-holding')).toBeNull();
 
-    // 2. Sustained hold crosses 240ms -> blooms data-voice-holding="true", then clears cleanly on release.
+    // 2. Sustained hold in `recording` crosses 340ms -> blooms data-voice-holding="true", then clears cleanly on release.
     view.rerender(<VoiceInputButton state="idle" {...callbacks} />);
     fire('pointerdown');
+    view.rerender(<VoiceInputButton state="recording" {...callbacks} />);
     act(() => {
-      vi.advanceTimersByTime(239);
+      vi.advanceTimersByTime(339);
     });
     expect(button.getAttribute('data-voice-holding')).toBeNull();
     act(() => {
@@ -479,13 +480,32 @@ test('keeps quick taps free of the large hold aura and blooms data-voice-holding
     fire('pointerup');
     expect(button.getAttribute('data-voice-holding')).toBeNull();
 
-    // 3. Immediate slide >=14px toward cancel wakes data-voice-holding before 240ms so drag feedback is instant.
+    // 3. `connecting` stall past 340ms does NOT bloom prematurely; once `recording` begins while held past 340ms, it blooms.
+    view.rerender(<VoiceInputButton state="idle" {...callbacks} />);
+    fire('pointerdown');
+    view.rerender(<VoiceInputButton state="connecting" {...callbacks} />);
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(button.getAttribute('data-voice-holding')).toBeNull();
+    view.rerender(<VoiceInputButton state="recording" {...callbacks} />);
+    expect(button.getAttribute('data-voice-holding')).toBe('true');
+    fire('pointerup');
+    expect(button.getAttribute('data-voice-holding')).toBeNull();
+
+    // 4. Tapping/holding `↑` while already recording (!startedIdle) past 340ms without dragging does NOT bloom.
     view.rerender(<VoiceInputButton state="recording" {...callbacks} />);
     fire('pointerdown', 200, 100);
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
     expect(button.getAttribute('data-voice-holding')).toBeNull();
-    fire('pointermove', 180, 100); // 20px left >= 14px
+    // Minor thumb roll (<28px) does not wake the orb; deliberate slide (>=28px) wakes it immediately.
+    fire('pointermove', 180, 100); // 20px left < 28px
+    expect(button.getAttribute('data-voice-holding')).toBeNull();
+    fire('pointermove', 170, 100); // 30px left >= 28px
     expect(button.getAttribute('data-voice-holding')).toBe('true');
-    fire('pointerup', 180, 100);
+    fire('pointerup', 170, 100);
     expect(button.getAttribute('data-voice-holding')).toBeNull();
   } finally {
     vi.useRealTimers();

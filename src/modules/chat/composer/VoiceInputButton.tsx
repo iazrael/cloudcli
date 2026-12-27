@@ -12,11 +12,12 @@ import { cn } from '@/shared/utils';
 // The lower exit threshold provides hysteresis so boundary jitter cannot flicker the state.
 const CANCEL_SLIDE_ENTER_PX = 56;
 const CANCEL_SLIDE_EXIT_PX = 36;
-// Sustained press duration before blooming the 58px floating orb and dual acoustic rings,
-// so crisp tap-to-record gestures (< 240ms) never flash the large hold aura.
-const HOLD_VISUAL_DELAY_MS = 240;
-// Dragging toward cancel before 240ms wakes the floating hold orb immediately so slide feedback never lags.
-const HOLD_SLIDE_WAKE_PX = 14;
+// Sustained press duration before blooming the floating orb and dual acoustic rings,
+// placed slightly past HOLD_RELEASE_THRESHOLD_MS so tap-to-record gestures never flash the hold aura.
+const HOLD_VISUAL_DELAY_MS = 340;
+// Dragging halfway toward cancel before 340ms wakes the floating hold orb so deliberate slide feedback stays responsive
+// without letting normal thumb roll on a tap trigger it.
+const HOLD_SLIDE_WAKE_PX = 28;
 // Total physical press duration from pointerdown/touchstart that turns release into send (`onFinish`);
 // crisp taps shorter than 300ms keep recording in hands-free tap mode.
 const HOLD_RELEASE_THRESHOLD_MS = 300;
@@ -183,6 +184,20 @@ export default function VoiceInputButton({
     }, delayMs);
   };
 
+  const scheduleHoldVisualTimer = (gesture: ActiveGesture, delayMs: number) => {
+    if (holdVisualTimerRef.current !== null) {
+      window.clearTimeout(holdVisualTimerRef.current);
+    }
+    holdVisualTimerRef.current = window.setTimeout(() => {
+      holdVisualTimerRef.current = null;
+      if (pointer.current === gesture && gesture.startedIdle && !gesture.visualBloomed && stateRef.current === 'recording') {
+        gesture.visualBloomed = true;
+        clearAmbientSelection();
+        setIsHoldBloomed(true);
+      }
+    }, delayMs);
+  };
+
   const beginGesture = (pointerId: number, clientX: number, clientY: number) => {
     clearHoldTimer();
     clearAmbientSelection();
@@ -205,16 +220,9 @@ export default function VoiceInputButton({
       visualBloomed: false,
     };
     pointer.current = gesture;
-    holdVisualTimerRef.current = window.setTimeout(() => {
-      holdVisualTimerRef.current = null;
-      if (pointer.current === gesture && !gesture.visualBloomed) {
-        gesture.visualBloomed = true;
-        clearAmbientSelection();
-        setIsHoldBloomed(true);
-      }
-    }, HOLD_VISUAL_DELAY_MS);
     if (startedIdle) {
       scheduleHoldSendTimer(gesture, HOLD_RELEASE_THRESHOLD_MS);
+      scheduleHoldVisualTimer(gesture, HOLD_VISUAL_DELAY_MS);
       onStartRef.current();
     }
   };
@@ -281,17 +289,32 @@ export default function VoiceInputButton({
   const prevActiveRef = useRef(active);
   useLayoutEffect(() => {
     const current = pointer.current;
-    if (state === 'recording' && current && current.startedIdle && !current.holdArmed) {
+    if (state === 'recording' && current && current.startedIdle) {
       const elapsed = performance.now() - current.started;
-      if (elapsed >= HOLD_RELEASE_THRESHOLD_MS) {
-        if (holdTimerRef.current !== null) {
-          window.clearTimeout(holdTimerRef.current);
-          holdTimerRef.current = null;
+      if (!current.holdArmed) {
+        if (elapsed >= HOLD_RELEASE_THRESHOLD_MS) {
+          if (holdTimerRef.current !== null) {
+            window.clearTimeout(holdTimerRef.current);
+            holdTimerRef.current = null;
+          }
+          current.holdArmed = true;
+          onGestureHoldChangeRef.current?.(true);
+        } else if (holdTimerRef.current === null) {
+          scheduleHoldSendTimer(current, HOLD_RELEASE_THRESHOLD_MS - elapsed);
         }
-        current.holdArmed = true;
-        onGestureHoldChangeRef.current?.(true);
-      } else if (holdTimerRef.current === null) {
-        scheduleHoldSendTimer(current, HOLD_RELEASE_THRESHOLD_MS - elapsed);
+      }
+      if (!current.visualBloomed) {
+        if (elapsed >= HOLD_VISUAL_DELAY_MS) {
+          if (holdVisualTimerRef.current !== null) {
+            window.clearTimeout(holdVisualTimerRef.current);
+            holdVisualTimerRef.current = null;
+          }
+          current.visualBloomed = true;
+          clearAmbientSelection();
+          setIsHoldBloomed(true);
+        } else if (holdVisualTimerRef.current === null) {
+          scheduleHoldVisualTimer(current, HOLD_VISUAL_DELAY_MS - elapsed);
+        }
       }
     }
   }, [state]);
