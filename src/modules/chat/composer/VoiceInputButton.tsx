@@ -151,7 +151,6 @@ export default function VoiceInputButton({state,disabled = false,meterRef,error,
     >
       <span ref={meterRef} className="voice-meter" aria-hidden="true">
         <span className="voice-halo" />
-        <span className="voice-bars">{[0, 1, 2, 3, 4].map(i => <i key={i} />)}</span>
       </span>
       {inZone ? <X className="relative size-5"/> : state === 'recording' ? <Square className="relative size-5 fill-current" /> :
         state === 'connecting' || state === 'finalizing' ? <Loader2 className="relative size-5 motion-safe:animate-spin" /> :

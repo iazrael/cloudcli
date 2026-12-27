@@ -123,6 +123,8 @@ test('exposes a standalone stable control with state semantics, including non-sp
   v.rerender('recording');
   expect(v.button.getAttribute('data-voice-state')).toBe('recording');
   expect(v.button.getAttribute('aria-pressed')).toBe('true');
+  expect(v.button.querySelector('.voice-halo')).not.toBeNull();
+  expect(v.button.querySelector('.voice-bars')).toBeNull();
   v.rerender('uncertain');
   expect(v.button.getAttribute('aria-pressed')).toBe('false');
   expect(v.button.getAttribute('aria-label')).toBe('voice.checkStatus');

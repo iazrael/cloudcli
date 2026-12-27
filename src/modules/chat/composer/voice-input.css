@@ -27,7 +27,7 @@
   inset: 0;
   pointer-events: none;
 }
-.voice-halo, .voice-bars { display: none; }
+.voice-halo { display: none; }
 .voice-action[data-voice-state="recording"] .voice-halo {
   display: block;
   position: absolute;
@@ -38,34 +38,14 @@
   transform: scale(calc(1 + var(--voice-level) * .13));
   transition: transform 100ms linear, opacity 100ms linear;
 }
-.voice-action[data-voice-state="recording"] .voice-bars {
-  position: absolute;
-  inset: auto 7px 2px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  height: 7px;
-}
-.voice-bars i {
-  width: 3px;
-  height: calc(2px + var(--voice-level) * 5px);
-  border-radius: 2px;
-  background: #ffb5bc;
-  transition: height 100ms linear;
-}
-.voice-bars i:nth-child(odd) { transform: scaleY(.55); }
-.voice-bars i:nth-child(3) { transform: scaleY(.85); }
 .voice-status[data-voice-state="connecting"], .voice-status[data-voice-state="finalizing"] { border-color: hsl(var(--primary) / .65); }
 @media (prefers-reduced-motion: reduce) {
-  .voice-action, .voice-bars i, .voice-halo { transition: none !important; animation: none !important; }
+  .voice-action, .voice-halo { transition: none !important; animation: none !important; }
   .voice-action[data-voice-state="recording"] .voice-halo { transform: none; opacity: 1; }
-  .voice-bars i { height: 4px; }
 }
 @media (forced-colors: active) {
   .voice-action { border: 2px solid ButtonText; color: ButtonText; background: ButtonFace !important; }
   .voice-action[data-voice-state="recording"] { border-color: Highlight; }
-  .voice-bars i { background: Highlight; }
 }
 
 
