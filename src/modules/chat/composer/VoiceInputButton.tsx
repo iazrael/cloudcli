@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Mic, Square, Loader2, CircleAlert, History, X } from 'lucide-react';
@@ -11,6 +11,9 @@ import type { VoiceInputState } from '@/shared/types';
 // threshold is hysteresis so jitter around the boundary cannot flicker the state.
 const CANCEL_SLIDE_ENTER_PX = 72;
 const CANCEL_SLIDE_EXIT_PX = 48;
+// Holding past this threshold on an initial start turns release into finish;
+// releasing earlier keeps recording in hands-free tap mode.
+const HOLD_RELEASE_THRESHOLD_MS = 300;
 
 type Props = {
   state: VoiceInputState;
@@ -23,26 +26,49 @@ type Props = {
   onToggle: () => void;
   /** Reports whether the held gesture sits in the slide-cancel zone, so VoiceInputSurface can show the release-to-cancel view. */
   onCancelZoneChange?: (inZone: boolean) => void;
+  /** Reports whether an initial press has crossed the hold-to-send threshold, so VoiceInputSurface only shows "Release to send" once releasing will actually send. */
+  onGestureHoldChange?: (holding: boolean) => void;
 };
 
 /** ChatComposer's single voice action supports tap-toggle, hold-release, and a
  * WeChat-style upward slide into a cancel zone (release inside it cancels).
  * Keyboard and assistive click share tap-toggle. */
-export default function VoiceInputButton({state,disabled = false,meterRef,error,onStart,onFinish,onCancel,onToggle,onCancelZoneChange}: Props) {
+export default function VoiceInputButton({state,disabled = false,meterRef,error,onStart,onFinish,onCancel,onToggle,onCancelZoneChange,onGestureHoldChange}: Props) {
   const {t} = useTranslation('chat');
   const pointer = useRef<{id:number;started:number;y:number;startedIdle:boolean;inZone:boolean} | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const onGestureHoldChangeRef = useRef(onGestureHoldChange);
+  onGestureHoldChangeRef.current = onGestureHoldChange;
   // Mirrors pointer.current.inZone so the button keeps its cancel look while the zone is armed.
   const [inZone, setInZone] = useState(false);
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  };
   const setZone = (zone: boolean) => {
     setInZone(zone);
     onCancelZoneChange?.(zone);
   };
   const releasePointer = () => {
+    clearHoldTimer();
     pointer.current = null;
     setZone(false);
+    onGestureHoldChangeRef.current?.(false);
   };
   const active = state === 'connecting' || state === 'recording';
   const isDisabled = disabled || state === 'finalizing';
+  const prevActiveRef = useRef(active);
+  useEffect(() => {
+    const failedOrSettled = Boolean(error) || isDisabled || (prevActiveRef.current && !active);
+    prevActiveRef.current = active;
+    if (failedOrSettled) {
+      clearHoldTimer();
+      onGestureHoldChangeRef.current?.(false);
+    }
+  }, [active, error, isDisabled]);
+  useEffect(() => () => clearHoldTimer(), []);
   const label = inZone ? t('voice.cancel') : active ? t('voice.stopRecording') : state === 'finalizing' ? t('voice.transcribing') : state === 'uncertain' ? t('voice.checkStatus') : t('voice.startHint');
   return (
     <button
@@ -57,9 +83,21 @@ export default function VoiceInputButton({state,disabled = false,meterRef,error,
       onPointerDown={event => {
         if (isDisabled || event.button !== 0 || !event.isPrimary || pointer.current) return;
         event.currentTarget.setPointerCapture?.(event.pointerId);
+        clearHoldTimer();
         setZone(false);
-        pointer.current = {id:event.pointerId, started:performance.now(),y:event.clientY, startedIdle:state === 'idle', inZone:false};
-        if (state === 'idle') onStart();
+        onGestureHoldChangeRef.current?.(false);
+        const startedIdle = state === 'idle';
+        pointer.current = {id:event.pointerId, started:performance.now(),y:event.clientY, startedIdle, inZone:false};
+        if (startedIdle) {
+          const pointerId = event.pointerId;
+          holdTimerRef.current = window.setTimeout(() => {
+            holdTimerRef.current = null;
+            if (pointer.current?.id === pointerId && pointer.current.startedIdle) {
+              onGestureHoldChangeRef.current?.(true);
+            }
+          }, HOLD_RELEASE_THRESHOLD_MS);
+          onStart();
+        }
       }}
       onPointerMove={event => {
         const current = pointer.current;
@@ -79,11 +117,13 @@ export default function VoiceInputButton({state,disabled = false,meterRef,error,
       onPointerUp={event => {
         const current = pointer.current;
         if (!current || current.id !== event.pointerId) return;
+        clearHoldTimer();
         pointer.current = null;
         setZone(false);
+        onGestureHoldChangeRef.current?.(false);
         if (current.inZone) {onCancel(); return;}
         if (!current.startedIdle) onToggle();
-        else if (performance.now() - current.started >= 300) onFinish();
+        else if (performance.now() - current.started >= HOLD_RELEASE_THRESHOLD_MS) onFinish();
       }}
       onClick={event => {
         event.preventDefault();

@@ -133,3 +133,95 @@ test('lostpointercapture while connecting does not cancel an in-flight permissio
   v.pointer('lostpointercapture');
   expect(v.onCancel).not.toHaveBeenCalled();
 });
+
+test('delays hold-to-send hint until crossing 300ms on initial start and cleans up on early release, cancel, lost capture, failure, or unmount', () => {
+  vi.useFakeTimers();
+  try {
+    const setupHold = (initialState: VoiceInputState = 'idle', initialError: string | null = null) => {
+      const callbacks = {
+        onStart: vi.fn(),
+        onFinish: vi.fn(),
+        onCancel: vi.fn(),
+        onToggle: vi.fn(),
+        onCancelZoneChange: vi.fn(),
+        onGestureHoldChange: vi.fn(),
+      };
+      const view = render(<VoiceInputButton state={initialState} error={initialError} {...callbacks} />);
+      const button = view.getByRole('button');
+      const fire = (type: string, y = 100) => {
+        const event = new MouseEvent(type, { bubbles: true, button: 0, clientY: y });
+        Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } });
+        fireEvent(button, event);
+      };
+      return { ...callbacks, view, fire };
+    };
+
+    // 1. Crossing 300ms fires hold hint only at 300ms, then release finishes and clears hold.
+    const hold = setupHold('idle');
+    hold.fire('pointerdown');
+    hold.view.rerender(<VoiceInputButton state="recording" onStart={hold.onStart} onFinish={hold.onFinish} onCancel={hold.onCancel} onToggle={hold.onToggle} onCancelZoneChange={hold.onCancelZoneChange} onGestureHoldChange={hold.onGestureHoldChange} />);
+    vi.advanceTimersByTime(299);
+    expect(hold.onGestureHoldChange).not.toHaveBeenCalledWith(true);
+    vi.advanceTimersByTime(1);
+    expect(hold.onGestureHoldChange).toHaveBeenLastCalledWith(true);
+    hold.fire('pointerup');
+    expect(hold.onGestureHoldChange).toHaveBeenLastCalledWith(false);
+    expect(hold.onFinish).toHaveBeenCalledTimes(1);
+    hold.view.unmount();
+
+    // 2. Early release (<300ms) never fires hold hint and keeps recording (tap mode).
+    const early = setupHold('idle');
+    early.fire('pointerdown');
+    early.view.rerender(<VoiceInputButton state="recording" onStart={early.onStart} onFinish={early.onFinish} onCancel={early.onCancel} onToggle={early.onToggle} onCancelZoneChange={early.onCancelZoneChange} onGestureHoldChange={early.onGestureHoldChange} />);
+    vi.advanceTimersByTime(150);
+    early.fire('pointerup');
+    vi.advanceTimersByTime(300);
+    expect(early.onGestureHoldChange).not.toHaveBeenCalledWith(true);
+    expect(early.onFinish).not.toHaveBeenCalled();
+    // Second tap while recording still finishes cleanly.
+    early.fire('pointerdown');
+    early.fire('pointerup');
+    expect(early.onToggle).toHaveBeenCalledTimes(1);
+    early.view.unmount();
+
+    // 3. pointercancel clears pending hold timer.
+    const cancelled = setupHold('idle');
+    cancelled.fire('pointerdown');
+    cancelled.view.rerender(<VoiceInputButton state="recording" onStart={cancelled.onStart} onFinish={cancelled.onFinish} onCancel={cancelled.onCancel} onToggle={cancelled.onToggle} onCancelZoneChange={cancelled.onCancelZoneChange} onGestureHoldChange={cancelled.onGestureHoldChange} />);
+    vi.advanceTimersByTime(100);
+    cancelled.fire('pointercancel');
+    vi.advanceTimersByTime(300);
+    expect(cancelled.onGestureHoldChange).not.toHaveBeenCalledWith(true);
+    cancelled.view.unmount();
+
+    // 4. lostpointercapture clears pending hold timer.
+    const lost = setupHold('idle');
+    lost.fire('pointerdown');
+    lost.view.rerender(<VoiceInputButton state="recording" onStart={lost.onStart} onFinish={lost.onFinish} onCancel={lost.onCancel} onToggle={lost.onToggle} onCancelZoneChange={lost.onCancelZoneChange} onGestureHoldChange={lost.onGestureHoldChange} />);
+    vi.advanceTimersByTime(100);
+    lost.fire('lostpointercapture');
+    vi.advanceTimersByTime(300);
+    expect(lost.onGestureHoldChange).not.toHaveBeenCalledWith(true);
+    lost.view.unmount();
+
+    // 5. Failure (state returns to idle with error) clears pending hold timer.
+    const failed = setupHold('idle');
+    failed.fire('pointerdown');
+    failed.view.rerender(<VoiceInputButton state="connecting" onStart={failed.onStart} onFinish={failed.onFinish} onCancel={failed.onCancel} onToggle={failed.onToggle} onCancelZoneChange={failed.onCancelZoneChange} onGestureHoldChange={failed.onGestureHoldChange} />);
+    vi.advanceTimersByTime(100);
+    failed.view.rerender(<VoiceInputButton state="idle" error="denied" onStart={failed.onStart} onFinish={failed.onFinish} onCancel={failed.onCancel} onToggle={failed.onToggle} onCancelZoneChange={failed.onCancelZoneChange} onGestureHoldChange={failed.onGestureHoldChange} />);
+    vi.advanceTimersByTime(300);
+    expect(failed.onGestureHoldChange).not.toHaveBeenCalledWith(true);
+    failed.view.unmount();
+
+    // 6. Unmount clears pending hold timer.
+    const unmounted = setupHold('idle');
+    unmounted.fire('pointerdown');
+    vi.advanceTimersByTime(100);
+    unmounted.view.unmount();
+    vi.advanceTimersByTime(300);
+    expect(unmounted.onGestureHoldChange).not.toHaveBeenCalledWith(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});

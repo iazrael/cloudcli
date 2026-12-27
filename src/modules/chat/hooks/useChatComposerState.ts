@@ -553,6 +553,19 @@ export function useChatComposerState({
     inputValueRef.current = next;
     if (draftScopeRef.current) writeDraftText(draftScopeRef.current, next);
   }, []);
+  // Updates only the mounted composer display without writing transient voice
+  // previews into chatDrafts, so reloading during recording/finalizing restores
+  // the original pre-voice draft rather than partial dictation.
+  const setTransientInput = useCallback((value: SetStateAction<string>) => {
+    if (draftGenerationRef.current !== getChatDraftSessionGeneration()) return;
+    const next = typeof value === 'function' ? value(inputValueRef.current) : value;
+    setInput(next);
+    inputValueRef.current = next;
+  }, []);
+  // Tracks attachment IDs bound to an in-flight voice turn per session so a
+  // delayed acceptance receipt after switching sessions removes only the sent
+  // attachments and preserves anything the user attached later.
+  const pendingVoiceAttachmentsRef = useRef<Map<string, Set<string>>>(new Map());
   const { recordSentMessage, handleHistoryKeyDown } = useInputHistory({
     setInput: updateInput,
     textareaRef,
@@ -1891,7 +1904,7 @@ export function useChatComposerState({
       if (!targetId) throw new Error('session');
       bindTarget(buildVoiceTarget(targetId));
       if (originalScope) {
-        writeDraftText(targetId, inputValueRef.current);
+        writeDraftText(targetId, readDraftText(originalScope));
         writeDraftText(originalScope, '');
         attachmentQueue.move(originalScope, targetId);
       }
@@ -1902,8 +1915,28 @@ export function useChatComposerState({
       });
     }
     if (signal.aborted) throw new Error('cancelled');
+    if (attachmentIds.length > 0) {
+      pendingVoiceAttachmentsRef.current.set(targetId, new Set(attachmentIds));
+    } else {
+      pendingVoiceAttachmentsRef.current.delete(targetId);
+    }
     return buildVoiceTarget(targetId);
   }, [selectedProject, isConnected, refuseUnresolvedRouteSession, buildSendOptions, provider, attachmentQueue, onSessionEstablished]);
+
+  const consumeAcceptedVoiceAttachments = useCallback((sessionId: string, attachmentIds?: string[]) => {
+    const idsToRemove = attachmentIds?.length
+      ? attachmentIds
+      : Array.from(pendingVoiceAttachmentsRef.current.get(sessionId) ?? []);
+    pendingVoiceAttachmentsRef.current.delete(sessionId);
+    for (const id of idsToRemove) {
+      attachmentQueue.remove(id);
+    }
+  }, [attachmentQueue]);
+
+  const clearPendingVoiceAttachments = useCallback((sessionId: string | null) => {
+    if (!sessionId) return;
+    pendingVoiceAttachmentsRef.current.delete(sessionId);
+  }, []);
 
   // Replaces composer input with a structured prompt and submits immediately (used by
   // Bot bootstrap presets, conversational persona tuning, and AI workbench refresh).
@@ -1935,10 +1968,14 @@ export function useChatComposerState({
   // Uploads belong to this composer and this signed-in user: ending either ends them.
   useEffect(() => {
     const unsubscribe = subscribeToChatDrafts(() => {
-      if (draftGenerationRef.current !== getChatDraftSessionGeneration()) attachmentQueue.abortAll();
+      if (draftGenerationRef.current !== getChatDraftSessionGeneration()) {
+        pendingVoiceAttachmentsRef.current.clear();
+        attachmentQueue.abortAll();
+      }
     });
     return () => {
       unsubscribe();
+      pendingVoiceAttachmentsRef.current.clear();
       attachmentQueue.abortAll();
     };
   }, [attachmentQueue]);
@@ -2271,6 +2308,7 @@ export function useChatComposerState({
     dialog,
     input,
     setInput: updateInput,
+    setTransientInput,
     editingAnchorId,
     beginEditMessage,
     cancelEditMessage,
@@ -2320,6 +2358,8 @@ export function useChatComposerState({
     backgroundTasks,
     hasActiveBackgroundTasks,
     prepareVoiceTarget,
+    consumeAcceptedVoiceAttachments,
+    clearPendingVoiceAttachments,
     sendPresetMessage,
     handleInputChange,
     handleKeyDown,

@@ -259,10 +259,19 @@ function ChatInterface({
     }
   }, [addMessage, canClearContext, currentSessionId, isLoadingSessionMessages, requestLatestMessages, routeSessionId, selectedSession?.id, setTokenBudget, supportsContextClearing, t]);
 
+  // Tracks whether ChatComposer currently owns an active voice recording or
+  // finalization turn, so out-of-composer send paths (presets, schedule, /clear,
+  // /compact) cannot race with voice capture.
+  const isVoiceBusyRef = useRef(false);
+  const handleVoiceBusyChange = useCallback((busy: boolean) => {
+    isVoiceBusyRef.current = busy;
+  }, []);
+
   // In-app confirmation ahead of the destructive /clear; `dialog` renders next
   // to the composer command dialog below.
   const { confirm, dialog: clearContextDialog } = useConfirmDialog();
   const confirmClearContext = useCallback(async () => {
+    if (isVoiceBusyRef.current) return;
     const sessionId = currentSessionId || selectedSession?.id;
     if (routeSessionId && routeSessionId !== sessionId) return;
     if (!supportsContextClearing || !sessionId || (!isLoadingSessionMessages && !canClearContext)) {
@@ -270,6 +279,7 @@ function ChatInterface({
       return;
     }
     if (await confirm({ title: t('misc.clearContextConfirm'), danger: true })) {
+      if (isVoiceBusyRef.current) return;
       await handleClearContext();
     }
   }, [canClearContext, confirm, currentSessionId, handleClearContext, isLoadingSessionMessages, routeSessionId, selectedSession?.id, supportsContextClearing, t]);
@@ -278,6 +288,7 @@ function ChatInterface({
   const {
     input,
     setInput,
+    setTransientInput,
     textareaRef,
     inputHighlightRef,
     isTextareaExpanded,
@@ -311,7 +322,9 @@ function ChatInterface({
     editQueuedDraft,
     deleteQueuedDraft,
     prepareVoiceTarget,
-    sendPresetMessage,
+    consumeAcceptedVoiceAttachments,
+    clearPendingVoiceAttachments,
+    sendPresetMessage: sendPresetMessageRaw,
     handleInputChange,
     handleKeyDown,
     handlePaste,
@@ -376,12 +389,18 @@ function ChatInterface({
     isConnected,
   });
 
+  const sendPresetMessage = useCallback((text: string) => {
+    if (isVoiceBusyRef.current) return;
+    sendPresetMessageRaw(text);
+  }, [sendPresetMessageRaw]);
+
   /**
    * Triggers `/compact` directly without overwriting the user's current draft
    * or attachments. Disabled when no session exists yet or a message edit is
    * active so `/compact` never allocates an empty session or rewrites a turn.
    */
   const handleCompactContext = useCallback(() => {
+    if (isVoiceBusyRef.current) return;
     const sessionId = currentSessionId || selectedSession?.id;
     if (routeSessionId && routeSessionId !== sessionId) return;
     if (!supportsCompaction || !sessionId || editingAnchorId) return;
@@ -640,18 +659,24 @@ function ChatInterface({
   const supportsNativeScheduling = providerCapabilities?.[provider]?.supportsNativeScheduling ?? false;
 
   // Voice dictation replaces the draft with the dictated text and restores the
-  // pre-voice draft when the turn settles (ChatComposer's choreography). A turn that
-  // outlives its session writes into the old session's stored draft only, never
-  // into the box of whatever session the person switched to meanwhile.
-  const handleVoiceDraftReplace = useCallback((text: string, scope: string | null) => {
+  // pre-voice draft when the turn settles (ChatComposer's choreography). Live
+  // previews pass `persist: false` so reloading during recording/finalizing
+  // restores the original draft; settled outcomes persist into the owning scope.
+  const handleVoiceDraftReplace = useCallback((text: string, scope: string | null, options?: { persist?: boolean }) => {
+    const persist = options?.persist !== false;
     if (scope && composerScopeRef.current !== scope) {
-      writeDraftText(scope, text);
+      if (persist) writeDraftText(scope, text);
       return;
     }
-    setInput(text);
-  }, [setInput]);
+    if (persist) {
+      setInput(text);
+    } else {
+      setTransientInput(text);
+    }
+  }, [setInput, setTransientInput]);
 
   const handleScheduleMessage = useCallback(async (scheduledFor: Date) => {
+    if (isVoiceBusyRef.current) return;
     const content = input.trim();
     if (!content) return;
     if (!scheduledSessionId || (routeSessionId && routeSessionId !== scheduledSessionId)) return;
@@ -684,6 +709,7 @@ function ChatInterface({
     timezone: string;
     rotateAfterDays?: number;
   }) => {
+    if (isVoiceBusyRef.current) return;
     const content = input.trim();
     const sessionId = currentSessionId || selectedSession?.id;
     if (!content || !sessionId) return;
@@ -998,10 +1024,10 @@ function ChatInterface({
           voiceAccount={voiceAccount}
           voiceScope={routeSessionId || selectedSession?.id || currentSessionId || (selectedProject ? `project:${selectedProject.projectId}` : null)}
           onVoiceDraftReplace={handleVoiceDraftReplace}
+          onVoiceBusyChange={handleVoiceBusyChange}
+          onVoiceSettleWithoutAccept={clearPendingVoiceAttachments}
           onVoiceAccepted={(sessionId, attachmentIds) => {
-            if (attachmentIds?.length) {
-              for (const id of attachmentIds) attachmentQueue.remove(id);
-            }
+            consumeAcceptedVoiceAttachments(sessionId, attachmentIds);
             if (composerScopeRef.current === sessionId) void requestLatestMessages(sessionId, true);
           }}
           onInputChange={handleInputChange}

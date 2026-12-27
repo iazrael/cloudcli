@@ -1,0 +1,428 @@
+import assert from 'node:assert/strict';
+
+import { createRef } from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+
+import enChat from '@/modules/i18n/locales/en/chat.json';
+import zhCNChat from '@/modules/i18n/locales/zh-CN/chat.json';
+import zhTWChat from '@/modules/i18n/locales/zh-TW/chat.json';
+
+vi.mock('react-i18next', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    useTranslation: () => ({
+      t: (key: string, options?: Record<string, unknown>) => {
+        if (options && typeof options.defaultValue === 'string') {
+          return options.defaultValue;
+        }
+        if (options && 'seconds' in options) {
+          return `${key}:${String(options.seconds)}`;
+        }
+        if (options && 'code' in options) {
+          return `${key}:${String(options.code)}`;
+        }
+        return key;
+      },
+      i18n: {
+        exists: (key: string) => {
+          const normalized = key.replace(/^chat:/, '');
+          const parts = normalized.split('.');
+          let current: unknown = enChat;
+          for (const part of parts) {
+            if (!current || typeof current !== 'object' || !(part in current)) {
+              return false;
+            }
+            current = (current as Record<string, unknown>)[part];
+          }
+          return typeof current === 'string';
+        },
+      },
+    }),
+  };
+});
+
+const voiceFixture = vi.hoisted(() => ({
+  state: 'idle',
+  text: '',
+  error: null as string | null,
+  toggle: vi.fn(),
+  cancel: vi.fn(),
+  start: vi.fn(),
+  finish: vi.fn(),
+  dismiss: vi.fn(),
+  lastPrepareTarget: null as null | ((signal: AbortSignal, bindTarget: (target: { sessionId: string; options: Record<string, unknown> }) => void) => Promise<unknown>),
+}));
+
+vi.mock('@/shared/hooks/useAsrModel', () => ({
+  useAsrModel: () => ({ status: 'ready' }),
+}));
+
+vi.mock('@/modules/chat/hooks/useVoiceInput', () => ({
+  useVoiceInput: (
+    _scope: string | null,
+    prepareTarget?: (signal: AbortSignal, bindTarget: (target: { sessionId: string; options: Record<string, unknown> }) => void) => Promise<unknown>,
+  ) => {
+    voiceFixture.lastPrepareTarget = prepareTarget ?? null;
+    return voiceFixture;
+  },
+}));
+
+vi.mock('@/modules/chat/utils/approvalNoteStatusStore', () => ({
+  useApprovalNoteStatuses: () => [],
+}));
+
+import ChatComposer from '@/modules/chat/composer/ChatComposer';
+import VoiceInputSurface from '@/modules/chat/composer/VoiceInputSurface';
+import { createAttachmentUploadQueue } from '@/modules/chat/utils/attachmentUploadQueue';
+import type { ComposerAttachmentQueue } from '@/shared/types';
+
+function createAttachmentQueueStub(): ComposerAttachmentQueue {
+  return createAttachmentUploadQueue(async () => {
+    throw new Error('not used in voice interaction test');
+  });
+}
+
+function renderComposer(overrides: Partial<React.ComponentProps<typeof ChatComposer>> = {}) {
+  const textareaRef = createRef<HTMLTextAreaElement>();
+  const inputHighlightRef = createRef<HTMLDivElement>();
+  const props: React.ComponentProps<typeof ChatComposer> = {
+    pendingPermissionRequests: [],
+    handlePermissionDecision: vi.fn(),
+    handleGrantToolPermission: () => ({ success: true }),
+    sessionId: 'session-1',
+    activity: null,
+    isLoading: false,
+    canAbortSession: false,
+    onAbortSession: vi.fn(),
+    onAbortBackgroundTasks: vi.fn(),
+    permissionMode: 'default',
+    availablePermissionModes: ['default'],
+    onSelectPermissionMode: vi.fn(),
+    provider: 'claude',
+    providerLabel: 'Claude',
+    effort: '',
+    availableEffortOptions: [],
+    onSelectEffort: vi.fn(),
+    model: 'claude-sonnet-4-6',
+    availableModelOptions: [],
+    onSelectModel: vi.fn(),
+    modelsLoading: false,
+    modelsError: false,
+    onReloadModels: vi.fn(),
+    tokenBudget: null,
+    onShowTokenUsage: vi.fn(),
+    slashCommandsCount: 0,
+    onToggleCommandMenu: vi.fn(),
+    hasInput: true,
+    onClearInput: vi.fn(),
+    onSubmit: vi.fn((event) => {
+      event.preventDefault();
+    }),
+    isSubmitting: false,
+    isDragActive: false,
+    queuedDraft: null,
+    onEditQueuedDraft: vi.fn(),
+    isEditingSentMessage: false,
+    onCancelEditMessage: vi.fn(),
+    scheduledMessages: [],
+    scheduledJobsEnabled: true,
+    onScheduleMessage: vi.fn(),
+    onScheduleTask: vi.fn(),
+    onRecallScheduledMessage: vi.fn(),
+    onCancelScheduledMessage: vi.fn(),
+    supportsNativeScheduling: false,
+    onDeleteQueuedDraft: vi.fn(),
+    attachments: [],
+    attachmentQueue: createAttachmentQueueStub(),
+    attachmentBlock: null,
+    showFileDropdown: false,
+    filteredFiles: [],
+    selectedFileIndex: 0,
+    onSelectFile: vi.fn(),
+    filteredCommands: [],
+    selectedCommandIndex: 0,
+    onCommandSelect: vi.fn(),
+    onCloseCommandMenu: vi.fn(),
+    isCommandMenuOpen: false,
+    frequentCommands: [],
+    getRootProps: () => ({}),
+    getInputProps: () => ({}),
+    openAttachmentPicker: vi.fn(),
+    inputHighlightRef,
+    renderInputWithMentions: (text) => text,
+    textareaRef,
+    input: 'initial draft',
+    voiceScope: 'session-1',
+    voiceAccount: '1',
+    prepareVoiceTarget: async () => ({ sessionId: 'session-1', options: {} }),
+    onInputChange: vi.fn(),
+    onTextareaClick: vi.fn(),
+    onTextareaKeyDown: vi.fn(),
+    onTextareaPaste: vi.fn(),
+    onTextareaScrollSync: vi.fn(),
+    onTextareaInput: vi.fn(),
+    placeholder: 'Type a message...',
+    isTextareaExpanded: false,
+    backgroundSendPrompt: null,
+    onResolveBackgroundSendPrompt: vi.fn(),
+    openAsyncQuestions: [],
+    ...overrides,
+  };
+
+  return {
+    props,
+    ...render(<ChatComposer {...props} />),
+  };
+}
+
+afterEach(() => {
+  voiceFixture.state = 'idle';
+  voiceFixture.text = '';
+  voiceFixture.error = null;
+  voiceFixture.lastPrepareTarget = null;
+  vi.clearAllMocks();
+  vi.useRealTimers();
+});
+
+describe('ChatComposer voice draft migration, persistence, and send gating', () => {
+  test('project draft migration to first session keeps subtitles updating and writes failures to the new session', async () => {
+    let input = 'project draft';
+    const replace = vi.fn((text: string, _scope: string | null) => {
+      input = text;
+    });
+    const prepareTarget = vi.fn(async (_signal: AbortSignal, bindTarget: (target: { sessionId: string; options: Record<string, unknown> }) => void) => {
+      const bound = { sessionId: 'session-new-1', options: {} };
+      bindTarget(bound);
+      return bound;
+    });
+
+    const { props, rerender } = renderComposer({
+      sessionId: null,
+      voiceScope: 'project:p1',
+      prepareVoiceTarget: prepareTarget,
+      input,
+      onVoiceDraftReplace: replace,
+    });
+
+    let bump = 0;
+    const sync = (scope: string) => {
+      bump += 1;
+      rerender(
+        <ChatComposer
+          {...props}
+          sessionId={scope.startsWith('project:') ? null : scope}
+          voiceScope={scope}
+          input={input}
+          placeholder={`Type a message...${' '.repeat(bump)}`}
+        />,
+      );
+    };
+
+    voiceFixture.state = 'recording';
+    sync('project:p1');
+
+    // Simulate prepareVoiceTarget creating session-new-1 and binding it.
+    await act(async () => {
+      await voiceFixture.lastPrepareTarget?.(new AbortController().signal, () => {});
+    });
+
+    // Host navigates composer scope from project:p1 to session-new-1.
+    sync('session-new-1');
+
+    // Live subtitles must continue updating in session-new-1.
+    voiceFixture.text = 'hello first session';
+    sync('session-new-1');
+    expect(input).toBe('project draft\nhello first session');
+    expect(replace).toHaveBeenLastCalledWith('project draft\nhello first session', 'session-new-1', { persist: false });
+
+    // Failure must write back to session-new-1, NOT project:p1.
+    voiceFixture.state = 'idle';
+    voiceFixture.error = 'connection';
+    voiceFixture.text = 'hello first session';
+    sync('session-new-1');
+    expect(replace).toHaveBeenLastCalledWith('project draft\nhello first session', 'session-new-1', { persist: true });
+  });
+
+  test('live dictation updates are non-persistent while recoverable failure persists the draft', () => {
+    let input = 'original text';
+    const replace = vi.fn((text: string) => {
+      input = text;
+    });
+    const { props, rerender } = renderComposer({
+      input,
+      onVoiceDraftReplace: replace,
+    });
+
+    let bump = 0;
+    const sync = () => {
+      bump += 1;
+      rerender(<ChatComposer {...props} input={input} placeholder={`Type a message...${' '.repeat(bump)}`} />);
+    };
+
+    voiceFixture.state = 'recording';
+    voiceFixture.text = 'spoken preview';
+    sync();
+    expect(replace).toHaveBeenLastCalledWith('original text\nspoken preview', 'session-1', { persist: false });
+
+    voiceFixture.state = 'finalizing';
+    sync();
+    expect(input).toBe('original text\nspoken preview');
+
+    // Recoverable failure must persist the recovered transcript.
+    voiceFixture.state = 'idle';
+    voiceFixture.error = 'connection';
+    voiceFixture.text = 'spoken preview';
+    sync();
+    expect(replace).toHaveBeenLastCalledWith('original text\nspoken preview', 'session-1', { persist: true });
+  });
+
+  test('disables send menu, overflow menu, and schedule controls during active voice recording', () => {
+    voiceFixture.state = 'recording';
+    const onScheduleMessage = vi.fn();
+    const onScheduleTask = vi.fn();
+    renderComposer({
+      input: 'draft text',
+      onScheduleMessage,
+      onScheduleTask,
+      onCompactContext: vi.fn(),
+      onClearContext: vi.fn(),
+    });
+
+    const sendMenuTrigger = screen.getByRole('button', { name: 'Send options' }) as HTMLButtonElement;
+    const overflowTrigger = screen.getByRole('button', { name: 'input.moreTools' }) as HTMLButtonElement;
+    expect(sendMenuTrigger.disabled).toBe(true);
+    expect(overflowTrigger.disabled).toBe(true);
+  });
+
+  test('does not show speak-now placeholder while connecting or finalizing', () => {
+    voiceFixture.state = 'connecting';
+    voiceFixture.text = '';
+    const { container, props, rerender } = renderComposer({ input: '' });
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    expect(textarea.placeholder).toBe('voice.connecting');
+
+    voiceFixture.state = 'recording';
+    rerender(<ChatComposer {...props} input="" providerLabel="rec" />);
+    expect(textarea.placeholder).toBe('voice.waitingForSpeech');
+
+    voiceFixture.state = 'finalizing';
+    rerender(<ChatComposer {...props} input="" providerLabel="fin" />);
+    expect(textarea.placeholder).toBe('voice.transcribing');
+  });
+
+  test('renders checking status while uncertain without error, and localized actionable errors for mic_not_ready and interrupted', () => {
+    voiceFixture.state = 'uncertain';
+    voiceFixture.error = null;
+    const { props, rerender } = renderComposer();
+    expect(screen.getByText('voice.checkingStatus')).toBeTruthy();
+
+    voiceFixture.state = 'idle';
+    voiceFixture.error = 'mic_not_ready';
+    rerender(<ChatComposer {...props} providerLabel="e1" />);
+    expect(screen.getByRole('alert').textContent).toBe('voice.errors.mic_not_ready');
+
+    voiceFixture.error = 'interrupted';
+    rerender(<ChatComposer {...props} providerLabel="e2" />);
+    expect(screen.getByRole('alert').textContent).toBe('voice.errors.interrupted');
+
+    voiceFixture.error = 'capture_stalled';
+    rerender(<ChatComposer {...props} providerLabel="e2b" />);
+    expect(screen.getByRole('alert').textContent).toBe('voice.captureStalled:capture_stalled');
+
+    voiceFixture.error = 'unknown_future_code';
+    rerender(<ChatComposer {...props} providerLabel="e3" />);
+    expect(screen.getByRole('alert').textContent).toBe('voice.error:unknown_future_code');
+  });
+});
+
+describe('VoiceInputSurface hints and 90s last-15s reminder', () => {
+  test('shows connecting state, hold/tap gesture hints, and last-15s warning without auto-sending', () => {
+    vi.useFakeTimers();
+    const waveformRef = createRef<HTMLDivElement>();
+    const onCancel = vi.fn();
+
+    const { rerender } = render(
+      <VoiceInputSurface state="connecting" waveformRef={waveformRef} onCancel={onCancel} cancelZone={false} isHolding={false} />,
+    );
+    expect(screen.getAllByText('voice.connecting').length).toBeGreaterThanOrEqual(2);
+
+    rerender(
+      <VoiceInputSurface state="recording" waveformRef={waveformRef} onCancel={onCancel} cancelZone={false} isHolding={true} />,
+    );
+    expect(screen.getByText('voice.gestureHint')).toBeTruthy();
+
+    rerender(
+      <VoiceInputSurface state="recording" waveformRef={waveformRef} onCancel={onCancel} cancelZone={false} isHolding={false} />,
+    );
+    expect(screen.getByText('voice.tapHint')).toBeTruthy();
+
+    // Advance 74s (16s remaining): warning must not show yet.
+    act(() => {
+      vi.advanceTimersByTime(74_000);
+    });
+    expect(screen.queryByText(/voice\.timeLimitWarning/)).toBeNull();
+
+    // Advance to 75s (15s remaining): warning shows and does NOT auto-cancel/send.
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(screen.getAllByText('voice.timeLimitWarning:15').length).toBeGreaterThanOrEqual(2);
+
+    // Advance to 90s (0s remaining): still does not auto-cancel or trigger send from surface.
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(screen.getAllByText('voice.timeLimitWarning:0').length).toBeGreaterThanOrEqual(2);
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+});
+
+describe('Voice locale coverage for common error codes and hints', () => {
+  const requiredErrorCodes = [
+    'mic_not_ready',
+    'interrupted',
+    'denied',
+    'microphone_unavailable',
+    'microphone',
+    'empty',
+    'connect_timeout',
+    'connection',
+    'audio_timeout',
+    'audio_idle',
+    'flush_timeout',
+    'prebuffer_overload',
+    'socket_overload',
+    'audio_overload',
+    'attachments_not_ready',
+    'session',
+    'ticket',
+    'authorization_expired',
+    'refresh',
+    'voice_busy',
+    'recognizer_unavailable',
+    'recognizer_failed',
+    'recognizer_finish_failed',
+    'not_ready',
+    'uncertain',
+  ];
+
+  test.each([
+    ['en', enChat],
+    ['zh-CN', zhCNChat],
+    ['zh-TW', zhTWChat],
+  ])('%s ships voice hints and localized actionable error messages', (_locale, bundle) => {
+    const voice = (bundle as Record<string, Record<string, unknown>>).voice;
+    assert.ok(voice, 'missing voice namespace');
+    expect(typeof voice.tapHint).toBe('string');
+    expect(typeof voice.timeLimitWarning).toBe('string');
+    expect(typeof voice.checkingStatus).toBe('string');
+    const errors = voice.errors as Record<string, unknown> | undefined;
+    assert.ok(errors, 'missing voice.errors map');
+    for (const code of requiredErrorCodes) {
+      expect(typeof errors[code], `missing voice.errors.${code}`).toBe('string');
+      expect((errors[code] as string).trim().length, `empty voice.errors.${code}`).toBeGreaterThan(0);
+    }
+  });
+});
