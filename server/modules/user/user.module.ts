@@ -36,6 +36,20 @@ async function readSystemGitConfig() {
   };
 }
 
+async function syncSingleGlobalGitKey(key: 'user.name' | 'user.email', value: string | null): Promise<void> {
+  if (value !== null) {
+    await runGit(['config', '--global', key, value]);
+    return;
+  }
+  // Exit code 5 means the key does not exist in ~/.gitconfig — already unset.
+  await runGit(['config', '--global', '--unset-all', key]).catch((error: unknown) => {
+    if (error instanceof Error && error.message === 'Git command failed with code 5') {
+      return;
+    }
+    throw error;
+  });
+}
+
 const userService = createUserService({
   users: {
     getGitConfig: (userId) => userDb.getGitConfig(userId),
@@ -46,6 +60,10 @@ const userService = createUserService({
     ),
     completeOnboarding: (userId) => userDb.completeOnboarding(userId),
     hasCompletedOnboarding: (userId) => userDb.hasCompletedOnboarding(userId),
+    isOwner: (userId) => {
+      const ownerId = userDb.getFirstUser()?.id;
+      return ownerId != null && String(ownerId) === String(userId);
+    },
   },
   preferences: {
     getPreferences: (userId) => userPreferencesDb.getPreferences(userId),
@@ -60,8 +78,8 @@ const userService = createUserService({
   },
   readSystemGitConfig,
   applyGlobalGitConfig: async (gitName, gitEmail) => {
-    await runGit(['config', '--global', 'user.name', gitName]);
-    await runGit(['config', '--global', 'user.email', gitEmail]);
+    await syncSingleGlobalGitKey('user.name', gitName);
+    await syncSingleGlobalGitKey('user.email', gitEmail);
   },
   logInfo: (message) => console.log(message),
   logError: (message, error) => console.error(message, error),

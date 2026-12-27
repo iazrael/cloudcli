@@ -314,3 +314,121 @@ test('cancelling a switch while marker rename is pending restores the original m
   assert.equal(warm.size,1);
   assert.equal(await readFile(path.join(root,'enabled'),'utf8'),cacheName(old));
 });
+
+test('punctuation hot-swap blocks concurrent open/command, commits marker only after warmup, and rolls back cleanly on failure or cancel', async (t) => {
+  const { catalog, cacheName, punctuationModel } = await import('../sherpa-asr/model-manifest.js');
+  const [base] = catalog;
+  const root = await mkdtemp(path.join(os.tmpdir(), 'asr-punct-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, cacheName(base)));
+  await mkdir(path.join(root, cacheName(punctuationModel)));
+  await writeFile(path.join(root, 'enabled'), cacheName(base));
+
+  const warmed = new Map<WorkerHost, string | undefined>();
+  let holdPunct: Promise<void> | undefined;
+  let failPunct = false;
+  t.mock.method(WorkerHost.prototype, 'warmup', async function (this: WorkerHost, _dir: string, _id?: string, punctPath?: string) {
+    if (holdPunct) await holdPunct;
+    if (failPunct && punctPath !== undefined) throw new Error('invalid-model');
+    warmed.set(this, punctPath);
+  });
+  t.mock.getter(WorkerHost.prototype, 'warm', function (this: WorkerHost) { return warmed.has(this); });
+  t.mock.method(WorkerHost.prototype, 'stop', function (this: WorkerHost) { warmed.delete(this); });
+
+  const asr = new LocalAsrService(root, { verify: async () => {}, commitMarker: rename }, () => undefined);
+  t.after(() => asr.shutdown());
+  await asr.status();
+  await asr['job'];
+  const initialHost = asr['host'];
+
+  // 1. Warmup failure leaves punctEnabled=false, writes no marker, and preserves initial ASR host.
+  failPunct = true;
+  await asr.command('enable-punctuation');
+  await asr['punctJob'];
+  const failedStatus = await asr.status();
+  assert.equal(failedStatus.status, 'ready');
+  assert.equal(failedStatus.punctuation?.enabled, false);
+  assert.equal(failedStatus.punctuation?.status, 'error');
+  assert.equal(asr['host'], initialHost);
+  await assert.rejects(access(path.join(root, 'punctuation-enabled')));
+
+  // 2. While punctuation warmup is in flight, open() rejects with not-ready and command() rejects with busy.
+  failPunct = false;
+  let release!: () => void;
+  holdPunct = new Promise((resolve) => { release = resolve; });
+  await asr.command('enable-punctuation');
+  await assert.rejects(asr.open('turn-1', noop, noop), /not-ready/);
+  await assert.rejects(asr.command('disable-punctuation'), /busy/);
+  await assert.rejects(asr.command('enable', catalog[1].id), /busy/);
+  await assert.rejects(access(path.join(root, 'punctuation-enabled')));
+  release();
+  await asr['punctJob'];
+
+  const readyStatus = await asr.status();
+  assert.equal(readyStatus.punctuation?.enabled, true);
+  assert.equal(readyStatus.punctuation?.status, 'ready');
+  assert.notEqual(asr['host'], initialHost);
+  assert.equal(warmed.size, 1);
+  assert.equal(await readFile(path.join(root, 'punctuation-enabled'), 'utf8'), cacheName(punctuationModel));
+
+  // 3. Disabling punctuation hot-swaps back to a worker without punctuation and removes the marker.
+  holdPunct = undefined;
+  const punctHost = asr['host'];
+  await asr.command('disable-punctuation');
+  await asr['punctJob'];
+  const disabledStatus = await asr.status();
+  assert.equal(disabledStatus.punctuation?.enabled, false);
+  assert.equal(disabledStatus.punctuation?.status, 'disabled');
+  assert.notEqual(asr['host'], punctHost);
+  assert.equal(warmed.size, 1);
+  await assert.rejects(access(path.join(root, 'punctuation-enabled')));
+});
+
+test('recognizer worker preserves technical dots and punctuates each segment once without full-transcript re-inference on finish', async () => {
+  const { createWorkerCommandHandler, stripSparseAsrPunctuation } = await import('../sherpa-asr/recognizer-worker.js');
+
+  assert.equal(
+    stripSparseAsrPunctuation('检查 local-asr.service.ts，还有 v1.6.0. 然后跑 package.json？'),
+    '检查 local-asr.service.ts 还有 v1.6.0 然后跑 package.json',
+  );
+
+  let currentText = '';
+  let currentEndpoint = false;
+  const punctInputs: string[] = [];
+  const emitted: Array<Record<string, unknown>> = [];
+  const handler = createWorkerCommandHandler({
+    recognizer: {
+      createStream: () => ({ acceptWaveform: () => {}, inputFinished: () => {} }),
+      isReady: () => false,
+      decode: () => {},
+      isEndpoint: () => currentEndpoint,
+      reset: () => { currentText = ''; currentEndpoint = false; },
+      getResult: () => ({ text: currentText }),
+    },
+    punctuator: {
+      addPunct: (input: string) => {
+        punctInputs.push(input);
+        return `${input}。`;
+      },
+    },
+    tailPaddingMs: 500,
+    send: (msg) => emitted.push(msg),
+  });
+
+  handler({ operation: 'open', id: 1, turnId: 't1' });
+  currentText = '先看 local-asr.service.ts，';
+  currentEndpoint = true;
+  handler({ operation: 'audio', id: 2, turnId: 't1', pcm: Buffer.alloc(4) });
+
+  currentText = '再核对 v1.6.0 版本';
+  currentEndpoint = false;
+  handler({ operation: 'finish', id: 3, turnId: 't1' });
+
+  // Punctuator ran once on segment 0 and once on tail segment 1 — never a third full-text pass.
+  assert.deepEqual(punctInputs, [
+    '先看 local-asr.service.ts',
+    '再核对 v1.6.0 版本',
+  ]);
+  const finishAck = emitted.find((m) => m.kind === 'ack' && m.id === 3);
+  assert.equal(finishAck?.text, '先看 local-asr.service.ts。 再核对 v1.6.0 版本。');
+});

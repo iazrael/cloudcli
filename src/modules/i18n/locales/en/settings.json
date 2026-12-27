@@ -610,7 +610,8 @@
       "saving": "Saving..."
     },
     "status": {
-      "success": "Saved successfully"
+      "success": "Saved successfully",
+      "error": "Failed to update Git configuration"
     },
     "global": {
       "description": "Saving here only stores the identity in the app. Writing it to this machine's global git config is explicit — the previous values are recorded first and can be restored.",

@@ -22,10 +22,15 @@ import {
   recordViewportSample,
   resetViewportDiagnostics,
 } from '@/shared/diagnostics/viewportDiagnostics';
+import {
+  clearVoiceDiagnostics,
+  recordVoiceDiagnostic,
+} from '@/shared/diagnostics/voiceDiagnostics';
 
 beforeEach(() => {
   resetRecordedFrames();
   resetViewportDiagnostics();
+  clearVoiceDiagnostics();
   registerTimelineSnapshotSource(null);
 });
 
@@ -172,4 +177,29 @@ test('the report folds in recorded viewport geometry samples', () => {
 
   assert.equal(report.viewportTrace.length, 1);
   assert.equal(report.viewportTrace[0].trigger, 'vv-resize');
+});
+
+test('the report folds in voice lifecycle diagnostics and clearVoiceDiagnostics resets them', () => {
+  recordVoiceDiagnostic('ws_ready', { elapsedMs: 145, preBuffer: 12 });
+  const report = buildDiagnosticsReport({
+    sessionId: null,
+    rendered: null,
+    snapshot: null,
+    startup: null,
+    serverRuns: [],
+  });
+
+  assert.equal(report.voiceTrace.length, 1);
+  assert.equal(report.voiceTrace[0].event, 'ws_ready');
+  assert.equal(report.voiceTrace[0].preBuffer, 12);
+
+  clearVoiceDiagnostics();
+  const cleared = buildDiagnosticsReport({
+    sessionId: null,
+    rendered: null,
+    snapshot: null,
+    startup: null,
+    serverRuns: [],
+  });
+  assert.equal(cleared.voiceTrace.length, 0);
 });

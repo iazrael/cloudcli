@@ -8,6 +8,7 @@ import { downloadDiagnosticsReport } from '@/shared/diagnostics/diagnosticsRepor
 import { resetRecordedFrames } from '@/shared/diagnostics/frameRecorder';
 import { clearStartupDiagnosticsHistory } from '@/shared/diagnostics/startupDiagnostics';
 import { resetViewportDiagnostics } from '@/shared/diagnostics/viewportDiagnostics';
+import { clearVoiceDiagnostics } from '@/shared/diagnostics/voiceDiagnostics';
 import SettingsCard from '@/modules/settings/SettingsCard';
 import SettingsSection from '@/modules/settings/SettingsSection';
 
@@ -43,6 +44,7 @@ export default function DiagnosticsSettingsTab() {
     resetRecordedFrames();
     clearStartupDiagnosticsHistory();
     resetViewportDiagnostics();
+    clearVoiceDiagnostics();
     try {
       await api.diagnostics.clearRuns();
     } catch (error) {

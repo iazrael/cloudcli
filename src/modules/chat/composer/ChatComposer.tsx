@@ -110,6 +110,8 @@ type ChatComposerProps = {
   onCompactContext?: () => void;
   /** Clears the session's context; absent when the session cannot be cleared. */
   onClearContext?: () => void;
+  /** False when the open session has no active context segment to clear (empty session or trailing contextCleared divider). */
+  canClearContext?: boolean;
   slashCommandsCount: number;
   onToggleCommandMenu: () => void;
   hasInput: boolean;
@@ -254,6 +256,7 @@ function ChatComposer({
   tokenBudget,
   onCompactContext,
   onClearContext,
+  canClearContext = true,
   onShowTokenUsage,
   slashCommandsCount,
   onToggleCommandMenu,
@@ -388,9 +391,10 @@ function ChatComposer({
     // Avoid restoring the keyboard on stop/cancel; the existing draft remains untouched.
     if (voiceBusy && document.activeElement === textareaRef.current) textareaRef.current?.blur();
   }, [voiceBusy, textareaRef]);
+  const punctTransitioning = modelStatus?.punctuation?.status === 'downloading' || modelStatus?.punctuation?.status === 'warming';
   const showVoiceAction = voiceOriginSupported && (voiceActive || Boolean(voiceAccount && modelStatus?.status === 'ready'));
   const voiceActionDisabled = !voiceActive && Boolean(!prepareVoiceTarget || attachmentBlock || isLoading || isInputBlocked ||
-    pendingPermissionRequests.length || openAsyncQuestions?.length || isEditingSentMessage || isSubmitting);
+    pendingPermissionRequests.length || openAsyncQuestions?.length || isEditingSentMessage || isSubmitting || punctTransitioning);
   useEffect(() => {
     if ((voice.state === 'connecting' || voice.state === 'recording') && (!prepareVoiceTarget || pendingPermissionRequests.length ||
       openAsyncQuestions.length || isLoading || isInputBlocked || isEditingSentMessage || modelStatus?.status !== 'ready')) voice.cancel();
@@ -1065,7 +1069,7 @@ function ChatComposer({
               onCompactContext={onCompactContext}
               canCompactContext={Boolean(sessionId) && !isEditingSentMessage}
               onClearContext={onClearContext}
-              canClearContext={Boolean(sessionId) && !isEditingSentMessage}
+              canClearContext={Boolean(sessionId) && canClearContext && !isEditingSentMessage}
               isTurnRunning={isLoading}
             />
 

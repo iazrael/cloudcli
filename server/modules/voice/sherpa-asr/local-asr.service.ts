@@ -52,6 +52,7 @@ export class LocalAsrService {
   private punctBytes = 0;
   private punctError?: string;
   private punctJob?: Promise<void>;
+  private punctAborter?: AbortController;
   private createHost() {
     const host = new WorkerHost(() => {
       if (this.host !== host) return;
@@ -69,7 +70,8 @@ export class LocalAsrService {
           this.recovery = undefined;
           if (!this.stopping && this.stage === 'error') this.begin(false, false);
         };
-        if (this.job) void this.job.then(resume);
+        const pending = this.job ?? this.punctJob;
+        if (pending) void pending.then(resume);
         else resume();
       }, delay);
       this.recovery = timer;
@@ -91,12 +93,15 @@ export class LocalAsrService {
   private get punctMarker() {
     return path.join(this.root, 'punctuation-enabled');
   }
+  private async verifyPunctModelFile(): Promise<string> {
+    const dir = path.join(await realpath(this.root), cacheName(punctuationModel));
+    await this.model.verify(dir, punctuationModel);
+    return path.join(dir, punctuationModel.files[0][0]);
+  }
   private async resolvedPunctModelPath(): Promise<string | undefined> {
     if (!this.punctEnabled) return undefined;
     try {
-      const dir = path.join(await realpath(this.root), cacheName(punctuationModel));
-      await this.model.verify(dir, punctuationModel);
-      return path.join(dir, punctuationModel.files[0][0]);
+      return await this.verifyPunctModelFile();
     } catch {
       return undefined;
     }
@@ -291,8 +296,7 @@ export class LocalAsrService {
     this.acting = true;
     try {
       if (['enable', 'retry', 'import'].includes(action)) {
-        if (this.host.active) throw new Error('busy');
-        if (this.job) throw new Error('busy');
+        if (this.host.active || this.job || this.punctJob) throw new Error('busy');
         if (this.stage === 'ready' && spec === this.current) return this.status();
         this.clearRecovery();
         if (this.stage !== 'ready') {
@@ -301,17 +305,18 @@ export class LocalAsrService {
         }
         this.begin(true, action === 'import', spec);
       } else if (['cancel', 'disable', 'remove'].includes(action)) {
-        if (action === 'remove' && (this.host.active || this.job)) throw new Error('busy');
+        if (action === 'remove' && (this.host.active || this.job || this.punctJob)) throw new Error('busy');
         if (action === 'remove' && spec !== this.current) {
           await rm(path.join(this.root, cacheName(spec)), { force: true, recursive: true });
           return this.status();
         }
-        const switching = !!this.candidate;
+        const switching = !!this.candidate || !!this.punctJob;
         if (action !== 'cancel' || !switching) this.clearRecovery();
         this.aborter?.abort();
+        this.punctAborter?.abort();
         // Cancel a candidate startup immediately without interrupting the previous recognizer.
         this.candidate?.stop();
-        await this.job;
+        await Promise.all([this.job, this.punctJob]);
         if (action === 'cancel' && (this.stage === 'ready' || switching)) return this.status();
         this.host.stop();
         await rm(this.marker, { force: true });
@@ -322,96 +327,127 @@ export class LocalAsrService {
       } else if (action === 'enable-punctuation') {
         if (this.host.active || this.job || this.punctJob) throw new Error('busy');
         if (this.punctEnabled && this.punctStage === 'ready') return this.status();
+        const ctl = (this.punctAborter = new AbortController());
         this.punctError = undefined;
         this.punctBytes = 0;
         this.punctStage = 'warming';
+        let markerCommitted = false;
         this.punctJob = (async () => {
-          let verified = false;
+          let punctPath: string | undefined;
           try {
-            const punctDir = path.join(await realpath(this.root), cacheName(punctuationModel));
-            await this.model.verify(punctDir, punctuationModel);
-            verified = true;
+            punctPath = await this.verifyPunctModelFile();
           } catch {
-            verified = false;
+            punctPath = undefined;
           }
-          if (!verified) {
+          if (!punctPath) {
             this.punctStage = 'downloading';
             await installModel(
               this.root,
               false,
-              AbortSignal.timeout(30 * 60 * 1000),
+              AbortSignal.any([ctl.signal, AbortSignal.timeout(30 * 60 * 1000)]),
               (n) => { this.punctBytes = n; },
               undefined,
               punctuationModel,
             );
-            const punctDir = path.join(await realpath(this.root), cacheName(punctuationModel));
-            await this.model.verify(punctDir, punctuationModel);
+            ctl.signal.throwIfAborted();
+            punctPath = await this.verifyPunctModelFile();
           }
+          ctl.signal.throwIfAborted();
+
+          let next: WorkerHost | undefined;
+          if (this.stage === 'ready') {
+            this.punctStage = 'warming';
+            next = this.candidate = this.createHost();
+            const dir = path.join(await realpath(this.root), cacheName(this.current));
+            await next.warmup(dir, this.current.id, punctPath);
+            ctl.signal.throwIfAborted();
+            if (!next.warm) throw new Error('worker-unavailable');
+          }
+
           await mkdir(this.root, { recursive: true, mode: 0o700 });
           const tmp = this.punctMarker + '.' + randomUUID();
           try {
             await writeFile(tmp, cacheName(punctuationModel), { flag: 'wx', mode: 0o600 });
+            ctl.signal.throwIfAborted();
+            if (next && !next.warm) throw new Error('worker-unavailable');
             await this.model.commitMarker(tmp, this.punctMarker);
+            markerCommitted = true;
           } finally {
             await rm(tmp, { force: true });
           }
-          this.punctEnabled = true;
-          if (this.stage === 'ready') {
-            this.punctStage = 'warming';
+          ctl.signal.throwIfAborted();
+          if (next && !next.warm) throw new Error('worker-unavailable');
+
+          if (next) {
             const previous = this.host;
-            const next = this.createHost();
-            const dir = path.join(await realpath(this.root), cacheName(this.current));
-            const punctPath = await this.resolvedPunctModelPath();
-            try {
-              await next.warmup(dir, this.current.id, punctPath);
-              if (!next.warm) throw new Error('worker-unavailable');
-              this.host = next;
-              previous.stop();
-            } catch (err) {
-              next.stop();
-              throw err;
-            }
+            this.host = next;
+            previous.stop();
           }
+          this.punctEnabled = true;
           this.punctBytes = modelBytes(punctuationModel);
           this.punctStage = 'ready';
           this.punctError = undefined;
         })()
-          .catch((e: unknown) => {
+          .catch(async (e: unknown) => {
+            this.candidate?.stop();
+            if (markerCommitted && !this.punctEnabled) {
+              await rm(this.punctMarker, { force: true }).catch(() => console.warn('[voice] Failed to roll back punctuation marker'));
+            }
+            if (ctl.signal.aborted) {
+              this.punctStage = this.punctEnabled ? 'ready' : 'disabled';
+              this.punctError = undefined;
+              return;
+            }
             const raw = e instanceof Error ? e.message : '';
             this.punctStage = 'error';
             this.punctError = knownErrors.has(raw) ? raw : 'model-unavailable';
           })
           .finally(() => {
+            this.candidate = undefined;
+            this.punctAborter = undefined;
             this.punctJob = undefined;
           });
       } else if (action === 'disable-punctuation') {
         if (this.host.active || this.job || this.punctJob) throw new Error('busy');
-        this.punctEnabled = false;
+        if (!this.punctEnabled && this.punctStage === 'disabled') return this.status();
+        const ctl = (this.punctAborter = new AbortController());
         this.punctError = undefined;
-        this.punctBytes = 0;
-        await rm(this.punctMarker, { force: true });
         if (this.stage === 'ready') {
           this.punctStage = 'warming';
           this.punctJob = (async () => {
-            const previous = this.host;
-            const next = this.createHost();
+            const next = (this.candidate = this.createHost());
             const dir = path.join(await realpath(this.root), cacheName(this.current));
-            try {
-              await next.warmup(dir, this.current.id, undefined);
-              if (!next.warm) throw new Error('worker-unavailable');
-              this.host = next;
-              previous.stop();
-              this.punctStage = 'disabled';
-            } catch (err) {
-              next.stop();
+            await next.warmup(dir, this.current.id, undefined);
+            ctl.signal.throwIfAborted();
+            if (!next.warm) throw new Error('worker-unavailable');
+            await rm(this.punctMarker, { force: true });
+            const previous = this.host;
+            this.host = next;
+            previous.stop();
+            this.punctEnabled = false;
+            this.punctBytes = 0;
+            this.punctStage = 'disabled';
+          })()
+            .catch((err: unknown) => {
+              this.candidate?.stop();
+              if (ctl.signal.aborted) {
+                this.punctStage = this.punctEnabled ? 'ready' : 'disabled';
+                this.punctError = undefined;
+                return;
+              }
               const raw = err instanceof Error ? err.message : '';
               this.punctStage = 'error';
               this.punctError = knownErrors.has(raw) ? raw : 'model-unavailable';
-            }
-          })().finally(() => {
-            this.punctJob = undefined;
-          });
+            })
+            .finally(() => {
+              this.candidate = undefined;
+              this.punctAborter = undefined;
+              this.punctJob = undefined;
+            });
         } else {
+          await rm(this.punctMarker, { force: true });
+          this.punctEnabled = false;
+          this.punctBytes = 0;
           this.punctStage = 'disabled';
         }
       } else throw new Error('unknown-action');
@@ -422,7 +458,7 @@ export class LocalAsrService {
   }
   async open(turn: string, sub: Parameters<WorkerHost['open']>[1], error: (code: string) => void) {
     await this.init();
-    if (this.stage !== 'ready' || this.job || this.acting) throw new Error('not-ready');
+    if (this.stage !== 'ready' || this.job || this.punctJob || this.acting) throw new Error('not-ready');
     await this.host.open(turn, sub, error);
   }
   private clearRecovery() {
@@ -433,6 +469,7 @@ export class LocalAsrService {
     this.stopping = true;
     this.clearRecovery();
     this.aborter?.abort();
+    this.punctAborter?.abort();
     this.candidate?.stop();
     this.host.stop();
   }

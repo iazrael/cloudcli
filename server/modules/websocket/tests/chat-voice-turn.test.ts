@@ -307,14 +307,23 @@ test('gateway-accepted voice turns also broadcast the user message and do not em
   });
 });
 
-test('voice turn validates and forwards uploaded attachments while stripping paths outside the upload store', async () => {
+test('voice turn validates and forwards uploaded attachments while stripping paths outside the upload store and echoing attachments on the live user frame', async () => {
   await fixture(async (userId) => {
     const received: Array<Record<string, unknown>> = [];
+    const frames: Array<Record<string, unknown>> = [];
+    const ws = Object.assign(new EventEmitter(), {
+      readyState: 1,
+      send: (raw: string) => { frames.push(JSON.parse(raw) as Record<string, unknown>); },
+      close: () => {},
+    });
     const deps = {
       runtime: gateway(async (_provider, _command, options) => {
         received.push(options as Record<string, unknown>);
       }, false),
     };
+    handleChatConnection(ws as never, { user: { id: userId } } as never, deps);
+    ws.emit('message', JSON.stringify({ type: 'chat.subscribe', sessions: [{ sessionId }] }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
 
     const stripped = await validateInteractiveVoiceTurn({
       userId,
@@ -342,5 +351,9 @@ test('voice turn validates and forwards uploaded attachments while stripping pat
     assert.equal(received.length, 1);
     assert.equal(Array.isArray(received[0].attachments), true);
     assert.equal((received[0].attachments as Array<{ path: string }>)[0].path, 'voice-test-image.png');
+
+    const userFrame = frames.find((m) => m.id === `local_voice_${accepted.runId}`);
+    assert.ok(userFrame, 'expected live local_voice user frame');
+    assert.deepEqual(userFrame.images, [{ path: '/api/assets/images/voice-test-image.png', name: 'shot.png' }]);
   });
 });

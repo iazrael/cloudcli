@@ -147,6 +147,28 @@
     },
     "technicalDetails": "技術細節"
   },
+  "voice": {
+    "cancelShort": "取消",
+    "waitingForSpeech": "請開始說話…",
+    "gestureHint": "鬆手傳送 · 上滑取消",
+    "slideCancelHint": "鬆開手指，取消傳送",
+    "startHint": "語音輸入 · 按住或點按，結束即傳送",
+    "connecting": "連線及準備麥克風…",
+    "recording": "正在聆聽 · 結束即傳送",
+    "uncertain": "提交狀態待核對，請勿重複傳送",
+    "cancel": "取消錄音",
+    "error": "語音操作未完成（{{code}}）",
+    "copy": "複製字幕",
+    "toDraft": "加入草稿",
+    "dismiss": "關閉",
+    "checkStatus": "查詢傳送狀態",
+    "input": "語音輸入",
+    "stopRecording": "結束並傳送",
+    "transcribing": "轉寫中…",
+    "speak": "朗讀",
+    "stopSpeaking": "停止",
+    "loading": "載入中…"
+  },
   "input": {
     "routeSessionUnresolved": "這個對話還在載入中。請稍等一下，或從側邊欄重新開啟它，然後再傳送。",
     "placeholder": "輸入 / 叫用指令，@ 選取檔案，或向 {{provider}} 提問...",

@@ -17,7 +17,9 @@ export default function GitSettingsTab() {
     isLoading,
     isSaving,
     saveStatus,
+    errorMessage,
     saveGitConfig,
+    canManageGlobal,
     globalBackup,
     isApplying,
     isRestoring,
@@ -79,44 +81,52 @@ export default function GitSettingsTab() {
                   {t('git.status.success')}
                 </div>
               )}
+
+              {saveStatus === 'error' && (
+                <p role="alert" className="text-sm text-destructive">
+                  {errorMessage || t('git.status.error')}
+                </p>
+              )}
             </div>
 
-            <div className="rounded-lg border border-border/70 bg-muted/30 p-3">
-              <p className="text-xs text-muted-foreground">{t('git.global.description')}</p>
-              <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void applyGlobal()}
-                  disabled={isApplying || isRestoring || isLoading || !gitName.trim() || !gitEmail.trim()}
-                >
-                  <Upload className="h-4 w-4" />
-                  {isApplying ? t('git.global.applying') : t('git.global.apply')}
-                </Button>
-                {globalBackup && (
+            {canManageGlobal && (
+              <div className="rounded-lg border border-border/70 bg-muted/30 p-3">
+                <p className="text-xs text-muted-foreground">{t('git.global.description')}</p>
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => void restoreGlobal()}
-                    disabled={isApplying || isRestoring}
+                    onClick={() => void applyGlobal()}
+                    disabled={isApplying || isRestoring || isLoading || !gitName.trim() || !gitEmail.trim()}
                   >
-                    <RotateCcw className="h-4 w-4" />
-                    {isRestoring ? t('git.global.restoring') : t('git.global.restore')}
+                    <Upload className="h-4 w-4" />
+                    {isApplying ? t('git.global.applying') : t('git.global.apply')}
                   </Button>
+                  {globalBackup && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void restoreGlobal()}
+                      disabled={isApplying || isRestoring}
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                      {isRestoring ? t('git.global.restoring') : t('git.global.restore')}
+                    </Button>
+                  )}
+                </div>
+                {globalBackup ? (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    {t('git.global.backupHint', {
+                      name: globalBackup.gitName || t('git.global.backupEmpty'),
+                      email: globalBackup.gitEmail || t('git.global.backupEmpty'),
+                      time: new Date(globalBackup.savedAt).toLocaleString(),
+                    })}
+                  </p>
+                ) : (
+                  <p className="mt-2 text-xs text-muted-foreground">{t('git.global.noBackupHint')}</p>
                 )}
               </div>
-              {globalBackup ? (
-                <p className="mt-2 text-xs text-muted-foreground">
-                  {t('git.global.backupHint', {
-                    name: globalBackup.gitName || t('git.global.backupEmpty'),
-                    email: globalBackup.gitEmail || t('git.global.backupEmpty'),
-                    time: new Date(globalBackup.savedAt).toLocaleString(),
-                  })}
-                </p>
-              ) : (
-                <p className="mt-2 text-xs text-muted-foreground">{t('git.global.noBackupHint')}</p>
-              )}
-            </div>
+            )}
           </div>
         </SettingsCard>
       </SettingsSection>

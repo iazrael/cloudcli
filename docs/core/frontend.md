@@ -132,7 +132,7 @@ MCP 服务器表单按 `useProviderMcpCapabilities()` 渲染。首屏与请求�
 
 诊断只有**一份报告、两个入口**：设置 → 诊断，和聊天导出菜单里的「Diagnostics (.json)」。
 两者调用同一个 `src/shared/diagnostics/diagnosticsReport.ts`，区别只在有没有会话可描述。
-报告由六段组成（`schemaVersion: 5`）：
+报告由七段组成（`schemaVersion: 5`）：
 
 - **启动与 PWA**（`startupDiagnostics.ts`）：当前及最近五次页面启动的导航/绘制指标、
   应用生命周期标记、聚合后的资源耗时、长任务、PWA/SW/Cache Storage 状态和运行环境。
@@ -147,6 +147,7 @@ MCP 服务器表单按 `useProviderMcpCapabilities()` 渲染。首屏与请求�
 - **视口轨迹**（`viewportDiagnostics.ts`）：移动端键盘/视口问题的取证——键盘弹起、进入/退出
   全屏编辑、失焦等事件触发时记一条纯数字几何快照（`innerHeight`/`visualViewport`/固定块与
   输入框的计算样式与角色标签），120 条环形缓冲、跨刷新存活；只记数字，永不读输入内容。
+- **语音生命周期轨迹**（`voiceDiagnostics.ts`）：记录语音输入起录、麦克风就绪、`/ws/voice` 建连、预缓冲补发、收尾与协议错误码的耗时和计数（`voiceTrace`），不含任何音频样本与转写文本；在设置 → 诊断「清除历史」及退出登录时同步清空。
 - **时间线**：导出时刻的三区状态——`server`（持久化行 id 列表）、`liveOverlay`（`ownership`、`phase`、`baseServerRowId`、`settleAttempts`、`isBackgroundReport`、`rowIds`，空闲时为 `null`）与 `ephemeralNotices`（本地临时提示/错误行 id 列表）。排查重复回复或滞留行先看 `liveOverlay` 的所有权与结算阶段。
 - **服务端运行结束记录**：`GET /api/diagnostics/runs`，即后端对每次 run 为什么结束的判定
   （见 [chat.md](./chat.md)）。拉取失败写 `{ error }`，不让一段失败毁掉整份报告。
@@ -257,4 +258,4 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 ## 语音回合与草稿
 
-采音准备到建连共用 15 秒超时。待核对回合可手动关闭提示并开始新录音，不重发旧回合。浏览器等本地模型就绪后才采音，经 AudioWorklet 将实际采样率的信号变成单声道 16 kHz PCM。实时字幕是短期展示状态，不是文本框内容。结束意图将最后音频帧序号发给服务端；服务端提交识别定稿，前端不再补发 chat.send。取消和后台中断释放媒体轨道，语音输入不清除文字或附件草稿。ASR 能力不再取决于朗读配置。语音设置的内置模型选择仅提交固定 modelId；下载中显示目标模型与实际传输进度，选择本身不发起下载。只有宿主确认就绪才开放录音。 `src/shared/voiceReceipts.ts` 仅在 finish 前存账号、会话和不透明请求 ID（10 分钟有效），页面重载只恢复查回执/历史的只读动作；AuthContext 清除登出、过期和非当前账号的记录，不持久化录音、实时字幕或凭据。
+采音准备到建连共用 15 秒超时。待核对回合可手动关闭提示并开始新录音，不重发旧回合。浏览器等本地模型就绪后才采音，经 AudioWorklet 将实际采样率的信号变成单声道 16 kHz PCM。实时字幕是短期展示状态，不是文本框内容。结束意图将最后音频帧序号发给服务端；服务端提交识别定稿，前端不再补发 chat.send。取消和后台中断释放媒体轨道，语音输入不清除文字草稿（仅在回合受理后移除本次携带发出的已上传附件）。ASR 能力不再取决于朗读配置。语音设置的内置模型选择仅提交固定 modelId；下载中显示目标模型与实际传输进度，选择本身不发起下载。`useAsrModel` 在主识别模型或可选标点恢复子模型处于 `downloading` / `warming` 期间均维持 1 秒快轮询（标点模型热切期间同步禁用起录），仅在宿主确认就绪后开放录音。`src/shared/voiceReceipts.ts` 仅在 finish 前存账号、会话和不透明请求 ID（10 分钟有效），页面重载只恢复查回执/历史的只读动作；AuthContext 登出时同步清除 `voiceReceipts` 与 `voiceDiagnostics`，不持久化录音、实时字幕或凭据。

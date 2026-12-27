@@ -1163,6 +1163,8 @@ async function dispatchRun(
   const onInputAccepted = extraRuntimeOptions.onInputAccepted;
   let inputAccepted = typeof onInputAccepted !== 'function';
   let voiceUserPromptEmitted = false;
+  let liveVoiceImages: Array<{ path: string; name?: string }> | undefined;
+  let liveVoiceFiles: Array<{ path: string; name?: string; mimeType?: string; size?: number }> | undefined;
   const emitInteractiveVoiceUserPrompt = () => {
     if (!isInteractiveVoice || voiceUserPromptEmitted || !rawCommand) return;
     voiceUserPromptEmitted = true;
@@ -1174,6 +1176,8 @@ async function dispatchRun(
       provider,
       sessionId,
       timestamp: new Date().toISOString(),
+      ...(liveVoiceImages?.length ? { images: liveVoiceImages } : {}),
+      ...(liveVoiceFiles?.length ? { files: liveVoiceFiles } : {}),
     });
   };
   let deferred = false;
@@ -1217,6 +1221,22 @@ async function dispatchRun(
     const uniqueAttachments = verifiedAttachments.filter(
       (descriptor, index, all) => all.findIndex((candidate) => candidate.path === descriptor.path) === index,
     );
+    if (isInteractiveVoice && uniqueAttachments.length > 0) {
+      liveVoiceImages = uniqueAttachments
+        .filter(isImageAttachmentDescriptor)
+        .map((item) => ({
+          path: `/api/assets/images/${path.basename(item.path)}`,
+          ...(item.name ? { name: item.name } : {}),
+        }));
+      liveVoiceFiles = uniqueAttachments
+        .filter((item) => !isImageAttachmentDescriptor(item))
+        .map((item) => ({
+          path: `/api/assets/files/${path.basename(item.path)}`,
+          ...(item.name ? { name: item.name } : {}),
+          ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+          ...(item.size !== undefined ? { size: item.size } : {}),
+        }));
+    }
 
     // The provider runtimes receive the stable app session id. When their
     // CLI/SDK needs the provider-native id for resume, they resolve it from the

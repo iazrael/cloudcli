@@ -20,6 +20,7 @@ type UserDependencies = {
     updateGitConfig(userId: number, gitName: string | null, gitEmail: string | null): void;
     completeOnboarding(userId: number): void;
     hasCompletedOnboarding(userId: number): boolean;
+    isOwner?(userId: number): boolean;
   };
   preferences: {
     getPreferences(userId: number): Record<string, unknown>;
@@ -33,7 +34,7 @@ type UserDependencies = {
     deleteDraft(userId: number, scope: string): void;
   };
   readSystemGitConfig(): Promise<GitConfig>;
-  applyGlobalGitConfig(gitName: string, gitEmail: string): Promise<void>;
+  applyGlobalGitConfig(gitName: string | null, gitEmail: string | null): Promise<void>;
   logInfo(message: string): void;
   logError(message: string, error: unknown): void;
   notifyLegacyQueueWrite?(userId: number, scope: string): void;
@@ -142,11 +143,15 @@ export function createUserService(dependencies: UserDependencies) {
         }
       }
 
+      const canManageGlobal = dependencies.users.isOwner ? dependencies.users.isOwner(userId) : true;
       return {
         success: true,
         gitName: gitConfig?.git_name ?? null,
         gitEmail: gitConfig?.git_email ?? null,
-        globalBackup: readGlobalBackup(dependencies.preferences.getPreferences(userId)[GIT_GLOBAL_BACKUP_KEY]),
+        canManageGlobal,
+        globalBackup: canManageGlobal
+          ? readGlobalBackup(dependencies.preferences.getPreferences(userId)[GIT_GLOBAL_BACKUP_KEY])
+          : null,
       };
     },
 
@@ -172,8 +177,14 @@ export function createUserService(dependencies: UserDependencies) {
       return { success: true, gitName, gitEmail };
     },
 
-    /** Explicit opt-in: capture the host's current global identity before overwriting it. */
+    /** Explicit opt-in (owner only): capture the host's current global identity before overwriting it. */
     async applyGlobalGitIdentity(userId: number) {
+      if (dependencies.users.isOwner && !dependencies.users.isOwner(userId)) {
+        throw new AppError('Only the host owner can modify global git config', {
+          code: 'GIT_GLOBAL_OWNER_REQUIRED',
+          statusCode: 403,
+        });
+      }
       const gitConfig = dependencies.users.getGitConfig(userId);
       if (!gitConfig?.git_name || !gitConfig.git_email) {
         throw new AppError('Save a git identity first', {
@@ -201,8 +212,14 @@ export function createUserService(dependencies: UserDependencies) {
       return { success: true };
     },
 
-    /** Writes the captured pre-apply identity back and clears the backup. */
+    /** Writes or unsets each captured pre-apply global key back and clears the backup. */
     async restoreGlobalGitIdentity(userId: number) {
+      if (dependencies.users.isOwner && !dependencies.users.isOwner(userId)) {
+        throw new AppError('Only the host owner can modify global git config', {
+          code: 'GIT_GLOBAL_OWNER_REQUIRED',
+          statusCode: 403,
+        });
+      }
       const backup = readGlobalBackup(dependencies.preferences.getPreferences(userId)[GIT_GLOBAL_BACKUP_KEY]);
       if (!backup) {
         throw new AppError('No global git config backup to restore', {
@@ -210,15 +227,13 @@ export function createUserService(dependencies: UserDependencies) {
           statusCode: 404,
         });
       }
-      // Keys that had no value before are left as-is: git errors on unsetting
-      // a missing key, and "was absent" does not mean "must be removed".
-      if (backup.gitName && backup.gitEmail) {
+      try {
         await dependencies.applyGlobalGitConfig(backup.gitName, backup.gitEmail);
-      } else if (backup.gitName || backup.gitEmail) {
-        dependencies.logError('Partial global git backup cannot be restored', backup);
-        throw new AppError('Partial global git backup cannot be restored', {
-          code: 'GIT_GLOBAL_BACKUP_PARTIAL',
-          statusCode: 409,
+      } catch (error) {
+        dependencies.logError('Failed to restore global Git config', error);
+        throw new AppError('Failed to restore global Git config', {
+          code: 'GIT_GLOBAL_RESTORE_FAILED',
+          statusCode: 500,
         });
       }
       dependencies.preferences.savePreferences(userId, { [GIT_GLOBAL_BACKUP_KEY]: null });

@@ -240,3 +240,56 @@ describe('Chinese locales ship complete Bot memory & consolidation settings sect
     }
   });
 });
+
+describe('Chinese locales ship complete onboarding, voice, and Git settings sections', () => {
+  const REQUIRED_SECTIONS = [
+    { namespace: 'auth', section: 'onboarding' },
+    { namespace: 'chat', section: 'voice' },
+    { namespace: 'settings', section: 'voiceSettings' },
+    { namespace: 'settings', section: 'git' },
+  ] as const;
+
+  test.each(CHINESE_LOCALES)('%s translates every English onboarding, voice, and git settings key', locale => {
+    for (const { namespace, section } of REQUIRED_SECTIONS) {
+      const enBundle = i18n.getResourceBundle('en', namespace) as Record<string, unknown>;
+      const localizedBundle = i18n.getResourceBundle(locale, namespace) as Record<string, unknown>;
+
+      const enKeys = flatten(enBundle[section]);
+      const localizedKeys = flatten(localizedBundle[section]);
+      expect(enKeys.size, `en ${namespace}.${section} must be non-empty`).toBeGreaterThan(0);
+
+      const missing = [...enKeys.keys()].filter(key => !localizedKeys.has(key));
+      expect(missing, `missing ${locale} ${namespace}.${section} keys: ${missing.join(', ')}`).toEqual([]);
+
+      const blank = [...localizedKeys.entries()]
+        .filter(([, text]) => text.trim() === '')
+        .map(([key]) => key);
+      expect(blank, `blank ${locale} ${namespace}.${section} keys: ${blank.join(', ')}`).toEqual([]);
+
+      const drifted: string[] = [];
+      for (const [key, english] of enKeys) {
+        const translation = localizedKeys.get(key);
+        if (translation === undefined) {
+          continue;
+        }
+        if (
+          placeholdersOf(english).sort().join('|') !== placeholdersOf(translation).sort().join('|')
+          || refTagsOf(english) !== refTagsOf(translation)
+        ) {
+          drifted.push(key);
+        }
+      }
+      expect(drifted, `placeholder drift in ${locale} ${namespace}.${section}: ${drifted.join(', ')}`).toEqual([]);
+    }
+  });
+
+  test.each(['en', ...CHINESE_LOCALES] as const)('%s onboarding git hints describe app-only storage rather than global git config', locale => {
+    const authBundle = i18n.getResourceBundle(locale, 'auth') as {
+      onboarding?: { gitNameHint?: string; gitEmailHint?: string };
+    };
+    expect(authBundle.onboarding?.gitNameHint).toBeTruthy();
+    expect(authBundle.onboarding?.gitEmailHint).toBeTruthy();
+    expect(authBundle.onboarding?.gitNameHint).not.toContain('git config --global');
+    expect(authBundle.onboarding?.gitEmailHint).not.toContain('git config --global');
+  });
+});

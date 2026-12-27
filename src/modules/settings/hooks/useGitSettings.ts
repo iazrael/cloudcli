@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { api } from '@/shared/api';
+import { api, readApiErrorMessage } from '@/shared/api';
 
 type GlobalBackup = {
   gitName: string | null;
@@ -11,11 +11,20 @@ type GlobalBackup = {
 type GitConfigResponse = {
   gitName?: string;
   gitEmail?: string;
+  canManageGlobal?: boolean;
   globalBackup?: GlobalBackup | null;
-  error?: string;
+  error?: unknown;
 };
 
 type SaveStatus = 'success' | 'error' | null;
+
+async function readErrorFromResponse(response: Response): Promise<string | null> {
+  try {
+    return readApiErrorMessage(await response.json());
+  } catch {
+    return null;
+  }
+}
 
 export function useGitSettings() {
   const [gitName, setGitName] = useState('');
@@ -23,11 +32,26 @@ export function useGitSettings() {
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>(null);
+  // Tracks whether the signed-in account is the host owner allowed to mutate ~/.gitconfig.
+  const [canManageGlobal, setCanManageGlobal] = useState(true);
+  // Holds the server-reported error message from save, apply-global, or restore-global so failures never fail silently.
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   // The pre-apply global identity captured server-side; its presence enables restore.
   const [globalBackup, setGlobalBackup] = useState<GlobalBackup | null>(null);
   const [isApplying, setIsApplying] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
   const clearStatusTimerRef = useRef<number | null>(null);
+  const savedIdentityRef = useRef<{ gitName: string; gitEmail: string }>({ gitName: '', gitEmail: '' });
+
+  const scheduleSuccessReset = useCallback(() => {
+    if (clearStatusTimerRef.current !== null) {
+      window.clearTimeout(clearStatusTimerRef.current);
+    }
+    clearStatusTimerRef.current = window.setTimeout(() => {
+      setSaveStatus(null);
+      clearStatusTimerRef.current = null;
+    }, 3000);
+  }, []);
 
   const loadGitConfig = useCallback(async () => {
     try {
@@ -38,8 +62,12 @@ export function useGitSettings() {
       }
 
       const data = await response.json() as GitConfigResponse;
-      setGitName(data.gitName || '');
-      setGitEmail(data.gitEmail || '');
+      const nextName = data.gitName || '';
+      const nextEmail = data.gitEmail || '';
+      savedIdentityRef.current = { gitName: nextName, gitEmail: nextEmail };
+      setGitName(nextName);
+      setGitEmail(nextEmail);
+      setCanManageGlobal(data.canManageGlobal ?? true);
       setGlobalBackup(data.globalBackup ?? null);
     } catch (error) {
       console.error('Error loading git config:', error);
@@ -51,64 +79,92 @@ export function useGitSettings() {
   const saveGitConfig = useCallback(async () => {
     try {
       setIsSaving(true);
-      const response = await api.user.updateGitConfig(gitName, gitEmail);
+      setErrorMessage(null);
+      const trimmedName = gitName.trim();
+      const trimmedEmail = gitEmail.trim();
+      const response = await api.user.updateGitConfig(trimmedName, trimmedEmail);
 
       if (response.ok) {
+        savedIdentityRef.current = { gitName: trimmedName, gitEmail: trimmedEmail };
         setSaveStatus('success');
-        clearStatusTimerRef.current = window.setTimeout(() => {
-          setSaveStatus(null);
-          clearStatusTimerRef.current = null;
-        }, 3000);
+        scheduleSuccessReset();
         return;
       }
 
-      const data = await response.json() as GitConfigResponse;
-      console.error('Failed to save git config:', data.error);
+      const message = await readErrorFromResponse(response);
+      console.error('Failed to save git config:', message);
+      setErrorMessage(message);
       setSaveStatus('error');
     } catch (error) {
       console.error('Error saving git config:', error);
+      setErrorMessage(error instanceof Error ? error.message : null);
       setSaveStatus('error');
     } finally {
       setIsSaving(false);
     }
-  }, [gitEmail, gitName]);
+  }, [gitEmail, gitName, scheduleSuccessReset]);
 
-  // Opt-in: overwrites the host's global git config after the server captured
-  // the previous values, so this action is always reversible.
+  // Opt-in: persists any unsaved form edits first, then overwrites the host's
+  // global git config after the server captures the previous values.
   const applyGlobal = useCallback(async () => {
     try {
       setIsApplying(true);
+      setErrorMessage(null);
+      const trimmedName = gitName.trim();
+      const trimmedEmail = gitEmail.trim();
+      const hasUnsavedChanges =
+        trimmedName !== savedIdentityRef.current.gitName
+        || trimmedEmail !== savedIdentityRef.current.gitEmail
+        || !savedIdentityRef.current.gitName
+        || !savedIdentityRef.current.gitEmail;
+      if (hasUnsavedChanges) {
+        const saveResponse = await api.user.updateGitConfig(trimmedName, trimmedEmail);
+        if (!saveResponse.ok) {
+          setErrorMessage(await readErrorFromResponse(saveResponse));
+          setSaveStatus('error');
+          return;
+        }
+        savedIdentityRef.current = { gitName: trimmedName, gitEmail: trimmedEmail };
+      }
       const response = await api.user.applyGitConfigGlobal();
       if (!response.ok) {
+        setErrorMessage(await readErrorFromResponse(response));
         setSaveStatus('error');
         return;
       }
       await loadGitConfig();
       setSaveStatus('success');
+      scheduleSuccessReset();
     } catch (error) {
       console.error('Error applying global git config:', error);
+      setErrorMessage(error instanceof Error ? error.message : null);
       setSaveStatus('error');
     } finally {
       setIsApplying(false);
     }
-  }, [loadGitConfig]);
+  }, [gitEmail, gitName, loadGitConfig, scheduleSuccessReset]);
 
   const restoreGlobal = useCallback(async () => {
     try {
       setIsRestoring(true);
+      setErrorMessage(null);
       const response = await api.user.restoreGitConfigGlobal();
       if (!response.ok) {
+        setErrorMessage(await readErrorFromResponse(response));
         setSaveStatus('error');
         return;
       }
       await loadGitConfig();
+      setSaveStatus('success');
+      scheduleSuccessReset();
     } catch (error) {
       console.error('Error restoring global git config:', error);
+      setErrorMessage(error instanceof Error ? error.message : null);
       setSaveStatus('error');
     } finally {
       setIsRestoring(false);
     }
-  }, [loadGitConfig]);
+  }, [loadGitConfig, scheduleSuccessReset]);
 
   useEffect(() => {
     void loadGitConfig();
@@ -128,7 +184,9 @@ export function useGitSettings() {
     isLoading,
     isSaving,
     saveStatus,
+    errorMessage,
     saveGitConfig,
+    canManageGlobal,
     globalBackup,
     isApplying,
     isRestoring,

@@ -23,7 +23,7 @@
 ### 评审补充：受理回执与用户消息可见性
 
 - `confirmLaunch` 在同一条 SQL 内原子将 `status` 与 `code` 置为 `accepted`，并在读回执时兼容历史遗留的 `status='submitting' && run_id IS NOT NULL && code='accepted'` 行；网关收到受理确认后直接回发 `accepted` 回执，不再依赖第二次写库。
-- 交互式语音回合受理后，由现有聊天通道（`run.writer.send`）发出 `local_voice_<runId>` 用户文本帧，让前端在流式或等待审批期间立即可见，并在引擎回放或历史落盘后由现有时间线对账自然衔接、不重复。
+- 交互式语音回合受理后，由现有聊天通道（`run.writer.send`）发出 `local_voice_<runId>` 用户文本帧（若本轮携带已校验的上传附件，一并附带 `images` / `files` 引用供实时气泡即时展示），让前端在流式或等待审批期间立即可见，并在引擎回放或历史落盘后由现有时间线对账自然衔接、不重复。
 
 ### 语音设置
 
@@ -164,11 +164,11 @@ sequenceDiagram
   - 回归测试覆盖 iOS 每回合关闭、切后台关闭共享上下文、2s 无帧快速报 `capture_stalled`、`audio_idle` 丢弃上下文、`dispose` 后不再写入假 `fail: connection`、Worklet 回调计数及听写态 `.voice-dictating` 挂载；iPhone 切后台恢复后的连续录音表现仍需真机验证。
 - **收尾兜底与诊断细分**：
   - 点停止后若 2s 内未收到 Worklet `flushed` 事件但已有已采/已发音频帧，直接按已发出的 `lastSeq` 正常 `finish`，不再误报 `timeout` 丢弃已说内容；拆分超时码为 `connect_timeout` / `flush_timeout` / `audio_timeout`，拆分过载码为 `socket_overload` / `prebuffer_overload` / `frame_size_invalid`。
-  - 前端关键节点（起录、mic 就绪、WS ready、补发、收尾、失败，仅含耗时/计数/状态/错误码，不含音频和字幕）写入诊断报告 `voiceTrace`，支持在「设置 -> 诊断」导出。
+  - 前端关键节点（起录、mic 就绪、WS ready、补发、收尾、失败，仅含耗时/计数/状态/错误码，不含音频和字幕）写入诊断报告 `voiceTrace`，支持在「设置 -> 诊断」导出，并在「清除历史」及退出登录时同步清空。
   - 后端网关与 `WorkerHost` 的单流排队上限同步为 300 帧（12s），兼容预录突发补发与弱网抖动；将 `invalid_audio_frame` 中的排队过载与鉴权过期拆分为独立错误码 `audio_overload`、`authorization_expired`，并在网关失败路径输出不含音频/字幕/票据的脱敏诊断日志。
 
 ### 可选轻量标点恢复（本期）
 
 - 内置固定官方 `sherpa-onnx` 中英标点模型 `sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8`（Apache-2.0，压缩 61.7 MiB / 单文件 `model.int8.onnx` 72.0 MiB，复用 `model-cache.ts` 归档与文件 SHA-256 校验）。
-- 管理员可在语音设置中随时开启或关闭（`POST /api/voice/asr/model/enable-punctuation` / `disable-punctuation`），持久化为 `~/.cloudcli/models/sherpa-asr/punctuation-enabled` 标记。开启时按需下载并无感热切带 `OfflinePunctuation` 的 worker；关闭时热切回不带标点模型的 worker 并释放内存。
-- worker 在 `segmentFinal` 与 `finish` 阶段先剥离流式 ASR 残留标点，再调用 `OfflinePunctuation.addPunct` 恢复标点，避免重复标点。
+- 管理员可在语音设置中随时开启或关闭（`POST /api/voice/asr/model/enable-punctuation` / `disable-punctuation`），持久化为 `~/.cloudcli/models/sherpa-asr/punctuation-enabled` 标记。标点任务的下载与候选 worker 预热与 `open()`、`command()`、`shutdown()` 共用互斥与 `candidate` 取消生命周期：切换期间拒绝新流准入、不中断既有存活 worker，待新 worker 预热通过后再原子写入/移除持久化标记并切换 `host`，预热失败不污染已持久化开关状态。
+- worker 在每个 `endpoint` 分段（`segmentFinal`）和收尾尾段（`finish` 的 `tail`）对单段增量执行一次标点恢复（剥离流式 ASR 句末残留标点，但保留文件名、扩展名和版本号中的英文点号），收尾直接拼接已标点分段与尾段，不对整篇长文本做二次同步全量重推。

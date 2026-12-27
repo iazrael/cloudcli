@@ -130,6 +130,48 @@ test('restoreGlobalGitIdentity writes the backup back and clears it', async () =
   await assert.rejects(() => emptyService.restoreGlobalGitIdentity(1), { code: 'NO_GIT_GLOBAL_BACKUP' });
 });
 
+test('restoreGlobalGitIdentity restores partial or empty host backups and enforces owner check', async () => {
+  const calls: Array<[string | null, string | null]> = [];
+  for (const backup of [
+    { gitName: 'OnlyName', gitEmail: null, savedAt: '2026-12-26T00:00:00.000Z' },
+    { gitName: null, gitEmail: null, savedAt: '2026-12-26T00:00:00.000Z' },
+  ]) {
+    const service = createUserService(createDependencies({
+      applyGlobalGitConfig: async (name, email) => { calls.push([name, email]); },
+      preferences: {
+        getPreferences: () => ({ gitGlobalConfigBackup: backup }),
+        savePreferences: () => undefined,
+      },
+    }));
+    await service.restoreGlobalGitIdentity(1);
+  }
+  assert.deepEqual(calls, [
+    ['OnlyName', null],
+    [null, null],
+  ]);
+
+  const nonOwnerService = createUserService(createDependencies({
+    users: {
+      getGitConfig: () => ({ git_name: 'Bob', git_email: 'bob@example.com' }),
+      updateGitConfig: () => undefined,
+      completeOnboarding: () => undefined,
+      hasCompletedOnboarding: () => true,
+      isOwner: (id) => id === 1,
+    },
+    preferences: {
+      getPreferences: () => ({
+        gitGlobalConfigBackup: { gitName: 'Host', gitEmail: 'host@example.com', savedAt: '2026-12-26T00:00:00.000Z' },
+      }),
+      savePreferences: () => undefined,
+    },
+  }));
+  const nonOwnerConfig = await nonOwnerService.getGitConfig(2);
+  assert.equal(nonOwnerConfig.canManageGlobal, false);
+  assert.equal(nonOwnerConfig.globalBackup, null);
+  await assert.rejects(() => nonOwnerService.applyGlobalGitIdentity(2), { code: 'GIT_GLOBAL_OWNER_REQUIRED', statusCode: 403 });
+  await assert.rejects(() => nonOwnerService.restoreGlobalGitIdentity(2), { code: 'GIT_GLOBAL_OWNER_REQUIRED', statusCode: 403 });
+});
+
 test('savePreferences forwards only the keys the client sent', () => {
   const saved: Array<Record<string, unknown>> = [];
   const service = createUserService(createDependencies({

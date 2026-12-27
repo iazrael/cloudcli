@@ -42,7 +42,10 @@ export function useAsrModel(enabled = true, poll = false) {
       setModel((previous) => result ?? previous);
       // Keep the composer responsive while a model is changing, then return
       // to the low-rate health check. Settings always displays live progress.
-      const transitioning = result?.status === 'downloading' || result?.status === 'warming';
+      const transitioning = result?.status === 'downloading'
+        || result?.status === 'warming'
+        || result?.punctuation?.status === 'downloading'
+        || result?.punctuation?.status === 'warming';
       timer = setTimeout(read, poll || transitioning ? 1000 : 10000);
     };
     void read();

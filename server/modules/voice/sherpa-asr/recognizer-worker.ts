@@ -1,6 +1,8 @@
 // Only the isolated worker loads this native addon; the server must still boot without it.
+import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { defaultModel, findModel } from './model-manifest.js';
 
@@ -25,51 +27,43 @@ type Command = {
   turnId: string;
   pcm?: Buffer;
 };
-const modelDir = process.argv[2],
-  generation = process.argv[3];
-if (!process.send || !modelDir || !generation) throw new Error('internal-worker');
-function send(message: Record<string, unknown>) {
-  if (process.connected) process.send?.({ ...message, generation });
+
+/**
+ * Strips sparse streaming-ASR sentence marks so CT-Transformer does not emit
+ * doubled marks (e.g. "？？"), while preserving dots inside filenames, file
+ * extensions, and version numbers (e.g. `.ts`, `v1.6.0`).
+ * Consumed by `recognizer-worker` and `server/modules/voice/tests/native-worker-lifecycle.test.ts`.
+ */
+export function stripSparseAsrPunctuation(raw: string): string {
+  return raw
+    .replace(/[，。！？、；：,!?;:]+|\.(?=\s|$)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
-function startWorker() {
-  send({ kind: 'phase', phase: 'addon-load' });
-  const { OnlineRecognizer, OfflinePunctuation } = createRequire(import.meta.url)('sherpa-onnx-node') as {
-    OnlineRecognizer: new (config: unknown) => Recognizer;
-    OfflinePunctuation: new (config: unknown) => Punctuator;
-  };
-  const spec = process.argv[4] ? findModel(process.argv[4]) : defaultModel;
-  if (!spec) throw new Error('unknown-model');
-  const [encoder, decoder, joiner, tokens] = spec.files.map(([name]) => path.join(modelDir, name));
-  send({ kind: 'phase', phase: 'model-init' });
-  const recognizer = new OnlineRecognizer({
-    featConfig: { sampleRate: 16000, featureDim: 80 },
-    modelConfig: {
-      transducer: { encoder, decoder, joiner },
-      tokens,
-      numThreads: 2,
-      provider: 'cpu',
-      debug: 0,
-    },
-    decodingMethod: 'greedy_search',
-    enableEndpoint: 1,
-  });
-  const punctModelPath = process.argv[5];
-  const punctuator = punctModelPath
-    ? new OfflinePunctuation({
-        model: { ctTransformer: punctModelPath, numThreads: 1, provider: 'cpu', debug: 0 },
-      })
-    : null;
-  function punctuate(raw: string): string {
-    if (!punctuator || !raw.trim()) return raw;
-    // Strip sparse ASR punctuation first so ct-transformer does not emit doubled marks like "？？".
-    const stripped = raw.replace(/[，。！？、,.!?]+/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!stripped) return raw;
-    try {
-      return punctuator.addPunct(stripped).trim() || raw;
-    } catch {
-      return raw;
-    }
+
+function punctuateSegment(raw: string, punctuator: Punctuator | null): string {
+  if (!punctuator || !raw.trim()) return raw;
+  const stripped = stripSparseAsrPunctuation(raw);
+  if (!stripped) return raw;
+  try {
+    return punctuator.addPunct(stripped).trim() || raw;
+  } catch {
+    return raw;
   }
+}
+
+/**
+ * Stateful IPC command processor for one recognizer worker instance.
+ * Consumed by `recognizer-worker` and `server/modules/voice/tests/native-worker-lifecycle.test.ts`
+ * to verify incremental per-segment punctuation without full-transcript re-inference on finish.
+ */
+export function createWorkerCommandHandler(options: {
+  recognizer: Recognizer;
+  punctuator: Punctuator | null;
+  tailPaddingMs: number;
+  send: (message: Record<string, unknown>) => void;
+}): (cmd: Command) => void {
+  const { recognizer, punctuator, tailPaddingMs, send } = options;
   type Active = {
     stream: Stream;
     texts: string[];
@@ -81,12 +75,11 @@ function startWorker() {
   function drain(stream: Stream) {
     while (recognizer.isReady(stream)) recognizer.decode(stream);
   }
-  process.on('disconnect', () => process.exit(0));
-  process.on('message', (cmd: Command) => {
+  return (cmd: Command) => {
     const { operation, turnId, id } = cmd;
     let text = '';
     try {
-      let a = active.get(turnId);
+      const a = active.get(turnId);
       if (operation === 'open') {
         if (a || active.size >= 2) throw new Error('busy');
         active.set(turnId, {
@@ -110,7 +103,7 @@ function startWorker() {
         drain(a.stream);
         const partial = recognizer.getResult(a.stream).text.trim();
         const endpoint = recognizer.isEndpoint(a.stream);
-        const emitted = endpoint && partial ? punctuate(partial) : partial;
+        const emitted = endpoint && partial ? punctuateSegment(partial, punctuator) : partial;
         if (emitted !== a.lastPartial || (endpoint && emitted)) {
           send({
             kind: 'subtitle',
@@ -125,26 +118,25 @@ function startWorker() {
           a.lastPartial = emitted;
         }
         if (endpoint) {
-          if (partial) a.texts.push(partial);
+          if (emitted) a.texts.push(emitted);
           recognizer.reset(a.stream);
           a.segment++;
           a.revision = 0;
           a.lastPartial = '';
         }
       } else if (operation === 'finish') {
-        a.stream.acceptWaveform({ samples: new Float32Array(16 * (spec.tailPaddingMs ?? 500)), sampleRate: 16000 });
+        a.stream.acceptWaveform({ samples: new Float32Array(16 * tailPaddingMs), sampleRate: 16000 });
         a.stream.inputFinished();
         drain(a.stream);
         const tail = recognizer.getResult(a.stream).text.trim();
-        const emittedTail = tail ? punctuate(tail) : tail;
+        const emittedTail = tail ? punctuateSegment(tail, punctuator) : '';
         if (emittedTail || a.lastPartial)
           send({
             kind: 'subtitle',
             turnId,
             event: { type: 'segmentFinal', segment: a.segment, revision: ++a.revision, text: emittedTail },
           });
-        const joined = [...a.texts, tail].filter(Boolean).join(' ');
-        text = punctuator ? punctuate(joined) : joined;
+        text = [...a.texts, emittedTail].filter(Boolean).join(' ');
         active.delete(turnId);
       } else throw new Error('unknown-command');
       send({ kind: 'ack', turnId, id, text });
@@ -152,12 +144,66 @@ function startWorker() {
       active.delete(turnId);
       send({ kind: 'error', turnId, id });
     }
-  });
-  send({ kind: 'ready' });
+  };
 }
-try {
-  startWorker();
-} catch {
-  // Keep the channel alive long enough to deliver the stage; never send the exception.
-  process.send({ kind: 'startup-error', generation }, () => process.exit(1));
+
+function isDirectWorkerEntry(): boolean {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
+
+if (isDirectWorkerEntry()) {
+  const modelDir = process.argv[2],
+    generation = process.argv[3];
+  if (!process.send || !modelDir || !generation) throw new Error('internal-worker');
+  const send = (message: Record<string, unknown>) => {
+    if (process.connected) process.send?.({ ...message, generation });
+  };
+  try {
+    send({ kind: 'phase', phase: 'addon-load' });
+    const { OnlineRecognizer, OfflinePunctuation } = createRequire(import.meta.url)('sherpa-onnx-node') as {
+      OnlineRecognizer: new (config: unknown) => Recognizer;
+      OfflinePunctuation: new (config: unknown) => Punctuator;
+    };
+    const spec = process.argv[4] ? findModel(process.argv[4]) : defaultModel;
+    if (!spec) throw new Error('unknown-model');
+    const [encoder, decoder, joiner, tokens] = spec.files.map(([name]) => path.join(modelDir, name));
+    send({ kind: 'phase', phase: 'model-init' });
+    const recognizer = new OnlineRecognizer({
+      featConfig: { sampleRate: 16000, featureDim: 80 },
+      modelConfig: {
+        transducer: { encoder, decoder, joiner },
+        tokens,
+        numThreads: 2,
+        provider: 'cpu',
+        debug: 0,
+      },
+      decodingMethod: 'greedy_search',
+      enableEndpoint: 1,
+    });
+    const punctModelPath = process.argv[5];
+    const punctuator = punctModelPath
+      ? new OfflinePunctuation({
+          model: { ctTransformer: punctModelPath, numThreads: 1, provider: 'cpu', debug: 0 },
+        })
+      : null;
+    process.on('disconnect', () => process.exit(0));
+    process.on(
+      'message',
+      createWorkerCommandHandler({
+        recognizer,
+        punctuator,
+        tailPaddingMs: spec.tailPaddingMs ?? 500,
+        send,
+      }),
+    );
+    send({ kind: 'ready' });
+  } catch {
+    // Keep the channel alive long enough to deliver the stage; never send the exception.
+    process.send({ kind: 'startup-error', generation }, () => process.exit(1));
+  }
 }

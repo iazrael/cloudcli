@@ -7,6 +7,7 @@ import { IS_PLATFORM } from '@/shared/utils';
 import { api, readApiErrorMessage } from '@/shared/api';
 import { AUTH_SESSION_EXPIRED_EVENT, AUTH_TOKEN_REFRESHED_EVENT, getAuthTokenRefreshDelay, isValidRefreshedToken, storeAuthToken } from '@/shared/authToken';
 import { hydrateChatDrafts, resetChatDrafts } from '@/shared/chatDrafts';
+import { clearVoiceDiagnostics } from '@/shared/diagnostics/voiceDiagnostics';
 import { clearVoiceReceipts, retainVoiceReceipts } from '@/shared/voiceReceipts';
 import { hydrateUserPreferences, resetUserPreferences } from '@/shared/userSettings';
 
@@ -112,6 +113,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     resetUserPreferences();
     resetChatDrafts();
     clearVoiceReceipts();
+    clearVoiceDiagnostics();
   }, []);
 
   // Preferences live in auth.db, so they can only be fetched once there is a

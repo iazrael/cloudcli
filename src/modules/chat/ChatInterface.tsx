@@ -14,6 +14,7 @@ import { readDraftText, writeDraftText } from '@/shared/chatDrafts';
 import { useConfirmDialog } from '@/shared/ui';
 import { appendQuoteToDraft, buildQuoteBlock, setPendingQuoteJump } from '@/modules/chat/utils/quoteReply';
 import { shouldClearComposerAfterSchedule } from '@/modules/chat/utils/composerScheduleClear';
+import { hasSessionClearableContext } from '@/modules/chat/utils/sessionClearableContext';
 import { useChatProviderState } from '@/modules/chat/hooks/useChatProviderState';
 import { useChatSessionState } from '@/modules/chat/hooks/useChatSessionState';
 import { useEscapeToAbortSession } from '@/modules/chat/hooks/useEscapeToAbortSession';
@@ -208,6 +209,16 @@ function ChatInterface({
     onNavigateToSession,
   ]);
 
+  const canClearContext = useMemo(
+    () =>
+      hasSessionClearableContext({
+        sessionId: currentSessionId || selectedSession?.id,
+        routeSessionId,
+        messages: chatMessages,
+      }),
+    [chatMessages, currentSessionId, routeSessionId, selectedSession?.id],
+  );
+
   /**
    * Clears the open session's context (ported from upstream #1787): the
    * conversation stays on screen, with a divider where the clear happened, and
@@ -222,8 +233,8 @@ function ChatInterface({
       addMessage({ type: 'assistant', content: t('misc.clearContextUnsupported'), timestamp: Date.now() });
       return;
     }
-    // A chat that has not sent its first message has no context yet.
-    if (!sessionId) {
+    // An empty session or one already ending at a context-cleared divider has no active context yet.
+    if (!sessionId || (!isLoadingSessionMessages && !canClearContext)) {
       addMessage({ type: 'assistant', content: t('misc.clearContextEmpty'), timestamp: Date.now() });
       return;
     }
@@ -246,16 +257,22 @@ function ChatInterface({
       const message = error instanceof Error ? error.message : String(error);
       addMessage({ type: 'error', content: t('misc.clearContextFailed', { message }), timestamp: Date.now() });
     }
-  }, [addMessage, currentSessionId, requestLatestMessages, routeSessionId, selectedSession?.id, setTokenBudget, supportsContextClearing, t]);
+  }, [addMessage, canClearContext, currentSessionId, isLoadingSessionMessages, requestLatestMessages, routeSessionId, selectedSession?.id, setTokenBudget, supportsContextClearing, t]);
 
   // In-app confirmation ahead of the destructive /clear; `dialog` renders next
   // to the composer command dialog below.
   const { confirm, dialog: clearContextDialog } = useConfirmDialog();
   const confirmClearContext = useCallback(async () => {
+    const sessionId = currentSessionId || selectedSession?.id;
+    if (routeSessionId && routeSessionId !== sessionId) return;
+    if (!supportsContextClearing || !sessionId || (!isLoadingSessionMessages && !canClearContext)) {
+      await handleClearContext();
+      return;
+    }
     if (await confirm({ title: t('misc.clearContextConfirm'), danger: true })) {
       await handleClearContext();
     }
-  }, [confirm, handleClearContext, t]);
+  }, [canClearContext, confirm, currentSessionId, handleClearContext, isLoadingSessionMessages, routeSessionId, selectedSession?.id, supportsContextClearing, t]);
 
 
   const {
@@ -778,7 +795,7 @@ function ChatInterface({
     onContinueTuning: activeBotId
       ? () => sendPresetMessage(t('bots:proposal.continueAdjustingPrompt'))
       : undefined,
-    onClearContext: activeBotId && supportsContextClearing
+    onClearContext: activeBotId && supportsContextClearing && canClearContext
       ? () => void confirmClearContext()
       : undefined,
     onStartNewSession: activeBotId && !supportsContextClearing && onNavigateToSession
@@ -790,6 +807,7 @@ function ChatInterface({
     scheduledJobsEnabled,
     activeBot?.soulPrompt,
     activeBotId,
+    canClearContext,
     confirmClearContext,
     handleStartNewBotSession,
     onNavigateToSession,
@@ -1015,6 +1033,7 @@ function ChatInterface({
           onResolveBackgroundSendPrompt={resolveBackgroundSendPrompt}
           onCompactContext={supportsCompaction ? handleCompactContext : undefined}
           onClearContext={supportsContextClearing ? () => void confirmClearContext() : undefined}
+          canClearContext={canClearContext}
           supportsSteering={supportsSteering}
           pendingSteers={pendingSteers}
           onSteerFromComposer={supportsSteering ? steerFromComposer : undefined}
