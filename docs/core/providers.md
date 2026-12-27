@@ -85,7 +85,7 @@ flowchart TD
 
 - 设置页轮询不新建会话、不发 prompt。正常 `session/new` / `session/load` 的结果可补充账号状态及 `_meta.antigravity.tier.name`（仅套餐标签，不推断邮箱、额度）。仅在引擎路径、数据目录和 token 文件代次一致时复用。成功证据 5 分钟、明确要求登录或暂时未知 15 秒；仅系统钥匙串可见时仍可登录，但不冒充已验证。没有单独的主动验证请求。
 - 模型与力度能力归属于一个**常驻 app session**。`GET /api/providers/:provider/sessions/:sessionId/models` 只读该句柄；无活动句柄返回 `models: null`，前端继续用既有 CLI/内置目录。数据只作用于当前会话选择器，不回写全局目录。与全局模型库一致地合并自定义行、尊重「仅自定义模型」。
-- 可识别的新 `configOptions` 优先于旧 `models`；展开分组选项，忽略未知项。切模型先发 `session/set_config_option`，必须从回执确认新模型再按其返回的 `thought_level` 选择力度；独立力度不复制给其他模型；即便用旧模型 RPC 切换，未重新广告的力度也必须失效，重试不能沿用。仅明确 method-not-found 且有旧协议列出的等价目标时才降级。能力回执与原生 `config_option_update` 按 stdout 帧顺序应用，同批后到的模型或力度变化优先；未确认的改变不作为成功；旧引擎没有可切模型广告时保留其原默认行为。
+- 可识别的新 `configOptions` 优先于旧 `models`；展开分组选项，忽略未知项。切模型先发 `session/set_config_option`，必须从回执确认新模型再按其返回的 `thought_level` 选择力度；独立力度不复制给其他模型；即便用旧模型 RPC 切换，未重新广告的力度也必须失效，重试不能沿用。仅明确 method-not-found 且有旧协议列出的等价目标时才降级。能力回执与原生 `config_option_update` 按 stdout 帧顺序应用，同批后到的模型或力度变化优先；首次 prompt 写出前无 I/O 复核显式选择且已确认的模型/档位；读取历史期间如果收到改变选择的广播，终止本轮而不自动重试。旧引擎没有可切模型广告时保留其原默认行为。
 - 主会话思考通知只驱动 Web 临时状态，见[聊天链路](./chat.md#antigravity-思考指示)。
 
 ## Antigravity 自动标题

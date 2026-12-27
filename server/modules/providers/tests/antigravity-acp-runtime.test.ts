@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { PassThrough } from 'node:stream';
 
 import { closeConnection, initializeDatabase } from '@/modules/database/index.js';
 import { getSessionReplyPreview } from '@/modules/notifications/index.js';
@@ -78,13 +79,29 @@ function handle(frame) {
     }
     return;
   }
-  if (mode === 'acp-config-options') {
+  if (mode === 'acp-config-options' || mode.startsWith('acp-config-guard-')) {
+    const guard = mode.startsWith('acp-config-guard-');
     const beta = global.__model === 'beta';
     const cfg = () => [
       { id: 'model', type: 'select', currentValue: global.__model || 'alpha', options: [{value:'alpha'}, {value:'beta'}] },
-      { id: 'thought_level', type: 'select', currentValue: global.__level || 'low', options: (global.__model === 'beta' ? ['low', 'deep'] : ['low']).map(value => ({value})) },
+      { id: 'thought_level', type: 'select', currentValue: global.__level || 'low', options: (guard || global.__model === 'beta' ? ['low', 'deep'] : ['low']).map(value => ({value})) },
     ];
     if (frame.method === 'session/new') {
+      if (mode.includes('effort-only')) global.__model = 'beta';
+      if (guard) {
+        const gate = process.env.AGY_ACP_GUARD_PATH;
+        const timer = setInterval(() => {
+          if (!gate || !fs.existsSync(gate)) return;
+          clearInterval(timer);
+          if (mode.includes('remove-model')) {
+            send({jsonrpc:'2.0', method:'session/update', params:{sessionId:'acp-conf', update:{sessionUpdate:'config_option_update', configOptions:cfg().filter(row => row.id !== 'model')}}});
+          } else {
+            if (mode.endsWith('change-model')) global.__model = 'alpha';
+            else global.__level = global.__level === 'deep' ? 'low' : 'deep';
+            send({jsonrpc:'2.0', method:'session/update', params:{sessionId:'acp-conf', update:{sessionUpdate:'config_option_update', configOptions:cfg()}}});
+          }
+        }, 5);
+      }
       send({jsonrpc:'2.0', id:frame.id, result:{sessionId:'acp-conf', modes:{availableModes:[{id:'default'}]}, configOptions:cfg()}});
       return;
     }
@@ -99,6 +116,10 @@ function handle(frame) {
       send({jsonrpc:'2.0', id:frame.id, result:{configOptions:cfg()}}); return;
     }
     if (frame.method === 'session/prompt') {
+      if (guard) {
+        fs.appendFileSync(promptsLog, JSON.stringify({ prompt: ++promptCount, text: frame.params.prompt?.[0]?.text }) + '\\n');
+        finish(frame.id); return;
+      }
       if (!beta || global.__level !== 'deep') {
         send({jsonrpc:'2.0', id:frame.id, error:{code:-32603,message:'wrong selection'}}); return;
       }
@@ -1265,6 +1286,76 @@ test('forceNewSession skips resume lookup for synthetic ephemeral session IDs', 
 
   assert.deepEqual(result, { sessionId: 'acp-conv-1', success: true });
   assert.deepEqual(capturedIds, ['acp-conv-1']);
+});
+
+test('runtime rejects authoritative changes during receipt seeding before first prompt, only for confirmed dimensions', async (t) => {
+  const cases = [
+    { mode: 'model-only-change-model', model: 'beta', effort: undefined, expectedDefault: 'alpha', expectedEffort: 'low', error: /selected model/ },
+    { mode: 'both-change-effort', model: 'beta', effort: 'deep', expectedDefault: 'beta', expectedEffort: 'low', error: /selected effort/ },
+    { mode: 'effort-only-change-model', model: undefined, effort: 'deep', expectedDefault: 'alpha', expectedEffort: 'deep', error: /selected model/ },
+    { mode: 'both-remove-model', model: 'beta', effort: 'deep', expectedDefault: null, expectedEffort: null, error: /selected model/ },
+    { mode: 'model-only-change-effort', model: 'beta', effort: undefined, expectedDefault: 'beta', expectedEffort: 'deep', error: null },
+  ];
+  const originalCreateReadStream = fs.createReadStream;
+  const guardPromptsLog = path.join(stubDir, 'guard-prompts.log');
+  const originalPromptLog = process.env.AGY_ACP_PROMPTS_LOG;
+  const originalGate = process.env.AGY_ACP_GUARD_PATH;
+  t.after(() => {
+    if (originalPromptLog === undefined) delete process.env.AGY_ACP_PROMPTS_LOG;
+    else process.env.AGY_ACP_PROMPTS_LOG = originalPromptLog;
+    if (originalGate === undefined) delete process.env.AGY_ACP_GUARD_PATH;
+    else process.env.AGY_ACP_GUARD_PATH = originalGate;
+  });
+  fs.writeFileSync(guardPromptsLog, '');
+  for (const fixture of cases) {
+    const sessionId = 'acp-guard-' + fixture.mode;
+    const gate = path.join(stubDir, sessionId + '.gate');
+    const text = 'run ' + fixture.mode;
+    process.env.AGY_ACP_STUB_MODE = 'acp-config-guard-' + fixture.mode;
+    process.env.AGY_ACP_GUARD_PATH = gate;
+    process.env.AGY_ACP_PROMPTS_LOG = guardPromptsLog;
+    let seedStarted = false;
+    const pausedSeed = new PassThrough();
+    const mock = t.mock.method(fs, 'createReadStream', (...[filename, options]: Parameters<typeof fs.createReadStream>) => {
+      if (String(filename).endsWith(path.join('acp-conf', '.system_generated', 'logs', 'cloudcli-fork.jsonl')) && !seedStarted) {
+        seedStarted = true;
+        return pausedSeed as unknown as fs.ReadStream;
+      }
+      return originalCreateReadStream(filename, options);
+    });
+    const { writer, messages } = createWriter();
+    const run = runtime.run(text, { sessionId, cwd: workspaceDir, model: fixture.model, effort: fixture.effort,
+      suppressNotifications: true, residentBetweenTurns: false }, writer, context)
+      .then(result => ({ result, error: null }), (error: Error) => ({ result: null, error }));
+    try {
+      // The real runtime's transcript receipt read begins only after selecting.
+      // Pause it, ask the fake native process to announce a new config, and
+      // await the manager's authoritative catalog before allowing dispatch.
+      await waitFor(() => seedStarted);
+      fs.writeFileSync(gate, 'update');
+      await waitFor(() => {
+        const catalog = readAntigravitySessionCatalog(sessionId);
+        if (fixture.expectedDefault === null) return catalog === null;
+        return catalog?.DEFAULT === fixture.expectedDefault
+          && catalog.OPTIONS.find(row => row.value === catalog.DEFAULT)?.effort?.default === fixture.expectedEffort;
+      });
+      pausedSeed.end();
+      const outcome = await run;
+      const wrotePrompt = fs.readFileSync(guardPromptsLog, 'utf8').split('\n').some(line => line.includes(text));
+      if (fixture.error) {
+        assert.match(outcome.error?.message ?? '', fixture.error);
+        assert.equal(wrotePrompt, false, 'changed selection must never reach session/prompt');
+        assert.equal(messages.filter(message => message.kind === 'complete').length, 1);
+      } else {
+        assert.equal(outcome.error, null);
+        assert.equal(wrotePrompt, true, 'unrequested effort change must not block selected model prompt');
+      }
+    } finally {
+      pausedSeed.end();
+      mock.mock.restore();
+      await run;
+    }
+  }
 });
 
 test('composer model and effort reach the actual ACP subprocess, in order; snapshot is session-only', async () => {

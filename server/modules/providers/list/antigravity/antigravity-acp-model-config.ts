@@ -98,9 +98,35 @@ export class AntigravityAcpModelConfig {
   async select(
     sessionId: string, request: Rpc, signal: AbortSignal,
     selection: { model?: string; base?: string; effort?: string; legacy?: string; legacyEffort?: string },
-  ): Promise<boolean> {
+  ): Promise<{ changed: boolean; verifyBeforePrompt: () => void }> {
     const before = this.currentModelId;
     const level = selection.effort === 'default' ? undefined : selection.effort;
+    const modelRequested = !!selection.model && selection.model !== 'default';
+    let verifiedModel = false;
+    let verifiedIndependentEffort = false;
+    let verifiedEncodedEffort = false;
+    const selectionResult = () => {
+      // Snapshot only dimensions actually confirmed by advertised capabilities.
+      // Unadvertised legacy defaults retain their existing best-effort behavior.
+      const expectedModel = verifiedModel || verifiedIndependentEffort || verifiedEncodedEffort
+        ? this.currentModelId : null;
+      const mustHaveModelSelector = expectedModel !== null && this.model?.current === expectedModel;
+      const expectedIndependentEffort = verifiedIndependentEffort ? level : undefined;
+      const expectedEncodedEffort = verifiedEncodedEffort ? level : undefined;
+      return {
+        changed: before !== this.currentModelId,
+        verifyBeforePrompt: () => {
+          const liveModel = this.model ? this.model.current : this.legacyCurrent;
+          if (expectedModel !== null && (liveModel !== expectedModel || (mustHaveModelSelector && !this.model))) {
+            throw new Error('Antigravity changed its selected model before sending the prompt. Retry with the current options.');
+          }
+          if ((expectedIndependentEffort && this.thought?.current !== expectedIndependentEffort)
+            || (expectedEncodedEffort && this.thought && this.thought.current !== expectedEncodedEffort)) {
+            throw new Error('Antigravity changed its selected effort before sending the prompt. Retry with the current options.');
+          }
+        },
+      };
+    };
     const legacyCandidates = [
       selection.legacy && selection.legacyEffort ? selection.legacy + '-' + selection.legacyEffort : null,
       selection.legacy, selection.model,
@@ -132,6 +158,11 @@ export class AntigravityAcpModelConfig {
           && this.model?.current === target.slice(0, -(level.length + 1))
           && this.thought?.current === level;
         if (this.currentModelId !== target && !equivalent) throw new Error('Antigravity changed its model after acknowledging the selection.');
+      }
+      if (modelRequested) verifiedModel = true;
+      if (level && target.endsWith('-' + level)) {
+        verifiedEncodedEffort = true;
+        if (this.thought?.current === level) verifiedIndependentEffort = true;
       }
       return true;
     };
@@ -167,9 +198,11 @@ export class AntigravityAcpModelConfig {
           // Some transitional engines advertise configOptions but implement only
           // set_model. Never retry a timeout, opaque error, or unconfirmed write.
           if (!(error instanceof Error && 'code' in error && error.code === -32601) || !await fallback(Boolean(this.thought && level), true)) throw error;
-          return before !== this.currentModelId;
+          return selectionResult();
         }
       }
+      verifiedModel = true;
+      if (!this.thought && level && target.endsWith('-' + level)) verifiedEncodedEffort = true;
     } else if (selection.model && !this.model) {
       // Old versions with no model advertisement keep their engine default.
       if (!await fallback() && this.thought && level && selection.model !== 'default'
@@ -186,9 +219,15 @@ export class AntigravityAcpModelConfig {
           if (!(error instanceof Error && 'code' in error && error.code === -32601) || !await fallback(true, true)) throw error;
         }
       }
+      // Fallback may instead have confirmed an encoded legacy effort.
+      if (this.thought?.current === level) verifiedIndependentEffort = true;
     } else if (level && this.hasAdvertisedLevels && !this.currentModelId?.endsWith('-' + level)) {
       throw new Error('The new Antigravity model did not advertise the requested effort.');
     }
-    return before !== this.currentModelId;
+    if (!this.thought && level && this.currentModelId?.endsWith('-' + level)
+      && has(this.model?.choices ?? this.legacy, this.currentModelId)) {
+      verifiedEncodedEffort = true;
+    }
+    return selectionResult();
   }
 }

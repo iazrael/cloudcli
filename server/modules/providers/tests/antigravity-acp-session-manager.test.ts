@@ -204,7 +204,7 @@ test('config and hybrid legacy model responses cannot overwrite newer effort adv
           (method, params, onSuccess) => handle.client.request(method, params, undefined, undefined, onSuccess),
           new AbortController().signal, { model: 'beta', legacy: 'beta', effort: 'high' });
         if (order === 'after') {
-          assert.equal(await selected, true);
+          assert.equal((await selected).changed, true);
           assert.equal(manager.getSessionCatalog('wire-selection')?.OPTIONS.find(row => row.value === 'beta')?.effort?.default, 'high');
         } else {
           await assert.rejects(selected, /effort|advertise/);

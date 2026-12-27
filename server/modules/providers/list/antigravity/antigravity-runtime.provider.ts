@@ -763,12 +763,13 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
 
       // The current handshake is the authority for this resident session; do
       // not use the options of another model or session for this turn.
-      let modelChangedForTurn = await handle.modelConfig.select(
+      const modelSelection = await handle.modelConfig.select(
         handle.sessionId, (method, params, onSuccess) => handle.client.request(method, params, undefined, undefined, onSuccess), cancellation.signal,
         { model, base: resolvedModel?.option.value, effort: effort ?? resolvedModel?.labelTier ?? undefined,
           legacy: modelArgs.model, legacyEffort: modelArgs.effort },
       );
 
+      let modelChangedForTurn = modelSelection.changed;
       // Baseline for the engine's recorded active context window (`gen_metadata`
       // in `conversations/<id>.db`). After a mid-session model switch the DB
       // still holds the previous model's row until this turn's generation lands,
@@ -1553,8 +1554,16 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       }
 
       const promptFailure: { error: Error | null } = { error: null };
+      let firstPrompt = true;
       const sendPrompt = (text: string) => {
         cancellation.signal.throwIfAborted();
+        // Receipt seeding and other setup can yield after the selection's ACK.
+        // Recheck the confirmed dimensions synchronously, immediately ahead
+        // of the first user prompt. Continuation prompts keep their own flow.
+        if (firstPrompt) {
+          modelSelection.verifyBeforePrompt();
+          firstPrompt = false;
+        }
         touchWatchdog();
         thinkingPromptActive = true;
         return handle.client.request('session/prompt', {

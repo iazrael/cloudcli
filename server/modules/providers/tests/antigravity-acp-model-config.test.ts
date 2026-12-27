@@ -41,7 +41,7 @@ test('config model switching refreshes levels before applying effort; never uses
     return { configOptions: [model('beta'), levels(configId === 'model' ? 'low' : value, ['low', 'high'])] };
   }, signal, { model: 'beta', legacy: 'beta-high', effort: 'high' });
   assert.deepEqual(calls, ['model:beta', 'thought_level:high']);
-  assert.equal(changed, true);
+  assert.equal(changed.changed, true);
   assert.equal(snapshot.catalog()?.OPTIONS[1]?.effort?.default, 'high');
   assert.equal(other.currentModelId, 'alpha');
   assert.equal(other.catalog()?.OPTIONS[0]?.effort?.default, 'slow');
@@ -144,4 +144,26 @@ test('only advertises effort identifiers accepted by the active-effort API', () 
   const effort = cfg.catalog()?.OPTIONS[0].effort;
   assert.deepEqual(effort?.values.map(row => row.value), [allowed]);
   assert.equal(effort?.default, undefined);
+});
+
+test('pre-prompt verification pins only actually confirmed dimensions without more requests', async () => {
+  const old = new AntigravityAcpModelConfig({ models: { currentModelId: 'alpha' } });
+  const unadvertised = await selectWithResponse(old, 's', async () => assert.fail('unadvertised selection wrote an RPC'),
+    signal, { model: 'beta', effort: 'high' });
+  old.update([model('beta'), levels('low', ['low', 'high'])]);
+  assert.doesNotThrow(unadvertised.verifyBeforePrompt, 'unknown legacy capabilities retain best effort');
+
+  const cfg = new AntigravityAcpModelConfig({ configOptions: [model('beta'), levels('high', ['low', 'high'])] });
+  const selected = await selectWithResponse(cfg, 's', async () => assert.fail('already confirmed'), signal, { model: 'beta', effort: 'high' });
+  assert.doesNotThrow(selected.verifyBeforePrompt);
+  cfg.update([model('beta'), levels('low', ['low', 'high'])]);
+  assert.throws(selected.verifyBeforePrompt, /selected effort/);
+  cfg.update([levels('high', ['low', 'high'])]);
+  assert.throws(selected.verifyBeforePrompt, /selected model/);
+
+  const encoded = new AntigravityAcpModelConfig({ models: legacy });
+  const legacySelected = await selectWithResponse(encoded, 's', async () => ({}), signal, { model: 'beta', effort: 'high', legacy: 'beta-high' });
+  assert.doesNotThrow(legacySelected.verifyBeforePrompt);
+  encoded.update([model('alpha')]);
+  assert.throws(legacySelected.verifyBeforePrompt, /selected model/);
 });
