@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
+import { toast } from 'sonner';
 
 import { api, readApiErrorMessage } from '@/shared/api';
 import { BOTS_CHANGED_EVENT } from '@/shared/constants';
@@ -1461,7 +1462,9 @@ export function useSidebarController({
         } as ProjectSession);
       } catch (error) {
         console.error('[Sidebar] Error forking session:', error);
-        alert(t('messages.forkSessionError'));
+        // Sonner toast, same channel as the per-message fork entry, so both
+        // fork paths fail the same way instead of one popping a blocking alert.
+        toast.error(t('messages.forkSessionError'));
       }
     },
     [onSessionSelect, t],
