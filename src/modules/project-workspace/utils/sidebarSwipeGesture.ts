@@ -24,9 +24,12 @@ export function isSwipeEdgeOrigin(clientX: number, safeAreaLeftPx: number): bool
   return clientX <= SWIPE_EDGE_ZONE_PX + safeAreaLeftPx;
 }
 
-/** Whether the touch started inside a modal overlay (all modals share Dialog's role="dialog"), which must not trigger the gesture. */
+const OVERLAY_EXCLUSION_SELECTOR =
+  '[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [data-sheet-backdrop="true"], [data-composer-fullscreen="true"]';
+
+/** Whether the touch started inside a modal, sheet, menu, or fullscreen editor overlay, which must not trigger the sidebar swipe. */
 export function isSwipeInsideOverlay(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest('[role="dialog"]') !== null;
+  return target instanceof Element && target.closest(OVERLAY_EXCLUSION_SELECTOR) !== null;
 }
 
 export type SwipeDirectionLock = 'undecided' | 'horizontal' | 'vertical' | 'cancelled';

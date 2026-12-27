@@ -14,17 +14,18 @@ const getIsMobile = (mobileBreakpoint: number): boolean => {
   return window.innerWidth < mobileBreakpoint;
 };
 
+/** Detects whether the app runs inside an installed standalone PWA shell (standard display-mode, iOS navigator.standalone, or Android TWA). */
 export const getIsPWA = (): boolean => {
   if (typeof window === 'undefined') {
     return false;
   }
 
-  const navigatorWithStandalone = window.navigator as Navigator & { standalone?: boolean };
+  const navigatorWithStandalone = window.navigator as (Navigator & { standalone?: boolean }) | undefined;
 
   return (
-    window.matchMedia('(display-mode: standalone)').matches ||
-    Boolean(navigatorWithStandalone.standalone) ||
-    document.referrer.includes('android-app://')
+    window.matchMedia?.('(display-mode: standalone)')?.matches === true ||
+    Boolean(navigatorWithStandalone?.standalone) ||
+    (typeof document !== 'undefined' && document.referrer.includes('android-app://'))
   );
 };
 

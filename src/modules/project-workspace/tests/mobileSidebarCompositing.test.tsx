@@ -1,5 +1,6 @@
 import { act, fireEvent, render } from '@testing-library/react';
 import { createContext, useContext, useRef } from 'react';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 type MockSidebarContextValue = {
@@ -46,7 +47,13 @@ vi.mock('@/shared/hooks/useSidebarWidth', () => ({
 import { useSidebarSwipeToOpen } from '@/modules/project-workspace/hooks/useSidebarSwipeToOpen';
 import ProjectSidebarRegion from '@/modules/project-workspace/ProjectSidebarRegion';
 
-function SwipeHarness({ onOpen }: { onOpen: () => void }) {
+function SwipeHarness({
+  onOpen,
+  children,
+}: {
+  onOpen: () => void;
+  children?: ReactNode;
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLButtonElement>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
@@ -58,9 +65,12 @@ function SwipeHarness({ onOpen }: { onOpen: () => void }) {
     drawerRef,
   });
   return (
-    <div ref={containerRef} className="hidden">
-      <button ref={backdropRef} type="button" aria-label="backdrop" />
-      <div ref={drawerRef} data-testid="drawer" />
+    <div>
+      <div ref={containerRef} className="hidden">
+        <button ref={backdropRef} type="button" aria-label="backdrop" />
+        <div ref={drawerRef} data-testid="drawer" />
+      </div>
+      {children}
     </div>
   );
 }
@@ -125,7 +135,7 @@ describe('ProjectSidebarRegion mobile compositing teardown & swipe wake-up', () 
     vi.useFakeTimers();
     const onOpen = vi.fn();
     const { container, getByTestId } = render(<SwipeHarness onOpen={onOpen} />);
-    const root = container.firstElementChild as HTMLDivElement;
+    const root = (container.firstElementChild as HTMLDivElement).firstElementChild as HTMLDivElement;
     const drawer = getByTestId('drawer');
 
     // Simulate display:none returning 0 width until container.style.display === 'flex'.
@@ -141,9 +151,13 @@ describe('ProjectSidebarRegion mobile compositing teardown & swipe wake-up', () 
       toJSON: () => ({}),
     }));
 
-    fireEvent.touchStart(window, {
-      touches: [{ identifier: 1, clientX: 10, clientY: 200 }],
+    const startDispatched = new Event('touchstart', { bubbles: true, cancelable: true });
+    Object.defineProperty(startDispatched, 'touches', {
+      value: [{ identifier: 1, clientX: 10, clientY: 200 }],
     });
+    window.dispatchEvent(startDispatched);
+    // Synchronous preventDefault on touchstart blocks iOS WebKit's native edge-back swipe.
+    expect(startDispatched.defaultPrevented).toBe(true);
     expect(root.style.display).toBe('');
 
     fireEvent.touchMove(window, {
@@ -160,5 +174,115 @@ describe('ProjectSidebarRegion mobile compositing teardown & swipe wake-up', () 
       vi.advanceTimersByTime(210);
     });
     expect(root.style.display).toBe('');
+  });
+
+  test('leaves non-edge touchstart uncanceled, restores short left-edge taps, and avoids double-firing custom touchend controls', () => {
+    const onOpen = vi.fn();
+    const onPlainButtonClick = vi.fn();
+    const onCustomTouchButton = vi.fn();
+    const { getByTestId } = render(
+      <SwipeHarness onOpen={onOpen}>
+        <button type="button" data-testid="plain-btn" onClick={onPlainButtonClick}>
+          <svg data-testid="plain-btn-icon" />
+        </button>
+        <button
+          type="button"
+          data-testid="custom-touch-btn"
+          onClick={onCustomTouchButton}
+          onTouchEnd={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onCustomTouchButton();
+          }}
+        />
+        <input type="text" data-testid="edge-input" />
+      </SwipeHarness>,
+    );
+
+    // Non-edge touchstart (> 24px) is never preventDefault'd so normal scrolling works unimpeded.
+    const midScreenTouch = new Event('touchstart', { bubbles: true, cancelable: true });
+    Object.defineProperty(midScreenTouch, 'touches', {
+      value: [{ identifier: 1, clientX: 80, clientY: 200 }],
+    });
+    window.dispatchEvent(midScreenTouch);
+    expect(midScreenTouch.defaultPrevented).toBe(false);
+
+    // Stationary tap on an SVG child inside a plain button at x=12 restores synthetic click once.
+    const icon = getByTestId('plain-btn-icon');
+    fireEvent.touchStart(icon, {
+      touches: [{ identifier: 2, clientX: 12, clientY: 28 }],
+    });
+    fireEvent.touchEnd(icon, {
+      changedTouches: [{ identifier: 2, clientX: 13, clientY: 29 }],
+    });
+    expect(onPlainButtonClick).toHaveBeenCalledTimes(1);
+    expect(onOpen).not.toHaveBeenCalled();
+
+    // Stationary tap on a control that handles touchend itself (like MobileMenuButton) fires once, not twice.
+    const customBtn = getByTestId('custom-touch-btn');
+    fireEvent.touchStart(customBtn, {
+      touches: [{ identifier: 3, clientX: 14, clientY: 28 }],
+    });
+    fireEvent.touchEnd(customBtn, {
+      changedTouches: [{ identifier: 3, clientX: 14, clientY: 28 }],
+    });
+    expect(onCustomTouchButton).toHaveBeenCalledTimes(1);
+
+    // Stationary tap on a text input near the left edge restores focus.
+    const edgeInput = getByTestId('edge-input') as HTMLInputElement;
+    fireEvent.touchStart(edgeInput, {
+      touches: [{ identifier: 4, clientX: 10, clientY: 120 }],
+    });
+    fireEvent.touchEnd(edgeInput, {
+      changedTouches: [{ identifier: 4, clientX: 10, clientY: 120 }],
+    });
+    expect(document.activeElement).toBe(edgeInput);
+  });
+
+  test('intercepts left-edge swipes in capture phase even above containers that stop touch propagation and cancels child hold state', () => {
+    const onOpen = vi.fn();
+    const onChildTouchCancel = vi.fn();
+    const onChildTouchEnd = vi.fn();
+    const { getByTestId } = render(
+      <SwipeHarness onOpen={onOpen}>
+        <div data-testid="terminal-like-pane" />
+      </SwipeHarness>,
+    );
+
+    const drawer = getByTestId('drawer');
+    vi.spyOn(drawer, 'getBoundingClientRect').mockReturnValue({
+      width: 300,
+      height: 700,
+      top: 0,
+      left: 0,
+      right: 300,
+      bottom: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const pane = getByTestId('terminal-like-pane');
+    pane.addEventListener('touchstart', (e) => e.stopPropagation(), { capture: true });
+    pane.addEventListener('touchmove', (e) => e.stopPropagation(), { capture: true });
+    pane.addEventListener('touchend', (e) => {
+      e.stopPropagation();
+      onChildTouchEnd();
+    }, { capture: true });
+    pane.addEventListener('touchcancel', onChildTouchCancel, { capture: true });
+
+    fireEvent.touchStart(pane, {
+      touches: [{ identifier: 9, clientX: 8, clientY: 240 }],
+    });
+    fireEvent.touchMove(pane, {
+      touches: [{ identifier: 9, clientX: 180, clientY: 242 }],
+    });
+    expect(onChildTouchCancel).toHaveBeenCalledTimes(1);
+
+    fireEvent.touchEnd(pane, {
+      changedTouches: [{ identifier: 9, clientX: 180, clientY: 242 }],
+    });
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onChildTouchEnd).not.toHaveBeenCalled();
   });
 });

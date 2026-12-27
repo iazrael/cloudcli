@@ -22,20 +22,76 @@ const SNAP_CLEANUP_DELAY_MS = 200;
 /** Minimum interval between velocity samples taken during the drag. */
 const VELOCITY_SAMPLE_INTERVAL_MS = 50;
 
+/** Maximum touch travel (px) that still qualifies as a stationary tap for synthetic click/focus restoration. */
+const TAP_SLOP_PX = 8;
+
+/** Maximum press duration (ms) for a stationary left-edge touch to synthesize a tap instead of counting as a hold. */
+const TAP_MAX_DURATION_MS = 350;
+
+const INTERACTIVE_TAP_SELECTOR =
+  'button, a[href], input, textarea, select, summary, label, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [role="checkbox"], [role="switch"], [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
+
 type SwipeGestureState = {
   touchId: number | null;
   startX: number;
   startY: number;
   startTime: number;
+  startClockMs: number;
   lastX: number;
   lastTime: number;
+  startTarget: EventTarget | null;
   drawerWidthPx: number;
   locked: boolean;
   cancelled: boolean;
 };
 
+type PendingTapCandidate = {
+  event: TouchEvent;
+  target: Element;
+};
+
 function findTouch(touchList: TouchList, touchId: number): Touch | undefined {
   return Array.from(touchList).find((touch) => touch.identifier === touchId);
+}
+
+function isDisabledElement(element: HTMLElement): boolean {
+  if (element.getAttribute('aria-disabled') === 'true') {
+    return true;
+  }
+  return (
+    (element instanceof HTMLButtonElement ||
+      element instanceof HTMLInputElement ||
+      element instanceof HTMLSelectElement ||
+      element instanceof HTMLTextAreaElement) &&
+    element.disabled
+  );
+}
+
+/**
+ * Restores native tap activation (focus or click) when `touchstart.preventDefault()`
+ * suppressed WebKit's post-touch click synthesis on a control near the left edge,
+ * unless the target already handled `touchend` itself.
+ */
+function activateTappedElement(rawTarget: Element): void {
+  if (!rawTarget.isConnected) {
+    return;
+  }
+  const interactive = rawTarget.closest<HTMLElement>(INTERACTIVE_TAP_SELECTOR);
+  const target = interactive ?? (rawTarget instanceof HTMLElement ? rawTarget : null);
+  if (!target || !target.isConnected || isDisabledElement(target)) {
+    return;
+  }
+  if (
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    target.isContentEditable ||
+    (target instanceof HTMLInputElement &&
+      !['button', 'checkbox', 'radio', 'submit', 'reset'].includes(target.type))
+  ) {
+    target.focus();
+    return;
+  }
+  target.click();
 }
 
 /**
@@ -83,12 +139,16 @@ export function useSidebarSwipeToOpen({
     startX: 0,
     startY: 0,
     startTime: 0,
+    startClockMs: 0,
     lastX: 0,
     lastTime: 0,
+    startTarget: null,
     drawerWidthPx: 0,
     locked: false,
     cancelled: false,
   });
+  const pendingTapRef = useRef<PendingTapCandidate | null>(null);
+  const syntheticCancelEventRef = useRef<Event | null>(null);
   const cleanupTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -119,7 +179,25 @@ export function useSidebarSwipeToOpen({
     /** Drop any in-flight gesture and clear drag styles; safe to call when no gesture is active. */
     const teardownGesture = () => {
       gestureRef.current.touchId = null;
+      gestureRef.current.startTarget = null;
+      pendingTapRef.current = null;
       resetInlineStyles();
+    };
+
+    const dispatchChildTouchCancel = (target: EventTarget | null, activeTouch: Touch) => {
+      if (!(target instanceof Element) || !target.isConnected) {
+        return;
+      }
+      const cancelEvent = new Event('touchcancel', { bubbles: true, cancelable: false });
+      Object.defineProperty(cancelEvent, 'touches', { value: [] });
+      Object.defineProperty(cancelEvent, 'targetTouches', { value: [] });
+      Object.defineProperty(cancelEvent, 'changedTouches', { value: [activeTouch] });
+      syntheticCancelEventRef.current = cancelEvent;
+      try {
+        target.dispatchEvent(cancelEvent);
+      } finally {
+        syntheticCancelEventRef.current = null;
+      }
     };
 
     const applyProgress = (progress: number) => {
@@ -168,11 +246,21 @@ export function useSidebarSwipeToOpen({
     };
 
     const handleTouchStart = (event: TouchEvent) => {
+      pendingTapRef.current = null;
+      const state = gestureRef.current;
       if (event.touches.length !== 1) {
+        if (state.touchId !== null && !state.locked) {
+          state.touchId = null;
+          state.startTarget = null;
+          state.cancelled = true;
+        }
         return;
       }
       const [touch] = event.touches;
       if (!touch || touch.clientX > SWIPE_EDGE_ZONE_PX + MAX_SAFE_AREA_PX) {
+        return;
+      }
+      if (drawerRef.current && event.target instanceof Node && drawerRef.current.contains(event.target)) {
         return;
       }
       if (isSwipeInsideOverlay(event.target)) {
@@ -181,14 +269,24 @@ export function useSidebarSwipeToOpen({
       if (!isSwipeEdgeOrigin(touch.clientX, measureSafeAreaLeft())) {
         return;
       }
-      const state = gestureRef.current;
+      if (cleanupTimerRef.current !== null) {
+        window.clearTimeout(cleanupTimerRef.current);
+        cleanupTimerRef.current = null;
+      }
+      // Preempt iOS WebKit's native UIScreenEdgePanGestureRecognizer on touchstart;
+      // waiting until touchmove is too late because WebKit claims edge-back at touchstart.
+      if (event.cancelable) {
+        event.preventDefault();
+      }
       const panel = drawerRef.current;
       state.touchId = touch.identifier;
       state.startX = touch.clientX;
       state.startY = touch.clientY;
       state.startTime = event.timeStamp;
+      state.startClockMs = Date.now();
       state.lastX = touch.clientX;
       state.lastTime = event.timeStamp;
+      state.startTarget = event.target;
       state.drawerWidthPx = panel ? panel.getBoundingClientRect().width : 0;
       state.locked = false;
       state.cancelled = false;
@@ -197,6 +295,12 @@ export function useSidebarSwipeToOpen({
     const handleTouchMove = (event: TouchEvent) => {
       const state = gestureRef.current;
       if (state.touchId === null || state.cancelled) {
+        return;
+      }
+      if (event.touches.length > 1 && !state.locked) {
+        state.touchId = null;
+        state.startTarget = null;
+        state.cancelled = true;
         return;
       }
       const touch = findTouch(event.touches, state.touchId);
@@ -231,11 +335,17 @@ export function useSidebarSwipeToOpen({
           resetInlineStyles();
           return;
         }
+        const targetToCancel = state.startTarget;
+        state.startTarget = null;
         state.locked = true;
         state.lastX = state.startX;
         state.lastTime = state.startTime;
+        dispatchChildTouchCancel(targetToCancel, touch);
       }
-      event.preventDefault();
+      if (event.cancelable) {
+        event.preventDefault();
+      }
+      event.stopPropagation();
       applyProgress(computeSwipeProgress(touch.clientX - state.startX, state.drawerWidthPx));
       if (event.timeStamp - state.lastTime >= VELOCITY_SAMPLE_INTERVAL_MS) {
         state.lastX = touch.clientX;
@@ -243,7 +353,10 @@ export function useSidebarSwipeToOpen({
       }
     };
 
-    const handleTouchEnd = (event: TouchEvent, allowOpen: boolean) => {
+    const handleTouchEndCapture = (event: TouchEvent, allowOpen: boolean) => {
+      if (event === syntheticCancelEventRef.current) {
+        return;
+      }
       const state = gestureRef.current;
       if (state.touchId === null) {
         return;
@@ -252,30 +365,67 @@ export function useSidebarSwipeToOpen({
       if (!ended) {
         return;
       }
-      const locked = state.locked;
+      const {
+        locked,
+        cancelled,
+        startTarget,
+        startX,
+        startY,
+        startTime,
+        startClockMs,
+        lastX,
+        lastTime,
+        drawerWidthPx,
+      } = state;
       state.touchId = null;
+      state.startTarget = null;
       if (!locked) {
+        if (allowOpen && !cancelled && startTarget instanceof Element) {
+          const movedPx = Math.hypot(ended.clientX - startX, ended.clientY - startY);
+          const elapsedMs = Math.max(event.timeStamp - startTime, Date.now() - startClockMs);
+          if (movedPx < TAP_SLOP_PX && elapsedMs <= TAP_MAX_DURATION_MS) {
+            pendingTapRef.current = { event, target: startTarget };
+          }
+        }
         return;
       }
-      const dtMs = Math.max(1, event.timeStamp - state.lastTime);
-      const velocity = (ended.clientX - state.lastX) / dtMs;
-      const progress = computeSwipeProgress(ended.clientX - state.startX, state.drawerWidthPx);
+      if (event.cancelable) {
+        event.preventDefault();
+      }
+      event.stopPropagation();
+      const dtMs = Math.max(1, event.timeStamp - lastTime);
+      const velocity = (ended.clientX - lastX) / dtMs;
+      const progress = computeSwipeProgress(ended.clientX - startX, drawerWidthPx);
       finishGesture(allowOpen && shouldOpenOnRelease(progress, velocity));
     };
 
-    const handleTouchEndEvent = (event: TouchEvent) => handleTouchEnd(event, true);
-    const handleTouchCancelEvent = (event: TouchEvent) => handleTouchEnd(event, false);
+    const handleTouchEndBubble = (event: TouchEvent) => {
+      const pending = pendingTapRef.current;
+      if (!pending || pending.event !== event) {
+        return;
+      }
+      pendingTapRef.current = null;
+      if (event.defaultPrevented) {
+        return;
+      }
+      activateTappedElement(pending.target);
+    };
 
-    window.addEventListener('touchstart', handleTouchStart);
-    window.addEventListener('touchmove', handleTouchMove, { passive: false });
-    window.addEventListener('touchend', handleTouchEndEvent);
-    window.addEventListener('touchcancel', handleTouchCancelEvent);
+    const handleTouchEndCaptureEvent = (event: TouchEvent) => handleTouchEndCapture(event, true);
+    const handleTouchCancelCaptureEvent = (event: TouchEvent) => handleTouchEndCapture(event, false);
+
+    window.addEventListener('touchstart', handleTouchStart, { capture: true, passive: false });
+    window.addEventListener('touchmove', handleTouchMove, { capture: true, passive: false });
+    window.addEventListener('touchend', handleTouchEndCaptureEvent, { capture: true, passive: false });
+    window.addEventListener('touchend', handleTouchEndBubble);
+    window.addEventListener('touchcancel', handleTouchCancelCaptureEvent, { capture: true, passive: false });
 
     return () => {
-      window.removeEventListener('touchstart', handleTouchStart);
-      window.removeEventListener('touchmove', handleTouchMove);
-      window.removeEventListener('touchend', handleTouchEndEvent);
-      window.removeEventListener('touchcancel', handleTouchCancelEvent);
+      window.removeEventListener('touchstart', handleTouchStart, { capture: true });
+      window.removeEventListener('touchmove', handleTouchMove, { capture: true });
+      window.removeEventListener('touchend', handleTouchEndCaptureEvent, { capture: true });
+      window.removeEventListener('touchend', handleTouchEndBubble);
+      window.removeEventListener('touchcancel', handleTouchCancelCaptureEvent, { capture: true });
       if (cleanupTimerRef.current !== null) {
         window.clearTimeout(cleanupTimerRef.current);
         cleanupTimerRef.current = null;

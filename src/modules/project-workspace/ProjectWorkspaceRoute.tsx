@@ -1,5 +1,5 @@
 import { memo, useEffect } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 
 import { PaletteOpsProvider } from '@/modules/command-palette';
 import { ProjectsStateProvider } from '@/modules/project-workspace/context/ProjectsStateContext';
@@ -10,6 +10,7 @@ import {
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
 import { useLastSessionRestore } from '@/shared/hooks/useLastSessionRestore';
+import { useStandaloneReplaceNavigate } from '@/shared/hooks/useStandaloneReplaceNavigate';
 import { useVisualViewportKeyboardOffset } from '@/modules/project-workspace/hooks/useVisualViewportKeyboardOffset';
 import ProjectWorkspaceShell from '@/modules/project-workspace/ProjectWorkspaceShell';
 import { markStartupMilestone } from '@/shared/diagnostics/startupDiagnostics';
@@ -28,7 +29,7 @@ export default function ProjectWorkspaceRoute() {
 }
 
 function ProjectWorkspaceRouteContent() {
-  const navigate = useNavigate();
+  const navigate = useStandaloneReplaceNavigate();
   const { sessionId } = useParams<{ sessionId?: string }>();
   const { isMobile } = useDeviceSettings({ trackPWA: false });
   const { ws, sendMessage, subscribe } = useWebSocket();

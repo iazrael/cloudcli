@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 
 import { api } from '@/shared/api';
 import type { Plugin, Project } from '@/shared/types';
 import { useTheme } from '@/shared/context/ThemeContext';
+import { useStandaloneReplaceNavigate } from '@/shared/hooks/useStandaloneReplaceNavigate';
 import { usePluginHostActionRunners } from '@/modules/plugins/hooks/usePluginHostActionRunners';
 import {
   loadToolRendererModule,
@@ -35,7 +36,7 @@ export default function PluginToolRenderer({
   const handleRef = useRef<PluginToolHandle | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const { isDarkMode } = useTheme();
-  const navigate = useNavigate();
+  const navigate = useStandaloneReplaceNavigate();
   const { sessionId = null } = useParams();
 
   const context: PluginToolContext = {

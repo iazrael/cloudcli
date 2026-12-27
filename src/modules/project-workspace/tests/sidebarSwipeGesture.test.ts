@@ -27,8 +27,20 @@ test('overlay-originated touches are excluded from the gesture', () => {
   dialog.setAttribute('role', 'dialog');
   dialog.appendChild(overlayChild);
 
+  const menuChild = document.createElement('button');
+  const menu = document.createElement('div');
+  menu.setAttribute('role', 'menu');
+  menu.appendChild(menuChild);
+
+  const fullscreenChild = document.createElement('textarea');
+  const fullscreenComposer = document.createElement('div');
+  fullscreenComposer.setAttribute('data-composer-fullscreen', 'true');
+  fullscreenComposer.appendChild(fullscreenChild);
+
   assert.equal(isSwipeInsideOverlay(overlayChild), true);
   assert.equal(isSwipeInsideOverlay(dialog), true);
+  assert.equal(isSwipeInsideOverlay(menuChild), true);
+  assert.equal(isSwipeInsideOverlay(fullscreenChild), true);
   assert.equal(isSwipeInsideOverlay(document.createElement('div')), false);
   assert.equal(isSwipeInsideOverlay(null), false);
 });

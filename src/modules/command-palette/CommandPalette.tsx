@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { defaultFilter } from 'cmdk';
-import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowDownToLine,
@@ -30,6 +29,7 @@ import {
   DialogTitle,
 } from '@/shared/ui';
 import { useTheme } from '@/shared/context/ThemeContext';
+import { useStandaloneReplaceNavigate } from '@/shared/hooks/useStandaloneReplaceNavigate';
 import { usePaletteOps } from '@/modules/command-palette/context/PaletteOpsContext';
 import { OPEN_TASKS_HUB_EVENT, SETTINGS_MAIN_TABS } from '@/shared/constants';
 import type { AppTab, Project } from '@/shared/types';
@@ -78,7 +78,7 @@ function CommandPalette({
   const [search, setSearch] = React.useState('');
   const [pages, setPages] = React.useState<Page[]>([]);
   const { toggleDarkMode } = useTheme();
-  const navigate = useNavigate();
+  const navigate = useStandaloneReplaceNavigate();
   const ops = usePaletteOps();
 
   const page = pages.at(-1);
