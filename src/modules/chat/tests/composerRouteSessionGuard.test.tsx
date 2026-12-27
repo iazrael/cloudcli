@@ -251,7 +251,7 @@ test('side-question submissions (/btw, Alt+Enter) refuse a mismatched route with
 });
 
 test("a custom command's answer landing after the route switched leaves the new chat alone", async () => {
-  const pending = { resolve: (response: Response) => undefined } as { resolve: (response: Response) => void };
+  const pending = { resolve: (_response: Response) => undefined } as { resolve: (response: Response) => void };
   const gate = new Promise<Response>((resolve) => { pending.resolve = resolve; });
   fetchMock.mockImplementation(async (url: RequestInfo | URL) => {
     const u = String(url);

@@ -426,7 +426,6 @@ export function useChatComposerState({
   isLoading,
   isInputBlocked,
   isConnected,
-  supportsContextClearing,
   onClearContext,
   backgroundTasks = [],
   hasActiveBackgroundTasks = false,

@@ -61,7 +61,6 @@ export default function ProviderSelectionEmptyState({
   providerModelActions,
   providerModelsLoading,
   providerAuthStatus,
-  setInput,
 }: ProviderSelectionEmptyStateProps) {
   const { t } = useTranslation("chat");
   const [dialogOpen, setDialogOpen] = useState(false);

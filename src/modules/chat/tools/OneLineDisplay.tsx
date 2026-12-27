@@ -53,8 +53,6 @@ export const OneLineDisplay: React.FC<OneLineDisplayProps> = ({
     border: 'border-border',
     icon: 'text-muted-foreground',
   },
-  toolResult,
-  toolId,
   status,
 }) => {
   const { t } = useTranslation();

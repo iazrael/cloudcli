@@ -406,7 +406,10 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
    * @returns {Promise<{path: string, created: boolean}>} - Checkout path and ownership flag
    */
   async function cloneGitHubRepo(githubUrl, githubToken = null, projectPath) {
-    return new Promise(async (resolve, reject) => {
+    // Executor stays sync (no-async-promise-executor); the async body is an
+    // IIFE — every path still lands in the catch below and calls reject().
+    return new Promise((resolve, reject) => {
+      void (async () => {
       try {
         // Validate the host before using credentials or invoking Git.
         let parsedGithubUrl;
@@ -501,6 +504,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       } catch (error) {
         reject(error);
       }
+      })();
     });
   }
 

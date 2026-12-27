@@ -22,9 +22,12 @@
 
 验证基线：oxlint 计数从 364 降到 211，0 error；diff 中核对过全部被删副作用 import 的模块在文件内仍有 import。
 
-### 阶段二：机械半自动修
+### 阶段二：机械半自动修（已完成）
 
-- `eslint/no-unused-vars`（src/ 约 17 个）：确认为死代码的删除；保留参数改为 `_` 前缀（配置已忽略 `^_`）。低风险。
+- `eslint/no-unused-vars`（17 个 / 12 文件）：8 个未用 import/type 删除、7 个未用解构参数移除或 `_` 前缀、2 个死变量删除。删前逐个确认非刻意保留（`src/shared/types.ts` 的 5 个类型走 `export type {} from` 直连重导出，import 内的名字是纯冗余）。
+- `importx(order)` 剩 2：HOME 重定向路由测试加 `eslint-disable-next-line importx/order` + 理由（tsx 按源码位置转 require，第二段 import 必须留在 `process.env.HOME` 重定向之后）。
+- `no-unsafe-optional-chaining`（5 个）：zcode-provider-config 两处把 `readObjectRecord(...)?.x` 提取一次再用 `Array.isArray` 守卫（顺带少算一次）；3 处测试改为先 `assert.ok` 存在性再取值，失败时断言信息更明确。
+- `no-async-promise-executor`（1 个）：agent.routes.ts 的 cloneGitHubRepo 改为同步 executor + async IIFE，原 executor 内已有完整 try/catch 走 reject，行为等价。
 
 ### 阶段三：React Compiler 语义类（需逐个判断，行为敏感）
 
@@ -49,6 +52,7 @@
 
 ## 进度与缺口
 
-- 阶段一：已完成（本提交，364 → 211）。
-- 阶段二、三：待用户按类确认后实施；详细逐类影响说明见交付记录。
-- 已知缺口：2 处 `importx/order`（HOME 重定向测试文件）按设计保留，归阶段二。
+- 阶段一：已完成（364 → 211）。
+- 阶段二：已完成（211 → 186）。
+- 阶段三：待用户按类（3a–3e）确认后实施；详细逐类影响说明见交付记录。
+- 已知缺口：`bot-workspace-watcher.test.ts` 在全量并发下偶发超时（main 上同样复现），与本次清理无关，建议单独放宽等待窗口。

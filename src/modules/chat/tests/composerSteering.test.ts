@@ -52,7 +52,6 @@ const selectedProject = {
 
 const selectedSession = { id: 'session-1', summary: 'session-1' } as unknown as ProjectSession;
 
-const submitEvent = { preventDefault: () => undefined } as never;
 
 /** A stand-in for the websocket context's `subscribe`, with a way to push frames through it. */
 function createSocket() {

@@ -53,7 +53,6 @@ export default function SidebarModals({
   onCancelDeletion,
   onConfirmDeleteProject,
   onConfirmDeleteSession,
-  onArchiveSession,
   onConfirmDeleteSessions,
   showVersionModal,
   onCloseVersionModal,

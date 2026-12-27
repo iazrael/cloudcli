@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
+// eslint-disable-next-line importx/order -- 本文件 import 分两段，第二段必须留在 HOME 重定向之后（见下方说明）
 import { tmpdir } from 'node:os';
 
 // These routes lazily boot provider modules whose synchronizers scan the

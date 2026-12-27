@@ -62,7 +62,6 @@ const CodeEditorPdfViewer = forwardRef<PdfViewerHandle, PdfViewerProps>(function
   const intersectingRef = useRef<Set<number>>(new Set());
   const renderTasksRef = useRef<Map<number, { cancel: () => void }>>(new Map());
   const scrollRafRef = useRef<number | null>(null);
-  const resizeRafRef = useRef<number | null>(null);
   // 最近一次上报的页码，用于滚动回调去重。
   const reportedPageRef = useRef<PdfPageInfo | null>(null);
   // 回调走 ref 转发，宿主传入的内联函数不会触发本组件重新加载文档。

@@ -1,4 +1,4 @@
-import type { LLMProvider, ProviderAuthStatusMap } from '@/shared/types';
+import type { ProviderAuthStatusMap } from '@/shared/types';
 
 export type { ProviderAuthStatus, ProviderAuthStatusMap } from '@/shared/types';
 

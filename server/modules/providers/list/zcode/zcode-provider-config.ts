@@ -406,9 +406,9 @@ function readZCodeBuiltinTemplateState(): ZCodeBuiltinTemplateState | null {
       const record = readObjectRecord(entry);
       const providerId = readOptionalString(record?.providerId);
       if (!providerId) continue;
-      const modelIds = (Array.isArray(readObjectRecord(record?.config)?.builtinModelIds)
-        ? readObjectRecord(record?.config)?.builtinModelIds as unknown[]
-        : [])
+      const configRecord = readObjectRecord(record?.config);
+      const rawModelIds = configRecord?.builtinModelIds;
+      const modelIds = (Array.isArray(rawModelIds) ? rawModelIds as unknown[] : [])
         .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
         .map((value) => value.trim());
       planModelIds.set(providerId, modelIds);
@@ -435,7 +435,9 @@ function readZCodeBuiltinTemplateState(): ZCodeBuiltinTemplateState | null {
       const pattern = readOptionalString(record?.modelMatch);
       if (!pattern) continue;
       const spec = readObjectRecord(readObjectRecord(record?.config)?.optionSpecs)?.reasoningLevel;
-      const values = (Array.isArray(readObjectRecord(spec)?.values) ? readObjectRecord(spec)?.values as unknown[] : [])
+      const specRecord = readObjectRecord(spec);
+      const rawValues = specRecord?.values;
+      const values = (Array.isArray(rawValues) ? rawValues as unknown[] : [])
         .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
         .map((value) => value.trim().toLowerCase());
       const rawContextWindow = readObjectRecord(readObjectRecord(record?.config)?.properties)?.contextWindow;

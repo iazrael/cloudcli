@@ -495,7 +495,9 @@ test('a chat that cannot get its own execution bridge runs without the shared on
     service.emit(session('session.execution.succeeded', {}));
     await running;
 
-    const { permissions } = service.requests.find((request) => request.method === 'PATCH')?.body as {
+    const patchRequest = service.requests.find((request) => request.method === 'PATCH');
+    assert.ok(patchRequest, 'expected a PATCH permissions request');
+    const { permissions } = patchRequest.body as {
       permissions: Array<{ action: string; effect: string }>;
     };
     assert.equal(permissions.filter((rule) => rule.action === 'cloudcli-execution_*').at(-1)?.effect, 'deny');

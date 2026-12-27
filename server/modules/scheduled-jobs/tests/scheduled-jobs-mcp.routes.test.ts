@@ -125,7 +125,9 @@ test('the MCP route runs tools for the enabling account once enabled', async () 
         context: { provider: 'claude', timezone: 'Asia/Shanghai' },
       }, token);
       assert.equal(listed.status, 200);
-      assert.equal((listed.body.data?.tasks as unknown[]).length, 1);
+      const listedTasks = listed.body.data?.tasks as unknown[] | undefined;
+      assert.ok(Array.isArray(listedTasks), 'expected data.tasks array');
+      assert.equal(listedTasks.length, 1);
 
       const unknown = await request('POST', '/api/scheduled-jobs-mcp/tools/nope', {}, token);
       assert.equal(unknown.status, 400);

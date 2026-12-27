@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { api, authenticatedFetch } from '@/shared/api';
 import { useProviderCapabilitiesMap } from '@/shared/hooks/useProviderCapabilities';
-import type { ProviderCapabilities } from '@/shared/hooks/useProviderCapabilities';
 import { setCachedProviderModelCatalogEntry } from '@/shared/hooks/useProviderModelCatalog';
 import type { PendingPermissionRequest, PermissionMode,
   ProjectSession,

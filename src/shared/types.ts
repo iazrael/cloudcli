@@ -18,16 +18,11 @@ import type {
   NormalizedMessage as WireNormalizedMessage,
   AnsweredQuestion,
   AsyncQuestion,
-  BackgroundTaskStatus,
   BotContextBadge,
   CompactionInfo,
   LiveTaskStatus,
   SubagentActivity,
   SubagentInfo,
-  TaskUsage,
-  WorkflowAgentActivity,
-  WorkflowAgentInfo,
-  WorkflowAgentProgress,
   WorkflowInfo
 } from '@shared/protocol/chatEvents';
 import type { ProviderQuotaData } from '@shared/protocol/quota';
