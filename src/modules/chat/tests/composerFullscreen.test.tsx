@@ -18,6 +18,7 @@ const asrModelFixture = vi.hoisted(() => ({ status: 'ready', error: undefined as
 const voiceFixture = vi.hoisted(() => ({
   state: 'idle', text: '', error: null as string | null,
   toggle: vi.fn(), cancel: vi.fn(), start: vi.fn(), finish: vi.fn(), dismiss: vi.fn(),
+  submittedDraftRef: { current: null as string | null },
 }));
 vi.mock('@/shared/hooks/useAsrModel', () => ({
   useAsrModel: () => asrModelFixture,

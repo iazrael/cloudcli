@@ -11,6 +11,7 @@ import { getSecureSameOriginRequestOrigin } from '@/shared/utils.js';
 import {
   VOICE_PROTOCOL, VOICE_VERSION, VOICE_HEADER_BYTES, VOICE_FRAME_SAMPLES,
   VOICE_SAMPLE_RATE, VOICE_MAX_AUDIO_SECONDS, VOICE_TICKET_TTL_MS,
+  VOICE_MAX_TEXT_FRAME_BYTES, VOICE_MAX_DRAFT_CHARS,
 } from '../../../shared/protocol/voice.js';
 import type { VoiceReceipt, VoiceReceiptStatus, VoiceServerMessage, VoiceSubtitle } from '../../../shared/protocol/voice.js';
 
@@ -292,7 +293,7 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
         }
         current.ready = true;
         resetIdle(current);
-        send(ws, { type: 'ready', turnId: receipt.turnId, codec: 'pcm_s16le', rate: VOICE_SAMPLE_RATE, channels: 1 });
+        send(ws, { type: 'ready', turnId: receipt.turnId, codec: 'pcm_s16le', rate: VOICE_SAMPLE_RATE, channels: 1, supportsDraft: true });
       } catch (openError) {
         fail(current, (openError as Error)?.message === 'busy' ? 'voice_busy' : 'recognizer_unavailable');
       }
@@ -348,10 +349,21 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
       );
     }
 
-    async function finish(current: Turn<T>, lastSeq: unknown): Promise<void> {
+    async function finish(current: Turn<T>, lastSeq: unknown, draft: unknown): Promise<void> {
       if (current.receipt.status !== 'active') { send(ws, current.receipt); return; }
       if (!current.ready || current.context === undefined || lastSeq !== current.nextSeq - 1 || current.nextSeq === 0) {
         fail(current, 'audio_incomplete'); return;
+      }
+      // An explicit draft is validated before the recognizer runs so a doomed turn fails
+      // fast with both draft and transcript preserved in the composer. Silence still
+      // rejects as empty_audio even when a draft is present.
+      let draftText: string | undefined;
+      if (draft !== undefined) {
+        if (typeof draft !== 'string') { fail(current, 'draft_invalid'); return; }
+        if (draft.trim().length > VOICE_MAX_DRAFT_CHARS) { fail(current, 'draft_too_long'); return; }
+        // Keep the raw draft: composition must preserve Markdown indentation and
+        // trailing newlines; only all-whitespace drafts mean "transcript only".
+        if (draft.trim()) draftText = draft;
       }
       const context = current.context;
       // First explicit end intent wins; disconnect is no longer a cancel.
@@ -367,15 +379,19 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
         })(), FINISH_MS);
       } catch { fail(current, 'recognizer_finish_failed'); return; }
       if ((current.receipt.status as VoiceReceiptStatus) !== 'finalizing') return;
-      if (!text.trim()) { terminal(current, 'rejected', 'empty_audio'); return; }
+      const transcript = text.trim();
+      if (!transcript) { terminal(current, 'rejected', 'empty_audio'); return; }
       if (!authorized(current.userId, current.authExpiry)) { terminal(current, 'rejected', 'authorization_expired'); return; }
       if (!move(current, 'submitting')) { release(current); return; }
       send(ws, current.receipt);
       dependencies.native.cancel(current.receipt.turnId);
+      // The composed content rides the existing `text` contract, so the plain-message
+      // length, slash-prefix and destination revalidation on submission all apply to it.
+      const content = draftText ? `${draftText}\n${transcript}` : transcript;
       let launchConfirmed = false;
       try {
         const result = await dependencies.submit({
-          userId: current.userId, sessionId: current.receipt.sessionId, context, text: text.trim(),
+          userId: current.userId, sessionId: current.receipt.sessionId, context, text: content,
           onLaunchAccepted(runId) {
             if (!voiceTurnReceiptsDb.confirmLaunch(current.userId, current.receipt.turnId, runId)) {
               throw new Error('Voice acceptance did not match a pending launch.');
@@ -415,7 +431,7 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
       try {
         if (!Buffer.isBuffer(raw)) { ws.close(1003); return; }
         if (isBinary) { audio(raw); return; }
-        if (raw.length > 32768) { ws.close(1009); return; }
+        if (raw.length > VOICE_MAX_TEXT_FRAME_BYTES) { ws.close(1009); return; }
         const data = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
         if (!data || typeof data !== 'object' || Array.isArray(data)) { ws.close(1003); return; }
         if (data.type === 'start') {
@@ -439,7 +455,7 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
           send(ws, { type: 'error', code: 'unknown_turn' }); return;
         }
         if (data.type === 'finish') {
-          void finish(turn, data.lastSeq).catch(() => {
+          void finish(turn, data.lastSeq, data.draft).catch(() => {
             if (turn?.receipt.status === 'submitting') terminal(turn, 'uncertain', 'check_history');
             else if (turn) fail(turn, 'voice_failed');
           });

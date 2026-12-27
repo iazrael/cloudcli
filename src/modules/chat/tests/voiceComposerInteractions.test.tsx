@@ -59,7 +59,9 @@ const voiceFixture = vi.hoisted(() => ({
   start: vi.fn(),
   finish: vi.fn(),
   dismiss: vi.fn(),
+  submittedDraftRef: { current: null as string | null },
   lastPrepareTarget: null as null | ((signal: AbortSignal, bindTarget: (target: { sessionId: string; options: Record<string, unknown> }) => void) => Promise<unknown>),
+  lastAccepted: null as null | ((sessionId: string, attachmentIds?: string[]) => void),
 }));
 
 vi.mock('@/shared/hooks/useAsrModel', () => ({
@@ -70,8 +72,10 @@ vi.mock('@/modules/chat/hooks/useVoiceInput', () => ({
   useVoiceInput: (
     _scope: string | null,
     prepareTarget?: (signal: AbortSignal, bindTarget: (target: { sessionId: string; options: Record<string, unknown> }) => void) => Promise<unknown>,
+    onAccepted?: (sessionId: string, attachmentIds?: string[]) => void,
   ) => {
     voiceFixture.lastPrepareTarget = prepareTarget ?? null;
+    voiceFixture.lastAccepted = onAccepted ?? null;
     return voiceFixture;
   },
 }));
@@ -189,7 +193,9 @@ afterEach(() => {
   voiceFixture.finalText = '';
   voiceFixture.partialText = '';
   voiceFixture.error = null;
+  voiceFixture.submittedDraftRef.current = null;
   voiceFixture.lastPrepareTarget = null;
+  voiceFixture.lastAccepted = null;
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   vi.useRealTimers();
@@ -285,6 +291,168 @@ describe('ChatComposer voice draft migration, persistence, and send gating', () 
     voiceFixture.text = 'spoken preview';
     sync();
     expect(replace).toHaveBeenLastCalledWith('original text\nspoken preview', 'session-1', { persist: true });
+  });
+
+  test('an accepted voice turn clears the submitted draft from the composer', () => {
+    let input = 'original text';
+    const replace = vi.fn((text: string) => {
+      input = text;
+    });
+    const { props, rerender } = renderComposer({
+      input,
+      onVoiceDraftReplace: replace,
+    });
+
+    let bump = 0;
+    const sync = () => {
+      bump += 1;
+      rerender(<ChatComposer {...props} input={input} placeholder={`Type a message...${' '.repeat(bump)}`} />);
+    };
+
+    voiceFixture.state = 'recording';
+    voiceFixture.text = 'spoken words';
+    sync();
+    expect(input).toBe('original text\nspoken words');
+
+    // The finish frame carried the frozen draft and the receipt confirmed acceptance.
+    voiceFixture.submittedDraftRef.current = 'original text';
+    voiceFixture.lastAccepted?.('session-1');
+    voiceFixture.state = 'idle';
+    voiceFixture.text = '';
+    sync();
+    expect(replace).toHaveBeenLastCalledWith('', 'session-1', { persist: true });
+    expect(input).toBe('');
+  });
+
+  test('edits parked during the uncertain wait survive an accepted turn', () => {
+    let input = 'original text';
+    const replace = vi.fn((text: string) => {
+      input = text;
+    });
+    const { props, rerender } = renderComposer({
+      input,
+      onVoiceDraftReplace: replace,
+    });
+
+    let bump = 0;
+    const sync = () => {
+      bump += 1;
+      rerender(<ChatComposer {...props} input={input} placeholder={`Type a message...${' '.repeat(bump)}`} />);
+    };
+
+    voiceFixture.state = 'recording';
+    voiceFixture.text = 'spoken words';
+    sync();
+
+    voiceFixture.submittedDraftRef.current = 'original text';
+    // The unknown-outcome window parks the original draft back into the box.
+    voiceFixture.state = 'uncertain';
+    voiceFixture.text = '';
+    sync();
+    expect(input).toBe('original text');
+
+    // The user rewrites the parked draft while delivery is unknown; those edits are
+    // newer than the submission and must survive the accepted settle untouched.
+    input = 'user edited during the wait';
+    sync();
+    voiceFixture.lastAccepted?.('session-1');
+    voiceFixture.state = 'idle';
+    voiceFixture.error = null;
+    sync();
+    expect(input).toBe('user edited during the wait');
+    expect(replace).toHaveBeenLastCalledWith('original text', 'session-1', { persist: true });
+  });
+
+  test('an accepted turn without a submitted draft keeps the existing restore behavior', () => {
+    let input = 'original text';
+    const replace = vi.fn((text: string) => {
+      input = text;
+    });
+    const { props, rerender } = renderComposer({
+      input,
+      onVoiceDraftReplace: replace,
+    });
+
+    let bump = 0;
+    const sync = () => {
+      bump += 1;
+      rerender(<ChatComposer {...props} input={input} placeholder={`Type a message...${' '.repeat(bump)}`} />);
+    };
+
+    voiceFixture.state = 'recording';
+    voiceFixture.text = 'spoken words';
+    sync();
+
+    // Older host without the draft capability: nothing was submitted, so the draft stays.
+    voiceFixture.submittedDraftRef.current = null;
+    voiceFixture.lastAccepted?.('session-1');
+    voiceFixture.state = 'idle';
+    voiceFixture.text = '';
+    sync();
+    expect(input).toBe('original text');
+    expect(replace).toHaveBeenLastCalledWith('original text', 'session-1', { persist: true });
+  });
+
+  test('a draft re-based after the freeze loses only the transcript on acceptance', () => {
+    let input = 'original text';
+    const replace = vi.fn((text: string) => {
+      input = text;
+    });
+    const { props, rerender } = renderComposer({
+      input,
+      onVoiceDraftReplace: replace,
+    });
+
+    let bump = 0;
+    const sync = () => {
+      bump += 1;
+      rerender(<ChatComposer {...props} input={input} placeholder={`Type a message...${' '.repeat(bump)}`} />);
+    };
+
+    voiceFixture.state = 'recording';
+    voiceFixture.text = 'spoken words';
+    sync();
+
+    // The draft was frozen at release, then a quote recall re-based the draft.
+    voiceFixture.submittedDraftRef.current = 'original text';
+    input = 'quoted recall text';
+    sync();
+
+    voiceFixture.lastAccepted?.('session-1');
+    voiceFixture.state = 'idle';
+    voiceFixture.text = '';
+    sync();
+    expect(input).toBe('quoted recall text');
+    expect(replace).toHaveBeenLastCalledWith('quoted recall text', 'session-1', { persist: true });
+  });
+
+  test('a rejected over-long draft keeps both the draft and the transcript for retry', () => {
+    let input = 'original text';
+    const replace = vi.fn((text: string) => {
+      input = text;
+    });
+    const { props, rerender } = renderComposer({
+      input,
+      onVoiceDraftReplace: replace,
+    });
+
+    let bump = 0;
+    const sync = () => {
+      bump += 1;
+      rerender(<ChatComposer {...props} input={input} placeholder={`Type a message...${' '.repeat(bump)}`} />);
+    };
+
+    voiceFixture.state = 'recording';
+    voiceFixture.text = 'spoken words';
+    sync();
+
+    voiceFixture.state = 'idle';
+    voiceFixture.error = 'draft_too_long';
+    voiceFixture.text = 'spoken words';
+    sync();
+    expect(screen.getByRole('alert').textContent).toBe('voice.errors.draft_too_long');
+    expect(input).toBe('original text\nspoken words');
+    expect(replace).toHaveBeenLastCalledWith('original text\nspoken words', 'session-1', { persist: true });
   });
 
   test('disables send menu, overflow menu, and schedule controls during active voice recording', () => {

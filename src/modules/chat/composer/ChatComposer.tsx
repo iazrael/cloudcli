@@ -383,8 +383,10 @@ function ChatComposer({
   const voiceScopeRef = useRef(voiceScope);
   voiceScopeRef.current = voiceScope;
   // The pre-voice draft (and its session), remembered so the transcript can be appended
-  // after it and removed again when the turn settles.
-  const voiceDraftOriginRef = useRef<{scope: string | null; text: string} | null>(null);
+  // after it and removed again when the turn settles. `accepted` is stamped by the receipt
+  // callback and consumed by the settle below; keeping it on the origin means a recovery
+  // receipt after a page reload (which has no origin) can never clear a later draft.
+  const voiceDraftOriginRef = useRef<{scope: string | null; text: string; accepted?: boolean} | null>(null);
   const wrappedPrepareVoiceTarget = useMemo(() => {
     if (!prepareVoiceTarget) return undefined;
     return async (signal: AbortSignal, bindTarget: (target: VoiceTurnTarget) => void) => {
@@ -405,7 +407,13 @@ function ChatComposer({
       return boundTarget;
     };
   }, [prepareVoiceTarget]);
-  const voice = useVoiceInput(voiceScope, wrappedPrepareVoiceTarget, onVoiceAccepted, voiceAccount);
+  const wrappedOnVoiceAccepted = useCallback((sessionId: string, attachmentIds?: string[]) => {
+    if (voiceDraftOriginRef.current) voiceDraftOriginRef.current.accepted = true;
+    onVoiceAccepted?.(sessionId, attachmentIds);
+  }, [onVoiceAccepted]);
+  // Read at the hook's release freeze so the finish frame carries the pre-voice draft.
+  const getVoiceDraftText = useCallback(() => voiceDraftOriginRef.current?.text ?? '', []);
+  const voice = useVoiceInput(voiceScope, wrappedPrepareVoiceTarget, wrappedOnVoiceAccepted, voiceAccount, getVoiceDraftText);
   const voiceActive = voice.state !== 'idle';
   const voiceBusy = voiceActive && voice.state !== 'uncertain';
   // Whether the held gesture currently sits in the slide-cancel zone; drives the
@@ -489,11 +497,29 @@ function ChatComposer({
       voiceDraftOriginRef.current = null;
       voiceMigratedScopeRef.current = null;
       const sameScope = origin.scope === voiceScope;
+      // What the finish frame actually carried (`null` when nothing was submitted, e.g. an
+      // older host without the capability, an empty draft, or a frozen-but-unsent turn).
+      // Only read while this turn's origin is stamped accepted, so a stale snapshot from
+      // an earlier turn can never reach here.
+      const submittedDraft = voice.submittedDraftRef.current;
       if (voice.error && voice.text) {
         // Recoverable failure: the dictated text goes back into the draft. While parked it
         // was already removed, so append it to whatever the draft holds now.
         const base = voiceDraftParkedRef.current ? (sameScope ? input : origin.text) : origin.text;
         replaceVoiceDraft(`${base}${base && voice.text ? '\n' : ''}${voice.text}`, origin.scope, true);
+      } else if (origin.accepted && submittedDraft !== null) {
+        // The host merged the frozen draft and the transcript into one message and the
+        // receipt confirmed it, so the draft left with the turn. Clear the box only when
+        // it still holds exactly what went out: edits parked during the uncertain wait and
+        // foreign writes re-based after the freeze are newer than the submission and stay.
+        const unchanged = voiceDraftParkedRef.current ? input === submittedDraft : origin.text === submittedDraft;
+        if (unchanged) {
+          replaceVoiceDraft('', origin.scope, true);
+        } else if (!voiceDraftParkedRef.current) {
+          // Only the frozen copy was submitted; the newer re-based draft just loses the
+          // transcript it was mapped with.
+          replaceVoiceDraft(origin.text, origin.scope, true);
+        }
       } else if (!voiceDraftParkedRef.current) {
         // Accepted, cancelled or empty: strip the transcript again. A parked draft is already
         // clean, and edits made during the uncertain window must survive untouched.

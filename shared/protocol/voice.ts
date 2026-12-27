@@ -6,6 +6,13 @@ export const VOICE_FRAME_SAMPLES = 640;
 export const VOICE_HEADER_BYTES = 8;
 export const VOICE_MAX_AUDIO_SECONDS = 90;
 export const VOICE_TICKET_TTL_MS = 30_000;
+/** Hard byte cap for one voice text frame, sized for a finish frame whose draft may carry
+ * up to VOICE_MAX_DRAFT_CHARS characters: CJK costs 3 UTF-8 bytes per char and JSON
+ * escaping can multiply control characters (e.g. a newline becomes `\n`) up to 6 bytes. */
+export const VOICE_MAX_TEXT_FRAME_BYTES = 256 * 1024;
+/** Character cap for the pre-voice draft merged into a dictated turn; matches the plain
+ * message length limit that the composed content is validated against on submission. */
+export const VOICE_MAX_DRAFT_CHARS = 32_768;
 
 export type VoiceReceiptStatus =
   | 'active' | 'finalizing' | 'submitting' | 'accepted'
@@ -31,5 +38,7 @@ export type VoiceSubtitle = {
 export type VoiceServerMessage =
   | VoiceReceipt
   | (VoiceSubtitle & { turnId: string })
-  | { type: 'ready'; turnId: string; codec: 'pcm_s16le'; rate: 16000; channels: 1 }
+  /** `supportsDraft` tells the client the host merges a finish-frame draft into the
+   * submitted message; older hosts omit it, and those turns must not send a draft. */
+  | { type: 'ready'; turnId: string; codec: 'pcm_s16le'; rate: 16000; channels: 1; supportsDraft?: true }
   | { type: 'error'; code: string };

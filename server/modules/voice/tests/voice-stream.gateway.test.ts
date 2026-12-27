@@ -10,7 +10,7 @@ import jwtLib from 'jsonwebtoken';
 import { WebSocket } from 'ws';
 
 import type { VoiceServerMessage, VoiceReceipt, VoiceSubtitle } from '../../../../shared/protocol/voice.js';
-import { VOICE_PROTOCOL } from '../../../../shared/protocol/voice.js';
+import { VOICE_PROTOCOL, VOICE_MAX_TEXT_FRAME_BYTES } from '../../../../shared/protocol/voice.js';
 import { createVoiceStreamGateway } from '../voice-stream.gateway.js';
 
 process.env.DATABASE_PATH = ':memory:';
@@ -73,6 +73,10 @@ async function setup() {
   let submitCount = 0;
   let allowLaunch = true;
   let onAfterConfirm: ((runId: string) => void) | null = null;
+  // Every submitted content, and an optional override for the default
+  // "transcript only" assertion so draft-merge tests can expect compositions.
+  const submitTexts: string[] = [];
+  let expectSubmitText: string | null = null;
   const gateway = createVoiceStreamGateway({
     isPlatform: false,
     native: {
@@ -93,7 +97,8 @@ async function setup() {
     async submit(input) {
       if (!allowLaunch) return { accepted: false, reason: 'target_revoked' };
       assert.equal(input.context.sessionId, input.sessionId);
-      assert.equal(input.text, nativeFinal.trim());
+      submitTexts.push(input.text);
+      assert.equal(input.text, expectSubmitText ?? nativeFinal.trim());
       const runId = randomUUID();
       assert.equal(input.onBeforeEngineLaunch({ appSessionId: 'wrong-target', runId }), false);
       assert.equal(input.onBeforeEngineLaunch({ appSessionId: input.sessionId, runId }), true);
@@ -151,6 +156,8 @@ async function setup() {
     set uncertain(value: boolean) { uncertain = value; },
     set allowLaunch(value: boolean) { allowLaunch = value; },
     set onAfterConfirm(value: ((runId: string) => void) | null) { onAfterConfirm = value; },
+    set expectSubmitText(value: string | null) { expectSubmitText = value; },
+    get submitTexts() { return submitTexts; },
     get submitCount() { return submitCount; },
     async stop() {
       gateway.shutdown();
@@ -315,21 +322,90 @@ test('pending async validation is reserved, disconnect cancels before native adm
   } finally { await env.stop(); }
 });
 
-test('oversized voice frames terminate the socket rather than buffering a general chat payload', async () => {
+test('oversized voice payloads are rejected: oversized binary fails the turn, oversized text closes the socket', async () => {
   const env = await setup();
   try {
-    const client = await env.connect();
-    const { id } = await env.start(client);
-    const closed = once(client.ws, 'close');
-    client.ws.send(Buffer.alloc(8193));
+    // With the payload cap raised for draft-bearing finish frames, an oversized binary
+    // frame reaches the audio validator and fails the turn instead of the socket; it
+    // still can never reach a submission.
+    const binary = await env.connect();
+    const { id } = await env.start(binary);
+    binary.ws.send(Buffer.alloc(8193));
+    const failed = await terminal(binary, 'failed');
+    assert.equal(failed.code, 'invalid_audio_frame');
+    assert.equal((await env.status(id)).status, 'failed');
+    assert.equal(env.submitCount, 0);
+    binary.ws.close();
+
+    // A text frame above the voice cap is still dropped at the ws layer (close 1009).
+    const text = await env.connect();
+    const { id: textId } = await env.start(text);
+    text.ws.send(frame(0));
+    const closed = once(text.ws, 'close');
+    text.ws.send('x'.repeat(VOICE_MAX_TEXT_FRAME_BYTES + 1));
     const [code] = await closed;
     assert.equal(code, 1009);
-    assert.equal((await env.status(id)).status, 'cancelled');
+    for (let i = 0; i < 40 && (await env.status(textId)).status !== 'cancelled'; i++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal((await env.status(textId)).status, 'cancelled');
     assert.equal(env.submitCount, 0);
     // Existing non-voice gateway still uses ordinary JWT authentication.
     const ordinary = new WebSocket(env.url.replace('/ws/voice', '/unknown') + '?token=' + encodeURIComponent(env.jwt));
     await once(ordinary, 'open');
     await once(ordinary, 'close');
+  } finally { await env.stop(); }
+});
+
+test('a finish draft merges into one plain message; invalid drafts fail without submission', async () => {
+  const env = await setup();
+  try {
+    // The composed draft + transcript rides the existing text contract.
+    env.expectSubmitText = '请检查这段代码：\nhello 世界';
+    let client = await env.connect();
+    let { id, turnId } = await env.start(client, 'session-draft');
+    client.ws.send(frame(0));
+    client.send({ type: 'finish', turnId, lastSeq: 0, draft: '请检查这段代码：' });
+    // A second finish with a different draft cannot replace the frozen first one.
+    client.send({ type: 'finish', turnId, lastSeq: 0, draft: 'DIFFERENT' });
+    await terminal(client, 'accepted');
+    assert.equal(env.submitCount, 1);
+    assert.equal(env.submitTexts.at(-1), '请检查这段代码：\nhello 世界');
+    client.ws.close();
+
+    // A whitespace-only draft degrades to transcript-only.
+    env.expectSubmitText = 'hello 世界';
+    client = await env.connect();
+    ({ id, turnId } = await env.start(client, 'session-draft'));
+    client.ws.send(frame(0));
+    client.send({ type: 'finish', turnId, lastSeq: 0, draft: '   \n\t' });
+    await terminal(client, 'accepted');
+    assert.equal(env.submitCount, 2);
+    client.ws.close();
+    env.expectSubmitText = null;
+
+    // Non-string and over-long drafts fail the turn before the recognizer finishes;
+    // nothing is submitted and the composer keeps both draft and transcript for retry.
+    for (const [draft, code] of [[42, 'draft_invalid'], ['超'.repeat(32_769), 'draft_too_long']] as const) {
+      client = await env.connect();
+      ({ turnId } = await env.start(client, 'session-draft'));
+      client.ws.send(frame(0));
+      client.send({ type: 'finish', turnId, lastSeq: 0, draft });
+      const receipt = await terminal(client, 'failed');
+      assert.equal(receipt.code, code);
+      client.ws.close();
+    }
+    assert.equal(env.submitCount, 2);
+
+    // Silence with a draft still rejects as empty_audio before any submission.
+    env.nativeFinal = '';
+    client = await env.connect();
+    ({ turnId } = await env.start(client, 'session-draft'));
+    client.ws.send(frame(0));
+    client.send({ type: 'finish', turnId, lastSeq: 0, draft: '带着草稿也不允许静音发送' });
+    const silent = await terminal(client, 'rejected');
+    assert.equal(silent.code, 'empty_audio');
+    assert.equal(env.submitCount, 2);
   } finally { await env.stop(); }
 });
 

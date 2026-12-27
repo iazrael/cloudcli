@@ -104,6 +104,38 @@ test('single-use same-origin ticket, ordered binary PCM, revised independent sub
   expect(stop).toHaveBeenCalled();
   expect(hook.result.current.state).toBe('idle');
 });
+test('release freezes the draft; only a draft-capable host receives it in the finish frame', async()=>{
+  let draft='第一版草稿';
+  const accepted=vi.fn();
+  const hook=renderHook(()=>useVoiceInput('session-1',target,accepted,'1',()=>draft));
+  await act(async()=>hook.result.current.start());
+  act(()=>latest().open());
+  await act(async()=>latest().deliver({type:'ready',turnId:'turn',codec:'pcm_s16le',rate:16000,channels:1,supportsDraft:true}));
+  await waitFor(()=>expect(hook.result.current.state).toBe('recording'));
+  act(()=>node().emit({type:'pcm',samples:new Int16Array(640).fill(123)}));
+  act(()=>hook.result.current.finish());
+  // A draft write after release must not leak into the already-frozen finish frame.
+  draft='释放之后才改的新草稿';
+  act(()=>node().emit({type:'flushed'}));
+  const start=JSON.parse(latest().sent[0] as string);
+  expect(JSON.parse(latest().sent.at(-1) as string)).toEqual({type:'finish',turnId:'turn',lastSeq:0,draft:'第一版草稿'});
+  expect(hook.result.current.submittedDraftRef.current).toBe('第一版草稿');
+  latest().deliver({type:'receipt',turnId:'turn',clientRequestId:start.clientRequestId,sessionId:'session-1',status:'accepted'});
+  await waitFor(()=>expect(accepted).toHaveBeenCalledExactlyOnceWith('session-1'));
+
+  // An older host without the capability keeps the turn transcript-only: no draft on
+  // the wire and no submitted snapshot for the composer to clear against.
+  const legacy=renderHook(()=>useVoiceInput('session-2',target,undefined,'1',()=>'不会被发送的草稿'));
+  await act(async()=>legacy.result.current.start());
+  act(()=>latest().open());
+  await act(async()=>latest().deliver({type:'ready',turnId:'turn-legacy',codec:'pcm_s16le',rate:16000,channels:1}));
+  await waitFor(()=>expect(legacy.result.current.state).toBe('recording'));
+  act(()=>node().emit({type:'pcm',samples:new Int16Array(640).fill(123)}));
+  act(()=>legacy.result.current.finish());
+  act(()=>node().emit({type:'flushed'}));
+  expect(JSON.parse(latest().sent.at(-1) as string)).toEqual({type:'finish',turnId:'turn-legacy',lastSeq:0});
+  expect(legacy.result.current.submittedDraftRef.current).toBeNull();
+});
 test('existing PCM updates an ephemeral RMS meter at most every 100ms without changing wire frames', async () => {
   const hook = await ready();
   const meter = document.createElement('span');

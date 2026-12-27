@@ -43,6 +43,11 @@ type Turn = {
   emptyInput?: boolean;
   checking?: boolean;
   confirmedUnknown?: boolean;
+  /** Pre-voice draft frozen when the user releases the button; sent in the finish frame
+   * only when the host advertised `supportsDraft`, so late flush/ready waits cannot pick
+   * up a draft edited after release. */
+  draftText?: string;
+  supportsDraft?: boolean;
 };
 
 // Bounded local buffer for PCM frames captured between mic grant and server ready (~12s at 40ms/frame).
@@ -229,6 +234,7 @@ export function useVoiceInput(
   prepareTarget?: (signal: AbortSignal, bindTarget: (target: VoiceTurnTarget) => void) => Promise<VoiceTurnTarget>,
   onAccepted?: (sessionId: string, attachmentIds?: string[]) => void,
   account: string | null = null,
+  getDraftText?: () => string,
 ) {
   // Recording phase determines which gestures are available.
   const [state, setState] = useState<VoiceInputState>('idle');
@@ -288,11 +294,16 @@ export function useVoiceInput(
   const scopeRef = useRef(scope);
   const accountRef = useRef(account);
   const acceptedRef = useRef(onAccepted);
+  const getDraftTextRef = useRef(getDraftText);
+  // Draft text actually sent in the finish frame (`null` when none went out); ChatComposer
+  // reads it at settle to decide whether an accepted turn may clear the composer draft.
+  const submittedDraftRef = useRef<string | null>(null);
   useLayoutEffect(() => {
     scopeRef.current = scope;
     accountRef.current = account;
     acceptedRef.current = onAccepted;
-  }, [scope,account,onAccepted]);
+    getDraftTextRef.current = getDraftText;
+  }, [scope,account,onAccepted,getDraftText]);
 
   const clearCaptureTimers = useCallback((turn: Turn) => {
     clearTimeout(turn.firstFrameTimer);
@@ -450,6 +461,9 @@ export function useVoiceInput(
       dispose(turn, 'empty');
       return;
     }
+    // The frozen draft rides only to hosts that advertised the capability; without the
+    // flag (older host) the turn stays transcript-only and the composer keeps its draft.
+    const draftText = turn.supportsDraft && turn.draftText ? turn.draftText : undefined;
     turn.intent = 'finished';
     if (turn.target) rememberVoiceReceipt(turn.account,turn.target.sessionId,turn.requestId);
     clearTimeout(turn.timer);
@@ -459,8 +473,9 @@ export function useVoiceInput(
       bufferedAmount: turn.socket?.bufferedAmount,
     });
     try {
-      turn.socket?.send(JSON.stringify({type:'finish', turnId:turn.turnId,lastSeq:turn.seq - 1}));
-    } catch { void checkReceipt(turn); return; }
+      turn.socket?.send(JSON.stringify({type:'finish', turnId:turn.turnId,lastSeq:turn.seq - 1, ...(draftText ? { draft: draftText } : {})}));
+      submittedDraftRef.current = draftText ?? null;
+    } catch { submittedDraftRef.current = null; void checkReceipt(turn); return; }
     stopAudio(turn);
     // Do not fall into uncertain while buffered PCM bytes are still actively draining over a slow link.
     const waitForReceipt = (lastBuffered: number, stalledSince: number) => {
@@ -1009,6 +1024,7 @@ export function useVoiceInput(
             // Keep the 2s flush deadline intact if finish() already armed it before ready arrived.
             if (turn.intent === 'record') clearTimeout(turn.timer);
             turn.turnId = message.turnId;
+            turn.supportsDraft = message.supportsDraft === true;
             const buffered = turn.preBuffer.splice(0, turn.preBuffer.length);
             recordVoiceDiagnostic('ws_ready', {
               elapsedMs: Math.round(performance.now() - turn.startedAt),
@@ -1068,6 +1084,10 @@ export function useVoiceInput(
     }
     resetMeter();
     clearCaptureTimers(turn);
+    // Freeze the pre-voice draft at release: flush and ready waits can outlast the
+    // gesture, and whatever the composer holds later is not what the user dictated onto.
+    turn.draftText = getDraftTextRef.current?.() ?? '';
+    submittedDraftRef.current = null;
     turn.intent = 'flush';
     setState('finalizing');
     clearTimeout(turn.timer);
@@ -1101,5 +1121,5 @@ export function useVoiceInput(
     syncTranscript(null);
     setError(null);
   }, [dispose, state, syncTranscript]);
-  return {state, text, finalText, partialText, error, meterRef, waveformRef, cursorRef, start, finish, cancel, interrupt, toggle, dismiss};
+  return {state, text, finalText, partialText, error, meterRef, waveformRef, cursorRef, submittedDraftRef, start, finish, cancel, interrupt, toggle, dismiss};
 }

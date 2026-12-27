@@ -1849,7 +1849,8 @@ export function useChatComposerState({
     }
   }, [canForceSendQueuedDraft, queuedDraft, sessionKey, clearQueuedDraftOnServer, restoreComposerAfterFailedSubmit, addMessage]);
 
-  // Voice preserves the text draft, while carrying already-uploaded draft attachments.
+  // Voice carries already-uploaded draft attachments; the draft text itself is frozen by
+  // ChatComposer at release and merged into the dictated message by the host on finish.
   const prepareVoiceTarget = useCallback(async (
     signal: AbortSignal,
     bindTarget: (target: VoiceTurnTarget) => void,

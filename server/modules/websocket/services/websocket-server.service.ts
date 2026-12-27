@@ -9,6 +9,8 @@ import { handleShellConnection } from '@/modules/websocket/services/shell-websoc
 import { handleDesktopNotificationsConnection } from '@/modules/notifications/index.js';
 import type { AuthenticatedWebSocketRequest } from '@/shared/types.js';
 
+import { VOICE_MAX_TEXT_FRAME_BYTES } from '../../../../shared/protocol/voice.js';
+
 type WebSocketServerDependencies = {
   verifyClient: Parameters<typeof verifyWebSocketClient>[1];
   chat: Parameters<typeof handleChatConnection>[2];
@@ -95,11 +97,12 @@ export function createWebSocketServer(
     ) => verifyWebSocketClient(info, dependencies.verifyClient)),
   });
 
-  // Voice frames have an independent hard payload limit: chat/shell/plugin
+  // Voice frames have an independent hard payload limit, shared with the gateway's
+  // own text-frame check so a finish frame can carry a draft: chat/shell/plugin
   // limits remain unchanged and unauthenticated audio never reaches a handler.
   const voiceWss = new WebSocketServer({
     noServer: true,
-    maxPayload: 8192,
+    maxPayload: VOICE_MAX_TEXT_FRAME_BYTES,
     perMessageDeflate: false,
     verifyClient: (info: Parameters<VerifyClientCallbackSync<AuthenticatedWebSocketRequest>>[0]) => {
       const request = info.req as AuthenticatedWebSocketRequest;
