@@ -46,13 +46,47 @@ export class LocalAsrService {
   private pending?: ModelSpec;
   private transferBytes?: number;
   private candidate?: WorkerHost;
+  private punctCandidate?: WorkerHost;
   private host = this.createHost();
+  private turnHosts = new Map<string, WorkerHost>();
+  private retiredHosts = new Set<WorkerHost>();
   private punctEnabled = false;
   private punctStage: 'disabled' | 'downloading' | 'warming' | 'ready' | 'error' = 'disabled';
   private punctBytes = 0;
   private punctError?: string;
   private punctJob?: Promise<void>;
   private punctAborter?: AbortController;
+  private safeErrorCode(error: unknown, fallback: string): string {
+    const raw = error instanceof Error ? error.message : '';
+    return knownErrors.has(raw) ? raw : fallback;
+  }
+  private logDiagnostic(scope: string, code: string) {
+    console.warn('[local-asr]', scope, code);
+  }
+  private hasActiveTurns(): boolean {
+    if (this.host.active > 0) return true;
+    for (const host of this.retiredHosts) {
+      if (host.active > 0) return true;
+    }
+    return false;
+  }
+  private stopRetiredHosts() {
+    for (const host of this.retiredHosts) host.stop();
+    this.retiredHosts.clear();
+  }
+  private retireHost(previous: WorkerHost) {
+    if (previous.active === 0) {
+      previous.stop();
+      return;
+    }
+    this.retiredHosts.add(previous);
+  }
+  private drainRetiredHost(host: WorkerHost) {
+    if (this.retiredHosts.has(host) && host.active === 0) {
+      this.retiredHosts.delete(host);
+      host.stop();
+    }
+  }
   private createHost() {
     const host = new WorkerHost(() => {
       if (this.host !== host) return;
@@ -102,7 +136,8 @@ export class LocalAsrService {
     if (!this.punctEnabled) return undefined;
     try {
       return await this.verifyPunctModelFile();
-    } catch {
+    } catch (error) {
+      this.logDiagnostic('punctuation-verify', this.safeErrorCode(error, 'invalid-model'));
       return undefined;
     }
   }
@@ -114,16 +149,25 @@ export class LocalAsrService {
         this.code = error;
         return;
       }
+      let hasPunctMarker = false;
       try {
         await access(this.punctMarker);
-        const punctDir = path.join(await realpath(this.root), cacheName(punctuationModel));
-        await this.model.verify(punctDir, punctuationModel);
-        this.punctEnabled = true;
-        this.punctStage = 'ready';
-        this.punctBytes = modelBytes(punctuationModel);
+        hasPunctMarker = true;
       } catch {
-        this.punctEnabled = false;
-        this.punctStage = 'disabled';
+        hasPunctMarker = false;
+      }
+      if (hasPunctMarker) {
+        try {
+          const punctDir = path.join(await realpath(this.root), cacheName(punctuationModel));
+          await this.model.verify(punctDir, punctuationModel);
+          this.punctEnabled = true;
+          this.punctStage = 'ready';
+          this.punctBytes = modelBytes(punctuationModel);
+        } catch (verifyError) {
+          this.logDiagnostic('punctuation-verify', this.safeErrorCode(verifyError, 'invalid-model'));
+          this.punctEnabled = false;
+          this.punctStage = 'disabled';
+        }
       }
       try {
         const marker = (await readFile(this.marker, 'utf8')).trim();
@@ -150,7 +194,7 @@ export class LocalAsrService {
       language: 'zh-en', license: 'Apache-2.0', error: this.code,
       catalog: catalog.map(present),
       pendingModel: this.pending ? present(this.pending) : undefined,
-      active: this.host.active > 0,
+      active: this.hasActiveTurns(),
       transferBytes: this.transferBytes,
       punctuation: {
         enabled: this.punctEnabled,
@@ -296,7 +340,7 @@ export class LocalAsrService {
     this.acting = true;
     try {
       if (['enable', 'retry', 'import'].includes(action)) {
-        if (this.host.active || this.job || this.punctJob) throw new Error('busy');
+        if (this.hasActiveTurns() || this.job || this.punctJob) throw new Error('busy');
         if (this.stage === 'ready' && spec === this.current) return this.status();
         this.clearRecovery();
         if (this.stage !== 'ready') {
@@ -305,7 +349,7 @@ export class LocalAsrService {
         }
         this.begin(true, action === 'import', spec);
       } else if (['cancel', 'disable', 'remove'].includes(action)) {
-        if (action === 'remove' && (this.host.active || this.job || this.punctJob)) throw new Error('busy');
+        if (action === 'remove' && (this.hasActiveTurns() || this.job || this.punctJob)) throw new Error('busy');
         if (action === 'remove' && spec !== this.current) {
           await rm(path.join(this.root, cacheName(spec)), { force: true, recursive: true });
           return this.status();
@@ -318,6 +362,9 @@ export class LocalAsrService {
         this.candidate?.stop();
         await Promise.all([this.job, this.punctJob]);
         if (action === 'cancel' && (this.stage === 'ready' || switching)) return this.status();
+        this.punctCandidate?.stop();
+        this.stopRetiredHosts();
+        this.turnHosts.clear();
         this.host.stop();
         await rm(this.marker, { force: true });
         if (action === 'remove') await rm(this.directory, { force: true, recursive: true });
@@ -325,7 +372,7 @@ export class LocalAsrService {
         this.code = undefined;
         this.bytes = 0;
       } else if (action === 'enable-punctuation') {
-        if (this.host.active || this.job || this.punctJob) throw new Error('busy');
+        if (this.hasActiveTurns() || this.job || this.punctJob) throw new Error('busy');
         if (this.punctEnabled && this.punctStage === 'ready') return this.status();
         const ctl = (this.punctAborter = new AbortController());
         this.punctError = undefined;
@@ -380,8 +427,12 @@ export class LocalAsrService {
 
           if (next) {
             const previous = this.host;
+            if (this.stopping || this.stage !== 'ready') {
+              throw new Error('worker-unavailable');
+            }
             this.host = next;
-            previous.stop();
+            // Never kill a worker with an active recording; drain it until idle.
+            this.retireHost(previous);
           }
           this.punctEnabled = true;
           this.punctBytes = modelBytes(punctuationModel);
@@ -398,9 +449,9 @@ export class LocalAsrService {
               this.punctError = undefined;
               return;
             }
-            const raw = e instanceof Error ? e.message : '';
             this.punctStage = 'error';
-            this.punctError = knownErrors.has(raw) ? raw : 'model-unavailable';
+            this.punctError = this.safeErrorCode(e, 'model-unavailable');
+            this.logDiagnostic('punctuation', this.punctError);
           })
           .finally(() => {
             this.candidate = undefined;
@@ -408,7 +459,7 @@ export class LocalAsrService {
             this.punctJob = undefined;
           });
       } else if (action === 'disable-punctuation') {
-        if (this.host.active || this.job || this.punctJob) throw new Error('busy');
+        if (this.hasActiveTurns() || this.job || this.punctJob) throw new Error('busy');
         if (!this.punctEnabled && this.punctStage === 'disabled') return this.status();
         const ctl = (this.punctAborter = new AbortController());
         this.punctError = undefined;
@@ -419,11 +470,11 @@ export class LocalAsrService {
             const dir = path.join(await realpath(this.root), cacheName(this.current));
             await next.warmup(dir, this.current.id, undefined);
             ctl.signal.throwIfAborted();
-            if (!next.warm) throw new Error('worker-unavailable');
+            if (!next.warm || this.stopping || this.stage !== 'ready') throw new Error('worker-unavailable');
             await rm(this.punctMarker, { force: true });
             const previous = this.host;
             this.host = next;
-            previous.stop();
+            this.retireHost(previous);
             this.punctEnabled = false;
             this.punctBytes = 0;
             this.punctStage = 'disabled';
@@ -435,9 +486,9 @@ export class LocalAsrService {
                 this.punctError = undefined;
                 return;
               }
-              const raw = err instanceof Error ? err.message : '';
               this.punctStage = 'error';
-              this.punctError = knownErrors.has(raw) ? raw : 'model-unavailable';
+              this.punctError = this.safeErrorCode(err, 'model-unavailable');
+              this.logDiagnostic('punctuation', this.punctError);
             })
             .finally(() => {
               this.candidate = undefined;
@@ -458,8 +509,21 @@ export class LocalAsrService {
   }
   async open(turn: string, sub: Parameters<WorkerHost['open']>[1], error: (code: string) => void) {
     await this.init();
-    if (this.stage !== 'ready' || this.job || this.punctJob || this.acting) throw new Error('not-ready');
-    await this.host.open(turn, sub, error);
+    if (this.stage !== 'ready' || this.job || this.acting) throw new Error('not-ready');
+    const host = this.host;
+    // Register ownership before awaiting IPC ACK so a cancel arriving during a hot-swap routes to `host`.
+    this.turnHosts.set(turn, host);
+    try {
+      await host.open(turn, sub, (code) => {
+        if (this.turnHosts.get(turn) === host) this.turnHosts.delete(turn);
+        error(code);
+        this.drainRetiredHost(host);
+      });
+    } catch (err) {
+      if (this.turnHosts.get(turn) === host) this.turnHosts.delete(turn);
+      this.drainRetiredHost(host);
+      throw err;
+    }
   }
   private clearRecovery() {
     clearTimeout(this.recovery);
@@ -471,16 +535,29 @@ export class LocalAsrService {
     this.aborter?.abort();
     this.punctAborter?.abort();
     this.candidate?.stop();
+    this.punctCandidate?.stop();
+    for (const host of this.retiredHosts) host.stop();
+    this.retiredHosts.clear();
+    this.turnHosts.clear();
     this.host.stop();
   }
   push(turn: string, pcm: Buffer) {
-    return this.host.push(turn, pcm);
+    return (this.turnHosts.get(turn) ?? this.host).push(turn, pcm);
   }
-  finish(turn: string) {
-    return this.host.finish(turn);
+  async finish(turn: string) {
+    const host = this.turnHosts.get(turn) ?? this.host;
+    try {
+      return await host.finish(turn);
+    } finally {
+      if (this.turnHosts.get(turn) === host) this.turnHosts.delete(turn);
+      this.drainRetiredHost(host);
+    }
   }
   cancel(turn: string) {
-    this.host.cancel(turn);
+    const host = this.turnHosts.get(turn) ?? this.host;
+    if (this.turnHosts.get(turn) === host) this.turnHosts.delete(turn);
+    host.cancel(turn);
+    this.drainRetiredHost(host);
   }
 }
 

@@ -131,10 +131,15 @@ export class WorkerHost {
         event: Subtitle;
         text?: string;
         phase?: string;
+        code?: string;
       }) => {
         if (this.generation !== generation || m.generation !== generation) return;
         if (m.kind === 'phase' && (m.phase === 'addon-load' || m.phase === 'model-init')) {
           this.phase = m.phase;
+          return;
+        }
+        if (m.kind === 'diagnostic' && m.code === 'punctuation-inference-error') {
+          this.diagnostic('punctuation-inference-error');
           return;
         }
         if (m.kind === 'startup-error') {

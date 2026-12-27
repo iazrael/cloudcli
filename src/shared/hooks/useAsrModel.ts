@@ -38,8 +38,9 @@ export function useAsrModel(enabled = true, poll = false) {
       if (timer) clearTimeout(timer);
       const result = await fetchModel();
       if (!active || id !== revision) return;
-      // Preserve the last known model capability across transient offline polls so the mic button stays mounted.
-      setModel((previous) => result ?? previous);
+      // On transient poll failure after ready, keep status='ready' so active recordings are not cancelled
+      // and settings does not report model corruption, while flagging error='status-unavailable' to disable new starts.
+      setModel((previous) => result ?? (previous?.status === 'ready' ? { ...previous, error: 'status-unavailable' } : previous));
       // Keep the composer responsive while a model is changing, then return
       // to the low-rate health check. Settings always displays live progress.
       const transitioning = result?.status === 'downloading'
