@@ -25,22 +25,21 @@ export default function SidebarFooter({
   onShowSettings,
   t,
 }: SidebarFooterProps) {
-  // An install with a deployable source repository keeps a standing entry, so
-  // "merge to main, then deploy from the phone" always has a place to click;
-  // it highlights only when there is something to deploy or a job is running.
+  // The entry only renders when there is something to do: a deployable update,
+  // a running job, or a broken deploy configuration. An up-to-date install
+  // stays quiet — "merge to main" makes the entry reappear on the next status
+  // poll as a highlighted deploy action.
   const deployEntry = selfUpdate.deployConfigured;
-  const highlighted = selfUpdate.updateAvailable || selfUpdate.isUpdating || (!deployEntry && updateAvailable);
-  const showUpdateEntry = highlighted || deployEntry;
   const status = selfUpdate.status;
+  const deployUnavailable = deployEntry && status != null && !status.supported;
+  const highlighted = selfUpdate.updateAvailable || selfUpdate.isUpdating || (!deployEntry && updateAvailable);
+  const showUpdateEntry = highlighted || deployUnavailable;
   const [updateTitle, updateHint] = (() => {
     if (selfUpdate.isUpdating) return [t('version.updating'), t('version.viewProgress')];
     if (deployEntry) {
       if (selfUpdate.updateAvailable) return [t('version.deployAvailable'), t('version.deployActionHint')];
-      return [
-        status && !status.supported ? t('version.deployUnavailable')
-          : t('version.deployUpToDate', { version: status?.repoVersion ?? '—' }),
-        t('version.deployOpenHint'),
-      ];
+      // Only the broken-config state still renders; up-to-date hides the entry.
+      return [t('version.deployUnavailable'), t('version.deployOpenHint')];
     }
     const hint = t('version.updateAvailable');
     if (selfUpdate.updateAvailable) {

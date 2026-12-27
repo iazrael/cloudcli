@@ -6,11 +6,11 @@ import SidebarFooter from '@/modules/sidebar/SidebarFooter';
 import type { SystemUpdateController, SystemUpdateStatus } from '@/shared/types';
 
 /**
- * Pins the standing deploy entry of the sidebar footer: an install with a
- * deployable source repository (`deployConfigured`) always shows the row so
- * "merge to main, then deploy" has a place to click, highlighting only while
- * there is something to deploy or a job runs. Installs without one keep the
- * old availability-gated banner.
+ * Pins the deploy entry of the sidebar footer: an install with a deployable
+ * source repository (`deployConfigured`) shows the row only while there is
+ * something to do — a deployable build, a running job, or a broken deploy
+ * configuration — and stays hidden when the build is up to date. Installs
+ * without one keep the old availability-gated banner.
  */
 
 const identityT = ((key: string) => key) as unknown as TFunction;
@@ -56,11 +56,11 @@ function renderFooter(selfUpdate: SystemUpdateController, updateAvailable = fals
 }
 
 describe('SidebarFooter deploy entry', () => {
-    it('keeps the entry visible and neutral while the build is up to date', () => {
+    it('hides the entry entirely while the build is up to date', () => {
         renderFooter(makeController(makeStatus()));
-        // The footer renders desktop and mobile variants; both appear in the DOM.
-        expect(screen.getAllByText('version.deployUpToDate').length).toBeGreaterThan(0);
-        expect(screen.getAllByText('version.deployOpenHint').length).toBeGreaterThan(0);
+        // Neither the neutral build row nor the deploy-status hint renders.
+        expect(screen.queryByText('version.deployUpToDate')).toBeNull();
+        expect(screen.queryByText('version.deployOpenHint')).toBeNull();
     });
 
     it('highlights a deployable source repository and opens the version modal', () => {
