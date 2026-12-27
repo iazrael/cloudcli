@@ -288,8 +288,7 @@
   },
   "botsSubTabs": {
     "models": "Background Models",
-    "retrieval": "Retrieval & Knowledge",
-    "perBotAutomationHint": "Scheduled memory dreaming (toggle, window, and optional dedicated model) and autonomous workbench checks (quiet hours, daily cap) are configured per Bot under Configure → Automation & Memory."
+    "retrieval": "Retrieval & Knowledge"
   },
   "botExternalMemory": {
     "sectionTitle": "External Read-only Knowledge Bases",

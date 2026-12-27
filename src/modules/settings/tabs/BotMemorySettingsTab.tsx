@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Cpu, Database, Info, Loader2, RefreshCw, RotateCcw, Sparkles, XCircle } from 'lucide-react';
+import { CheckCircle2, Cpu, Database, Loader2, RefreshCw, RotateCcw, Sparkles, XCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import SettingsToggle from '@/modules/settings/SettingsToggle';
@@ -302,10 +302,6 @@ export function BotMemorySettingsTab() {
       {subTab === 'models' ? (
         <div className="space-y-4">
           <BotConsolidationSettingsSection />
-          <div className="flex items-start gap-2 rounded-lg border border-border/75 bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground">
-            <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-primary" />
-            <span>{t('botsSubTabs.perBotAutomationHint')}</span>
-          </div>
         </div>
       ) : (
         <div className="space-y-6">

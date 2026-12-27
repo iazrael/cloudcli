@@ -288,8 +288,7 @@
   },
   "botsSubTabs": {
     "models": "后台模型",
-    "retrieval": "检索与知识库",
-    "perBotAutomationHint": "定时梦境整理（开关、时间段与专属梦境模型）以及工作台自主复查（免打扰时段、每日上限）已移至各 Bot 的「配置 → 自动化与记忆」页签中独立管理。"
+    "retrieval": "检索与知识库"
   },
   "botExternalMemory": {
     "sectionTitle": "外部只读知识库",
