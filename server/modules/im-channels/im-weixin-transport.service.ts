@@ -1,5 +1,9 @@
 /** Thin host boundary for the optional standalone Chat SDK Weixin package. No iLink protocol lives here. */
-import { Chat, type Adapter, type Message } from 'chat';
+import { chmodSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+import type { WeixinBatchInbox, WeixinAdapter, OrderedReceipt } from '@azrael/chat-adapter-weixin';
+import { Chat, type Adapter } from 'chat';
 
 import type { WeixinCredentials } from '@/shared/index.js';
 import type { ImConnectionRow, ImConnectionStatus, ImInboundEvent } from '@/shared/types.js';
@@ -7,7 +11,7 @@ import { AppError } from '@/shared/utils.js';
 
 import type { ImPlatformTransport } from './im-connection-manager.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
-import { transcribeWeixinVoice } from './im-weixin-voice.service.js';
+import { readWeixinBatch, weixinReplyParts } from './im-weixin-media.service.js';
 import { SqliteImStateAdapter } from './im-state-adapter.service.js';
 
 type LoginOptions = {
@@ -21,18 +25,20 @@ type LoginOptions = {
 };
 type Peer = {accountId: string; userId: string};
 type WxAdapter = Adapter<Peer, unknown> & {
+  postOrdered: WeixinAdapter['postOrdered'];
   postText(threadId: string, text: string, options: {sendId: string}): Promise<{id: string}>;
   disconnect(): Promise<void>;
   startTyping?(threadId: string): Promise<void>;
   stopTyping?(threadId: string): Promise<void>;
 };
-type Inbound = {accountId: string; eventId: string; threadId: string; message: Message};
 type WxModule = {
+  WeixinBatchInbox: typeof WeixinBatchInbox;
   ILINK_PROTOCOL_VERSION: string;
   startWeixinLogin(options: LoginOptions): Promise<{accountId: string; token: string; baseUrl: string; userId?: string}>;
   createWeixinAdapter(options: {
     accountId: string; ownerId: string; token: string; baseUrl: string; mediaEnabled: true;
-    durableInbound(event: Inbound): Promise<void>;
+    messageBatching: WeixinBatchInbox;
+    orderedSending: {bindingVersion:string};
     onConnectionState(state: {status: string}): void;
   }): WxAdapter;
   decodeThreadId(threadId: string): Peer;
@@ -52,7 +58,7 @@ export async function loadWeixinPackage(): Promise<WxModule> {
   }
   if (pkg.ILINK_PROTOCOL_VERSION !== '3.0.0-beta-1' || typeof pkg.createWeixinAdapter !== 'function'
     || typeof pkg.startWeixinLogin !== 'function' || typeof pkg.decodeThreadId !== 'function'
-    || typeof pkg.markdownToPlainText !== 'function') {
+    || typeof pkg.WeixinBatchInbox !== 'function' || typeof pkg.markdownToPlainText !== 'function') {
     throw new AppError('微信适配器版本不兼容。', {code: 'IM_WEIXIN_PACKAGE_INCOMPATIBLE', statusCode: 503});
   }
   return pkg as WxModule;
@@ -81,81 +87,133 @@ export async function createWeixinTransport(input: {
     const current = db.getConnectionById(connection.connection_id);
     return !stopped && current?.enabled === 1 && current.credential_ref === connection.credential_ref;
   };
-  const adapter = pkg.createWeixinAdapter({
-    ...credentials, mediaEnabled: true,
-    async durableInbound({accountId,eventId,threadId,message}) {
-      if (!isCurrent()) throw new Error('Weixin connection stopped.');
-      const peer = pkg.decodeThreadId(threadId);
-      if (accountId !== credentials.accountId || peer.accountId !== accountId || peer.userId !== credentials.ownerId
-        || message.author.userId !== peer.userId || message.author.isMe || message.author.isBot === true) return;
-      if (!eventId) return;
-      // The adapter merges regular text and any Weixin voice transcript into message.text.
-      const source = message.text.trim() ? 'weixin_text' : 'local_asr';
-      const text = source === 'weixin_text' ? message.text : await transcribeWeixinVoice(message.attachments);
-      if (!isCurrent()) throw new Error('Weixin connection stopped.');
-      if (!text.trim()) return;
-      await input.onInbound({connectionId:connection.connection_id,platform:'weixin',workspaceId:accountId,
-        externalUserId:peer.userId,channelId:threadId,eventId,messageTs:message.id,replyThreadTs:null,
-        isDM:true,isSelf:false,isSystemChange:false,text});
-      console.info('[ImWeixinTransport] Inbound text', { source, at: new Date().toISOString() });
-    },
-    onConnectionState({status}) {
-      if (!db.isHealthy() || !isCurrent()) return;
-      if (status === 'disconnected') {
-        console.warn('[ImWeixinTransport] Weixin connection disconnected unexpectedly:', {
-          connectionId: connection.connection_id,
-        });
-        db.setConnectionStatus(connection.connection_id, 'error', '微信连接已断开，请重新启用或重新授权。');
-        input.onUnexpectedDisconnect?.();
-        return;
-      }
-      const mapped: ImConnectionStatus = status === 'connected' ? 'connected'
-        : status === 'connecting' || status === 'retrying' ? 'connecting'
-        : status === 'reauthorization-required' ? 'error' : 'disconnected';
-      db.setConnectionStatus(connection.connection_id,mapped,status === 'reauthorization-required' ? '请重新授权微信。' : null);
-    },
-  });
-  const chat = new Chat({userName:'cloudcli',adapters:{weixin:adapter},state:new SqliteImStateAdapter(db,connection.connection_id)});
-  return {
-    async start() { try { await chat.initialize(); } catch (e) { stopped = true; await adapter.disconnect(); throw e; } },
-    async stop() { stopped = true; try {await adapter.disconnect();} finally {await chat.shutdown();} },
-    async startTyping(channelId) {
-      if (!isCurrent() || typeof adapter.startTyping !== 'function') return;
-      try { await adapter.startTyping(channelId); } catch { console.warn('[IM] Weixin adapter could not start typing indicator.'); }
-    },
-    async stopTyping(channelId) {
-      if (!isCurrent() || typeof adapter.stopTyping !== 'function') return;
-      try { await adapter.stopTyping(channelId); } catch { console.warn('[IM] Weixin adapter could not stop typing indicator.'); }
-    },
-    async editMessage() {return {ok:false,rateLimited:false,permanent:true,error:'微信不支持编辑消息。'};},
-    async postMessage({channelId,threadTs,markdown,sendId}) {
-      if (!sendId || threadTs || !isCurrent()) return {ok:false,rateLimited:false,permanent:true,error:'无效的微信出件。'};
-      let plain: string;
-      try {
-        const peer = pkg.decodeThreadId(channelId);
-        if (peer.accountId !== credentials.accountId || peer.userId !== credentials.ownerId) throw new Error();
-        plain = pkg.markdownToPlainText(markdown);
-      } catch {return {ok:false,rateLimited:false,permanent:true,error:'微信收件人或内容无效。'};}
-      if (!plain.trim()) {
-        return {ok:false,rateLimited:false,permanent:true,error:'微信回复内容为空。'};
-      }
-      try {
-        const result = await adapter.postText(channelId,plain,{sendId});
-        return {ok:true,messageTs:result.id};
-      } catch (e) {
-        const error = e as {name?:string;message?:string;outcome?:string;acceptedSegments?:number} | null;
-        // Errors thrown by adapter pre-flight checks occur strictly before any HTTP sendMessage call.
-        if (error?.name === 'ValidationError') {
-          return {ok:false,rateLimited:false,permanent:true,error:'微信会话上下文不可用或内容无效，请重新发消息后再试。'};
-        }
-        if (typeof error?.message === 'string' && /^(WeixinAdapter is not initialized|Weixin session stale|Weixin connection lease lost)/.test(error.message)) {
-          return {ok:false,rateLimited:false,permanent:false,error:'微信连接暂不可用，请检查连接状态或重新授权。'};
-        }
-        // Unknown exceptions after entering the send path cannot prove that no segment was accepted.
-        const rejected = error?.outcome === 'rejected' && error.acceptedSegments === 0;
-        return {ok:false,rateLimited:false,permanent:rejected,uncertain:!rejected,
-          error:rejected?'微信拒绝了此次发送。':'微信投递结果未知，需核对，不自动重发。'};
-      }
-    },
+  const { accountId, ownerId } = credentials;
+  const connectionId = connection.connection_id;
+  const binding = db.findActiveBinding(connectionId, accountId, ownerId);
+  if (!binding) throw new Error('Weixin owner binding unavailable.');
+  const bindingVersion = binding.binding_id + ':' + connection.credential_ref;
+  const bindingFor = (threadId: string) => {
+    const peer = pkg.decodeThreadId(threadId);
+    if (!isCurrent() || peer.accountId !== accountId || peer.userId !== ownerId) return null;
+    return db.findActiveBinding(connectionId, accountId, ownerId)?.binding_id === binding.binding_id ? bindingVersion : null;
   };
+  const batchPath = db.weixinBatchPath(connectionId);
+  if (batchPath !== ':memory:') mkdirSync(dirname(batchPath), {recursive:true,mode:0o700});
+  const { DatabaseSync } = await import('node:sqlite');
+  const storage = new DatabaseSync(batchPath);
+  try {
+    if (batchPath !== ':memory:') chmodSync(batchPath, 0o600);
+    const inbox: WeixinBatchInbox = new pkg.WeixinBatchInbox({
+      db:storage, accountId, bindingFor,
+      isCommand: text => /^\s*[!/]/u.test(text),
+      async receive(batch) {
+        const {threadId, id:eventId} = batch;
+        if (batch.command) return;
+        const namespace = 'conn:' + connectionId + ':wx-in';
+        const cached = db.sdkStateGet(namespace, eventId);
+        const payload = cached ? JSON.parse(cached) : await readWeixinBatch(batch, inbox);
+        await batch.assertAuthorized();
+        if (bindingFor(threadId) !== batch.bindingVersion) throw new Error('Weixin binding changed');
+        const {text,source,attachments} = payload;
+        if (!text) return;
+        // Keep attachment paths stable across queue backpressure and crash replay.
+        if (!cached && attachments.length) db.sdkStateSet(namespace,eventId,JSON.stringify(payload),null);
+        await input.onInbound({connectionId,platform:'weixin',workspaceId:accountId,
+          externalUserId:ownerId,channelId:threadId,eventId,messageTs:eventId,replyThreadTs:null,
+          isDM:true,isSelf:false,isSystemChange:false,text});
+        console.info('[ImWeixinTransport] Inbound text', { source, at: new Date().toISOString() });
+      },
+    });
+    inbox.purgeTerminal(Date.now());
+    const adapter = pkg.createWeixinAdapter({
+      ...credentials, mediaEnabled: true, messageBatching:inbox,
+      orderedSending: { bindingVersion },
+      onConnectionState({status}) {
+        if (!db.isHealthy() || !isCurrent()) return;
+        if (status === 'disconnected') {
+          console.warn('[ImWeixinTransport] Weixin connection disconnected unexpectedly:', {
+            connectionId: connection.connection_id,
+          });
+          db.setConnectionStatus(connection.connection_id, 'error', '微信连接已断开，请重新启用或重新授权。');
+          input.onUnexpectedDisconnect?.();
+          return;
+        }
+        const mapped: ImConnectionStatus = status === 'connected' ? 'connected'
+          : status === 'connecting' || status === 'retrying' ? 'connecting'
+          : status === 'reauthorization-required' ? 'error' : 'disconnected';
+        db.setConnectionStatus(connection.connection_id,mapped,status === 'reauthorization-required' ? '请重新授权微信。' : null);
+      },
+    });
+    const chat = new Chat({userName:'cloudcli',adapters:{weixin:adapter},state:new SqliteImStateAdapter(db,connection.connection_id)});
+    const cleanup = setInterval(() => {
+      try { inbox.purgeTerminal(Date.now()); }
+      catch { console.warn('[IM] Could not clean delivered Weixin batches.'); }
+    }, 60000);
+    cleanup.unref();
+    const close = async () => {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(cleanup);
+      try { await adapter.disconnect(); }
+      finally {
+        try { await chat.shutdown(); }
+        finally { storage.close(); }
+      }
+    };
+    return {
+      async start() { try { await chat.initialize(); } catch (e) { await close(); throw e; } },
+      stop:close,
+      async startTyping(channelId) {
+        if (!isCurrent() || typeof adapter.startTyping !== 'function') return;
+        try { await adapter.startTyping(channelId); } catch { console.warn('[IM] Weixin adapter could not start typing indicator.'); }
+      },
+      async stopTyping(channelId) {
+        if (!isCurrent() || typeof adapter.stopTyping !== 'function') return;
+        try { await adapter.stopTyping(channelId); } catch { console.warn('[IM] Weixin adapter could not stop typing indicator.'); }
+      },
+      async editMessage() {return {ok:false,rateLimited:false,permanent:true,error:'微信不支持编辑消息。'};},
+      async postMessage({channelId,threadTs,markdown,sendId,weixinFilesKey}) {
+        if (!sendId || threadTs || !isCurrent()) return {ok:false,rateLimited:false,permanent:true,error:'无效的微信出件。'};
+        const snapshot = weixinFilesKey ? db.sdkStateGet('conn:' + connectionId + ':wx-out',weixinFilesKey) : undefined;
+        if (snapshot === null) return {ok:false,rateLimited:false,permanent:true,error:'微信附件不可用。'};
+        let parts;
+        try {
+          if (!bindingFor(channelId)) throw new Error('Invalid peer');
+          parts = weixinReplyParts(markdown,pkg.markdownToPlainText,snapshot);
+        } catch {return {ok:false,rateLimited:false,permanent:true,error:'微信收件人或内容无效。'};}
+        if (!parts.length) return {ok:false,rateLimited:false,permanent:true,error:'微信回复内容为空。'};
+        try {
+          if (parts.length === 1 && parts[0].text) {
+            const result = await adapter.postText(channelId,parts[0].text,{sendId});
+            return {ok:true,messageTs:result.id};
+          }
+          const receipt = await adapter.postOrdered(channelId,parts,{sendId});
+          const last = receipt.parts.at(-1);
+          return {ok:true,messageTs:last?.messageId ?? last?.clientId ?? sendId};
+        } catch (e) {
+          const error = e as {name?:string;message?:string;outcome?:string;acceptedSegments?:number;receipt?:OrderedReceipt} | null;
+          // Errors thrown by adapter pre-flight checks occur strictly before any HTTP sendMessage call.
+          if (error?.name === 'ValidationError') {
+            return {ok:false,rateLimited:false,permanent:true,error:'微信会话上下文不可用或内容无效，请重新发消息后再试。'};
+          }
+          if (typeof error?.message === 'string' && /^(WeixinAdapter is not initialized|Weixin session stale|Weixin connection lease lost)/.test(error.message)) {
+            return {ok:false,rateLimited:false,permanent:false,error:'微信连接暂不可用，请检查连接状态或重新授权。'};
+          }
+          const receipt = error?.receipt;
+          if (receipt?.sendId === sendId && receipt.threadId === channelId
+            && receipt.parts.some(part => part.status === 'not-attempted')
+            && receipt.parts.every(part => part.status === 'accepted' || part.status === 'not-attempted')) {
+            return {ok:false,rateLimited:false,permanent:false,error:'微信上传中断，将从未投递的部分继续。'};
+          }
+          // Unknown exceptions after entering the send path cannot prove that no segment was accepted.
+          const rejected = error?.outcome === 'rejected' && error.acceptedSegments === 0;
+          return {ok:false,rateLimited:false,permanent:rejected,uncertain:!rejected,
+            error:rejected?'微信拒绝了此次发送。':'微信投递结果未知，需核对，不自动重发。'};
+        }
+      },
+    };
+  } catch (error) {
+    storage.close();
+    throw error;
+  }
 }

@@ -14,7 +14,8 @@
 
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createCipheriv, randomBytes } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -67,6 +68,7 @@ async function withImTestHarness(
     botsRuntime: ReturnType<typeof createBotsRuntime>;
   }) => Promise<void>,
   options: {
+    diskInbox?: boolean;
     onTransportStart?: () => Promise<void>;
     loadWeixin?: typeof loadWeixinPackage;
     onBeforePersistConversation?: (sessionId: string) => void;
@@ -158,6 +160,7 @@ async function withImTestHarness(
     botsRuntime,
     runtime: fakeRuntime,
     installMode: 'npm',
+    imDatabasePath: options.diskInbox ? path.join(tempDir,'im.db') : undefined,
     loadWeixin: options.loadWeixin,
     onBeforePersistConversation: options.onBeforePersistConversation,
     transportFactory: () => ({
@@ -693,7 +696,8 @@ test('published adapter → durable inbox → Bot turn → final owner DM (offli
   const sent: Array<{to_user_id:string;item_list:{text_item:{text:string}}[]}> = [];
   const typingStatuses: number[] = [];
   let loseReplyAfterSending = false;
-  const peers = [['stranger','unauthorized'],['owner','/new'],['owner','hello from Weixin']];
+  let now = Date.now();
+  const peers = [['stranger','unauthorized'],['owner','/new'],['owner','hello from Weixin'],['owner','second line']];
   const fetchFn:typeof fetch = async (url, init) => {
     const pathname = new URL(String(url)).pathname;
     if (pathname.endsWith('/getupdates')) return Response.json({get_updates_buf:'next',msgs:peers.map(([peer,text],i)=>({
@@ -770,7 +774,8 @@ test('published adapter → durable inbox → Bot turn → final owner DM (offli
     assert.ok(poll);
     // Capacity failure is not a receipt; the adapter must replay this batch.
     const full = t.mock.method(m.db,'countPendingInboxForBot',()=>Number.MAX_SAFE_INTEGER);
-    await assert.rejects(poll);
+    await poll();
+    assert.ok(full.mock.callCount() > 0);
     assert.equal(m.db.listRecentInboxByConnection(conn.connection_id).length,0);
     assert.equal(sent.length,0);
     full.mock.restore();
@@ -782,7 +787,7 @@ test('published adapter → durable inbox → Bot turn → final owner DM (offli
     assert.ok(typingStatuses.includes(2), 'Weixin turn should emit typing cancel (status=2)');
     assert.equal(m.db.listRecentInboxByConnection(conn.connection_id).length,1);
     assert.equal(sent[0].to_user_id,'owner');
-    assert.match(sent[0].item_list[0].text_item.text,/hello from Weixin/);
+    assert.match(sent[0].item_list[0].text_item.text,/hello from Weixin[\s\S]*second line/);
     const inbox = m.db.listRecentInboxByConnection(conn.connection_id)[0];
     assert.ok(m.db.listOutboxByInboxId(inbox.inbox_id).every(r=>r.status==='sent'));
     const info = t.mock.method(console, 'info', () => {});
@@ -815,21 +820,26 @@ test('published adapter → durable inbox → Bot turn → final owner DM (offli
     await poll();
     assert.equal(runtimeCalls.length,4);
     assert.equal(sent.length,4,'the same final reply must not be automatically posted again');
-  },{loadWeixin:async()=>({...pkg,createWeixinAdapter(options){
-    const overrides={...options,fetchFn,polling:{enabled:false},
-      async durableInbound(event: Parameters<typeof options.durableInbound>[0]) {
-        if (event.message.text === 'audio fixture') {
-          const silk = await encode(Buffer.alloc(3200), 16000);
-          event.message.text = '';
-          event.message.attachments.push({
-            type: 'audio', mimeType: 'audio/silk', fetchData: async () => Buffer.from(silk.data),
-          });
-        }
-        await options.durableInbound(event);
-      },
-    };
+  },{loadWeixin:async()=>({...pkg,
+    WeixinBatchInbox: class extends pkg.WeixinBatchInbox {
+      constructor(options: ConstructorParameters<typeof pkg.WeixinBatchInbox>[0]) {
+        super({...options,clock:()=>now});
+      }
+      override async ingest(event: Parameters<InstanceType<typeof pkg.WeixinBatchInbox>['ingest']>[0]) {
+        if (event.text !== 'audio fixture') return super.ingest(event);
+        const silk = await encode(Buffer.alloc(3200),16000);
+        return super.ingest({...event,text:'',parts:[{type:'attachment',index:0}],
+          attachments:[{type:'audio',mimeType:'audio/silk',fetchData:async()=>Buffer.from(silk.data)}]});
+      }
+    },
+    createWeixinAdapter(options){
+    const overrides={...options,fetchFn,polling:{enabled:false}};
     const adapter=pkg.createWeixinAdapter(overrides) as ReturnType<typeof pkg.createWeixinAdapter> & {pollOnce():Promise<void>};
-    poll=()=>adapter.pollOnce();
+    poll=async()=>{
+      await adapter.pollOnce();
+      now += 3000;
+      await options.messageBatching.flushDue();
+    };
     return adapter;
   }})});
 });
@@ -1081,4 +1091,104 @@ test('auto-connect skips a transport already connected from the web UI', async t
     await manager.startAllEnabled();
     assert.equal(starts, 1);
   }, { onTransportStart: async () => { starts++; } });
+});
+
+test('Weixin restarts mid-batch, passes actual image/file bytes to one run and posts ordered results', async () => {
+  const pkg = await loadWeixinPackage();
+  const png = await (await import('sharp')).default({create:{width:1,height:1,channels:3,background:'red'}}).png().toBuffer();
+  const key = randomBytes(16);
+  const media = (id:string) => ({encrypt_query_param:id, aes_key:key.toString('base64')});
+  const items = [
+    {type:1,text_item:{text:'对照截图和日志'}},
+    {type:2,image_item:{media:media('image')}},
+    {type:4,file_item:{media:media('file'),file_name:'events.log'}},
+    {type:1,text_item:{text:'请交付结果'}},
+  ];
+  const sent: {type:number; file_item?:{file_name:string};text_item?:{text:string}}[] = [];
+  let now = Date.now();
+  let poll!: () => Promise<void>;
+  let flush!: () => Promise<void>;
+  let failUpload = true;
+  const fetchFn:typeof fetch = async (url,init) => {
+    const {pathname,searchParams} = new URL(String(url));
+    if (pathname.endsWith('/getupdates')) return Response.json({get_updates_buf:'next',msgs:items.map((item,i)=>({
+      message_type:1,from_user_id:'owner',to_user_id:'media',message_id:i+1,context_token:'fixture',item_list:[item],
+    }))});
+    if (pathname.endsWith('/download')) {
+      const cipher = createCipheriv('aes-128-ecb',key,null);
+      return new Response(Buffer.concat([cipher.update(searchParams.get('encrypted_query_param') === 'image' ? png : Buffer.from('log')),cipher.final()]));
+    }
+    if (pathname.endsWith('/getuploadurl')) return Response.json({ret:0,upload_param:'upload'});
+    if (pathname.endsWith('/upload')) {
+      if (failUpload) {
+        failUpload = false;
+        throw new Error('Temporary CDN failure');
+      }
+      return new Response('',{headers:{'x-encrypted-param':'uploaded'}});
+    }
+    if (pathname.endsWith('/sendmessage')) sent.push(JSON.parse(String(init?.body)).msg.item_list[0]);
+    return Response.json({ret:0,typing_ticket:'typing'});
+  };
+  await withImTestHarness(async ({tempDir,imModule:m,botId,userId,setRuntimeBehavior,runtimeCalls})=>{
+    const previous = process.env.CLOUDCLI_DATA_DIR;
+    process.env.CLOUDCLI_DATA_DIR = tempDir;
+    try {
+      const credentials = m.credentials.saveWeixinCredentials({
+        accountId:'media',ownerId:'owner',token:'fixture',baseUrl:'https://ilinkai.weixin.qq.com',
+      });
+      const conn = m.db.createWeixinOwnerConnection({botId,displayName:'wx',accountId:'media',ownerId:'owner',
+        principalUserId:userId,...credentials});
+      const id = conn.connection_id;
+      setRuntimeBehavior(async (provider,command,_opts,writer)=>{
+        const dir = command.match(/微信交付目录（仅本轮有效）([^\n]+)/)?.[1];
+        assert.ok(dir);
+        await writeFile(path.join(dir,'1.png'),png);
+        await writeFile(path.join(dir,'2.txt'),'done');
+        writer.send({kind:'text',role:'assistant',provider,id:'out',content:('好'.repeat(239)+'。').repeat(3),timestamp:new Date().toISOString()});
+        return {terminalStatus:'completed'};
+      });
+      await m.connectionManager.startConnection(id);
+      await poll();
+      assert.equal(runtimeCalls.length,0);
+      await m.connectionManager.stopConnection(id);
+      await m.connectionManager.startConnection(id);
+      now += 3000;
+      await flush();
+      await waitUntil(()=>runtimeCalls.length === 1);
+      const {command,options} = runtimeCalls[0];
+      assert.match(command,/对照截图和日志\s+\[图片 1\]\s+\[文件 2\]\s+请交付结果/);
+      assert.equal(options.images[0].mimeType,'image/png');
+      assert.deepEqual(await readFile(options.images[0].path),png);
+      assert.equal(await readFile(options.files[0].path,'utf8'),'log');
+      await waitUntil(()=>sent.length === 5,8000);
+      assert.deepEqual(sent.map(item=>item.type),[1,1,1,2,4]);
+      assert.equal(sent[4].file_item?.file_name,'2.txt');
+      await poll();
+      now += 3000;
+      await flush();
+      assert.equal(runtimeCalls.length,1);
+      assert.equal(m.db.listIssuesByConnectionId(id).failedOutbox.length,0);
+      await m.connectionManager.stopConnection(id);
+      const batchPath = m.db.weixinBatchPath(id);
+      assert.ok((await readFile(batchPath)).length);
+      assert.equal(m.db.deleteConnection(id),true);
+      await assert.rejects(readFile(batchPath),{code:'ENOENT'});
+    } finally {
+      if (previous === undefined) delete process.env.CLOUDCLI_DATA_DIR;
+      else process.env.CLOUDCLI_DATA_DIR = previous;
+    }
+  },{diskInbox:true,loadWeixin:async()=>({...pkg,
+    WeixinBatchInbox: class extends pkg.WeixinBatchInbox {
+      constructor(options: ConstructorParameters<typeof pkg.WeixinBatchInbox>[0]) {
+        super({...options,clock:()=>now});
+      }
+    },
+    createWeixinAdapter(options) {
+      const overrides={...options,fetchFn,polling:{enabled:false}};
+      const adapter=pkg.createWeixinAdapter(overrides) as ReturnType<typeof pkg.createWeixinAdapter> & {pollOnce():Promise<void>};
+      poll=()=>adapter.pollOnce();
+      flush=()=>options.messageBatching.flushDue();
+      return adapter;
+    },
+  })});
 });

@@ -142,7 +142,9 @@ For the Electron desktop app, start Vite first, then run `npm run desktop:dev`. 
 
 ### Optional: WeChat direct messages for workspace Bots (development preview)
 
-Open a Bot’s **IM connections → WeChat** settings, scan with your own account, enter a PIN if prompted, then confirm the binding. Send a plain-text DM to get the final Bot answer. Groups, attachments, voice and WeChat control commands are not supported. Account eligibility is determined by iLink.
+Open a Bot’s **IM connections → WeChat** settings, scan with your own account, enter a PIN if prompted, then confirm the binding. Send text, images, files or voice messages in a DM. For example, send a screenshot and a log, then ask for a report. Messages are grouped after 2 seconds of silence, up to 8 seconds or 10 messages. Image understanding depends on the model. Voice needs a WeChat transcript or local speech recognition. Group chats and WeChat control commands are unsupported. Account eligibility is determined by iLink.
+
+Replies split at paragraphs and sentences, with up to 500 characters per message. Replies over 2,000 characters include a preview and the complete `message.md`. Ask the Bot to send the images or files you want. Each file may be up to 8 MiB. Each reply can include up to 8 files totaling 32 MiB, including the Markdown file. Check CloudCLI if a limit is exceeded.
 
 Use the same WeChat account with only one active CloudCLI installation. Independent hosts / SQLite databases do not share its poll lease.
 

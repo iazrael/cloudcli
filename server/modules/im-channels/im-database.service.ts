@@ -494,6 +494,13 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       return initError;
     },
 
+    /** Separate SQLite store owned by the batch adapter, scoped to one connection. */
+    weixinBatchPath(connectionId: string): string {
+      if (isInMemoryDatabasePath(resolvedPath)) return ':memory:';
+      if (!/^[a-zA-Z0-9_-]+$/.test(connectionId)) throw new Error('Invalid Weixin connection ID');
+      return path.join(resolvedPath + '.weixin', connectionId + '.sqlite');
+    },
+
     // --- Connections ---
     listConnectionsByBotId(botId: string): ImConnectionRow[] {
       return ensureOpen()
@@ -672,7 +679,17 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         const result = conn.prepare('DELETE FROM im_connections WHERE connection_id = ?').run(id);
         return result.changes > 0;
       });
-      return tx(connectionId);
+      const batchPath = this.getConnectionById(connectionId)?.platform === 'weixin'
+        ? this.weixinBatchPath(connectionId) : null;
+      const removed = tx(connectionId);
+      if (removed && batchPath && batchPath !== ':memory:') {
+        // Explicit deletion follows transport shutdown. Disable/restart keeps the inbox intact.
+        for (const suffix of ['', '-journal', '-wal', '-shm']) {
+          try { fs.rmSync(batchPath + suffix, {force:true}); }
+          catch { console.warn('[IM] Weixin batch file cleanup failed.'); }
+        }
+      }
+      return removed;
     },
 
     // --- Identity Bindings ---
@@ -1498,6 +1515,14 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       const conn = ensureOpen();
 
       const tx = conn.transaction(() => {
+        // Drop derived attachment references and private outbound snapshots only after delivery.
+        conn.prepare(`DELETE FROM im_sdk_state AS s WHERE updated_at <= ? AND (
+          (namespace GLOB 'conn:*:wx-in' AND NOT EXISTS (
+            SELECT 1 FROM im_inbox i WHERE 'conn:' || i.connection_id || ':wx-in' = s.namespace
+              AND i.source_message_ts = s.state_key AND i.status NOT IN ('completed','failed','cancelled')))
+          OR (namespace GLOB 'conn:*:wx-out' AND NOT EXISTS (
+            SELECT 1 FROM im_outbox o WHERE o.inbox_id = s.state_key AND o.status NOT IN ('sent','cancelled')))
+        )`).run(contentCutoff);
         const redactedInbox = conn
           .prepare(
             `UPDATE im_inbox

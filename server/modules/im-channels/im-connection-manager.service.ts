@@ -33,6 +33,8 @@ export type ImOutboundSendInput = {
   markdown: string;
   /** Persistent outbox identity, required for Weixin. */
   sendId?: string;
+  /** Private snapshot reference issued by the dispatcher for a final Weixin reply. */
+  weixinFilesKey?: string;
 };
 
 export type ImOutboundEditInput = {

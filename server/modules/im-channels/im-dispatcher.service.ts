@@ -12,8 +12,8 @@
  * - Cross-DB orphan session guard: rolls back newly created Bot sessions if
  *   persisting `im_conversations` fails.
  * - Aggregates visible main-timeline assistant text by `outbound.id`, emits
- *   approval & `bot_profile_propose` notices, chunks replies into fence-safe
- *   `<= 3500` char segments, and delivers reliably via `im_outbox` with 429 backoff.
+ *   approval & `bot_profile_propose` notices, chunks Slack replies and keeps each
+ *   Weixin reply in one outbox row for the adapter's ordered delivery receipts.
  *
  * Consumers: `server/modules/im-channels/index.ts` and module tests.
  */
@@ -33,6 +33,7 @@ import { hasVisibleText } from '@/shared/utils.js';
 
 import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
+import { createWeixinDelivery } from './im-weixin-media.service.js';
 
 const SLACK_SAFE_CHUNK_CHARS = 3500;
 const OUTBOX_MAX_ATTEMPTS = 8;
@@ -617,6 +618,7 @@ export function createImDispatcher(dependencies: {
                 threadTs: item.thread_ts,
                 markdown: item.content_markdown,
                 ...(authCheck.connection.platform === 'weixin' ? {sendId:item.outbox_id} : {}),
+                ...(item.segment_key === 'final:weixin-files' ? {weixinFilesKey:item.inbox_id} : {}),
               });
 
           if (result.ok) {
@@ -679,6 +681,7 @@ export function createImDispatcher(dependencies: {
     }
 
     let claimed: ImInboxRow | null = null;
+    let delivery: Awaited<ReturnType<typeof createWeixinDelivery>> | undefined;
     try {
       claimed = dependencies.db.claimNextQueuedInboxForBot(botId);
       if (!claimed) {
@@ -1046,14 +1049,19 @@ export function createImDispatcher(dependencies: {
         }
       };
 
+      const weixin = connection.platform === 'weixin';
+      if (weixin) delivery = await createWeixinDelivery();
+      const media = weixin && claimed.source_message_ts
+        ? dependencies.db.sdkStateGet('conn:' + connection.connection_id + ':wx-in', claimed.source_message_ts)
+        : null;
       let turnResult;
       try {
         turnResult = await runDetachedChatTurn(
           {
             sessionId,
             userId: claimed.principal_user_id,
-            content: claimed.prompt_text ?? '',
-            options: { permissionMode: inheritedPermissionMode },
+            content: (delivery?.instruction ?? '') + (claimed.prompt_text ?? ''),
+            options: { permissionMode: inheritedPermissionMode, ...(media ? {attachments: JSON.parse(media).attachments} : {}) },
             interruptActiveRun: false,
             botRunSource: 'im',
             botRunToken: lease.runToken,
@@ -1112,7 +1120,7 @@ export function createImDispatcher(dependencies: {
         return true;
       }
 
-      const aggregatedMarkdown = textAccumulator.getAggregatedText();
+      let aggregatedMarkdown = textAccumulator.getAggregatedText();
       const wasAborted = turnResult.terminalStatus === 'interrupted';
       const failed = Boolean(turnResult.error) || turnResult.terminalStatus === 'failed';
 
@@ -1142,12 +1150,26 @@ export function createImDispatcher(dependencies: {
         transitionReaction('ok_hand');
       }
 
+      let hasFiles = false;
+      if (delivery && !failed && !wasAborted) {
+        try {
+          const files = await delivery.collect();
+          if (files.length) {
+            dependencies.db.sdkStateSet('conn:' + connection.connection_id + ':wx-out', claimed.inbox_id, JSON.stringify(files), null);
+            hasFiles = true;
+            aggregatedMarkdown ||= '附件已生成。';
+          }
+        } catch {
+          console.warn('[IM] Weixin delivery rejected or unavailable.');
+          aggregatedMarkdown += '\n附件未发送，请检查文件类型、数量和大小。';
+        }
+      }
       // Atomically commit terminal inbox status + all final outbox segments in one transaction (P2-1).
       const outboxItems = aggregatedMarkdown
-        ? splitMarkdownSegments(aggregatedMarkdown, SLACK_SAFE_CHUNK_CHARS).map((chunk, index) => ({
+        ? (weixin ? [aggregatedMarkdown] : splitMarkdownSegments(aggregatedMarkdown, SLACK_SAFE_CHUNK_CHARS)).map((chunk, index) => ({
             connectionId: connection.connection_id,
             runId: observedRunId,
-            segmentKey: `final:${index}`,
+            segmentKey: hasFiles ? 'final:weixin-files' : `final:${index}`,
             channelId: claimed!.channel_id,
             threadTs: claimed!.reply_thread_ts,
             targetMessageTs: index === 0 ? previewMessageTs : null,
@@ -1197,6 +1219,7 @@ export function createImDispatcher(dependencies: {
       return false;
     } finally {
       lease.release();
+      if (delivery) await delivery.close().catch(() => console.warn('[IM] Weixin staging cleanup failed.'));
     }
   };
 
