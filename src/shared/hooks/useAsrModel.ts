@@ -38,8 +38,9 @@ export function useAsrModel(enabled = true, poll = false) {
       if (timer) clearTimeout(timer);
       const result = await fetchModel();
       if (!active || id !== revision) return;
-      // On poll failure keep the placeholder metadata, but degrade status to error so new recording is disabled.
-      setModel((previous) => result ?? (previous ? { ...previous, status: 'error', error: 'status-unavailable' } : null));
+      // On transient poll failure after ready, keep status='ready' so active recordings are not cancelled
+      // and settings does not report model corruption, while flagging error='status-unavailable' to disable new starts.
+      setModel((previous) => result ?? (previous?.status === 'ready' ? { ...previous, error: 'status-unavailable' } : previous));
       // Keep the composer responsive while a model is changing, then return
       // to the low-rate health check. Settings always displays live progress.
       const transitioning = result?.status === 'downloading'

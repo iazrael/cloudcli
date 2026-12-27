@@ -14,12 +14,13 @@ vi.mock('react-i18next', async (importOriginal) => {
   };
 });
 
+const asrModelFixture = vi.hoisted(() => ({ status: 'ready', error: undefined as string | undefined }));
 const voiceFixture = vi.hoisted(() => ({
   state: 'idle', text: '', error: null as string | null,
   toggle: vi.fn(), cancel: vi.fn(), start: vi.fn(), finish: vi.fn(), dismiss: vi.fn(),
 }));
 vi.mock('@/shared/hooks/useAsrModel', () => ({
-  useAsrModel: () => ({status:'ready'}),
+  useAsrModel: () => asrModelFixture,
 }));
 
 vi.mock('@/modules/chat/hooks/useVoiceInput', () => ({
@@ -386,5 +387,35 @@ describe('ChatComposer fullscreen editor', () => {
     const form = container.querySelector('form') as HTMLFormElement;
     fireEvent.submit(form);
     assert.equal(root.dataset.composerFullscreen, undefined);
+  });
+  test('keeps voice button mounted but disabled on transient status-unavailable poll failure without cancelling active recording', () => {
+    vi.stubGlobal('isSecureContext', true);
+    const prepareVoiceTarget = vi.fn();
+    try {
+      asrModelFixture.status = 'ready';
+      asrModelFixture.error = 'status-unavailable';
+      voiceFixture.state = 'idle';
+      voiceFixture.cancel.mockClear();
+
+      const { rerender, props } = renderComposer({
+        voiceAccount: '1',
+        voiceScope: 'session-1',
+        prepareVoiceTarget,
+      });
+      const micButton = screen.getByRole('button', { name: 'voice.startHint' }) as HTMLButtonElement;
+      assert.equal(micButton.disabled, true);
+
+      // While actively recording, transient status-unavailable must NOT cancel recording or disable stop.
+      voiceFixture.state = 'recording';
+      rerender(<ChatComposer {...props} placeholder="Type a message... " voiceAccount="1" voiceScope="session-1" prepareVoiceTarget={prepareVoiceTarget} />);
+      const stopButton = screen.getByRole('button', { name: 'voice.stopRecording' }) as HTMLButtonElement;
+      assert.equal(stopButton.disabled, false);
+      assert.equal(voiceFixture.cancel.mock.calls.length, 0);
+    } finally {
+      asrModelFixture.status = 'ready';
+      asrModelFixture.error = undefined;
+      voiceFixture.state = 'idle';
+      vi.unstubAllGlobals();
+    }
   });
 });

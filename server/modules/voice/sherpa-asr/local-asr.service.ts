@@ -63,6 +63,17 @@ export class LocalAsrService {
   private logDiagnostic(scope: string, code: string) {
     console.warn('[local-asr]', scope, code);
   }
+  private hasActiveTurns(): boolean {
+    if (this.host.active > 0) return true;
+    for (const host of this.retiredHosts) {
+      if (host.active > 0) return true;
+    }
+    return false;
+  }
+  private stopRetiredHosts() {
+    for (const host of this.retiredHosts) host.stop();
+    this.retiredHosts.clear();
+  }
   private retireHost(previous: WorkerHost) {
     if (previous.active === 0) {
       previous.stop();
@@ -183,7 +194,7 @@ export class LocalAsrService {
       language: 'zh-en', license: 'Apache-2.0', error: this.code,
       catalog: catalog.map(present),
       pendingModel: this.pending ? present(this.pending) : undefined,
-      active: this.host.active > 0,
+      active: this.hasActiveTurns(),
       transferBytes: this.transferBytes,
       punctuation: {
         enabled: this.punctEnabled,
@@ -329,7 +340,7 @@ export class LocalAsrService {
     this.acting = true;
     try {
       if (['enable', 'retry', 'import'].includes(action)) {
-        if (this.host.active || this.job || this.punctJob) throw new Error('busy');
+        if (this.hasActiveTurns() || this.job || this.punctJob) throw new Error('busy');
         if (this.stage === 'ready' && spec === this.current) return this.status();
         this.clearRecovery();
         if (this.stage !== 'ready') {
@@ -338,7 +349,7 @@ export class LocalAsrService {
         }
         this.begin(true, action === 'import', spec);
       } else if (['cancel', 'disable', 'remove'].includes(action)) {
-        if (action === 'remove' && (this.host.active || this.job || this.punctJob)) throw new Error('busy');
+        if (action === 'remove' && (this.hasActiveTurns() || this.job || this.punctJob)) throw new Error('busy');
         if (action === 'remove' && spec !== this.current) {
           await rm(path.join(this.root, cacheName(spec)), { force: true, recursive: true });
           return this.status();
@@ -351,6 +362,9 @@ export class LocalAsrService {
         this.candidate?.stop();
         await Promise.all([this.job, this.punctJob]);
         if (action === 'cancel' && (this.stage === 'ready' || switching)) return this.status();
+        this.punctCandidate?.stop();
+        this.stopRetiredHosts();
+        this.turnHosts.clear();
         this.host.stop();
         await rm(this.marker, { force: true });
         if (action === 'remove') await rm(this.directory, { force: true, recursive: true });
@@ -358,7 +372,7 @@ export class LocalAsrService {
         this.code = undefined;
         this.bytes = 0;
       } else if (action === 'enable-punctuation') {
-        if (this.host.active || this.job || this.punctJob) throw new Error('busy');
+        if (this.hasActiveTurns() || this.job || this.punctJob) throw new Error('busy');
         if (this.punctEnabled && this.punctStage === 'ready') return this.status();
         const ctl = (this.punctAborter = new AbortController());
         this.punctError = undefined;
@@ -445,7 +459,7 @@ export class LocalAsrService {
             this.punctJob = undefined;
           });
       } else if (action === 'disable-punctuation') {
-        if (this.host.active || this.job || this.punctJob) throw new Error('busy');
+        if (this.hasActiveTurns() || this.job || this.punctJob) throw new Error('busy');
         if (!this.punctEnabled && this.punctStage === 'disabled') return this.status();
         const ctl = (this.punctAborter = new AbortController());
         this.punctError = undefined;
@@ -497,12 +511,19 @@ export class LocalAsrService {
     await this.init();
     if (this.stage !== 'ready' || this.job || this.acting) throw new Error('not-ready');
     const host = this.host;
-    await host.open(turn, sub, (code) => {
-      if (this.turnHosts.get(turn) === host) this.turnHosts.delete(turn);
-      error(code);
-      this.drainRetiredHost(host);
-    });
+    // Register ownership before awaiting IPC ACK so a cancel arriving during a hot-swap routes to `host`.
     this.turnHosts.set(turn, host);
+    try {
+      await host.open(turn, sub, (code) => {
+        if (this.turnHosts.get(turn) === host) this.turnHosts.delete(turn);
+        error(code);
+        this.drainRetiredHost(host);
+      });
+    } catch (err) {
+      if (this.turnHosts.get(turn) === host) this.turnHosts.delete(turn);
+      this.drainRetiredHost(host);
+      throw err;
+    }
   }
   private clearRecovery() {
     clearTimeout(this.recovery);

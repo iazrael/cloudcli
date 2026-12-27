@@ -426,6 +426,17 @@ export function useVoiceInput(
   }, [interrupt, closeSharedContext, dispose]);
 
   const start = useCallback(async () => {
+    const current = turnRef.current;
+    if (
+      current &&
+      current.intent === 'finished' &&
+      !current.checking &&
+      !current.confirmedUnknown &&
+      current.target &&
+      !readVoiceReceipt(current.account, current.target.sessionId)
+    ) {
+      dispose(current);
+    }
     if (turnRef.current || !scopeRef.current || !accountRef.current || !prepareTarget) return;
     const pending = readVoiceReceipt(accountRef.current, scopeRef.current);
     if (pending) {
@@ -725,9 +736,9 @@ export function useVoiceInput(
   const dismiss = () => {
     const turn = turnRef.current;
     if (state === 'uncertain' && turn?.target && turn.intent === 'finished') {
-      // Do not unlock a new recording while receipt delivery is still unconfirmed by the server.
-      if (turn.checking || !turn.confirmedUnknown) return;
-      forgetVoiceReceipt(turn.account, turn.target.sessionId, turn.requestId);
+      if (turn.checking) return;
+      // Only forget a server-confirmed unknown receipt; unconfirmed receipts stay in storage until resolved or expired.
+      if (turn.confirmedUnknown) forgetVoiceReceipt(turn.account, turn.target.sessionId, turn.requestId);
       dispose(turn);
       return;
     }

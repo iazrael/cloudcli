@@ -394,7 +394,8 @@ function ChatComposer({
   const punctTransitioning = modelStatus?.punctuation?.status === 'downloading' || modelStatus?.punctuation?.status === 'warming';
   const showVoiceAction = voiceOriginSupported && (voiceActive || Boolean(voiceAccount && modelStatus?.status === 'ready'));
   const voiceActionDisabled = !voiceActive && Boolean(!prepareVoiceTarget || attachmentBlock || isLoading || isInputBlocked ||
-    pendingPermissionRequests.length || openAsyncQuestions?.length || isEditingSentMessage || isSubmitting || punctTransitioning);
+    pendingPermissionRequests.length || openAsyncQuestions?.length || isEditingSentMessage || isSubmitting || punctTransitioning ||
+    modelStatus?.error === 'status-unavailable');
   useEffect(() => {
     if ((voice.state === 'connecting' || voice.state === 'recording') && (!prepareVoiceTarget || pendingPermissionRequests.length ||
       openAsyncQuestions.length || isLoading || isInputBlocked || isEditingSentMessage || modelStatus?.status !== 'ready')) voice.cancel();

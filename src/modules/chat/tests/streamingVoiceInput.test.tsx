@@ -724,7 +724,7 @@ test('unexpected blur, visibility hide, and track end preserve recoverable subti
   hook.unmount();
 });
 
-test('unconfirmed receipt blocks dismiss and duplicate start until server confirms', async () => {
+test('unconfirmed receipt allows explicit dismiss without dropping receipt, blocks auto-resend before TTL, and allows new recording after TTL expires', async () => {
   vi.useFakeTimers();
   try {
     const accepted = vi.fn();
@@ -732,10 +732,12 @@ test('unconfirmed receipt blocks dismiss and duplicate start until server confir
     await act(async () => { await hook.result.current.start(); });
     act(() => latest().open());
     await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-unconfirmed', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+    act(() => latest().deliver({ type: 'partial', turnId: 'turn-unconfirmed', segment: 0, revision: 1, text: '未确认字幕不能当草稿' }));
     act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(5) }));
     act(() => hook.result.current.finish());
     act(() => node().emit({ type: 'flushed' }));
     const { clientRequestId } = JSON.parse(latest().sent[0] as string);
+    const receiptKey = `cloudcli.voiceReceipt.v1:${clientRequestId}`;
     const beforeSockets = sockets.length;
 
     // All 10 status polls fail (network error): server never confirmed uncertain/accepted/failed.
@@ -745,17 +747,28 @@ test('unconfirmed receipt blocks dismiss and duplicate start until server confir
     expect(hook.result.current.state).toBe('uncertain');
     expect(hook.result.current.error).toBe('uncertain');
 
-    // Dismissing an unconfirmed receipt must NOT unlock a new recording or drop the receipt.
+    // 1. Explicit dismiss exits uncertain cleanly, keeps unconfirmed subtitles out of draft, and preserves receipt in storage.
     act(() => hook.result.current.dismiss());
-    expect(hook.result.current.state).toBe('uncertain');
-    await act(async () => { await hook.result.current.start(); });
-    expect(sockets.length).toBe(beforeSockets);
-
-    // Retrying via toggle resolves once the server responds with accepted.
-    api.asrStatus.mockResolvedValueOnce(ok({ status: 'accepted', sessionId: 'session-1', clientRequestId }));
-    await act(async () => { hook.result.current.toggle(); await Promise.resolve(); });
-    expect(accepted).toHaveBeenCalledExactlyOnceWith('session-1');
     expect(hook.result.current.state).toBe('idle');
+    expect(hook.result.current.error).toBeNull();
+    expect(hook.result.current.text).toBe('');
+    expect(accepted).not.toHaveBeenCalled();
+    expect(localStorage.getItem(receiptKey)).not.toBeNull();
+
+    // 2. Before TTL expires, start() queries the pending receipt instead of opening a new socket/re-sending.
+    api.asrStatus.mockRejectedValue(new Error('still-offline'));
+    await act(async () => { await hook.result.current.start(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(sockets.length).toBe(beforeSockets);
+    expect(hook.result.current.state).toBe('uncertain');
+    expect(hook.result.current.error).toBe('uncertain');
+
+    // 3. Once TTL expires, start() on the same page (even without another dismiss) cleans the stale turn and allows a new recording.
+    localStorage.setItem(receiptKey, JSON.stringify({ ...JSON.parse(localStorage.getItem(receiptKey)!), expiresAt: Date.now() - 1 }));
+    await act(async () => { await hook.result.current.start(); });
+    expect(hook.result.current.state).toBe('recording');
+    expect(sockets.length).toBe(beforeSockets + 1);
+    act(() => hook.result.current.cancel());
     hook.unmount();
   } finally { vi.useRealTimers(); }
 });

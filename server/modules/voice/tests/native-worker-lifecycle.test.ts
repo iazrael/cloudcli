@@ -641,3 +641,137 @@ Module.prototype.require = function (id) {
     failRun.messages.some((m) => m.kind === 'diagnostic' && m.code === 'punctuation-inference-error'),
   );
 });
+
+test('retired host active turns block remove/switch, are stopped by disable, and route cancel/failure during pending open ACK', async (t) => {
+  const { catalog, cacheName, defaultModel, punctuationModel } = await import('../sherpa-asr/model-manifest.js');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'asr-retired-host-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, cacheName(defaultModel)));
+  await mkdir(path.join(root, cacheName(catalog[1])));
+  await mkdir(path.join(root, cacheName(punctuationModel)));
+  await writeFile(path.join(root, 'enabled'), cacheName(defaultModel));
+
+  const warm = new Set<WorkerHost>();
+  const activeTurns = new Map<WorkerHost, Set<string>>();
+  const stopped: WorkerHost[] = [];
+  const cancelledOn = new Map<string, WorkerHost>();
+  let holdOpenAck: Promise<void> | undefined;
+  let rejectOpenAck = false;
+  let releasePunct!: () => void;
+  let punctStartedResolve!: () => void;
+  let punctGate: Promise<void> | undefined;
+
+  t.mock.method(WorkerHost.prototype, 'warmup', async function (this: WorkerHost, _dir: string, _id?: string, punctPath?: string) {
+    if (punctPath && punctGate) {
+      punctStartedResolve();
+      await punctGate;
+    }
+    warm.add(this);
+  });
+  t.mock.getter(WorkerHost.prototype, 'warm', function (this: WorkerHost) { return warm.has(this); });
+  t.mock.getter(WorkerHost.prototype, 'active', function (this: WorkerHost) { return activeTurns.get(this)?.size ?? 0; });
+  t.mock.method(WorkerHost.prototype, 'open', async function (this: WorkerHost, turn: string) {
+    let set = activeTurns.get(this);
+    if (!set) { set = new Set(); activeTurns.set(this, set); }
+    set.add(turn);
+    if (holdOpenAck) {
+      await holdOpenAck;
+      if (rejectOpenAck) {
+        set.delete(turn);
+        throw new Error('open-failed');
+      }
+    }
+  });
+  t.mock.method(WorkerHost.prototype, 'cancel', function (this: WorkerHost, turn: string) {
+    cancelledOn.set(turn, this);
+    activeTurns.get(this)?.delete(turn);
+  });
+  t.mock.method(WorkerHost.prototype, 'push', async function (this: WorkerHost, turn: string) {
+    if (!activeTurns.get(this)?.has(turn)) throw new Error('bad-frame');
+  });
+  t.mock.method(WorkerHost.prototype, 'finish', async function (this: WorkerHost, turn: string) {
+    if (!activeTurns.get(this)?.delete(turn)) throw new Error('unknown-turn');
+    return 'ok';
+  });
+  t.mock.method(WorkerHost.prototype, 'stop', function (this: WorkerHost) {
+    warm.delete(this);
+    activeTurns.delete(this);
+    stopped.push(this);
+  });
+
+  const asr = new LocalAsrService(root, { verify: async () => {}, commitMarker: rename }, () => undefined);
+  t.after(() => asr.shutdown());
+  await asr.status();
+  await asr['job'];
+
+  // Part A: open() awaiting ACK during hot-swap -> cancel() must route to original host and stop it.
+  const hostA = asr['host'];
+  let releaseOpenA!: () => void;
+  holdOpenAck = new Promise<void>((resolve) => { releaseOpenA = resolve; });
+  const punctStartedA = new Promise<void>((resolve) => { punctStartedResolve = resolve; });
+  punctGate = new Promise<void>((resolve) => { releasePunct = resolve; });
+
+  await asr.command('enable-punctuation');
+  await punctStartedA;
+  const openingA = asr.open('turn-pending-cancel', noop, noop);
+  await tick();
+  releasePunct();
+  await asr['punctJob'];
+  assert.notEqual(asr['host'], hostA);
+  assert.equal(stopped.includes(hostA), false);
+
+  // Cancel while open() is still awaiting ACK: must route to hostA and retire/stop hostA.
+  asr.cancel('turn-pending-cancel');
+  assert.equal(cancelledOn.get('turn-pending-cancel'), hostA);
+  assert.equal(stopped.includes(hostA), true);
+  releaseOpenA();
+  await openingA;
+  holdOpenAck = undefined;
+
+  // Part B: open() rejects after hot-swap -> retired host is cleaned up and stopped.
+  await asr.command('disable-punctuation');
+  await asr['punctJob'];
+  const hostB = asr['host'];
+  let releaseOpenB!: () => void;
+  holdOpenAck = new Promise<void>((resolve) => { releaseOpenB = resolve; });
+  rejectOpenAck = true;
+  const punctStartedB = new Promise<void>((resolve) => { punctStartedResolve = resolve; });
+  punctGate = new Promise<void>((resolve) => { releasePunct = resolve; });
+
+  await asr.command('enable-punctuation');
+  await punctStartedB;
+  const openingB = asr.open('turn-pending-fail', noop, noop);
+  await tick();
+  releasePunct();
+  await asr['punctJob'];
+  assert.equal(stopped.includes(hostB), false);
+
+  releaseOpenB();
+  await assert.rejects(openingB, /open-failed/);
+  assert.equal(stopped.includes(hostB), true);
+  holdOpenAck = undefined;
+  rejectOpenAck = false;
+
+  // Part C: active turn on retired host blocks remove/switch and is stopped by disable.
+  await asr.command('disable-punctuation');
+  await asr['punctJob'];
+  const hostC = asr['host'];
+  const punctStartedC = new Promise<void>((resolve) => { punctStartedResolve = resolve; });
+  punctGate = new Promise<void>((resolve) => { releasePunct = resolve; });
+  await asr.command('enable-punctuation');
+  await punctStartedC;
+  await asr.open('turn-retired-active', noop, noop);
+  releasePunct();
+  await asr['punctJob'];
+
+  assert.equal((await asr.status()).active, true);
+  await assert.rejects(asr.command('remove'), /busy/);
+  await assert.rejects(asr.command('enable', catalog[1].id), /busy/);
+  await assert.rejects(asr.command('disable-punctuation'), /busy/);
+
+  // disable must stop both current host and retired host so retired turn cannot continue push/finish.
+  await asr.command('disable');
+  assert.equal(stopped.includes(hostC), true);
+  await assert.rejects(asr.push('turn-retired-active', Buffer.alloc(640)), /bad-frame/);
+  await assert.rejects(asr.finish('turn-retired-active'), /unknown-turn/);
+});
