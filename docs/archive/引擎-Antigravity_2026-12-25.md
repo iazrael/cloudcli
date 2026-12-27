@@ -1,28 +1,29 @@
 # 引擎 · Antigravity（存档汇总）
-
 > 已存档：由原 16 篇已落地设计/归档原稿按模块合并而成，供历史决策与实测记录检索。现行文档见 [docs/core/providers.md](../core/providers.md) · [docs/core/chat.md](../core/chat.md)
 > 合并日期：2026-12-25
 
 ## 收录目录（16 篇）
 
-- [1. agy 步骤清单卡](#1-agy-步骤清单卡原-agy步骤清单卡2026-12-20md)
-- [2. agy 重置卡显示（banked quota resets 只读接入）](#2-agy-重置卡显示banked-quota-resets-只读接入原-agy重置卡显示2026-12-20md)
-- [3. agy 后台任务清单卡（manage_task Action=list）](#3-agy-后台任务清单卡managetask-actionlist原-agy后台任务清单卡2026-12-20md)
-- [4. agy 回放守卫游标判定（修首 chunk 被误吞导致的重复回复）](#4-agy-回放守卫游标判定修首-chunk-被误吞导致的重复回复原-agy回放守卫游标判定2026-12-20md)
-- [5. agy 未收尾直播段重复显示（后台命令挂起时回复显示两遍）](#5-agy-未收尾直播段重复显示后台命令挂起时回复显示两遍原-agy未收尾直播段重复显示2026-12-20md)
-- [6. agy ACP 子代理直播绑定与运行状态](#6-agy-acp-子代理直播绑定与运行状态原-agyacp子代理直播绑定2026-12-20md)
-- [7. antigravity 历史回合失败可见](#7-antigravity-历史回合失败可见原-antigravity历史错误行2026-12-20md)
-- [8. Antigravity 真实上下文窗口读取](#8-antigravity-真实上下文窗口读取原-antigravity真实上下文窗口读取2026-12-20md)
-- [9. Antigravity 推理档位补齐 xhigh 与 max](#9-antigravity-推理档位补齐-xhigh-与-max原-antigravity推理档位xhigh与max2026-12-20md)
-- [10. agy ACP 运行时（提问+权限双桥接）](#10-agy-acp-运行时提问权限双桥接原-agyacp运行时2026-12-22md)
-- [11. Antigravity 人设草案卡显示修复](#11-antigravity-人设草案卡显示修复原-antigravity人设草案卡显示修复2026-12-22md)
-- [12. Antigravity MCP 工具参数与结果展示](#12-antigravity-mcp-工具参数与结果展示原-antigravitymcp工具参数与结果展示2026-12-22md)
-- [13. Antigravity 分叉与旁问](#13-antigravity-分叉与旁问原-antigravity分叉与旁问2026-12-23md)
-- [14. Antigravity 上下文清除](#14-antigravity-上下文清除原-antigravity上下文清除2026-12-24md)
-- [15. Antigravity 旁路与分叉重构及移除 Print 模式](#15-antigravity-旁路与分叉重构及移除-print-模式原-antigravity旁路与分叉重构及移除print模式2026-12-24md)
-- [16. Antigravity 自动中文标题](#16-antigravity-自动中文标题原-antigravity自动中文标题md)
+- [1. agy 步骤清单卡](#entry-1)
+- [2. agy 重置卡显示（banked quota resets 只读接入）](#entry-2)
+- [3. agy 后台任务清单卡（manage_task Action=list）](#entry-3)
+- [4. agy 回放守卫游标判定（修首 chunk 被误吞导致的重复回复）](#entry-4)
+- [5. agy 未收尾直播段重复显示（后台命令挂起时回复显示两遍）](#entry-5)
+- [6. agy ACP 子代理直播绑定与运行状态](#entry-6)
+- [7. antigravity 历史回合失败可见](#entry-7)
+- [8. Antigravity 真实上下文窗口读取](#entry-8)
+- [9. Antigravity 推理档位补齐 xhigh 与 max](#entry-9)
+- [10. agy ACP 运行时（提问+权限双桥接）](#entry-10)
+- [11. Antigravity 人设草案卡显示修复](#entry-11)
+- [12. Antigravity MCP 工具参数与结果展示](#entry-12)
+- [13. Antigravity 分叉与旁问](#entry-13)
+- [14. Antigravity 上下文清除](#entry-14)
+- [15. Antigravity 旁路与分叉重构及移除 Print 模式](#entry-15)
+- [16. Antigravity 自动中文标题](#entry-16)
 
 ---
+
+<a id="entry-1"></a>
 
 ## 1. agy 步骤清单卡（原 `agy步骤清单卡_2026-12-20.md`）
 
@@ -38,6 +39,8 @@
 - 风险：格式不符合预期（含未知状态）时保留原始输入和工具结果，避免显示不完整的进度。
 
 ---
+
+<a id="entry-2"></a>
 
 ## 2. agy 重置卡显示（banked quota resets 只读接入）（原 `agy重置卡显示_2026-12-20.md`）
 
@@ -84,6 +87,8 @@ Antigravity CLI 1.5.18+ 出现了 "banked quota resets"（重置卡）：用量�
 - 领取（消费）明确不做：无官方非交互入口，直调 v1internal RPC 属高风险，另行决策。
 
 ---
+
+<a id="entry-3"></a>
 
 ## 3. agy 后台任务清单卡（manage_task Action=list）（原 `agy后台任务清单卡_2026-12-20.md`）
 
@@ -136,6 +141,8 @@ Antigravity CLI 1.5.18+ 出现了 "banked quota resets"（重置卡）：用量�
 - 解析失败回落为文本折叠，最坏退回"多显示一段原文"，不破坏现有行。
 
 ---
+
+<a id="entry-4"></a>
 
 ## 4. agy 回放守卫游标判定（修首 chunk 被误吞导致的重复回复）（原 `agy回放守卫游标判定_2026-12-20.md`）
 
@@ -204,6 +211,8 @@ Antigravity CLI 1.5.18+ 出现了 "banked quota resets"（重置卡）：用量�
 
 ---
 
+<a id="entry-5"></a>
+
 ## 5. agy 未收尾直播段重复显示（后台命令挂起时回复显示两遍）（原 `agy未收尾直播段重复显示_2026-12-20.md`）
 
 > 原文件：`docs/archive/agy未收尾直播段重复显示_2026-12-20.md`
@@ -265,6 +274,8 @@ Antigravity CLI 1.5.18+ 出现了 "banked quota resets"（重置卡）：用量�
 - 未做真机验收：后台命令挂起的时机无法稳定复现，以 store 接缝的脚本化测试为准。
 
 ---
+
+<a id="entry-6"></a>
 
 ## 6. agy ACP 子代理直播绑定与运行状态（原 `agyACP子代理直播绑定_2026-12-20.md`）
 
@@ -345,6 +356,8 @@ Antigravity 走 ACP 时，子代理**运行期间**就在时间线里显示成�
 
 ---
 
+<a id="entry-7"></a>
+
 ## 7. antigravity 历史回合失败可见（原 `antigravity历史错误行_2026-12-20.md`）
 
 > 原文件：`docs/archive/antigravity历史错误行_2026-12-20.md`
@@ -379,6 +392,8 @@ antigravity 回合最终失败（引擎重试耗尽、零回复）后，刷新�
 - 序列：错误行 sequence 取引擎 step_index，与既有行同坐标系，不影响排序权威化规则。
 
 ---
+
+<a id="entry-8"></a>
 
 ## 8. Antigravity 真实上下文窗口读取（原 `antigravity真实上下文窗口读取_2026-12-20.md`）
 
@@ -430,6 +445,8 @@ antigravity 回合最终失败（引擎重试耗尽、零回复）后，刷新�
 
 ---
 
+<a id="entry-9"></a>
+
 ## 9. Antigravity 推理档位补齐 xhigh 与 max（原 `antigravity推理档位xhigh与max_2026-12-20.md`）
 
 > 原文件：`docs/archive/antigravity推理档位xhigh与max_2026-12-20.md`
@@ -468,6 +485,8 @@ antigravity 回合最终失败（引擎重试耗尽、零回复）后，刷新�
 - 只有用户自定义模型库可为 Antigravity 额外勾选 `max`（若引擎原生支持 `--effort max` 则直接生效，与 `agy --help` 一致）。
 
 ---
+
+<a id="entry-10"></a>
 
 ## 10. agy ACP 运行时（提问+权限双桥接）（原 `agyACP运行时_2026-12-22.md`）
 
@@ -592,6 +611,8 @@ ACP 默认**开启**；`CLOUDCLI_ANTIGRAVITY_ACP=0` 回退 print 老路径（保
 
 ---
 
+<a id="entry-11"></a>
+
 ## 11. Antigravity 人设草案卡显示修复（原 `Antigravity人设草案卡显示修复_2026-12-22.md`）
 
 > 原文件：`docs/archive/Antigravity人设草案卡显示修复_2026-12-22.md`
@@ -626,6 +647,8 @@ ACP 默认**开启**；`CLOUDCLI_ANTIGRAVITY_ACP=0` 回退 print 老路径（保
 - 风险：`isMcpToolName('call_mcp_tool')` 会对所有 Antigravity MCP 调用结果运行 `normalizeMcpToolResult`；该函数对非 MCP envelope 文本保持原样且幂等，无破坏性影响。
 
 ---
+
+<a id="entry-12"></a>
 
 ## 12. Antigravity MCP 工具参数与结果展示（原 `AntigravityMCP工具参数与结果展示_2026-12-22.md`）
 
@@ -662,6 +685,8 @@ ACP 默认**开启**；`CLOUDCLI_ANTIGRAVITY_ACP=0` 回退 print 老路径（保
 
 ---
 
+<a id="entry-13"></a>
+
 ## 13. Antigravity 分叉与旁问（原 `Antigravity分叉与旁问_2026-12-23.md`）
 
 > 原文件：`docs/archive/Antigravity分叉与旁问_2026-12-23.md`
@@ -687,6 +712,8 @@ ACP 默认**开启**；`CLOUDCLI_ANTIGRAVITY_ACP=0` 回退 print 老路径（保
 
 ---
 
+<a id="entry-14"></a>
+
 ## 14. Antigravity 上下文清除（原 `Antigravity上下文清除_2026-12-24.md`）
 
 > 原文件：`docs/archive/Antigravity上下文清除_2026-12-24.md`
@@ -697,6 +724,8 @@ ACP 默认**开启**；`CLOUDCLI_ANTIGRAVITY_ACP=0` 回退 print 老路径（保
 沿用现有清除接口和历史分段，保留应用会话、Bot 绑定与历史。清除后禁止常驻 ACP 复用旧引擎会话，避免分段消息 ID 冲突。按能力过滤命令提示。验证连续清除、忙碌拒绝、历史回读、新建引擎会话和 Bot 初始化。若出现上下文串用，关闭能力开关。
 
 ---
+
+<a id="entry-15"></a>
 
 ## 15. Antigravity 旁路与分叉重构及移除 Print 模式（原 `Antigravity旁路与分叉重构及移除Print模式_2026-12-24.md`）
 
@@ -736,6 +765,8 @@ ACP 默认**开启**；`CLOUDCLI_ANTIGRAVITY_ACP=0` 回退 print 老路径（保
 - 风险与回滚：移除 `CLOUDCLI_ANTIGRAVITY_ACP=0` 后不可回退 print 模式；未在只读白名单内的新增只读工具会被安全拒绝。回滚可直接 `git revert`。
 
 ---
+
+<a id="entry-16"></a>
 
 ## 16. Antigravity 自动中文标题（原 `Antigravity自动中文标题.md`）
 

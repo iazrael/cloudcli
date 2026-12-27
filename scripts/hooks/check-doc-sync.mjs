@@ -37,6 +37,10 @@ const RULES = [
     code: ['server/modules/bots/', 'server/modules/im-channels/', 'src/modules/bots/'],
   },
   {
+    doc: 'docs/core/scheduling.md',
+    code: ['server/modules/scheduled-jobs/', 'server/modules/scheduled-messages/', 'src/modules/scheduled-jobs/'],
+  },
+  {
     doc: 'docs/core/execution.md',
     code: [
       'server/modules/execution/',

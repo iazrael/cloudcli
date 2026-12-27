@@ -2,9 +2,19 @@
 
 ## Documentation before implementation
 
-- 所有实现任务先写文档，再修改业务代码或测试。已有对应活文档时先补充；需要设计的新任务在 `docs/design/` 写明目标、范围、方案、验证和风险。
+- 所有实现任务先写文档，再修改业务代码或测试。已有对应需求或设计时直接补充。需要单独跟踪的请求写入 `docs/requirements/`，需要设计的任务在 `docs/design/` 写明目标、范围、方案、验证和风险。
 - 简单任务写最小必要说明，不为凑流程扩展文档。设计文档头部的“状态”是唯一进度记录处；现行架构文档只写已实现事实。
 - 文档先行不增加审批轮次：L1/L2 在文档写好后直接实施；L3 按已有审批规则执行，已获批准的方案落文档后继续实施。
+
+## 文档归档规则（每次交付和发版前执行）
+
+本仓库使用 `project-docs`。下列项目规则优先于通用技能中把需求长期保留、每篇原稿单独存档的默认做法。
+
+1. `docs/requirements/` 放尚未实现的用户请求，`docs/design/` 放尚未完成的方案。按代码、测试及用户验收核实进展，不能只看状态或文件日期。部分完成时把已实现的事实写入 Core，原处只留剩余事项和必要背景。用户明确结束的工作按实际范围归档，写清哪些未做。
+2. `docs/core/` 是已实现行为和架构的唯一现行依据。归档前逐项核对入口、行为、约束、失败恢复和模块边界，补缺、纠正旧说法。优先并入现有章节，确实无处可放时新建模块文档并登记到下表、同步检查脚本和索引。跨模块内容只在责任模块写一次，其他地方链接过去。
+3. 已实现的需求和设计在同一批改动中移出原目录，按模块合并进 `docs/archive/` 对应汇总。先查已有汇总，沿用路径和目录编号，同一模块不按日期、需求、修复批次另建文件。新模块才建汇总。保留原稿来源、历史决策、验收结果与未做范围，补目录和 Core 链接。汇总目录使用稳定的 `#entry-N` 锚点，新增条目顺延编号。历史与现状冲突时明确标注，不能把计划写成已实现事实。
+4. 整理文档时同时检查需求、设计、已有归档和 Core。发版前再检查本次涉及模块有无已完成但滞留的内容、同模块散稿和 Core 缺口。更新 `docs/README.md` 和所有受影响的引用，验证相对链接、目录锚点、归档来源与 `git diff --check`。不要为保持目录存在而新建空文档。
+5. 按以上规则完成常规合并和归档，不为这些步骤重复询问。无法核实完成、可能丢失非重复原文或需要修改业务行为时，先说明具体问题。
 
 ## Core architecture docs (must stay in sync)
 
@@ -17,6 +27,7 @@ This fork's core architecture guides live in `docs/core/` (written in Chinese). 
 | `docs/core/chat.md` | Chat pipeline & the frontend timeline store | `server/modules/websocket/**`, `src/modules/chat/**` |
 | `docs/core/frontend.md` | Frontend state layering, performance rules, i18n, PWA | `src/shared/**`, chat rendering/perf code |
 | `docs/core/bots.md` | Workspace Bots, memory system, agenda review, and IM channels | `server/modules/bots/**`, `server/modules/im-channels/**`, `src/modules/bots/**` |
+| `docs/core/scheduling.md` | Delayed messages, scheduled jobs and Bot inheritance | `server/modules/scheduled-jobs/**`, `server/modules/scheduled-messages/**`, `src/modules/scheduled-jobs/**` |
 | `docs/core/execution.md` | Multi-agent orchestration, worktree execution, and async task continuations | `server/modules/execution/**`, `server/modules/task-continuations/**`, `src/modules/executions/**` |
 
 Rules:
@@ -86,7 +97,7 @@ Every code change starts in its own worktree under `.worktrees/`, so multiple te
 3. `cd` back to the main repo and run `npm run worktree:merge <branch>` on its own. It fast-forwards only, then runs `scripts/dev/sync-worktree-deps.mjs post-merge` (skips `npm ci` when `package-lock.json` is unchanged) and `npm run build` in the main repo; a non-zero exit means merged but not validated, so keep fixing.
 4. After the merge succeeds, run `npm run worktree:rm <name>` from the main repo. It refuses to run while your shell sits inside that tree. It stops the tree's servers and pm2 apps, and it refuses to drop uncommitted or unrecoverable files unless you pass `-- --force`.
 
-`worktree:ls` lists trees, and `worktree:isolate` detaches a shared item. `.claude/settings.json` wires the WorktreeCreate and WorktreeRemove hooks to the same CLI, so `claude --worktree` and subagents with `isolation: "worktree"` get the same tree setup. Details: `docs/archive/平台运维-安全与开发工具_2026-12-25.md`.
+`worktree:ls` lists trees, and `worktree:isolate` detaches a shared item. `.claude/settings.json` wires the WorktreeCreate and WorktreeRemove hooks to the same CLI, so `claude --worktree` and subagents with `isolation: "worktree"` get the same tree setup. See [the documentation index](docs/README.md) for the platform operations archive.
 
 ## Frontend code
 

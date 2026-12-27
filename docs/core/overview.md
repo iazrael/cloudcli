@@ -1,5 +1,5 @@
 # 系统全景（Overview）
-> 基准：002b7ae8a / 2026-12-27
+> 基准：fe5a4f6b7 / 2026-12-27
 
 > **核心文档**：本文描述整个系统的进程拓扑、目录地图、数据分布与部署方式。
 > 改动 `server/index.ts`、数据库 schema、构建产物结构或部署方式时**必须同步更新本文**。
@@ -126,6 +126,10 @@ docs/
 
 ## 构建与部署
 
+非平台版可从侧边栏 Logo 和版本号打开版本弹窗，查看版本、构建和发布说明。固定运行目录有可部署提交、任务进行中或源码配置异常时，侧栏显示部署入口。源码已是当前构建时隐藏部署入口，仍可打开版本弹窗。部署预览展示提交总数和最近的提交，GitHub 仓库可打开完整比较。源码有未提交改动时明确提示会一并构建，Git 原地更新则拒绝脏工作区和分叉历史。
+
+发布说明可能先于 npm 包可用，用户可稍后重新检查。npx 和无法自动替换的安装显示手动更新提示。升级弹窗展示执行步骤和日志，验证成功后刷新，失败可重开检查。HTTP 就绪时 IM 连接可能仍在建立。
+
 Web 端按安装方式选择升级来源。PM2 托管的 Git 仓库支持拉取和重建。固定运行目录优先部署 `CLOUDCLI_SOURCE_REPO` 指向的同机源码，未配置时可安装 npm 稳定版。POSIX 下的可写 npm 全局安装由 PM2 或 CLI 监督进程负责重启，后者通过 IPC 协调服务子进程和执行器。其他安装只显示发布说明及适用的手动命令。
 
 **统一升级规划与执行器**：`server/modules/system` 负责探测环境并输出统一升级计划（`installStrategy`、`versionSource`、`availableMode`、`canStart`、`blockReason`、`statusError`），前端只按计划展示。点击升级或部署后，服务端同步占用本安装的 `update.lock`、写入 `state.json`（按安装目录隔离在 `~/.cloudcli/updates/<目录名>-<哈希>/`，路径派生函数 `resolveUpdateDirectory` 由 `shared/processLock.js` 统一提供给服务端与 CLI），并拉起**当前运行安装自身携带**的 `scripts/self-update.mjs`（随 `package.json` `files` 一并打入运行包，不由待部署源仓库提供执行器）。PM2 场景下执行器先二次 detach 脱离服务进程树，接管 `update.lock` 并抢占全局 `~/.cloudcli/deploy.lock`，所有外部命令均在独立进程组与超时守卫下运行，且在修改运行环境或停机后对终止信号执行回滚恢复保护：
@@ -151,6 +155,10 @@ npm run typecheck    # 前后端双 tsconfig --noEmit
 
 - 本仓库生产实例用 **PM2** 托管，应用名为 `cloudcli`（npm 包名为 `@azrael/cloudcli`），服务入口固定为 `~/.cloudcli/runtime/node_modules/@azrael/cloudcli/dist-server/server/index.js`。CLI 部署入口 `pnpm run deploy`（`scripts/deploy.mjs [--bump]`）与 Web 一键部署共用同一个 `scripts/self-update.mjs` 执行器与 `fixed-runtime` 策略：CLI 启动时先预检 `deploy.lock`，再拉起后台 detached 执行器写日志到 `~/.cloudcli/deploy.log`，前台终端只 `tail -f` 跟读日志，终端断开或宿主服务重启均不中断部署。`@anthropic-ai/claude-agent-sdk` 在 `package.json` 精确钉版以避免每次暂存安装重下大二进制包。PM2 配置在宿主机，不在仓库内；重启会切断在线 WebSocket（详见根目录 `AGENTS.md`）。推送 `v*` tag 后由 `.github/workflows/publish-npm.yml` 自动发布 `@azrael/cloudcli` 到 npm。
 - 提交钩子：husky + lint-staged（oxlint）+ commitlint（Conventional Commits）+ 核心文档同步守卫（`scripts/hooks/check-doc-sync.mjs`）。
+
+## 开发检查
+
+`npm run lint` 使用 oxlint 检查前后端。警告与错误分开判断，不能根据退出码推断警告为零。涉及 React 状态、引用或副作用的行为变更需要单独验证，不能按机械格式修改处理。文档同步由 `scripts/hooks/check-doc-sync.mjs` 检查暂存文件和对应的 Core 文档，模块分工见[文档索引](../README.md)。
 
 ## 扩展检查单
 
@@ -184,4 +192,4 @@ npm run typecheck    # 前后端双 tsconfig --noEmit
 
 ## Git 身份
 
-应用身份按用户保存。显式写入和恢复宿主全局配置由 `server/modules/user/user.service.ts` 处理，先记录宿主原值，恢复时区分未设置和有值的字段。操作入口见 [Git 操作](../requirements/Git操作.md)。
+应用身份按用户保存。显式写入和恢复宿主全局配置由 `server/modules/user/user.service.ts` 处理，先记录宿主原值，恢复时区分未设置和有值的字段。首次引导可以跳过 Git 配置。普通保存只更新应用身份。写入全局配置前先保存未提交的表单修改，失败即停止。恢复时移除原来不存在的字段，恢复成功后清除备份，失败时保留重试入口。

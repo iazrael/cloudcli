@@ -1,5 +1,5 @@
 # 前端架构（Frontend）
-> 基准：002b7ae8a / 2026-12-27
+> 基准：b61986220 / 2026-12-27
 > **核心文档**：改动 `src/shared/**` 或聊天渲染/性能相关代码时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -231,7 +231,7 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 工作区的服务端文件通过 `DownloadContext` 把来源和显示名交给登录态内的 `DownloadHost`，预览或 Tab 卸载不会销毁任务。桌面浏览器走签名附件直连原生下载；移动端 / iOS PWA 自动入队串行下载，支持 OPFS 时流式写入私有文件系统（优先可写流，旧 WebKit 由 Worker 逐块写入），完成后通过非阻塞提示和底部抽屉提供统一的「保存」入口（支持文件分享时唤起系统分享面板，否则回退 Blob 链接，保存后保留任务供重复操作），并为大文件与失败态提供「浏览器直接下载」兜底。移除任务、清空已完成或退出时释放临时文件，启动时通过 Web Locks 跳过其他窗口仍在使用的文件。
 
-上传前本地预览、导出嵌入图片保留各自 Blob 生命周期；PDF 内嵌预览在应用内按 `React.lazy` 懒加载 `CodeEditorPdfViewer`（基于 `pdfjs-dist` 连续滚动、视口按需绘制与页码导航，解决 WebKit iframe 只渲染首页的问题），不再使用同源 iframe；Markdown 预览支持 YAML 文章头、HTTPS MP4 按需播放与 `<details>` 折叠节点（直接构建 disclosure 节点避免 Markdown 与 KaTeX 打包成环）；编辑器里的音视频预览不走 Blob，由签名 URL 直读。媒体 URL 不持久化；注销不能清除已下载的媒体字节。
+上传前本地预览、导出嵌入图片保留各自 Blob 生命周期；PDF 内嵌预览在应用内按 `React.lazy` 懒加载 `CodeEditorPdfViewer`（基于 `pdfjs-dist` 连续滚动、视口按需绘制与页码导航，解决 WebKit iframe 只渲染首页的问题），不再使用同源 iframe；[Markdown 文件预览](#markdown-文件预览)直接构建折叠节点以避免与 KaTeX 打包成环；编辑器里的音视频预览不走 Blob，由签名 URL 直读。媒体 URL 不持久化；注销不能清除已下载的媒体字节。
 
 全站图片预览（聊天、Markdown 预览、流程图、文件树、下载管理与代码编辑器）统一使用 `UnifiedImageViewer` 的主题化外壳（`bg-background`），支持弹窗（`createPortal`、`z-[9999]`、桌面居中/可全屏）与编辑器侧栏 `inline` 两种挂载方式。头部展示文件名、精简路径、复制按钮和统一工具栏（缩放、下载、非 SVG/非 `data:` 新标签页打开、桌面弹窗全屏、关闭）；`ImageViewerSurface` 以 `hideFooterPath` 仅在底部保留分辨率行。分辨率来自浏览器解码后的 `naturalWidth`、`naturalHeight`，按图片源隔离，缩放不改变它。入口单独传入原始路径与 `projectPath`，不把临时签名地址、`blob:` 或 `data:` 当文件路径；代码编辑器、音视频/PDF 预览与图片查看器头部共用 `formatViewerDisplayPath` 精简展示（项目内显示相对路径、段数 ≥ 4 时同样按「首段/…/末2级」折叠；项目外本地路径折算家目录，段数 ≥ 4 折叠；远程 URL 去协议，段数 ≥ 3 折叠），悬停 `title`、复制按钮写入内容及复制失败状态条始终保持完整原始路径。
 
@@ -259,14 +259,29 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 采音准备到建连共用 15 秒超时。待核对回合可手动关闭提示并开始新录音，不重发旧回合。浏览器等本地模型就绪后才采音，经 AudioWorklet 将实际采样率的信号变成单声道 16 kHz PCM。实时字幕临时写入只读输入框，持久化仓库保留原草稿。切换到新建会话时同步迁移草稿归属。结束意图将最后音频帧序号发给服务端；服务端提交识别定稿，前端不再补发 chat.send。取消和后台中断释放媒体轨道，语音输入不清除文字草稿（仅在回合受理后移除本次携带发出的已上传附件）。ASR 能力不再取决于朗读配置。语音设置的内置模型选择仅提交固定 modelId；下载中显示目标模型与实际传输进度，选择本身不发起下载。`useAsrModel` 在主识别模型或可选标点恢复子模型处于 `downloading` / `warming` 期间均维持 1 秒快轮询（标点模型热切期间同步禁用起录），仅在宿主确认就绪后开放录音。`src/shared/voiceReceipts.ts` 仅在 finish 前存账号、会话和不透明请求 ID（10 分钟有效），页面重载只恢复查回执/历史的只读动作；AuthContext 登出时同步清除 `voiceReceipts` 与 `voiceDiagnostics`，不持久化录音、实时字幕或凭据。
 
+## 侧边栏与 Git 操作
+
+项目会话、最近对话和 Bot 展开的会话都保留引擎图标。仅 Bot 会话额外显示来源。`SessionOriginIcon` 优先显示微信或 Slack，其次是定时任务，其他情况显示 Bot。服务端将 IM 通道与任务绑定或运行记录映射到会话。
+
+手机侧栏在关闭过渡结束后才隐藏整个抽屉，释放遮罩合成层。左边缘手势锁定为水平滑动后才临时显示并测量抽屉，结束后恢复由 React 控制。项目标题仅在展开时吸顶，避免长录音时关闭的侧栏仍参与绘制。
+
+源码管理顶栏区分 Fetch 和本地刷新。手机上的 Pull 和 Push 同时显示落后或领先的提交数。回退最新本地提交仅在历史第一项提供，执行前需确认。身份配置见[系统全景](overview.md#git-身份)。
+
+## Markdown 文件预览
+
+编辑器从有效的 YAML 文档头提取标题、来源、时间和标签，可展开原始字段。分隔线不完整或解析失败时保留原文。独立成段的 HTTPS MP4 可按需播放并保留链接。README 的 `details` 和 `summary` 支持折叠及 `open` 初态，块内可使用 Markdown。代码示例中的标签保持原样，不执行任意 HTML，不改写源文件。
+
 ## 设置页加载与保存
 
 `useProviderAuthStatus` 按 Provider 缓存最近一次成功探测结果。设置页重新挂载时沿用缓存，刷新失败不清空原结果。`useSettingsController` 分开处理加载回填与用户修改，只有用户修改才触发自动保存。单纯打开设置页不会提交通知偏好。
 
 ## 跨会话延时消息
 
-`src/shared/hooks/usePendingScheduledMessages.ts` 供任务中心、工作区和角标使用。首次挂载、任意会话的延时消息变更、重新连接和取消成功都会刷新。每次刷新分配递增序号，仅最新请求能更新列表和加载状态。服务端按登录用户查询等待中的消息，关联会话取得项目、Provider 和标题。工作区按项目过滤，交互规则见[定时任务](../requirements/定时任务.md)。
+`src/shared/hooks/usePendingScheduledMessages.ts` 供任务中心、工作区和角标使用。首次挂载、任意会话的延时消息变更、重新连接和取消成功都会刷新。每次刷新分配递增序号，仅最新请求能更新列表和加载状态。列表归属和操作见[延时消息](scheduling.md#延时消息)。
 
 ## 推理强度控件
 
 `ReasoningEffortControl` 根据模型支持的选项生成档位。排序、标签、颜色、默认提示和执行模式说明由 `src/shared/ui/reasoningEffortMeta.ts` 统一解释。显示文案与传给 Provider 的原始值分开，聊天、Bot 和定时任务共享这套映射。
+
+
+`ReasoningEffortControl` 支持点选、拖动、方向键及 Home、End。换模型后不支持原档位时回到默认，执行模式单独显示。权限模式使用 `PermissionModePicker`，默认呈现当前项，展开后才列出可选项。图标和颜色来自共享的 `getPermissionModeAppearance`，可选模式仍由具体场景提供。

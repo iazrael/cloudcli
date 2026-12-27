@@ -1,6 +1,5 @@
 # 工作区 Bot、记忆系统与 IM 通道
-
-> 基准：cb5616df7 / 2026-12-27
+> 基准：fe5a4f6b7 / 2026-12-27
 > **核心文档**：本文描述多实例 Bot 控制面、工作区记忆与双向对账、工作台议程与自主复查、后台整理以及 IM 通道。改动 `server/modules/bots/**`、`server/modules/im-channels/**` 或 `src/modules/bots/**` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -55,6 +54,10 @@
   - 状态与探测：`GET /api/bots/settings/external-memory` 返回脱敏配置摘要（不暴露 API Key 明文），`POST /api/bots/settings/external-memory/test` 执行实时召回连通探测。
   - `recall()` 外部召回带独立子超时软预算（QMD 默认 `600ms`，最高 `1000ms`，低于续轮 `1200ms` 总上限），超时或故障仅降级外部结果为 `[]`，不影响本地命中。
 
+## 会话上下文
+
+首轮交互、工作台复查、定时任务和执行回调都使用工作台、核心长期记忆、近期交接和与当前输入相关的长期记忆。召回时排除已经出现在核心记忆中的内容。交互续轮按需召回，复查、定时执行与回调每次刷新。人设由引擎读取工作区 `AGENTS.md`。后台整理使用增量对话及相关记忆，不把旧交接再次当作新事实。
+
 ## 运行时接线、上下文信封与 MCP
 
 - **MCP 端点 `/mcp/bots`**：在通用 `/api` 鉴权之外挂载（`parsePublicBody` 1MB），仅接受本机非浏览器直连请求；使用绑定 `(botId, sessionId, generation)` 的内存态不透明 Bearer 令牌（同一交互用户直接发送与排队发送复用常驻令牌，切换用户或非交互身份轮换）与三合一忙态校验。
@@ -70,8 +73,15 @@
 
 - **工作台议程与自主复查**：自主复查默认关闭，用户可在工作台顶栏或 Bot「配置 → 自动化与记忆」切换总开关并按 Bot 调整免打扰时段（默认 `22:00–08:00`，支持跨午夜）与每日复查上限（默认 `12`，范围 `1–48`）；Web 对话、IM 通道、定时巡检与复查回合共用 `bot_agenda`（禁止工具改总开关）。`resolve(outcome='dropped')` 自动联动 `BotMemoryManager.retain` 沉淀 `decision` 记忆。到期项合并到专用复查复用会话（7 天自动轮转），经 `runDetachedChatTurn` 在无人值守权限上限内只读取证，支持忙时退让、5/15/60 分钟失败退避熔断、免打扰通知重试，并将复查结论与配额触顶记入 `.bot/activity.jsonl`。
 - **自动标题（`BotTitleGenerator`）**：交互首轮同步以剥离信封后的首句经统一标题入口写入回落标题（`source='content'`）；后台复用 `bot_consolidation_settings` 整理模型且强制 `effort=low` 经 `runEphemeralAgentPrompt` 生成短标题并写入 `source='ai'`。统一裁决规则保护已具有非占位符标题的 Bot 会话不被 `engine`/`content` 覆盖，并拒绝低优先级写入覆盖 `ai` / `user`，失败静默保留回落标题。
-- **后台自动整理（`BotAutoConsolidator`）**：按 `sessionId` 维护 5 分钟空闲队列，在空闲、`/clear`、定时轮转、上下文压缩完成（手动 `/compact` 与自动压缩）四处触发（跳过压缩噪声与纯 `/compact`，压缩成功后重置联想去重集）；经 `runEphemeralAgentPrompt` 按留头保尾双窗口分别判断未完交接（仅写入 `.bot/episodes/`，不双写 `episodic` 账本）、工作台与长期事实（支持按白名单 `recordId` 替换冲突旧记忆与作废过期规则），实质写入与失败记入 `.bot/activity.jsonl`。旧会话整理遇到忙碌或前台抢占时重新排队，不计入失败次数。提取失败次数取本轮与游标记录的较大值，计数写入失败时仍能在本轮第三次提取时兜底。其他异常单独计数，读历史或写入等异常累计三次后停止本轮重试。待重试计划必须带提取时工作台快照；前台抢占通过同步 `preempt` + 每步 `await` 代次复核 + 工作台 CAS 比对保证零脏写且绝不改写 `AGENTS.md`。
+- **后台自动整理（`BotAutoConsolidator`）**：按 `sessionId` 维护 5 分钟空闲队列，在空闲、`/clear`、IM `/new`、定时轮转、上下文压缩完成（手动 `/compact` 与自动压缩）时触发（跳过压缩噪声与纯 `/compact`，压缩成功后重置联想去重集）；经 `runEphemeralAgentPrompt` 按留头保尾双窗口分别判断未完交接（仅写入 `.bot/episodes/`，不双写 `episodic` 账本）、工作台与长期事实（支持按白名单 `recordId` 替换冲突旧记忆与作废过期规则），实质写入与失败记入 `.bot/activity.jsonl`。旧会话整理遇到忙碌或前台抢占时重新排队，不计入失败次数。提取失败次数取本轮与游标记录的较大值，计数写入失败时仍能在本轮第三次提取时兜底。其他异常单独计数，读历史或写入等异常累计三次后停止本轮重试。待重试计划必须带提取时工作台快照；前台抢占通过同步 `preempt` + 每步 `await` 代次复核 + 工作台 CAS 比对保证零脏写且绝不改写 `AGENTS.md`。
 - **梦境整理（`BotMemoryDreamService`）**：全局视角的周期/手动深度整理，互补白天的单会话增量整理。收集 `AGENTS.md`（只读）、完整 `MEMORY.md`、现有 `.bot/knowledge/*.md`、近期 `.bot/episodes/*.md`、近 14 天已结项 `bot_agenda_items` 及工作区 Markdown 文档清单（全部有效输入均计入脏度与并发检测指纹），按单 Bot `dream_model_mode` 选模型（`follow_consolidation` 跟随全局整理模型 / `bot_default` 跟随 Bot 自身 / `custom` 专属模型，effort 上限 `medium`）经无工具结构化 `runEphemeralAgentPrompt` 生成整理计划：支持 N 合 1 归并（带 `['dream-consolidated', 'dream']` 标签，替换写入同样执行人设与近似查重，仅排除明确被替换记录）、下沉拆分专题笔记至 `.bot/knowledge/<slug>.md`、在账本中作废旧条目防复活、清理空壳或日期和最近修改时间均超过 3 天的交接并立即刷 `.bot/index.db`，并将完整变更明细（新增要点、专题笔记、清理交接、备份目录、跳过/打断/失败原因）记入 `.bot/activity.jsonl`。定时调度按单 Bot 的 `bot_agenda_settings.{dream_enabled, dream_window_start, dream_window_end, timezone}`（默认关闭、`04:00–06:00`，支持跨午夜）+ 从服务启动或前台租约释放起空闲 ≥30 分钟 + 20 小时冷却 + 输入指纹脏度门控驱动，且多 Bot 串行轮询时每个 Bot 启动前独立复核实时时间窗、空闲时长与全局调度总开关；落盘前自动备份至 `.bot/dream-backups/`（滚动 5 份），拒绝清空 ≥3 条核心记忆的计划。专题必须完整加载才能改删，提交前复核工作区指纹，删除前再核对交接和专题；若账本提交前中断自动回滚本次新建专题，若账本提交后中断则将未删旧专题快照记入 `dream-state.json` 的 `pendingDeleteSlugs` 并在下次轮询或整理前安全补删（仅当未被手工修改），保证 12 篇容量上限。替换失败停止后续作废。前台抢占取消待写账本操作，已开始写入的单条记录完成后停止，保留已提交的改动。
+
+### 自动整理的写入边界
+
+- 普通问答、一次性比较和已完成且没有后续的任务留在历史。仅对确需续办的任务、阻塞或待决选择写交接，说明原因和下一步。不能根据一次查询推断长期偏好，也不能把引用文档里的待验证项当成用户待办。长期偏好、已确认决定与可复用经验可单独保留。手动记录不受自动筛选影响。
+- 切换旧会话后，提取失败时先重试，不能因一次失败推进游标。定时轮转允许即时兜底。清空标记不参与提取，Codex 和 Antigravity 归档后按旧段重定位游标。补写旧批次成功后，新消息另起计数。
+- 工作台复查保留因摘要限制未出现的事项和复查时间。只有议程或工作台确实更新才计作变更。引擎返回未知时走失败重试。会话创建失败按 Bot 隔离，轮转归档失败仍尝试撤销旧令牌。
+- 梦境整理仅改写模型完整读过、写入前未变化的专题。新记忆写入被拒时停止后续作废。清理非空交接前复核内容与修改时间，最近一天的记录保留，无法确认结项的至少保留三天。专题未读全导致的跳过进入冷却，并发改动导致的跳过留给下一轮。整理结束通知界面刷新状态。备份轮转限于系统命名的目录，不沿软链接写到工作区外。
 
 ## IM 通道（`server/modules/im-channels/`）
 
@@ -99,3 +109,5 @@ IM 在 HTTP 监听前初始化本地库、派发器并恢复任务。监听后�
   `MessageComponent` 渲染可展开的 `botContextBadge`；`BotReplyAvatarHeader` 按回合聚合展示 `bot_memory_recall` / `bot_memory_read` / `bot_state_get` 查阅徽章。
 - **配置弹窗与安全护栏**：`BotFormModal` 创建态轻量弹窗，编辑态为「基本与人设 / 自动化与记忆 / IM 连接」三标签：`BotAutomationTab` 独立配置单 Bot 定时梦境（开关、时间段、3 模式专属模型选择器）、工作台自主复查（开关、免打扰时段、每日上限与今日已用）并只读展示绑定定时任务；`BotImChannelsTab` + `ImPlatformIcon` + `WeixinLoginCard` 管理 Slack 与微信连接（顶栏平级互斥展开表单与扫码流、`uncertain` 出件以琥珀色区分）；展示 `AGENTS.md` 只读摘要与打开编辑器入口，开启 `bypassPermissions` 须显式确认，对 Codex `acceptEdits` 提示无命令审批；`BotDeleteConfirmDialog` 区分默认保留 `.bot/` 与勾选清理 `.bot/`；`ProjectDeleteBotsWarning` 提示项目删除影响范围。
 - **全局设置**：设置页「Bots」（`BotMemorySettingsTab`，拆分为「后台模型」与「检索与知识库」双子 Tab）分别承载全局日常整理/标题引擎（`BotConsolidationSettingsSection`）以及 Embedding 服务与外部只读知识库状态探测卡（`BotExternalMemorySection`）；`UnifiedModelPicker` Portal 层级高于设置弹窗 `z-[9999]`。
+
+单个 Bot 的配置按基本与人设、自动化与记忆、IM 连接分区。开关控制关联字段是否展开，状态与操作提示按需显示。全局 Bot 设置管理后台整理模型、向量检索和外接知识库。权限选择沿用[共享控件](frontend.md#推理强度控件)。定时运行的身份继承见[定时任务](scheduling.md#定时任务与-bot-身份)。
