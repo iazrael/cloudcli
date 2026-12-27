@@ -696,7 +696,9 @@ test('published adapter → durable inbox → Bot turn → final owner DM (offli
     const pathname = new URL(String(url)).pathname;
     if (pathname.endsWith('/getupdates')) return Response.json({get_updates_buf:'next',msgs:peers.map(([peer,text],i)=>({
       message_type:1,from_user_id:peer,to_user_id:'acct',message_id:i+1,context_token:'fixture-context',
-      item_list:[{type:1,text_item:{text}}],
+      item_list: text === '微信语音测试'
+        ? [{type:3,voice_item:{text,encode_type:6}}]
+        : [{type:1,text_item:{text}}],
     }))});
     if (pathname.endsWith('/getconfig')) {
       return Response.json({ ret: 0, typing_ticket: 'fixture-typing-ticket' });
@@ -781,14 +783,19 @@ test('published adapter → durable inbox → Bot turn → final owner DM (offli
     assert.match(sent[0].item_list[0].text_item.text,/hello from Weixin/);
     const inbox = m.db.listRecentInboxByConnection(conn.connection_id)[0];
     assert.ok(m.db.listOutboxByInboxId(inbox.inbox_id).every(r=>r.status==='sent'));
+    peers.push(['owner','微信语音测试']);
+    await poll();
+    await poll();
+    await waitUntil(()=>sent.length===2);
+    assert.match(sent[1].item_list[0].text_item.text,/微信语音测试/);
     loseReplyAfterSending = true;
     peers.push(['owner','ack-loss scenario']);
     await poll();
     await waitUntil(()=>m.db.listIssuesByConnectionId(conn.connection_id).failedOutbox.some(r=>r.status==='uncertain'));
     await m.dispatcher.processOutboxOnce();
     await poll();
-    assert.equal(runtimeCalls.length,2);
-    assert.equal(sent.length,2,'the same final reply must not be automatically posted again');
+    assert.equal(runtimeCalls.length,3);
+    assert.equal(sent.length,3,'the same final reply must not be automatically posted again');
   },{loadWeixin:async()=>({...pkg,createWeixinAdapter(options){
     const overrides={...options,fetchFn,polling:{enabled:false}};
     const adapter=pkg.createWeixinAdapter(overrides) as ReturnType<typeof pkg.createWeixinAdapter> & {pollOnce():Promise<void>};

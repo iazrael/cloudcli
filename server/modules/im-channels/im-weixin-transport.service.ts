@@ -7,6 +7,7 @@ import { AppError } from '@/shared/utils.js';
 
 import type { ImPlatformTransport } from './im-connection-manager.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
+import { transcribeWeixinVoice } from './im-weixin-voice.service.js';
 import { SqliteImStateAdapter } from './im-state-adapter.service.js';
 
 type LoginOptions = {
@@ -30,7 +31,7 @@ type WxModule = {
   ILINK_PROTOCOL_VERSION: string;
   startWeixinLogin(options: LoginOptions): Promise<{accountId: string; token: string; baseUrl: string; userId?: string}>;
   createWeixinAdapter(options: {
-    accountId: string; ownerId: string; token: string; baseUrl: string; mediaEnabled: false;
+    accountId: string; ownerId: string; token: string; baseUrl: string; mediaEnabled: true;
     durableInbound(event: Inbound): Promise<void>;
     onConnectionState(state: {status: string}): void;
   }): WxAdapter;
@@ -81,16 +82,19 @@ export async function createWeixinTransport(input: {
     return !stopped && current?.enabled === 1 && current.credential_ref === connection.credential_ref;
   };
   const adapter = pkg.createWeixinAdapter({
-    ...credentials, mediaEnabled: false,
+    ...credentials, mediaEnabled: true,
     async durableInbound({accountId,eventId,threadId,message}) {
       if (!isCurrent()) throw new Error('Weixin connection stopped.');
       const peer = pkg.decodeThreadId(threadId);
       if (accountId !== credentials.accountId || peer.accountId !== accountId || peer.userId !== credentials.ownerId
         || message.author.userId !== peer.userId || message.author.isMe || message.author.isBot === true) return;
-      if (!eventId || !message.text.trim()) return;
+      if (!eventId) return;
+      const text = message.text.trim() ? message.text : await transcribeWeixinVoice(message.attachments);
+      if (!isCurrent()) throw new Error('Weixin connection stopped.');
+      if (!text.trim()) return;
       await input.onInbound({connectionId:connection.connection_id,platform:'weixin',workspaceId:accountId,
         externalUserId:peer.userId,channelId:threadId,eventId,messageTs:message.id,replyThreadTs:null,
-        isDM:true,isSelf:false,isSystemChange:false,text:message.text});
+        isDM:true,isSelf:false,isSystemChange:false,text});
     },
     onConnectionState({status}) {
       if (!db.isHealthy() || !isCurrent()) return;
