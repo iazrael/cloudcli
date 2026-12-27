@@ -84,6 +84,7 @@
     "asrDownloadAndSwitch": "Download and switch",
     "asrSwitchFailed": "Switch failed. The current model is still available.",
     "asrLocalRecognition": "Local recognition",
+    "asrLanguagesCantonese": "Mandarin, Cantonese & English",
     "asrLanguages": "Chinese & English",
     "asrFirstDownload": "First download if not cached",
     "asrReuseCache": "Existing cached models are reused.",

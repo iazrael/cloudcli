@@ -84,6 +84,7 @@
     "asrDownloadAndSwitch": "下載並切換",
     "asrSwitchFailed": "切換失敗，原模型仍可使用。",
     "asrLocalRecognition": "本機辨識",
+    "asrLanguagesCantonese": "國語、粵語、英語",
     "asrLanguages": "中英雙語",
     "asrFirstDownload": "首次下載（若無快取）",
     "asrReuseCache": "已快取的模型會直接複用。",

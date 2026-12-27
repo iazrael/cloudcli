@@ -94,6 +94,8 @@ export function createWorkerCommandHandler(options: {
   recognizer: Recognizer;
   punctuator: Punctuator | null;
   tailPaddingMs: number;
+  /** Paraformer needs right context before endpoint reset as well as manual stop. */
+  padEndpoint?: boolean;
   send: (message: Record<string, unknown>) => void;
 }): (cmd: Command) => void {
   const { recognizer, punctuator, tailPaddingMs, send } = options;
@@ -134,8 +136,12 @@ export function createWorkerCommandHandler(options: {
         for (let i = 0; i < samples.length; i++) samples[i] = data.readInt16LE(i * 2) / 32768;
         a.stream.acceptWaveform({ samples, sampleRate: 16000 });
         drain(a.stream);
-        const partial = recognizer.getResult(a.stream).text.trim();
         const endpoint = recognizer.isEndpoint(a.stream);
+        if (endpoint && options.padEndpoint) {
+          a.stream.acceptWaveform({ samples: new Float32Array(16 * tailPaddingMs), sampleRate: 16000 });
+          drain(a.stream);
+        }
+        const partial = recognizer.getResult(a.stream).text.trim();
         const emitted = endpoint && partial ? punctuateSegment(partial, punctuator, send) : partial;
         if (emitted !== a.lastPartial || (endpoint && emitted)) {
           send({
@@ -204,13 +210,21 @@ if (isDirectWorkerEntry()) {
     };
     const spec = process.argv[4] ? findModel(process.argv[4]) : defaultModel;
     if (!spec) throw new Error('unknown-model');
-    const [encoder, decoder, joiner, tokens] = spec.files.map(([name]) => path.join(modelDir, name));
+    const fileFor = (role: 'encoder' | 'decoder' | 'joiner' | 'tokens') => {
+      const file = spec.files.find(([name]) => name === 'tokens.txt' ? role === 'tokens' : name.startsWith(role) && name.endsWith('.onnx'));
+      if (!file) throw new Error('invalid-model');
+      return path.join(modelDir, file[0]);
+    };
+    const encoder = fileFor('encoder'), decoder = fileFor('decoder');
+    const network = spec.architecture === 'paraformer'
+      ? { paraformer: { encoder, decoder } }
+      : { transducer: { encoder, decoder, joiner: fileFor('joiner') } };
     send({ kind: 'phase', phase: 'model-init' });
     const recognizer = new OnlineRecognizer({
       featConfig: { sampleRate: 16000, featureDim: 80 },
       modelConfig: {
-        transducer: { encoder, decoder, joiner },
-        tokens,
+        ...network,
+        tokens: fileFor('tokens'),
         numThreads: 2,
         provider: 'cpu',
         debug: 0,
@@ -231,6 +245,7 @@ if (isDirectWorkerEntry()) {
         recognizer,
         punctuator,
         tailPaddingMs: spec.tailPaddingMs ?? 500,
+        padEndpoint: spec.architecture === 'paraformer',
         send,
       }),
     );

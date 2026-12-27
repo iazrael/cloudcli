@@ -147,12 +147,16 @@ test('selecting a catalog entry is inert until explicitly switched and shows mod
   const original = { modelId: 'test-model', label:'Zipformer', revision:'abc123', source:'https://example.com/model', totalBytes:100*1048576, downloadBytes:100*1048576, importDirectory:'/test/import', cached: true };
   const uncached = { ...original, modelId:'x-asr-480', label:'X-ASR 480ms', totalBytes:120*1048576, downloadBytes:80*1048576, cached: false };
   const cachedNext = { ...original, modelId:'x-asr-160', label:'X-ASR 160ms', totalBytes:120*1048576, downloadBytes:80*1048576, cached: true };
-  state = {...state, ...original, status:'ready', catalog:[original, uncached, cachedNext]};
+  const trilingual = { ...original, modelId: 'para-tri', label: 'Paraformer INT8 (ZH/YUE/EN)', language: 'zh-yue-en' as const };
+  state = {...state, ...original, status:'ready', catalog:[original, uncached, cachedNext, trilingual]};
   render(<LocalAsrSettingsCard/>);
   expect(await screen.findByText('Zipformer ready')).toBeTruthy();
   const select = screen.getByRole('combobox', {name:'Model'});
   expect(screen.getByRole('option', {name:'X-ASR 160ms · 80.0 MiB'})).toBeTruthy();
   expect(screen.getByText('Installed 100.0 MiB')).toBeTruthy();
+  fireEvent.change(select, {target:{value:trilingual.modelId}});
+  expect(screen.getByText('Mandarin, Cantonese & English')).toBeTruthy();
+  expect(writes).toEqual([]);
   fireEvent.change(select, {target:{value:uncached.modelId}});
   expect(writes).toEqual([]);
   expect(screen.getByRole('button',{name:'Download and switch'})).toBeTruthy();

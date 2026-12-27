@@ -400,3 +400,19 @@ test('parseMacSystemProxy extracts enabled HTTP/HTTPS proxy and NO_PROXY entries
     {},
   );
 });
+
+test('publishes two opt-in pinned INT8 Paraformers after the existing models with independent import paths', async t => {
+  const root = await sandbox(t);
+  const status = await new LocalAsrService(root).status();
+  const para = status.catalog.filter(x => x.modelId.includes('paraformer'));
+  assert.equal(status.catalog[0].modelId, status.modelId);
+  assert.equal(status.catalog.length, 5);
+  assert.deepEqual(para.map(x => x.language), ['zh-en', 'zh-yue-en']);
+  assert.equal(new Set(para.map(x => x.importDirectory)).size, 2);
+  for (const m of para) {
+    assert.match(m.source, /^https:\/\/huggingface\.co\/csukuangfj\//);
+    assert.match(m.revision, /^[a-f0-9]{40}$/);
+    assert.equal(m.cached, false);
+    assert.equal(m.totalBytes, m.downloadBytes);
+  }
+});

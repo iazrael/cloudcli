@@ -1085,6 +1085,7 @@ export type VoiceInputState = 'idle' | 'connecting' | 'recording' | 'finalizing'
 
 /** Public metadata of a pinned built-in ASR model; never contains a disk absolute path. */
 export type AsrModelOption = {
+  language?: 'zh-en' | 'zh-yue-en';
   modelId: string;
   label: string;
   revision: string;
@@ -1100,7 +1101,7 @@ export type AsrModelStatus = {
   status: 'disabled' | 'missing' | 'downloading' | 'warming' | 'ready' | 'error' | 'unsupported';
   bytes: number;
   totalBytes: number;
-  language: 'zh-en';
+  language: 'zh-en' | 'zh-yue-en';
   modelId: string;
   license: string;
   source: string;

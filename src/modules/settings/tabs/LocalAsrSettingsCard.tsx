@@ -108,7 +108,7 @@ export default function LocalAsrSettingsCard() {
               </div>
               <div className="min-w-0">
                 <p className="text-sm font-semibold">{t('voiceSettings.asrLocalRecognition')}</p>
-                <p className="mt-0.5 text-xs text-muted-foreground">{t('voiceSettings.asrLanguages')}</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">{t(target?.language === 'zh-yue-en' ? 'voiceSettings.asrLanguagesCantonese' : 'voiceSettings.asrLanguages')}</p>
               </div>
             </div>
             <SettingsToggle

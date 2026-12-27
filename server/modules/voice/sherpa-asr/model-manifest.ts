@@ -49,6 +49,34 @@ const x480: ModelSpec = {
     ...x160.files.slice(1),
   ],
 };
+const bilingual: ModelSpec = {
+  id: 'sherpa-onnx-streaming-paraformer-bilingual-zh-en',
+  label: 'Paraformer INT8 (ZH/EN)',
+  architecture: 'paraformer',
+  language: 'zh-en',
+  revision: '8e40c43232a1c5c66c82111efc5820d3accca11b',
+  source: 'https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en',
+  tailPaddingMs: 1000,
+  files: [
+    ['encoder.int8.onnx', 165462184, '81a70226a8934e6ed92aa1d4fc486b428b5398e2f2619ed4897b7294cab90e9a'],
+    ['decoder.int8.onnx', 71664561, 'f3cca9f77bb9d93c8fcbfb63ae617b6b1ee96818df3aa3b151c40658fe38594f'],
+    ['tokens.txt', 75756, '59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6'],
+  ],
+};
+const trilingual: ModelSpec = {
+  id: 'sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en',
+  label: 'Paraformer INT8 (ZH/YUE/EN)',
+  architecture: 'paraformer',
+  language: 'zh-yue-en',
+  revision: '86931b152d37c908528b44d30b431c24a19770da',
+  source: 'https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en',
+  tailPaddingMs: 1000,
+  files: [
+    ['encoder.int8.onnx', 166362800, '6047a644b41b236d9d8e89e3b94ef39d1b7037daab028131b722ca52e10b0357'],
+    ['decoder.int8.onnx', 72062549, '545427acf508452b7d89969be082c8128c681e3432ff43aef09f6159f4b61a7e'],
+    ['tokens.txt', 81289, '45b31504211675dd52aa88f998a6f6161703a2834e86760c1cda645a22538085'],
+  ],
+};
 /** Optional pinned bilingual punctuation restoration model (ct-transformer int8). */
 export const punctuationModel: ModelSpec = {
   id: 'sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8',
@@ -61,7 +89,7 @@ export const punctuationModel: ModelSpec = {
   ],
 };
 /** All models are pinned; only this list may be selected by an authenticated owner. */
-export const catalog: readonly ModelSpec[] = [original, x160, x480];
+export const catalog: readonly ModelSpec[] = [original, x160, x480, bilingual, trilingual];
 /** Internal default; the existing revision-only cache/marker remains valid. */
 export const defaultModel = original;
 /** Installed file and compressed transfer sizes differ for official release archives. */

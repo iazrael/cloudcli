@@ -184,6 +184,8 @@ npm run typecheck    # 前后端双 tsconfig --noEmit
 
 本机 ASR 与现有手动朗读互相独立。聊天入口通过同步受理回调写入语音回执，供重启后核对。默认未启用，不随安装下载模型。管理员操作经同一主站的已鉴权 REST，内置模型目录只列固定 ID 与版本；官方归档先校验整包再校验必要文件，缓存到 CloudCLI 用户目录。DOM、插件和语音请求不能指定下载 URL。切换仅在无活动录音时执行，独立 worker 验证及预热成功后才写入启用标记并释放旧 worker，失败保留旧模型。重启仅恢复已记录版本，不隐式下载。音频走主站同源专用 WebSocket；主进程只协调身份、容量、帧与回执，通过有界 IPC 把音频交给无监听端口的 Node 子进程。只有该进程加载 CPU 原生识别库，崩溃不应影响文字聊天；子进程不继承 provider 凭证。回执存储保留身份、会话、状态、runId 和时间，不保留录音或字幕副本。带时间戳的请求 ID 只接受最近 24 小时；回执保留 48 小时后可清理，且限制每用户 4096 条、整个宿主 32768 条。启动引擎前以 CAS 写入 runId；若未能证明已受理，重启后置为待核对，不会再发。
 
+模型选择不会更改默认 Zipformer。X-ASR 160/480ms 与 Zipformer 使用 OnlineRecognizer 的 transducer 配置；Paraformer INT8 可选中英或普通话/粤语/英语，仍使用同一工作进程的 OnlineRecognizer，仅切换至 encoder + decoder，无 joiner 或离线二次识别。两款 Paraformer 均按固定 Hugging Face 提交下载三个校验文件（含词表），不下载 FP32；从设置中的导入路径可离线安装。自动分段重置前和手动停止时给 Paraformer 补 1 秒静音作右侧上下文，非额外的实时等待。模型来源：[中英](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/tree/8e40c43232a1c5c66c82111efc5820d3accca11b)、[三语](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en/tree/86931b152d37c908528b44d30b431c24a19770da)（[原始权重及许可证](https://modelscope.cn/models/dengcunqin/speech_paraformer-large_asr_nat-zh-cantonese-en-16k-vocab8501-online)）。
+
 ## 会话标题写入
 
 会话的 `title_source` 和标题一起保存。按优先级从高到低依次为应用内手动改名、引擎内手动改名、本地 AI 标题、引擎自动标题、消息内容和占位标题。Bot 已有有效标题时，引擎自动标题和内容兜底不能覆盖它。具体的同级更新和占位判断以 `server/shared/utils.ts` 的 `decideSessionTitle` 为准。
