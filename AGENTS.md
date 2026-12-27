@@ -71,7 +71,7 @@ The **production instance** runs from the fixed runtime directory `~/.cloudcli/r
 Use PM2 commands when inspecting the server process, rather than ad-hoc background node processes. The agent must never restart PM2 or trigger any command that restarts PM2; only the user may do so.
 
 **Important Note on Server Restarts**:
-Restarting PM2 abruptly drops the live websocket/HTTP connection. The agent must not execute `pm2 restart`, `pnpm run deploy`, or any indirect restart mechanism, even after warning the user. Do not remind the user to run `pnpm run deploy` after ordinary code merges — the user triggers one-click deploy from the web UI whenever they want changes live. Only pause and report a required restart when the current task itself explicitly depends on a live restart to continue (such as the release pipeline).
+Restarting PM2 abruptly drops the live websocket/HTTP connection. The agent must not execute `pm2 restart`, `pnpm run deploy`, or any indirect restart mechanism, even after warning the user.
 
 ## Release pipeline
 
