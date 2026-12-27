@@ -14,13 +14,28 @@ const levels = (currentValue: string, values: string[]) => ({
 const legacy = { currentModelId: 'alpha', availableModels: ['alpha', 'beta-high'].map(modelId => ({ modelId })) };
 const unsupported = Object.assign(new Error('Unknown method'), { code: -32601 });
 
+/** Unit mock delivers result at the same synchronous boundary as the ACP client. */
+function selectWithResponse(
+  config: AntigravityAcpModelConfig,
+  sessionId: string,
+  request: (method: string, params: Record<string, string>) => Promise<unknown>,
+  signal: AbortSignal,
+  selection: Parameters<AntigravityAcpModelConfig['select']>[3],
+) {
+  return config.select(sessionId, async (method, params, onSuccess) => {
+    const result = await request(method, params);
+    onSuccess(result);
+    return result;
+  }, signal, selection);
+}
+
 test('config model switching refreshes levels before applying effort; never uses another session snapshot', async () => {
   const snapshot = new AntigravityAcpModelConfig({ models: legacy, configOptions: [model('alpha'), levels('low', ['low'])] });
   const other = new AntigravityAcpModelConfig({ configOptions: [model('alpha'), levels('slow', ['slow'])] });
   assert.deepEqual(snapshot.catalog()?.OPTIONS.map(row => [row.value, row.effort?.values.map(v => v.value)]),
     [['alpha', ['low']], ['beta', undefined]]);
   const calls: string[] = [];
-  const changed = await snapshot.select('abc', async (method, { configId, value, sessionId }) => {
+  const changed = await selectWithResponse(snapshot, 'abc', async (method, { configId, value, sessionId }) => {
     assert.equal(method, 'session/set_config_option'); assert.equal(sessionId, 'abc');
     calls.push(configId + ':' + value);
     return { configOptions: [model('beta'), levels(configId === 'model' ? 'low' : value, ['low', 'high'])] };
@@ -30,7 +45,7 @@ test('config model switching refreshes levels before applying effort; never uses
   assert.equal(snapshot.catalog()?.OPTIONS[1]?.effort?.default, 'high');
   assert.equal(other.currentModelId, 'alpha');
   assert.equal(other.catalog()?.OPTIONS[0]?.effort?.default, 'slow');
-  await snapshot.select('abc', async () => assert.fail('same selection resubmitted'), signal, { model: 'beta', effort: 'high' });
+  await selectWithResponse(snapshot, 'abc', async () => assert.fail('same selection resubmitted'), signal, { model: 'beta', effort: 'high' });
 });
 
 test('legacy engine or -32601 explicit downgrade uses only a matching verified legacy model', async () => {
@@ -38,7 +53,7 @@ test('legacy engine or -32601 explicit downgrade uses only a matching verified l
     const snapshot = new AntigravityAcpModelConfig({ models: legacy,
       configOptions: modern ? [model('alpha'), levels('low', ['low', 'high'])] : [] });
     const calls: string[] = [];
-    await snapshot.select('s', async (method, params) => {
+    await selectWithResponse(snapshot, 's', async (method, params) => {
       calls.push(method);
       if (method === 'session/set_config_option') throw unsupported;
       assert.equal(params.modelId, 'beta-high');
@@ -57,21 +72,21 @@ test('malformed, ambiguous, unsupported or rejected selection does not report su
   for (const result of [null, { configOptions: [model('alpha')] }, new Error('rejected')]) {
     const config = new AntigravityAcpModelConfig({ models: legacy, configOptions: [model('alpha')] });
     const methods: string[] = [];
-    await assert.rejects(config.select('s', async method => { methods.push(method); if (result instanceof Error) throw result; return result; },
+    await assert.rejects(selectWithResponse(config, 's', async method => { methods.push(method); if (result instanceof Error) throw result; return result; },
       signal, { model: 'beta', legacy: 'beta' }));
     assert.notEqual(config.currentModelId, 'beta');
     assert.deepEqual(methods, ['session/set_config_option']);
   }
   const config = new AntigravityAcpModelConfig({ configOptions: [model('alpha'), levels('low', ['low'])] });
-  await assert.rejects(config.select('s', async () => assert.fail(), signal, { model: 'alpha', effort: 'invalid' }), /not available/);
-  await assert.rejects(config.select('s', async () => assert.fail(), signal, { model: 'nonexistent' }), /not available/);
+  await assert.rejects(selectWithResponse(config, 's', async () => assert.fail(), signal, { model: 'alpha', effort: 'invalid' }), /not available/);
+  await assert.rejects(selectWithResponse(config, 's', async () => assert.fail(), signal, { model: 'nonexistent' }), /not available/);
 });
 
 test('abort between acknowledged model and level prevents the second request', async () => {
   const abort = new AbortController();
   const config = new AntigravityAcpModelConfig({ configOptions: [model('alpha'), levels('low', ['low'])] });
   const calls: string[] = [];
-  await assert.rejects(config.select('s', async (_method, { configId }) => {
+  await assert.rejects(selectWithResponse(config, 's', async (_method, { configId }) => {
     calls.push(configId); abort.abort();
     return { configOptions: [model('beta'), levels('low', ['low', 'high'])] };
   }, abort.signal, { model: 'beta', effort: 'high' }), /abort/i);
@@ -81,7 +96,7 @@ test('abort between acknowledged model and level prevents the second request', a
 test('changed model drops the previous independent effort: never quietly apply stale levels', async () => {
   const cfg = new AntigravityAcpModelConfig({ configOptions: [model('alpha'), levels('high', ['high'])] });
   const calls: string[] = [];
-  await assert.rejects(cfg.select('s', async (_method, { configId }) => {
+  await assert.rejects(selectWithResponse(cfg, 's', async (_method, { configId }) => {
     calls.push(configId);
     return { configOptions: [model('beta')] };
   }, signal, { model: 'beta', effort: 'high' }), /did not advertise/);
@@ -91,7 +106,7 @@ test('changed model drops the previous independent effort: never quietly apply s
 test('an old engine with no config RPC may encode the independently requested effort in an advertised legacy model ID', async () => {
   const cfg = new AntigravityAcpModelConfig({ models: legacy, configOptions: [model('beta'), levels('low', ['low', 'high'])] });
   const calls: string[] = [];
-  await cfg.select('s', async (method, params) => {
+  await selectWithResponse(cfg, 's', async (method, params) => {
     calls.push(method);
     if (method === 'session/set_config_option') throw unsupported;
     assert.equal(params.modelId, 'beta-high');
@@ -106,7 +121,7 @@ test('hybrid legacy model switch requires newly advertised levels, including on 
   for (const refreshed of [true, false]) {
     const cfg = new AntigravityAcpModelConfig({ models, configOptions: [levels('low', ['low', 'high'])] });
     const calls: string[] = [];
-    const select = () => cfg.select('s', async method => {
+    const select = () => selectWithResponse(cfg, 's', async method => {
       calls.push(method);
       if (method === 'session/set_model') return refreshed ? { configOptions: [levels('low', ['low', 'high'])] } : {};
       return { configOptions: [levels('high', ['low', 'high'])] };
@@ -120,4 +135,13 @@ test('hybrid legacy model switch requires newly advertised levels, including on 
       assert.deepEqual(calls, ['session/set_model']);
     }
   }
+});
+
+test('only advertises effort identifiers accepted by the active-effort API', () => {
+  const allowed = 'x'.repeat(32);
+  const oversized = 'x'.repeat(33);
+  const cfg = new AntigravityAcpModelConfig({configOptions: [model('alpha'), levels(oversized, [allowed, oversized])]});
+  const effort = cfg.catalog()?.OPTIONS[0].effort;
+  assert.deepEqual(effort?.values.map(row => row.value), [allowed]);
+  assert.equal(effort?.default, undefined);
 });

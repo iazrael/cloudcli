@@ -764,7 +764,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       // The current handshake is the authority for this resident session; do
       // not use the options of another model or session for this turn.
       let modelChangedForTurn = await handle.modelConfig.select(
-        handle.sessionId, (method, params) => handle.client.request(method, params), cancellation.signal,
+        handle.sessionId, (method, params, onSuccess) => handle.client.request(method, params, undefined, undefined, onSuccess), cancellation.signal,
         { model, base: resolvedModel?.option.value, effort: effort ?? resolvedModel?.labelTier ?? undefined,
           legacy: modelArgs.model, legacyEffort: modelArgs.effort },
       );

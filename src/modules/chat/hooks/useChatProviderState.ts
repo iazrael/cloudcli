@@ -504,9 +504,7 @@ export function useChatProviderState({
     const request = ++liveCatalogRequest.current;
     if (!selectedSessionId || selectedSessionProvider !== 'antigravity' || !selectedSessionKey) return;
     try {
-      const response = await authenticatedFetch(
-        `/api/providers/antigravity/sessions/${encodeURIComponent(selectedSessionId)}/models`,
-      );
+      const response = await api.providers.sessionModels('antigravity', selectedSessionId);
       const body = await response.json() as ProviderModelsApiResponse;
       if (selectedSessionKeyRef.current !== selectedSessionKey || request !== liveCatalogRequest.current) return;
       setLiveCatalog(body.success && body.data?.models ? { key: selectedSessionKey, data: body.data.models } : null);

@@ -139,6 +139,7 @@ test('AntigravityProviderAuth only reports authenticated with an OAuth token fil
   // test, even on a machine whose real store holds live agy credentials.
   const restoreSkipKeychain = withEnvValue('CLOUDCLI_ANTIGRAVITY_SKIP_CREDENTIAL_STORE', '1');
   await fs.writeFile(path.join(tempRoot, 'agy'), '#!/bin/sh\n', { mode: 0o755 });
+  clearEnginePathCache();
   try {
     const auth = new AntigravityProviderAuth();
 
@@ -159,6 +160,7 @@ test('AntigravityProviderAuth only reports authenticated with an OAuth token fil
     restoreAgyPath();
     restoreDataDir();
     restoreSkipKeychain();
+    clearEnginePathCache();
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
 });
@@ -1975,6 +1977,9 @@ test('AntigravityProviderAuth validates token expiry and extracts the account em
   const jwtPayload = (payload: Record<string, unknown>) =>
     Buffer.from(JSON.stringify(payload)).toString('base64url');
 
+  // Other tests may have cached a missing agy installation. Reset the
+  // resolver when switching to this synthetic binary.
+  clearEnginePathCache();
   try {
     const auth = new AntigravityProviderAuth();
 
@@ -2017,6 +2022,7 @@ test('AntigravityProviderAuth validates token expiry and extracts the account em
     restoreAgyPath();
     restoreDataDir();
     restoreSkipKeychain();
+    clearEnginePathCache();
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
 });

@@ -401,14 +401,20 @@ export class AntigravityAcpSessionManager {
         clientCapabilities: { fs: { readTextFile: true, writeTextFile: true } },
       });
       const workspace = { cwd: options.cwd, mcpServers };
+      // A native handle must own notifications immediately after the result
+      // frame, even when stdout delivers result + update in the same chunk.
+      // Pre-response updates cannot override the later handshake snapshot.
+      const acceptSession = (result: unknown) => {
+        opening.signal.throwIfAborted();
+        session.handle = this.toHandle(client, readObjectRecord(result), resumeId);
+        this.trackBackgroundCommands(appSessionId, session, session.handle.sessionId);
+      };
       const payload = readObjectRecord(resumeId
-        ? await client.request('session/load', { ...workspace, sessionId: resumeId })
-        : await client.request('session/new', workspace));
+        ? await client.request('session/load', { ...workspace, sessionId: resumeId }, undefined, undefined, acceptSession)
+        : await client.request('session/new', workspace, undefined, undefined, acceptSession));
       opening.signal.throwIfAborted();
-      if (client.isClosed()) throw new Error('Antigravity ACP closed during setup');
-      session.handle = this.toHandle(client, payload, resumeId);
+      if (client.isClosed() || !session.handle) throw new Error('Antigravity ACP closed during setup');
       accountObservation.succeeded(payload);
-      this.trackBackgroundCommands(appSessionId, session, session.handle.sessionId);
       return session.handle;
     } catch (error) {
       if (!opening.signal.aborted) accountObservation?.failed(error);

@@ -5,7 +5,8 @@ import { dedupeAntigravityVariantModels } from './antigravity-model-effort.js';
 
 type Choice = { value: string; label: string };
 type Selector = { id: string; current: string | null; choices: Choice[] };
-type Rpc = (method: string, params: Record<string, string>) => Promise<unknown>;
+/** onSuccess applies the result synchronously at the wire response boundary. */
+type Rpc = (method: string, params: Record<string, string>, onSuccess: (result: unknown) => void) => Promise<unknown>;
 
 // IDs are passed as structured RPC parameters, never shell fragments. Ignore
 // corrupt/unbounded data instead of showing controls for invented values.
@@ -40,7 +41,8 @@ function readSelector(options: unknown[], id: string): Selector | null {
   for (const item of options) {
     const row = readObjectRecord(item);
     if (row?.id !== id || (row.type !== undefined && row.type !== 'select')) continue;
-    const choices = readChoices(row.options, 'value');
+    const choices = readChoices(row.options, 'value')
+      .filter(choice => id !== 'thought_level' || choice.value.length <= 32);
     if (choices.length) return { id, current: valueOf(row.currentValue), choices };
   }
   return null;
@@ -105,7 +107,7 @@ export class AntigravityAcpModelConfig {
     ];
     const has = (rows: Choice[], id: string | null | undefined): id is string =>
       !!id && rows.some(row => row.value === id);
-    const fallback = async (requireEncodedLevel = false): Promise<boolean> => {
+    const fallback = async (requireEncodedLevel = false, downgrade = false): Promise<boolean> => {
       const candidates = requireEncodedLevel && level
         ? [...legacyCandidates.filter(id => id?.endsWith('-' + level)),
           ...[selection.base, selection.model, selection.legacy].filter(Boolean).map(id => id + '-' + level)]
@@ -114,29 +116,43 @@ export class AntigravityAcpModelConfig {
       if (!target) return false;
       if (this.currentModelId !== target) {
         signal.throwIfAborted();
-        const response = await request('session/set_model', { sessionId, modelId: target });
-        // Hybrid agents can advertise independent levels but use the legacy
-        // model RPC. Levels are scoped to the old model until freshly confirmed.
-        if (!this.model) {
+        await request('session/set_model', { sessionId, modelId: target }, (response) => {
+          // Hybrid agents can advertise independent levels but use the legacy
+          // model RPC. Levels are scoped to the old model until freshly confirmed.
+          // Apply the ack now, never over a later config_option_update notification.
+          if (downgrade) this.model = null;
           this.thought = null;
+          this.legacyCurrent = target;
           this.update(readObjectRecord(response)?.configOptions);
-        }
-        this.legacyCurrent = target;
+        });
+        // A new authoritative update can supersede even a successful write.
+        // If a separate effort selector describes an encoded legacy model, its
+        // current model and level together may still confirm that target.
+        const equivalent = !!level && target.endsWith('-' + level)
+          && this.model?.current === target.slice(0, -(level.length + 1))
+          && this.thought?.current === level;
+        if (this.currentModelId !== target && !equivalent) throw new Error('Antigravity changed its model after acknowledging the selection.');
       }
       return true;
     };
     const write = async (selector: Selector, id: string) => {
       signal.throwIfAborted();
-      const response = await request('session/set_config_option', { sessionId, configId: selector.id, value: id });
-      const options = readObjectRecord(response)?.configOptions;
-      if (!Array.isArray(options)) {
-        selector.current = null;
-        throw new Error('Antigravity did not confirm its ' + selector.id + ' selection.');
-      }
-      this.update(options);
-      const confirmed = selector.id === 'model' ? this.model : this.thought;
-      if (confirmed?.current !== id) throw new Error('Antigravity did not confirm its ' + selector.id + ' selection.');
-      if (selector.id === 'model') this.legacyCurrent = id;
+      const modelForEffort = selector.id === 'thought_level' ? this.currentModelId : null;
+      const stillSameModel = () => selector.id !== 'thought_level' || this.currentModelId === modelForEffort;
+      await request('session/set_config_option', { sessionId, configId: selector.id, value: id }, (response) => {
+        const options = readObjectRecord(response)?.configOptions;
+        if (!Array.isArray(options)) {
+          const current = selector.id === 'model' ? this.model : this.thought;
+          if (current) current.current = null;
+          throw new Error('Antigravity did not confirm its ' + selector.id + ' selection.');
+        }
+        this.update(options);
+        const confirmed = selector.id === 'model' ? this.model : this.thought;
+        if (confirmed?.current !== id || !stillSameModel()) throw new Error('Antigravity did not confirm its ' + selector.id + ' selection for the selected model.');
+        if (selector.id === 'model') this.legacyCurrent = id;
+      });
+      const latest = selector.id === 'model' ? this.model : this.thought;
+      if (latest?.current !== id || !stillSameModel()) throw new Error('Antigravity changed its ' + selector.id + ' or model after acknowledging the selection.');
     };
     if (this.model && selection.model && selection.model !== 'default') {
       const candidates = this.thought
@@ -150,9 +166,7 @@ export class AntigravityAcpModelConfig {
         } catch (error) {
           // Some transitional engines advertise configOptions but implement only
           // set_model. Never retry a timeout, opaque error, or unconfirmed write.
-          if (!(error instanceof Error && 'code' in error && error.code === -32601) || !await fallback(Boolean(this.thought && level))) throw error;
-          this.model = null;
-          this.thought = null;
+          if (!(error instanceof Error && 'code' in error && error.code === -32601) || !await fallback(Boolean(this.thought && level), true)) throw error;
           return before !== this.currentModelId;
         }
       }
@@ -169,9 +183,7 @@ export class AntigravityAcpModelConfig {
         try {
           await write(this.thought, level);
         } catch (error) {
-          if (!(error instanceof Error && 'code' in error && error.code === -32601) || !await fallback(true)) throw error;
-          this.model = null;
-          this.thought = null;
+          if (!(error instanceof Error && 'code' in error && error.code === -32601) || !await fallback(true, true)) throw error;
         }
       }
     } else if (level && this.hasAdvertisedLevels && !this.currentModelId?.endsWith('-' + level)) {

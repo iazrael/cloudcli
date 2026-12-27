@@ -12,6 +12,10 @@ vi.mock('@/shared/hooks/useProviderCapabilities', () => ({
 vi.mock('@/shared/api', () => ({
   api: {
     providers: {
+      sessionModels: async (_provider: string, sessionId: string) => Response.json({ success: true, data: {
+        models: sessionId === 'live-one' ? { DEFAULT: 'live-model',
+          OPTIONS: [{ value: 'live-model', label: 'Live', effort: { values: [{value:'deep'}] } }] } : null,
+      } }),
       setSessionActiveModel: save,
       setSessionActivePermissionMode: savePermissionMode,
     },
@@ -20,10 +24,6 @@ vi.mock('@/shared/api', () => ({
     },
   },
   authenticatedFetch: async (url: string) => {
-    if (url.endsWith('/sessions/live-one/models')) return Response.json({success: true, data: {
-      models: { DEFAULT: 'live-model', OPTIONS: [{ value: 'live-model', label: 'Live', effort: {values:[{value:'deep'}]} }] },
-    }});
-    if (url.endsWith('/sessions/live-two/models')) return Response.json({success: true, data: {models: null}});
     if (url.includes('/sessions/live-') && url.endsWith('/active-model')) return Response.json({success: true, data: {source:'default'}});
     if (url.endsWith('/active-model')) {
       if (url.includes('/bot-default/')) {

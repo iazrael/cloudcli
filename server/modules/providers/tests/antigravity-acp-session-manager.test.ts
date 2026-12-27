@@ -33,6 +33,25 @@ const path = require('path');
 const logPath = process.env.AGY_ACP_STUB_LOG;
 const log = (frame) => fs.appendFileSync(logPath, JSON.stringify(frame) + '\\n');
 const send = (frame) => process.stdout.write(JSON.stringify(frame) + '\\n');
+// Keep result/update in a single OS write so Promise continuation cannot
+// accidentally pass a test by running between transport chunks.
+const optionsFor = (current, values, level = 'low', modern = true) => [
+  ...(modern ? [{ id: 'model', type: 'select', currentValue: current, options: ['alpha', 'beta', 'gamma'].map(value => ({ value, name: value })) }] : []),
+  { id: 'thought_level', type: 'select', currentValue: level, options: values.map(value => ({ value, name: value })) },
+];
+const sendPair = (frame, sessionId, result, configOptions, mode) => {
+  const ack = { jsonrpc: '2.0', id: frame.id, result };
+  const notification = { jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'config_option_update', configOptions } } };
+  const pair = mode.endsWith('after') ? [ack, notification] : [notification, ack];
+  process.stdout.write(pair.map(value => JSON.stringify(value) + '\\n').join(''));
+};
+function handshake(frame, sessionId, mode) {
+  const modern = !mode.includes('legacy');
+  const base = { sessionId, models: { currentModelId: 'alpha', availableModels: ['alpha', 'beta'].map(modelId => ({ modelId })) },
+    modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] },
+    configOptions: optionsFor('alpha', ['low'], 'low', modern) };
+  sendPair(frame, sessionId, base, optionsFor('alpha', ['low', 'high'], 'low', modern), mode);
+}
 let buf = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => {
@@ -57,6 +76,7 @@ function handle(frame) {
     return;
   }
   if (frame.method === 'session/load') {
+    if (mode.startsWith('wire-')) { handshake(frame, frame.params.sessionId, mode); return; }
     if (mode === 'load-fails') {
       send({ jsonrpc: '2.0', id: frame.id, error: { code: -32000, message: 'no such conversation' } });
     } else {
@@ -69,7 +89,29 @@ function handle(frame) {
     const conversations = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'conversations');
     fs.mkdirSync(conversations, { recursive: true });
     fs.writeFileSync(path.join(conversations, sessionId + '.db'), 'stub conversation');
+    if (mode.startsWith('wire-')) { handshake(frame, sessionId, mode); return; }
     send({ jsonrpc: '2.0', id: frame.id, result: { sessionId, modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] }, models: { currentModelId: 'gemini-4-neon-high' } } });
+    return;
+  }
+  if (mode.startsWith('wire-') && frame.method === 'session/set_model') {
+    const { sessionId, modelId } = frame.params;
+    // The legacy result doesn't describe effort; a subsequent notification
+    // can describe it, but an earlier notification can't survive the ack.
+    sendPair(frame, sessionId, {}, optionsFor(modelId, ['low', 'high'], 'low', false), mode);
+    return;
+  }
+  if (mode.startsWith('wire-') && frame.method === 'session/set_config_option') {
+    const { sessionId, configId, value } = frame.params;
+    const modern = !mode.includes('legacy');
+    if (configId === 'model') {
+      sendPair(frame, sessionId, { configOptions: optionsFor(value, ['low']) }, optionsFor(value, ['low', 'high']), mode);
+    } else if (mode.includes('effort')) {
+      const differentModel = mode.includes('model-change');
+      sendPair(frame, sessionId, { configOptions: optionsFor('beta', ['low', 'high'], value) },
+        optionsFor(differentModel ? 'gamma' : 'beta', ['low', 'high'], differentModel ? value : 'low'), mode);
+    } else {
+      send({ jsonrpc: '2.0', id: frame.id, result: { configOptions: optionsFor('beta', ['low', 'high'], value, modern) } });
+    }
     return;
   }
   if (frame.method === 'session/prompt') {
@@ -132,6 +174,97 @@ test('acquire opens a session and reports its facts', async () => {
     assert.equal(manager.size, 1);
   } finally {
     await manager.destroyAll();
+  }
+});
+
+test('new/load apply their result and config updates in transport order, including one-chunk deliveries', async () => {
+  const conversations = path.join(fakeHome, '.gemini', 'antigravity-cli', 'conversations');
+  fs.mkdirSync(conversations, { recursive: true });
+  fs.writeFileSync(path.join(conversations, 'wired-resume.db'), 'stub conversation');
+  for (const resume of [false, true]) {
+    for (const order of ['before', 'after']) {
+      const manager = buildManager('wire-' + order);
+      try {
+        const handle = await manager.acquire('wire-session', { cwd: stubDir, ...(resume ? { resumeProviderSessionId: 'wired-resume' } : {}) });
+        const levels = manager.getSessionCatalog('wire-session')?.OPTIONS.find(row => row.value === 'alpha')?.effort?.values.map(row => row.value);
+        assert.deepEqual(levels, order === 'after' ? ['low', 'high'] : ['low']);
+        assert.equal(handle.currentModelId, 'alpha');
+      } finally { await manager.destroyAll(); }
+    }
+  }
+});
+
+test('config and hybrid legacy model responses cannot overwrite newer effort advertisements', async () => {
+  for (const legacy of [false, true]) {
+    for (const order of ['before', 'after']) {
+      const manager = buildManager('wire-' + (legacy ? 'legacy-' : '') + order);
+      try {
+        const handle = await manager.acquire('wire-selection', { cwd: stubDir });
+        const selected = handle.modelConfig.select(handle.sessionId,
+          (method, params, onSuccess) => handle.client.request(method, params, undefined, undefined, onSuccess),
+          new AbortController().signal, { model: 'beta', legacy: 'beta', effort: 'high' });
+        if (order === 'after') {
+          assert.equal(await selected, true);
+          assert.equal(manager.getSessionCatalog('wire-selection')?.OPTIONS.find(row => row.value === 'beta')?.effort?.default, 'high');
+        } else {
+          await assert.rejects(selected, /effort|advertise/);
+          assert.equal(handle.currentModelId, 'beta');
+        }
+        const sent = fs.readFileSync(framesLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+        const method = legacy ? 'session/set_model' : 'session/set_config_option';
+        assert.ok(sent.some(frame => frame.method === method));
+        assert.equal(sent.filter(frame => frame.method === 'session/set_config_option' && frame.params.configId === 'thought_level').length,
+          order === 'after' ? 1 : 0);
+      } finally { await manager.destroyAll(); }
+    }
+  }
+});
+
+test('thought_level result cannot overwrite a later current-value notification', async () => {
+  for (const order of ['before', 'after']) {
+    const manager = buildManager('wire-effort-' + order);
+    try {
+      const handle = await manager.acquire('wire-effort', { cwd: stubDir });
+      // Establish the model independently with no effort request. Then send
+      // a level that is advertised explicitly for the current model.
+      const rpc = (method: string, params: Record<string, string>, onSuccess: (result: unknown) => void) =>
+        handle.client.request(method, params, undefined, undefined, onSuccess);
+      const signal = new AbortController().signal;
+      await handle.modelConfig.select(handle.sessionId, rpc, signal, { model: 'beta' });
+      // For before order, result's model ack has only low; use one explicit
+      // current-session update to advertise high before invoking the level RPC.
+      handle.modelConfig.update([
+        { id: 'model', currentValue: 'beta', options: [{ value: 'beta' }] },
+        { id: 'thought_level', currentValue: 'low', options: [{ value: 'low' }, { value: 'high' }] },
+      ]);
+      const selected = handle.modelConfig.select(handle.sessionId, rpc, signal, { model: 'beta', effort: 'high' });
+      if (order === 'after') await assert.rejects(selected, /changed its thought_level/);
+      else await selected;
+      assert.equal(handle.modelConfig.catalog()?.OPTIONS.find(row => row.value === 'beta')?.effort?.default,
+        order === 'after' ? 'low' : 'high');
+    } finally { await manager.destroyAll(); }
+  }
+});
+
+test('thought_level update for a different model cannot confirm a prompt for the selected model', async () => {
+  for (const order of ['before', 'after']) {
+    const manager = buildManager('wire-effort-model-change-' + order);
+    try {
+      const handle = await manager.acquire('wire-effort-model', { cwd: stubDir });
+      const rpc = (method: string, params: Record<string, string>, onSuccess: (result: unknown) => void) =>
+        handle.client.request(method, params, undefined, undefined, onSuccess);
+      const signal = new AbortController().signal;
+      await handle.modelConfig.select(handle.sessionId, rpc, signal, { model: 'beta' });
+      handle.modelConfig.update([
+        { id: 'model', currentValue: 'beta', options: [{ value: 'beta' }, { value: 'gamma' }] },
+        { id: 'thought_level', currentValue: 'low', options: [{ value: 'low' }, { value: 'high' }] },
+      ]);
+      const selected = handle.modelConfig.select(handle.sessionId, rpc, signal, { model: 'beta', effort: 'high' });
+      if (order === 'after') await assert.rejects(selected, /changed its thought_level or model/);
+      else await selected;
+      assert.equal(handle.currentModelId, order === 'after' ? 'gamma' : 'beta');
+      assert.equal(handle.modelConfig.catalog()?.OPTIONS.find(row => row.value === handle.currentModelId)?.effort?.default, 'high');
+    } finally { await manager.destroyAll(); }
   }
 });
 
