@@ -57,6 +57,8 @@ export function stripSparseAsrPunctuation(raw: string): string {
     .trim();
 }
 
+const PUNCTUATION_CHECK_STRIP = /[\s，。！？、；：,.!?;:·—–\-~…《》「」『』（）()【】[\]"“”‘’']+/g;
+
 function punctuateSegment(
   raw: string,
   punctuator: Punctuator | null,
@@ -66,7 +68,17 @@ function punctuateSegment(
   const stripped = stripSparseAsrPunctuation(raw);
   if (!stripped) return raw;
   try {
-    return punctuator.addPunct(stripped).trim() || raw;
+    const result = punctuator.addPunct(stripped).trim();
+    if (!result) return raw;
+    // sherpa-onnx 2.0.4 CT-Transformer can silently drop trailing text after "？".
+    if (
+      result.replace(PUNCTUATION_CHECK_STRIP, '') !==
+      stripped.replace(PUNCTUATION_CHECK_STRIP, '')
+    ) {
+      send({ kind: 'diagnostic', code: 'punctuation-text-mismatch' });
+      return raw;
+    }
+    return result;
   } catch {
     send({ kind: 'diagnostic', code: 'punctuation-inference-error' });
     return raw;

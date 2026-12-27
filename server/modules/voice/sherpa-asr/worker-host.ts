@@ -138,8 +138,11 @@ export class WorkerHost {
           this.phase = m.phase;
           return;
         }
-        if (m.kind === 'diagnostic' && m.code === 'punctuation-inference-error') {
-          this.diagnostic('punctuation-inference-error');
+        if (
+          m.kind === 'diagnostic' &&
+          (m.code === 'punctuation-inference-error' || m.code === 'punctuation-text-mismatch')
+        ) {
+          this.diagnostic(m.code);
           return;
         }
         if (m.kind === 'startup-error') {

@@ -432,6 +432,54 @@ test('recognizer worker preserves technical dots and punctuates each segment onc
   assert.equal(finishAck?.text, '先看 local-asr.service.ts。再核对 v1.6.0 版本。');
 });
 
+test('recognizer worker falls back to raw text when punctuation drops trailing words or alters content', async () => {
+  const { createWorkerCommandHandler } = await import('../sherpa-asr/recognizer-worker.js');
+
+  let currentText = '';
+  let currentEndpoint = false;
+  const emitted: Array<Record<string, unknown>> = [];
+  const handler = createWorkerCommandHandler({
+    recognizer: {
+      createStream: () => ({ acceptWaveform: () => {}, inputFinished: () => {} }),
+      isReady: () => false,
+      decode: () => {},
+      isEndpoint: () => currentEndpoint,
+      reset: () => { currentText = ''; currentEndpoint = false; },
+      getResult: () => ({ text: currentText }),
+    },
+    punctuator: {
+      addPunct: (input: string) => {
+        if (input.includes('帮我改吧')) return '你觉得哪个更好？你觉得呢？';
+        return '检查foo . ts，还有v1 . 6 . 0。';
+      },
+    },
+    tailPaddingMs: 500,
+    send: (msg) => emitted.push(msg),
+  });
+
+  handler({ operation: 'open', id: 1, turnId: 't-keep' });
+  currentText = '检查 foo.ts，还有 v1.6.0';
+  currentEndpoint = false;
+  handler({ operation: 'finish', id: 2, turnId: 't-keep' });
+  assert.equal(emitted.find((m) => m.kind === 'ack' && m.id === 2)?.text, '检查foo . ts，还有v1 . 6 . 0。');
+  assert.equal(emitted.some((m) => m.kind === 'diagnostic'), false);
+
+  emitted.length = 0;
+  handler({ operation: 'open', id: 3, turnId: 't-drop' });
+  currentText = '你觉得哪个更好？ 你觉得呢？ 帮我改吧';
+  currentEndpoint = false;
+  handler({ operation: 'finish', id: 4, turnId: 't-drop' });
+  assert.equal(emitted.find((m) => m.kind === 'ack' && m.id === 4)?.text, '你觉得哪个更好？ 你觉得呢？ 帮我改吧');
+  const finalSubtitle = emitted.find(
+    (m) => m.kind === 'subtitle' && (m.event as { type: string }).type === 'segmentFinal',
+  );
+  assert.equal((finalSubtitle?.event as { text: string } | undefined)?.text, '你觉得哪个更好？ 你觉得呢？ 帮我改吧');
+  assert.deepEqual(
+    emitted.filter((m) => m.kind === 'diagnostic'),
+    [{ kind: 'diagnostic', code: 'punctuation-text-mismatch' }],
+  );
+});
+
 test('punctuation warmup switch does not interrupt a recording opened during warmup and retires old host when idle', async (t) => {
   const { cacheName, defaultModel, punctuationModel } = await import('../sherpa-asr/model-manifest.js');
   const root = await mkdtemp(path.join(os.tmpdir(), 'asr-punct-switch-'));
@@ -509,11 +557,16 @@ test('punctuation verify failure and worker punctuation inference error log boun
   const logs: string[] = [];
   t.mock.method(console, 'warn', (...args: unknown[]) => logs.push(args.join(' ')));
   await f.host.warmup('/test');
-  // Worker emits safe diagnostic classification for punctuation inference error.
+  // Worker emits safe diagnostic classifications for punctuation errors/mismatches.
   f.child.emit('message', {
     generation: f.child.generation,
     kind: 'diagnostic',
     code: 'punctuation-inference-error',
+  });
+  f.child.emit('message', {
+    generation: f.child.generation,
+    kind: 'diagnostic',
+    code: 'punctuation-text-mismatch',
   });
   // Arbitrary/secret diagnostic codes must be ignored.
   f.child.emit('message', {
@@ -521,7 +574,10 @@ test('punctuation verify failure and worker punctuation inference error log boun
     kind: 'diagnostic',
     code: 'SECRET /path/to/audio',
   });
-  assert.deepEqual(logs, ['[local-asr] recognizing punctuation-inference-error']);
+  assert.deepEqual(logs, [
+    '[local-asr] recognizing punctuation-inference-error',
+    '[local-asr] recognizing punctuation-text-mismatch',
+  ]);
 
   // Verify failure during init logs bounded safe classification without leaking paths.
   logs.length = 0;
