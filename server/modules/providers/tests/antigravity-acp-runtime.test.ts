@@ -79,7 +79,7 @@ function handle(frame) {
     }
     return;
   }
-  if (mode === 'acp-config-options' || mode.startsWith('acp-config-guard-')) {
+  if (mode === 'acp-config-options' || mode?.startsWith('acp-config-guard-')) {
     const guard = mode.startsWith('acp-config-guard-');
     const beta = global.__model === 'beta';
     const cfg = () => [
