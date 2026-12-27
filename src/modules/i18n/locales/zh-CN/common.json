@@ -425,6 +425,7 @@
     "commitsBehind": "{{upstream}} 有 {{count}} 个新提交",
     "rebuildHint": "本机有已提交但尚未构建的代码，运行中的服务还是旧构建。",
     "runningBuild": "运行中的构建",
+    "buildTime": "构建时间",
     "localHead": "本地 HEAD",
     "sourceRepo": "源仓库",
     "remote": "远端",

@@ -33,6 +33,7 @@ type SidebarHeaderProps = {
   /** Composer messages waiting for their send time, shown as a second badge. */
   pendingScheduledMessagesCount?: number;
   onOpenTasksHub?: () => void;
+  onShowVersionModal?: () => void;
   currentVersion: string;
   t: TFunction;
 };
@@ -48,18 +49,18 @@ function LogoBlock({
   hideVersionWhenNarrow?: boolean;
 }) {
   return (
-    <div className="flex min-w-0 items-center gap-2">
-      <div className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg bg-primary/90 shadow-sm">
+    <span className="flex min-w-0 items-center gap-2">
+      <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg bg-primary/90 shadow-sm">
         <svg className="h-3.5 w-3.5 text-primary-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round">
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
         </svg>
-      </div>
-      <h1
+      </span>
+      <span
         className="truncate text-sm font-bold tracking-tight text-foreground"
         style={{ fontFamily: CLOUDCLI_WORDMARK_FONT_FAMILY }}
       >
         {t('app.title')}
-      </h1>
+      </span>
       {!IS_PLATFORM && (
         <span
           className={`flex-shrink-0 text-[10px] font-normal text-muted-foreground/50${hideVersionWhenNarrow ? ' sidebar-version-tag' : ''}`}
@@ -67,7 +68,7 @@ function LogoBlock({
           ({`v${currentVersion}`})
         </span>
       )}
-    </div>
+    </span>
   );
 }
 
@@ -93,6 +94,7 @@ export default function SidebarHeader({
   pendingApprovalsCount = 0,
   pendingScheduledMessagesCount = 0,
   onOpenTasksHub,
+  onShowVersionModal,
   currentVersion,
   t,
 }: SidebarHeaderProps) {
@@ -123,6 +125,17 @@ export default function SidebarHeader({
             >
               <LogoBlock t={t} currentVersion={currentVersion} hideVersionWhenNarrow />
             </a>
+          ) : onShowVersionModal ? (
+            <button
+              type="button"
+              onClick={onShowVersionModal}
+              aria-haspopup="dialog"
+              aria-label={t('tooltips.viewVersion')}
+              title={t('tooltips.viewVersion')}
+              className="flex min-w-0 items-center rounded-lg text-left transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:opacity-70"
+            >
+              <LogoBlock t={t} currentVersion={currentVersion} hideVersionWhenNarrow />
+            </button>
           ) : (
             <LogoBlock t={t} currentVersion={currentVersion} hideVersionWhenNarrow />
           )}
@@ -249,6 +262,17 @@ export default function SidebarHeader({
             >
               <LogoBlock t={t} currentVersion={currentVersion} />
             </a>
+          ) : onShowVersionModal ? (
+            <button
+              type="button"
+              onClick={onShowVersionModal}
+              aria-haspopup="dialog"
+              aria-label={t('tooltips.viewVersion')}
+              title={t('tooltips.viewVersion')}
+              className="flex min-w-0 items-center rounded-lg text-left transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:opacity-70"
+            >
+              <LogoBlock t={t} currentVersion={currentVersion} />
+            </button>
           ) : (
             <LogoBlock t={t} currentVersion={currentVersion} />
           )}

@@ -64,6 +64,7 @@
   },
   "tooltips": {
     "viewEnvironments": "查看環境",
+    "viewVersion": "查看版本與更新",
     "hideSidebar": "隱藏側邊欄",
     "createProject": "建立新專案",
     "refresh": "重新整理專案和工作階段 (Ctrl+R)",

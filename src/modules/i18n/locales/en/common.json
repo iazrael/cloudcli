@@ -426,6 +426,7 @@
     "commitsBehind_other": "{{count}} new commits on {{upstream}}",
     "rebuildHint": "This checkout has commits the running build doesn't include yet.",
     "runningBuild": "Running build",
+    "buildTime": "Built at",
     "localHead": "Local HEAD",
     "sourceRepo": "Source repository",
     "remote": "Remote",

@@ -1,6 +1,13 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
+const buildInfoState = vi.hoisted(() => ({ commit: '', buildTime: '', describe: '' }));
+
+vi.mock('@/shared/constants', async (importOriginal) => {
+    const actual = await importOriginal<object>();
+    return { ...actual, BUILD_INFO: buildInfoState };
+});
+
 import { VersionUpgradeModal } from '@/modules/version-upgrade';
 import { api } from '@/shared/api';
 import type { SystemUpdateController, SystemUpdateStatus } from '@/shared/types';
@@ -68,7 +75,12 @@ function modal(selfUpdate: SystemUpdateController) {
     );
 }
 
-beforeEach(() => vi.mocked(api.system.update).mockReset());
+beforeEach(() => {
+    vi.mocked(api.system.update).mockReset();
+    buildInfoState.commit = '';
+    buildInfoState.buildTime = '';
+    buildInfoState.describe = '';
+});
 
 it('keeps the read-only release notice when the install cannot update itself', () => {
     render(modal(makeController(makeStatus({ supported: false, availableMode: null }))));
@@ -241,4 +253,23 @@ it('keeps the release notes and rechecks npm when GitHub publishes first', () =>
     expect(screen.queryByText('versionUpdate.buttons.upgrade')).toBeNull();
     fireEvent.click(screen.getByText('versionUpdate.buttons.checkNow'));
     expect(controller.checkNow).toHaveBeenCalledOnce();
+});
+
+it('shows build time in self-update info rows and npm mode when available', () => {
+    buildInfoState.commit = 'v2.40.0-3-gabc1234';
+    buildInfoState.buildTime = '2026-12-27 11:20';
+    buildInfoState.describe = 'v2.40.0-3-gabc1234';
+
+    const { rerender } = render(modal(makeController(makeStatus({
+        deployConfigured: true, availableMode: null, builtCommit: 'aaaaaaa1',
+    }))));
+    expect(screen.getByText('versionUpdate.buildTime')).toBeTruthy();
+    expect(screen.getByText('2026-12-27 11:20')).toBeTruthy();
+    expect(screen.getByText('v2.40.0-3-gabc1234')).toBeTruthy();
+
+    rerender(modal(makeController(makeStatus({
+        availableMode: 'npm', installStrategy: 'npm-global', npmVersion: '2.38.0',
+    }))));
+    expect(screen.getByText(/v2\.40\.0-3-gabc1234/)).toBeTruthy();
+    expect(screen.getByText(/versionUpdate\.buildTime.*2026-12-27 11:20/)).toBeTruthy();
 });

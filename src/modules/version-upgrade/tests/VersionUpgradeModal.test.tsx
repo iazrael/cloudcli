@@ -1,9 +1,22 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
+
+const buildInfoState = vi.hoisted(() => ({ commit: '', buildTime: '', describe: '' }));
+
+vi.mock('@/shared/constants', async (importOriginal) => {
+    const actual = await importOriginal<object>();
+    return { ...actual, BUILD_INFO: buildInfoState };
+});
 
 import { VersionUpgradeModal } from '@/modules/version-upgrade';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+
+beforeEach(() => {
+    buildInfoState.commit = '';
+    buildInfoState.buildTime = '';
+    buildInfoState.describe = '';
+});
 
 const release = {
     title: 'CloudCLI 2.37.0',
@@ -41,4 +54,13 @@ it('does not attach older release notes to a newer local build', () => {
     expect(screen.getByText(/2\.38\.0/)).toBeTruthy();
     expect(screen.queryByText('修复任务')).toBeNull();
     expect(screen.queryByRole('link')).toBeNull();
+});
+
+it('shows the git hash and build time when build metadata is present', () => {
+    buildInfoState.commit = 'v2.40.0-3-gabc1234';
+    buildInfoState.buildTime = '2026-12-27 11:20';
+    buildInfoState.describe = 'v2.40.0-3-gabc1234';
+    render(<VersionUpgradeModal isOpen onClose={vi.fn()} currentVersion="2.40.0" latestVersion={null} updateAvailable={false} releaseInfo={null} />);
+    expect(screen.getByText(/v2\.40\.0-3-gabc1234/)).toBeTruthy();
+    expect(screen.getByText('2026-12-27 11:20')).toBeTruthy();
 });

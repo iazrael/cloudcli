@@ -278,6 +278,7 @@ export default function SidebarContent({
         pendingApprovalsCount={pendingApprovalsCount}
         pendingScheduledMessagesCount={pendingScheduledMessagesCount}
         onOpenTasksHub={onOpenTasksHub}
+        onShowVersionModal={onShowVersionModal}
         currentVersion={currentVersion}
         t={t}
       />

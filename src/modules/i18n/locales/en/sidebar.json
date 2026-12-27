@@ -64,6 +64,7 @@
   },
   "tooltips": {
     "viewEnvironments": "View Environments",
+    "viewVersion": "View version and updates",
     "hideSidebar": "Hide sidebar",
     "createProject": "Create new project",
     "refresh": "Refresh projects and sessions (Ctrl+R)",

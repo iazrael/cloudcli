@@ -6,7 +6,9 @@ import remarkGfm from 'remark-gfm';
 
 import { UpdateDialogFrame } from '@/modules/version-upgrade/modals/UpdateDialogFrame';
 import { SelfUpdateDialog } from '@/modules/version-upgrade/modals/SelfUpdateDialog';
+import { BUILD_INFO } from '@/shared/constants';
 import type { ReleaseInfo, SystemUpdateController } from '@/shared/types';
+import { formatBuildVersion } from '@/shared/utils';
 
 type VersionUpgradeModalProps = {
     isOpen: boolean;
@@ -81,7 +83,10 @@ export function VersionUpgradeModal({
                         <div>
                             <h2 className="text-lg font-semibold text-gray-900 dark:text-white">{title}</h2>
                             <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-gray-600 dark:text-gray-300">
-                                CloudCLI {currentVersion}
+                                CloudCLI {formatBuildVersion(currentVersion, BUILD_INFO.commit)}
+                                {BUILD_INFO.buildTime && (
+                                    <span className="text-xs text-gray-500 dark:text-gray-400">{BUILD_INFO.buildTime}</span>
+                                )}
                                 {hasUpdate && <>
                                     <ArrowRight size={16} aria-hidden />
                                     <strong className="text-blue-600 dark:text-blue-400">{latestVersion}</strong>

@@ -7,6 +7,7 @@ import { api } from '@/shared/api';
 import { BUILD_INFO } from '@/shared/constants';
 import { useBusySessionIdSet } from '@/shared/context/SessionProtectionContext';
 import type { SystemUpdateController, SystemUpdateRefusal } from '@/shared/types';
+import { formatBuildVersion } from '@/shared/utils';
 
 type SelfUpdateDialogProps = {
     onClose: () => void;
@@ -130,8 +131,13 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                     {npm ? (
                         <>
                             <p className="text-sm text-gray-600 dark:text-gray-300">
-                                CloudCLI {currentVersion} → <strong className="text-blue-600 dark:text-blue-400">{showJob ? job?.targetVersion : status?.npmVersion}</strong>
+                                CloudCLI {formatBuildVersion(currentVersion, BUILD_INFO.commit)} → <strong className="text-blue-600 dark:text-blue-400">{showJob ? job?.targetVersion : status?.npmVersion}</strong>
                             </p>
+                            {BUILD_INFO.buildTime && (
+                                <p className="text-xs text-gray-500 dark:text-gray-400">
+                                    {t('versionUpdate.buildTime')}: {BUILD_INFO.buildTime}
+                                </p>
+                            )}
                             {!showJob && changelog}
                             {!showJob && releaseUrl && (
                                 <a className="inline-block text-sm text-blue-600 dark:text-blue-400" href={releaseUrl} target="_blank" rel="noopener noreferrer">
@@ -141,6 +147,9 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                         </>
                     ) : <dl className="space-y-1 text-sm text-gray-700 dark:text-gray-300">
                         <InfoRow label={t('versionUpdate.runningBuild')} value={BUILD_INFO.describe || shortHash(status?.builtCommit)} />
+                        {BUILD_INFO.buildTime && (
+                            <InfoRow label={t('versionUpdate.buildTime')} value={BUILD_INFO.buildTime} />
+                        )}
                         <InfoRow
                             label={t(isFixedRuntime ? 'versionUpdate.sourceRepo' : 'versionUpdate.localHead')}
                             value={`${status?.branch ?? '—'} @ ${shortHash(status?.headCommit)}${isFixedRuntime && status?.repoVersion ? ` · v${status.repoVersion}` : ''}`}
