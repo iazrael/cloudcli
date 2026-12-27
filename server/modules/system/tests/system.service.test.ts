@@ -402,7 +402,13 @@ test('unverified git checks block the update before launching the runner', async
 
 test('an npm install with a deployable source repository offers a deploy', async () => {
   const harness = createHarness({
-    git: { 'rev-parse HEAD': 'eeee', 'status --porcelain --untracked-files=no': ' M src/app.ts' },
+    git: {
+      'rev-parse HEAD': 'eeee',
+      'status --porcelain --untracked-files=no': ' M src/app.ts',
+      'rev-list --count aaaa..HEAD': '2',
+      'log --format=%h%x09%s -n30 aaaa..HEAD': 'eeee\tfix: newest\nbbbb\tfeat: older',
+      'remote get-url origin': 'git@github.com:iazrael/cloudcli.git',
+    },
     overrides: { installMode: 'npm', repoRoot: REPO_ROOT },
   });
   const service = createSystemUpdateService(harness.dependencies);
@@ -420,8 +426,63 @@ test('an npm install with a deployable source repository offers a deploy', async
   assert.equal(status.headCommit, 'eeee');
   assert.equal(status.branch, 'main');
   assert.equal(status.upstream, null);
+  assert.equal(status.behind, 2);
+  assert.deepEqual(status.commits, [
+    { hash: 'eeee', subject: 'fix: newest' },
+    { hash: 'bbbb', subject: 'feat: older' },
+  ]);
+  assert.equal(status.compareUrl, 'https://github.com/iazrael/cloudcli/compare/aaaa...eeee');
   assert.deepEqual(status.dirtyFiles, ['src/app.ts']);
   assert.equal(harness.gitState.lastCwd, REPO_ROOT, 'git answers from the source repository');
+});
+
+test('a deployable source repository without a listable range stays deployable with an empty listing', async () => {
+  // The running build is absent from the source repository's history
+  // (re-clone, registry build): the range fails and the listing degrades.
+  const unknown = createHarness({
+    git: { 'rev-parse HEAD': 'eeee' },
+    overrides: { installMode: 'npm', repoRoot: REPO_ROOT },
+  });
+  const unknownStatus = await createSystemUpdateService(unknown.dependencies).getStatus();
+  assert.equal(unknownStatus.availableMode, 'deploy');
+  assert.equal(unknownStatus.canStart, true);
+  assert.equal(unknownStatus.behind, 0);
+  assert.deepEqual(unknownStatus.commits, []);
+
+  // A rollback (the running build ahead of the checkout) lists nothing too.
+  const rollback = createHarness({
+    git: { 'rev-parse HEAD': 'eeee', 'rev-list --count aaaa..HEAD': '0' },
+    overrides: { installMode: 'npm', repoRoot: REPO_ROOT },
+  });
+  const rollbackStatus = await createSystemUpdateService(rollback.dependencies).getStatus();
+  assert.equal(rollbackStatus.availableMode, 'deploy');
+  assert.equal(rollbackStatus.behind, 0);
+  assert.deepEqual(rollbackStatus.commits, []);
+  assert.equal(rollbackStatus.compareUrl, undefined);
+
+  // A non-GitHub origin gets a listing but no compare URL.
+  const otherHost = createHarness({
+    git: {
+      'rev-parse HEAD': 'eeee',
+      'rev-list --count aaaa..HEAD': '2',
+      'log --format=%h%x09%s -n30 aaaa..HEAD': 'eeee\tfix: newest',
+      'remote get-url origin': 'https://gitlab.example.com/x/y.git',
+    },
+    overrides: { installMode: 'npm', repoRoot: REPO_ROOT },
+  });
+  const otherHostStatus = await createSystemUpdateService(otherHost.dependencies).getStatus();
+  assert.equal(otherHostStatus.behind, 2);
+  assert.equal(otherHostStatus.compareUrl, undefined);
+
+  // A runtime without build-info has no range to ask for.
+  const noBuildInfo = createHarness({
+    files: { [BUILD_INFO_PATH]: null as unknown as string },
+    overrides: { installMode: 'npm', repoRoot: REPO_ROOT },
+  });
+  noBuildInfo.files.delete(BUILD_INFO_PATH);
+  const noBuildInfoStatus = await createSystemUpdateService(noBuildInfo.dependencies).getStatus();
+  assert.equal(noBuildInfoStatus.availableMode, 'deploy');
+  assert.deepEqual(noBuildInfoStatus.commits, []);
 });
 
 test('an npm install running the repository HEAD is reported as up-to-date even when the working tree is dirty', async () => {

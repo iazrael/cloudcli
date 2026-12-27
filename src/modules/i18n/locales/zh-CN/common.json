@@ -431,6 +431,9 @@
     "lastChecked": "上次检查：{{time}}",
     "fetchFailed": "连接远端失败：{{error}}",
     "incomingCommits": "将要拉取的提交",
+    "incomingDeployCommits": "待部署的提交 · 共 {{count}} 个",
+    "moreCommits": "还有 {{count}} 个未列出",
+    "viewFullCompare": "在 GitHub 查看完整对比",
     "blocked": {
       "dirty": "工作区有未提交的改动，请先提交或暂存再更新："
     },

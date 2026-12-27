@@ -127,6 +127,25 @@ it('offers deploy for an npm install with a newer source repository', () => {
     expect(screen.getByText('versionUpdate.buttons.deploy')).toBeTruthy();
 });
 
+it('lists the commits a deploy brings, with the total and a truncation hint', () => {
+    render(modal(makeController(makeStatus({
+        branch: 'main', upstream: null, remoteCommit: null,
+        headCommit: 'eeeeeee4', availableMode: 'deploy', deployConfigured: true,
+        behind: 3, commits: [
+            { hash: 'eeeeeee', subject: 'fix: newest' },
+            { hash: 'ddddddd', subject: 'feat: older' },
+        ],
+        compareUrl: 'https://github.com/iazrael/cloudcli/compare/aaaaaaa1...eeeeeee4',
+    }))));
+    expect(screen.getByText('versionUpdate.incomingDeployCommits')).toBeTruthy();
+    expect(screen.getByText('fix: newest')).toBeTruthy();
+    expect(screen.getByText('feat: older')).toBeTruthy();
+    expect(screen.getByText('versionUpdate.moreCommits')).toBeTruthy();
+    expect(screen.queryByText('versionUpdate.incomingCommits')).toBeNull();
+    const compareLink = screen.getByRole('link', { name: /viewFullCompare/ }) as HTMLAnchorElement;
+    expect(compareLink.href).toBe('https://github.com/iazrael/cloudcli/compare/aaaaaaa1...eeeeeee4');
+});
+
 it('warns about dirty files without blocking a deploy', () => {
     render(modal(makeController(makeStatus({
         branch: 'main', upstream: null, remoteCommit: null, behind: 0, commits: [],

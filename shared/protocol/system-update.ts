@@ -89,9 +89,15 @@ export type SystemUpdateStatus = {
   remoteCommit: string | null;
   /** Commit the running build was made from; null when the build predates build-info. */
   builtCommit: string | null;
+  /** Commits the available update would bring: upstream ahead for `pull`, source repository ahead of the running build for `deploy`; 0 otherwise. */
   behind: number;
   ahead: number;
-  /** Commits `pull` would bring in, newest first (capped). */
+  /**
+   * Commits the available update would bring, newest first (capped). Empty on
+   * rollback, without build-info, or when `builtCommit` is absent from the
+   * source repository's history (re-clone, registry build) — the update itself
+   * only needs the commit difference, not the listing.
+   */
   commits: SystemUpdateCommit[];
   /** Tracked files with uncommitted changes (blocks `git-checkout`, warns on `fixed-runtime`). */
   dirtyFiles: string[];
@@ -105,6 +111,8 @@ export type SystemUpdateStatus = {
   deployConfigured: boolean;
   /** Version the source repository would deploy, parsed from its package.json; null outside `fixed-runtime`. */
   repoVersion: string | null;
+  /** Web URL comparing the running build with the deploy target on the source repository's GitHub host; absent for other hosts or when the deploy lists no commits. */
+  compareUrl?: string;
   /** Published stable version, independent of GitHub release timing. */
   npmVersion?: string;
   /** Manual instructions are specific to the detected installation. */

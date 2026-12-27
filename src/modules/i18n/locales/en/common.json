@@ -432,6 +432,10 @@
     "lastChecked": "Last checked: {{time}}",
     "fetchFailed": "Could not reach the remote: {{error}}",
     "incomingCommits": "Commits to pull",
+    "incomingDeployCommits_one": "Commit to deploy ({{count}} total)",
+    "incomingDeployCommits_other": "Commits to deploy ({{count}} total)",
+    "moreCommits": "and {{count}} more",
+    "viewFullCompare": "View full comparison on GitHub",
     "blocked": {
       "dirty": "The checkout has uncommitted changes. Commit or stash them before updating:"
     },

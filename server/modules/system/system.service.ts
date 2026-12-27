@@ -90,6 +90,14 @@ function inferStrategyFromMode(mode: SystemUpdateMode): SystemUpdateInstallStrat
   return mode === 'deploy' ? 'fixed-runtime' : 'git-checkout';
 }
 
+/** Parses `git log --format=%h%x09%s` output into the public commit list. */
+function parseCommitLog(output: string): SystemUpdateCommit[] {
+  return output.split(/\r?\n/).filter(Boolean).map((line) => {
+    const [hash, ...subject] = line.split('\t');
+    return { hash, subject: subject.join('\t') };
+  });
+}
+
 function resolveBlockReason(
   draft: Omit<StatusDraft, 'job'>,
   job: SystemUpdateJob | null,
@@ -334,13 +342,7 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
     const [ahead, behind] = counts.split(/\s+/).map(Number);
 
     const commits: SystemUpdateCommit[] = behind > 0
-      ? ((await git(['log', '--format=%h%x09%s', `-n${MAX_LISTED_COMMITS}`, 'HEAD..@{u}'])) ?? '')
-          .split(/\r?\n/)
-          .filter(Boolean)
-          .map((line) => {
-            const [hash, ...subject] = line.split('\t');
-            return { hash, subject: subject.join('\t') };
-          })
+      ? parseCommitLog((await git(['log', '--format=%h%x09%s', `-n${MAX_LISTED_COMMITS}`, 'HEAD..@{u}'])) ?? '')
       : [];
 
     const diverged = ahead > 0 && behind > 0;
@@ -433,6 +435,28 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
     // bootstrapping a runtime without `dist/build-info.json` (`builtCommit === null`)
     // — makes the source repository deployable.
     const hasDifferentCommit = builtCommit !== headCommit;
+
+    // What the deploy would bring, newest first (capped), for the update
+    // dialog. A `builtCommit` absent from the source repository's history
+    // (re-clone, registry build) fails the range and degrades to an empty
+    // list; a rollback (the running build ahead of the checkout) lists nothing.
+    let behind = 0;
+    let commits: SystemUpdateCommit[] = [];
+    let compareUrl: string | null = null;
+    if (hasDifferentCommit && builtCommit) {
+      try {
+        const count = await git(['rev-list', '--count', `${builtCommit}..HEAD`], repoRoot);
+        behind = count ? Number(count) : 0;
+        commits = behind > 0
+          ? parseCommitLog((await git(['log', '--format=%h%x09%s', `-n${MAX_LISTED_COMMITS}`, `${builtCommit}..HEAD`], repoRoot)) ?? '')
+          : [];
+        compareUrl = behind > 0 ? await githubCompareUrl(builtCommit, headCommit, repoRoot) : null;
+      } catch (error) {
+        if (!(error instanceof AppError && error.code === 'GIT_CHECK_FAILED')) throw error;
+        console.warn(`[SystemUpdate] Cannot list incoming deploy commits: ${error.message}`);
+      }
+    }
+
     const reason: SystemUpdateUnsupportedReason | null = dependencies.pm2AppName ? null : 'not-pm2';
     return finalizeStatus({
       supported: reason === null,
@@ -445,9 +469,9 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
       headCommit,
       remoteCommit: null,
       builtCommit,
-      behind: 0,
+      behind,
       ahead: 0,
-      commits: [],
+      commits,
       dirtyFiles,
       availableMode: hasDifferentCommit ? 'deploy' : null,
       diverged: false,
@@ -455,6 +479,7 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
       fetchError: null,
       deployConfigured: true,
       repoVersion: packageMetadata.version,
+      ...(compareUrl ? { compareUrl } : {}),
     });
   }
 
@@ -465,6 +490,19 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
       .filter(Boolean)
       .map((line) => line.slice(3))
       .slice(0, MAX_LISTED_DIRTY_FILES);
+  }
+
+  /**
+   * GitHub compare URL for a range in a repository, or null when its origin is
+   * not GitHub. Reads the remote with `runGit` so a missing origin stays null
+   * instead of failing the status.
+   */
+  async function githubCompareUrl(from: string, to: string, cwd: string): Promise<string | null> {
+    const result = await dependencies.runGit(['remote', 'get-url', 'origin'], cwd);
+    const match = result.exitCode === 0 ? result.stdout.trim().match(/github\.com[/:]([^/]+)\/(.+?)(?:\.git)?$/) : null;
+    return match
+      ? `https://github.com/${match[1]}/${match[2]}/compare/${from.slice(0, 7)}...${to.slice(0, 7)}`
+      : null;
   }
 
   /**

@@ -170,9 +170,13 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                         <Notice tone="amber">{t('versionUpdate.fetchFailed', { error: status.fetchError })}</Notice>
                     )}
 
-                    {mode === 'pull' && status && status.commits.length > 0 && !showJob && (
+                    {(mode === 'pull' || mode === 'deploy') && status && status.commits.length > 0 && !showJob && (
                         <div className="space-y-2">
-                            <h3 className="text-sm font-medium text-gray-900 dark:text-white">{t('versionUpdate.incomingCommits')}</h3>
+                            <h3 className="text-sm font-medium text-gray-900 dark:text-white">
+                                {mode === 'deploy' && status.behind > 0
+                                    ? t('versionUpdate.incomingDeployCommits', { count: status.behind })
+                                    : t('versionUpdate.incomingCommits')}
+                            </h3>
                             <ul className="max-h-56 space-y-1 overflow-y-auto rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-gray-600 dark:bg-gray-700/50">
                                 {status.commits.map((commit) => (
                                     <li key={commit.hash} className="flex gap-2 text-sm text-gray-700 dark:text-gray-300">
@@ -180,8 +184,19 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                                         <span className="min-w-0">{commit.subject}</span>
                                     </li>
                                 ))}
+                                {status.behind > status.commits.length && (
+                                    <li className="text-xs text-gray-400">
+                                        {t('versionUpdate.moreCommits', { count: status.behind - status.commits.length })}
+                                    </li>
+                                )}
                             </ul>
                         </div>
+                    )}
+
+                    {status?.compareUrl && !showJob && (
+                        <a className="inline-block text-sm text-blue-600 dark:text-blue-400" href={status.compareUrl} target="_blank" rel="noopener noreferrer">
+                            {t('versionUpdate.viewFullCompare')} ↗
+                        </a>
                     )}
 
                     {isDirty && status?.supported && !showJob && (
