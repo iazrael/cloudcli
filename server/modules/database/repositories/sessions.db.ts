@@ -1001,24 +1001,6 @@ export const sessionsDb = {
   },
 
   /**
-   * Applies a title from an engine or Bot helper through the unified title gate.
-   * Returns true when `custom_name` text changed.
-   */
-  applyEngineSessionName(
-    sessionId: string,
-    customName: string,
-    options?: { source?: SessionTitleSource; caller?: string },
-  ): boolean {
-    const result = this.applySessionTitle({
-      sessionId,
-      name: customName,
-      source: options?.source ?? 'engine',
-      caller: options?.caller ?? 'engine-rename',
-    });
-    return result.textChanged;
-  },
-
-  /**
    * Providers' title jobs use this compare-and-write after inference. The
    * mapping, provider, archive state, fork state, and title precedence must all
    * match atomically. Returns true when `custom_name` text changed.

@@ -313,7 +313,12 @@ test('AntigravitySessionSynchronizer tags native titles as engine and title_sour
   });
 
   // Before local Chinese title lands, native `engine` title beats initial `content`.
-  sessionsDb.applyEngineSessionName('app-native-1', 'Investigate WebSocket Reconnect');
+  sessionsDb.applySessionTitle({
+    sessionId: 'app-native-1',
+    name: 'Investigate WebSocket Reconnect',
+    source: 'engine',
+    caller: 'sync:antigravity',
+  });
   assert.equal(sessionsDb.getSessionById('app-native-1')?.custom_name, 'Investigate WebSocket Reconnect');
   assert.equal(sessionsDb.getSessionById('app-native-1')?.title_source, 'engine');
 
