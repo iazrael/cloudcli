@@ -47,7 +47,7 @@ function isTruthyEnvFlag(value: string | undefined): boolean {
   return normalized === '1' || normalized === 'true';
 }
 
-export type RuntimeEnvironmentDefaultsOptions = {
+type RuntimeEnvironmentDefaultsOptions = {
   appRoot: string;
   env: NodeJS.ProcessEnv;
   homeDir: string;

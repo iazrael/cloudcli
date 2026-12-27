@@ -4,6 +4,7 @@ import { sessionDraftsDb, sessionsDb, userDb, userPreferencesDb } from '@/module
 import { chatRunRegistry } from '@/modules/websocket/index.js';
 import type { LLMProvider } from '@/shared/types.js';
 
+import { isFirstActiveUser } from './user-owner.service.js';
 import { createUserRouter } from './user.routes.js';
 import { createUserService } from './user.service.js';
 
@@ -60,10 +61,7 @@ const userService = createUserService({
     ),
     completeOnboarding: (userId) => userDb.completeOnboarding(userId),
     hasCompletedOnboarding: (userId) => userDb.hasCompletedOnboarding(userId),
-    isOwner: (userId) => {
-      const ownerId = userDb.getFirstUser()?.id;
-      return ownerId != null && String(ownerId) === String(userId);
-    },
+    isOwner: isFirstActiveUser,
   },
   preferences: {
     getPreferences: (userId) => userPreferencesDb.getPreferences(userId),

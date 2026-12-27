@@ -29,7 +29,7 @@ import {
 } from '@/shared/diagnostics/viewportDiagnostics';
 import type { ViewportDiagnosticSample } from '@/shared/diagnostics/viewportDiagnostics';
 import { readVoiceDiagnostics } from '@/shared/diagnostics/voiceDiagnostics';
-import type { VoiceDiagnosticEvent } from '@/shared/diagnostics/voiceDiagnostics';
+import type { VoiceDiagnosticEvent } from '@/shared/types';
 import type { NormalizedMessage, RunOutcomeRecord, TimelineSnapshot } from '@/shared/types';
 import { saveOrShareBlob } from '@/shared/utils';
 

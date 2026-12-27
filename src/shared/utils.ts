@@ -156,7 +156,9 @@ export const closeNotificationAudioContext = (): void => {
   const ctx = audioContext;
   audioContext = null;
   if (ctx && ctx.state !== 'closed') {
-    void ctx.close().catch(() => {});
+    void ctx.close().catch(() => {
+      console.warn('Unable to close notification audio context');
+    });
   }
 };
 

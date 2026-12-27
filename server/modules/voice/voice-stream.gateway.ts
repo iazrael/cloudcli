@@ -91,6 +91,24 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
     return !stopping && Number.isSafeInteger(userId) && userId > 0 && Date.now() < expires && !!userDb.getUserById(userId);
   }
 
+  function issueTicket(userId: number, origin: string, expiry: number) {
+    if (!authorized(userId, expiry)) return { status: 403 } as const;
+    const now = Date.now();
+    for (const [key, ticket] of tickets) {
+      if (ticket.expiresAt <= now || ticket.userId === userId) tickets.delete(key);
+    }
+    if (tickets.size >= 128) return { status: 429 } as const;
+    const ticket = randomBytes(32).toString('base64url');
+    tickets.set(ticket, {
+      origin, userId, authExpiry: expiry, expiresAt: Math.min(expiry, now + VOICE_TICKET_TTL_MS),
+    });
+    return { status: 200, ticket } as const;
+  }
+
+  function findReceipt(userId: number, clientRequestId: string) {
+    return voiceTurnReceiptsDb.find(userId, clientRequestId);
+  }
+
   const router = express.Router();
   router.post('/ticket', (request, response) => {
     const auth = request as express.Request & { user?: { id: number }; authExpiresAt?: number };
@@ -98,21 +116,14 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
     const origin = getSecureSameOriginRequestOrigin(request.headers);
     // Authentication middleware allows query tokens for SSE, but voice grants do not.
     const expiry = dependencies.isPlatform ? Number.MAX_SAFE_INTEGER : Number(auth.authExpiresAt) * 1000;
-    if (!userId || !origin || (!dependencies.isPlatform && !request.headers.authorization) ||
-        !authorized(userId, expiry)) {
+    if (!userId || !origin || (!dependencies.isPlatform && !request.headers.authorization)) {
       response.sendStatus(403);
       return;
     }
-    const now = Date.now();
-    for (const [key, ticket] of tickets) {
-      if (ticket.expiresAt <= now || ticket.userId === userId) tickets.delete(key);
-    }
-    if (tickets.size >= 128) { response.status(429).json({ error: 'voice_busy' }); return; }
-    const ticket = randomBytes(32).toString('base64url');
-    tickets.set(ticket, {
-      origin, userId, authExpiry: expiry, expiresAt: Math.min(expiry, now + VOICE_TICKET_TTL_MS),
-    });
-    response.json({ ticket });
+    const result = issueTicket(userId, origin, expiry);
+    if (result.status === 403) { response.sendStatus(403); return; }
+    if (result.status === 429) { response.status(429).json({ error: 'voice_busy' }); return; }
+    response.json({ ticket: result.ticket });
   });
 
   router.get('/status', (request, response) => {
@@ -122,7 +133,7 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
       return;
     }
     if (!validRequestId(request.query.clientRequestId)) { response.sendStatus(400); return; }
-    const receipt = voiceTurnReceiptsDb.find(auth.user.id, request.query.clientRequestId);
+    const receipt = findReceipt(auth.user.id, request.query.clientRequestId);
     if (!receipt) { response.sendStatus(404); return; }
     response.json(receipt);
   });
@@ -212,7 +223,7 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
           typeof sessionId !== 'string' || !sessionId || sessionId.length > 200) {
         send(ws, { type: 'error', code: 'invalid_start' }); return;
       }
-      const existing = voiceTurnReceiptsDb.find(ticket!.userId, clientRequestId);
+      const existing = findReceipt(ticket!.userId, clientRequestId);
       if (existing) {
         if (existing.sessionId !== sessionId) send(ws, { type: 'error', code: 'request_conflict' });
         else send(ws, existing);

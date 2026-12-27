@@ -2990,3 +2990,26 @@ export type UpdateImConnectionPayload = {
 };
 
 // ---------------------------
+
+//----------------- VOICE DIAGNOSTICS ------------
+
+/** Privacy-safe voice lifecycle event for the local buffer and exported report. */
+export type VoiceDiagnosticEvent = {
+  at: string;
+  event: string;
+  elapsedMs?: number;
+  code?: string;
+  seq?: number;
+  preBuffer?: number;
+  bufferedAmount?: number;
+  contextState?: string;
+  sampleRate?: number;
+  reusedContext?: boolean;
+  processCalls?: number;
+  emptyInputCalls?: number;
+  nonZeroSamples?: number;
+  silentFrames?: number;
+  processStarted?: boolean;
+  emptyInput?: boolean;
+  rebuilt?: boolean;
+};

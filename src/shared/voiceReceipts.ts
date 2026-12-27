@@ -31,7 +31,9 @@ function readEntries(): Map<string, PendingVoiceReceipt> {
         entries.set(key, {account:value.account,sessionId:value.sessionId,clientRequestId:value.clientRequestId,expiresAt:value.expiresAt});
       } catch { localStorage.removeItem(key); }
     }
-  } catch { /* read-only or blocked storage */ }
+  } catch {
+    console.warn('Unable to read pending voice receipts from browser storage');
+  }
   for (const [key,value] of memoryFallback) {
     if (value.expiresAt <= now) memoryFallback.delete(key);
     else entries.set(key,value);
@@ -40,7 +42,11 @@ function readEntries(): Map<string, PendingVoiceReceipt> {
 }
 function erase(key: string) {
   memoryFallback.delete(key);
-  try {localStorage.removeItem(key);} catch { /* storage unavailable */ }
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    console.warn('Unable to remove pending voice receipt from browser storage');
+  }
 }
 
 /** Chat's local ASR recovery remembers an opaque finished request id, before sending finish. */
@@ -54,7 +60,10 @@ export function rememberVoiceReceipt(account:string,sessionId:string,clientReque
   const entry = {account,sessionId,clientRequestId,expiresAt:Date.now()+TTL_MS};
   const key = PREFIX+clientRequestId;
   try {localStorage.setItem(key,JSON.stringify(entry));}
-  catch {memoryFallback.set(key,entry);}
+  catch {
+    console.warn('Unable to save pending voice receipt to browser storage');
+    memoryFallback.set(key, entry);
+  }
 }
 
 /** Chat reads only pending receipts belonging to the currently authenticated account and session. */
@@ -85,5 +94,7 @@ export function clearVoiceReceipts() {
   try {
     const keys = Array.from({length:localStorage.length}, (_,i)=>localStorage.key(i));
     for (const key of keys) if (key?.startsWith(PREFIX)) localStorage.removeItem(key);
-  } catch { /* storage unavailable */ }
+  } catch {
+    console.warn('Unable to clear pending voice receipts from browser storage');
+  }
 }

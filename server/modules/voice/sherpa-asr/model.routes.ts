@@ -1,14 +1,13 @@
 import express from 'express';
 
-import { userDb } from '@/modules/database/index.js';
+import { isFirstActiveUser } from '@/modules/user/index.js';
 import { asyncHandler, getSecureSameOriginRequestOrigin } from '@/shared/utils.js';
 
 import { localAsr } from './local-asr.service.js';
 
 function isOwner(request: express.Request) {
   const principal = (request as express.Request & { user?: { id?: number | string } }).user?.id;
-  const owner = userDb.getFirstUser()?.id;
-  return owner != null && principal != null && String(principal) === String(owner);
+  return isFirstActiveUser(principal);
 }
 
 /** Mounted behind the existing authenticated router; only the appliance's primary account may manage weights. */

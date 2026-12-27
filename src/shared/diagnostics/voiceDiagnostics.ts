@@ -1,3 +1,5 @@
+import type { VoiceDiagnosticEvent } from '@/shared/types';
+
 /**
  * Bounded, privacy-safe ring buffer of voice input lifecycle events.
  *
@@ -11,26 +13,6 @@
 const STORAGE_KEY = 'cloudcli-voice-diagnostics-v1';
 const MAX_EVENTS = 120;
 
-export type VoiceDiagnosticEvent = {
-  at: string;
-  event: string;
-  elapsedMs?: number;
-  code?: string;
-  seq?: number;
-  preBuffer?: number;
-  bufferedAmount?: number;
-  contextState?: string;
-  sampleRate?: number;
-  reusedContext?: boolean;
-  processCalls?: number;
-  emptyInputCalls?: number;
-  nonZeroSamples?: number;
-  silentFrames?: number;
-  processStarted?: boolean;
-  emptyInput?: boolean;
-  rebuilt?: boolean;
-};
-
 let events: VoiceDiagnosticEvent[] = loadEvents();
 
 function loadEvents(): VoiceDiagnosticEvent[] {
@@ -40,17 +22,23 @@ function loadEvents(): VoiceDiagnosticEvent[] {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.slice(-MAX_EVENTS) : [];
   } catch {
+    console.warn('Unable to read voice diagnostics from browser storage');
     return [];
   }
 }
+
+let persistFailed = false;
 
 function persistEvents(): void {
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(events));
     }
+    persistFailed = false;
   } catch {
-    /* ignore storage quota or private mode errors */
+    if (!persistFailed) console.warn('Unable to save voice diagnostics to browser storage');
+    persistFailed = true;
+    return;
   }
 }
 
@@ -81,6 +69,6 @@ export function clearVoiceDiagnostics(): void {
   try {
     if (typeof localStorage !== 'undefined') localStorage.removeItem(STORAGE_KEY);
   } catch {
-    /* ignore */
+    console.warn('Unable to clear voice diagnostics from browser storage');
   }
 }

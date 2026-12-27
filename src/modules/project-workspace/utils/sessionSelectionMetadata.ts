@@ -1,6 +1,6 @@
 import type { LLMProvider, ProjectSession } from '@/shared/types';
 
-export type SessionSelectionMetadata = Partial<
+type SessionSelectionMetadata = Partial<
   Pick<
     ProjectSession,
     | 'summary'

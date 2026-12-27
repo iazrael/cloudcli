@@ -39,7 +39,11 @@ export function readVoiceConfig(): VoiceConfig {
     // Migrate only the retired STT field; leave all other stored TTS preferences intact.
     if (Object.prototype.hasOwnProperty.call(parsed, 'sttModel')) {
       delete parsed.sttModel;
-      try { localStorage.setItem(VOICE_CONFIG_STORAGE_KEY, JSON.stringify(parsed)); } catch { /* read-only storage */ }
+      try {
+        localStorage.setItem(VOICE_CONFIG_STORAGE_KEY, JSON.stringify(parsed));
+      } catch {
+        console.warn('Unable to migrate voice settings in browser storage');
+      }
     }
     const config = { ...VOICE_CONFIG_DEFAULTS };
     for (const key of Object.keys(VOICE_CONFIG_DEFAULTS) as (keyof VoiceConfig)[]) {
@@ -47,6 +51,7 @@ export function readVoiceConfig(): VoiceConfig {
     }
     return config;
   } catch {
+    console.warn('Unable to read voice settings from browser storage');
     return { ...VOICE_CONFIG_DEFAULTS };
   }
 }

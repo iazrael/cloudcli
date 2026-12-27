@@ -351,7 +351,9 @@ test.each(['empty', 'flush_timeout'])('rebuilds capture after a reused context p
     vi.useRealTimers();
   }
   expect(hook.result.current.error).toBe(error);
-  expect(latest().sent).toHaveLength(1);
+  const messages = latest().sent.map(item => JSON.parse(item as string));
+  expect(messages.some(message => message.type === 'finish')).toBe(false);
+  expect(messages.some(message => message.type === 'cancel')).toBe(error === 'flush_timeout');
   expect(context.close).toHaveBeenCalledTimes(1);
 
   await act(async () => hook.result.current.start());
@@ -369,19 +371,20 @@ test.each(['empty', 'flush_timeout'])('rebuilds capture after a reused context p
   expect(hook.result.current.error).toBeNull();
 });
 
-test('finish falls back to already-sent frames when worklet flush stalls instead of discarding speech', async () => {
+test('finish cancels when worklet flush stalls after sending audio frames', async () => {
   vi.useFakeTimers();
   try {
     const hook = renderHook(() => useVoiceInput('session-1', target, vi.fn(), '1'));
     await act(async () => { await hook.result.current.start(); });
     act(() => latest().open());
     await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-flush', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+    act(() => latest().deliver({ type: 'partial', turnId: 'turn-flush', segment: 0, revision: 1, text: 'keep this subtitle' }));
     act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(50) }));
     act(() => hook.result.current.finish());
-    // Worklet never emits 'flushed'; after 2s fallback must send finish with lastSeq=0.
     await act(async () => { await vi.advanceTimersByTimeAsync(2001); });
-    expect(JSON.parse(latest().sent.at(-1) as string)).toEqual({ type: 'finish', turnId: 'turn-flush', lastSeq: 0 });
-    expect(hook.result.current.error).toBeNull();
+    expect(JSON.parse(latest().sent.at(-1) as string)).toEqual({ type: 'cancel', turnId: 'turn-flush' });
+    expect(hook.result.current.error).toBe('flush_timeout');
+    expect(hook.result.current.text).toBe('keep this subtitle');
     hook.unmount();
   } finally { vi.useRealTimers(); }
 });
@@ -649,7 +652,7 @@ test('production worklet reports process_started and process/emptyInput counts o
   expect(nonEmptyPosted.at(-1)).toEqual({ type: 'flushed', processCalls: 1, emptyInputCalls: 0, nonZeroSamples: 128 });
 });
 
-test('ready arriving after finish and before flushed keeps 2s flush fallback and submits only once', async () => {
+test('ready arriving after finish keeps the flush deadline and late confirmation cannot submit', async () => {
   vi.useFakeTimers();
   try {
     let resolveTicket!: (response: Response) => void;
@@ -658,22 +661,22 @@ test('ready arriving after finish and before flushed keeps 2s flush fallback and
     await act(async () => { void hook.result.current.start(); await Promise.resolve(); });
     expect(hook.result.current.state).toBe('recording');
     act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(42) }));
-    // User releases before WS ready arrives; finish arms 2s flush fallback.
+    // User releases before WS ready arrives; finish arms the flush deadline.
     act(() => hook.result.current.finish());
     expect(hook.result.current.state).toBe('finalizing');
     // Ticket and WS ready arrive before worklet emits 'flushed'.
     await act(async () => { resolveTicket(ok({ ticket: 'single-use' })); await Promise.resolve(); });
     act(() => latest().open());
     await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-race', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
-    // Worklet stalls and never emits 'flushed': 2s fallback must still fire (not overwritten by 120s audio_timeout).
+    // Server readiness must not replace the earlier flush deadline.
     await act(async () => { await vi.advanceTimersByTimeAsync(2001); });
     const finishes = latest().sent.filter(item => typeof item === 'string' && JSON.parse(item).type === 'finish');
-    expect(finishes).toHaveLength(1);
-    expect(JSON.parse(finishes[0] as string)).toEqual({ type: 'finish', turnId: 'turn-race', lastSeq: 0 });
-    // A late 'flushed' after fallback must not send a second finish.
+    expect(finishes).toHaveLength(0);
+    expect(hook.result.current.error).toBe('flush_timeout');
+    // A late confirmation cannot send the cancelled turn.
     act(() => node().emit({ type: 'flushed' }));
     const finishesAfter = latest().sent.filter(item => typeof item === 'string' && JSON.parse(item).type === 'finish');
-    expect(finishesAfter).toHaveLength(1);
+    expect(finishesAfter).toHaveLength(0);
     hook.unmount();
   } finally { vi.useRealTimers(); }
 });

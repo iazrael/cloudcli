@@ -187,7 +187,7 @@ function joinSegments(parts: string[]): string {
   return result;
 }
 
-function splitSubtitles(turn: Turn): { full: string; finalText: string; partialText: string } {
+function splitSubtitles(turn: Turn): { finalText: string; partialText: string } {
   const ordered = [...turn.segments]
     .sort(([a], [b]) => a - b)
     .map(([, segment]) => segment)
@@ -200,7 +200,6 @@ function splitSubtitles(turn: Turn): { full: string; finalText: string; partialT
   }
   const finalPrefix = joinSegments(leadingFinals);
   return {
-    full,
     finalText: finalPrefix,
     partialText: full.slice(finalPrefix.length),
   };
@@ -233,12 +232,9 @@ export function useVoiceInput(
 ) {
   // Recording phase determines which gestures are available.
   const [state, setState] = useState<VoiceInputState>('idle');
-  // Keep live subtitles separate from the user’s draft.
-  const [text, setText] = useState('');
-  // Committed segment prefix from `segmentFinal` frames so the composer mirror renders settled clauses at full contrast.
-  const [finalText, setFinalText] = useState('');
-  // Active trailing partial suffix still being revised by the streaming recognizer.
-  const [partialText, setPartialText] = useState('');
+  // Keep the settled prefix and live suffix together so the composer can style them separately.
+  const [{ finalText, partialText }, setSubtitles] = useState({ finalText: '', partialText: '' });
+  const text = finalText + partialText;
   // Preserve the last failure for the status banner after teardown.
   const [error, setError] = useState<string | null>(null);
   // The meter is an ephemeral visual sink, not transcript or React state.
@@ -253,16 +249,7 @@ export function useVoiceInput(
   const workletLoadedContextRef = useRef<AudioContext | null>(null);
 
   const syncTranscript = useCallback((sourceTurn?: Turn | null) => {
-    if (!sourceTurn) {
-      setText('');
-      setFinalText('');
-      setPartialText('');
-      return;
-    }
-    const next = splitSubtitles(sourceTurn);
-    setText(next.full);
-    setFinalText(next.finalText);
-    setPartialText(next.partialText);
+    setSubtitles(sourceTurn ? splitSubtitles(sourceTurn) : { finalText: '', partialText: '' });
   }, []);
 
   const resetMeter = useCallback(() => {
@@ -1019,7 +1006,7 @@ export function useVoiceInput(
             if (turn.turnId || message.codec !== 'pcm_s16le' || message.rate !== VOICE_SAMPLE_RATE || message.channels !== 1) {
               fail('refresh'); return;
             }
-            // Keep the 2s flush fallback timer intact if finish() already armed it before ready arrived.
+            // Keep the 2s flush deadline intact if finish() already armed it before ready arrived.
             if (turn.intent === 'record') clearTimeout(turn.timer);
             turn.turnId = message.turnId;
             const buffered = turn.preBuffer.splice(0, turn.preBuffer.length);
@@ -1072,14 +1059,6 @@ export function useVoiceInput(
     const turn = turnRef.current;
     if (!turn || turn.intent !== 'record') return;
     if (!turn.capture) {
-      if (turn.seq > 0 || turn.preBuffer.length > 0) {
-        resetMeter();
-        clearCaptureTimers(turn);
-        turn.intent = 'flush';
-        setState('finalizing');
-        completeFlush(turn);
-        return;
-      }
       recordVoiceDiagnostic('finish_not_ready', {
         elapsedMs: Math.round(performance.now() - turn.startedAt),
       });
@@ -1094,20 +1073,16 @@ export function useVoiceInput(
     clearTimeout(turn.timer);
     turn.timer = setTimeout(() => {
       if (turnRef.current !== turn || turn.flushed) return;
-      recordVoiceDiagnostic('flush_fallback', {
+      recordVoiceDiagnostic('flush_timeout', {
         elapsedMs: Math.round(performance.now() - turn.startedAt),
         seq: turn.seq,
         preBuffer: turn.preBuffer.length,
       });
-      // If audio frames were already captured, finalize with what we have instead of discarding speech.
-      if (turn.seq > 0 || turn.preBuffer.length > 0) {
-        completeFlush(turn);
-      } else {
-        dispose(turn, 'flush_timeout', true);
-      }
+      sendSocketCancel(turn);
+      dispose(turn, 'flush_timeout', true);
     }, FLUSH_TIMEOUT_MS);
     turn.capture.port.postMessage('flush');
-  }, [clearCaptureTimers, completeFlush, dispose, resetMeter]);
+  }, [clearCaptureTimers, dispose, resetMeter]);
 
   const toggle = useCallback(() => {
     if (state === 'idle') void start();
