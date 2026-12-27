@@ -17,7 +17,7 @@ import { readVoiceReceipt } from '@/shared/voiceReceipts';
 import type { QueuedDraft } from '@/modules/chat/hooks/useChatComposerState';
 import { createFakeSubmitEvent } from '@/modules/chat/hooks/useChatComposerState';
 import { readTokenUsageTotals } from '@/modules/chat/composer/tokenUsage';
-import type { LLMProvider, SessionActivity, ScheduledMessage,AsyncQuestion,BackgroundSendChoice,BackgroundSendPrompt,PendingPermissionRequest,PendingSteer,PermissionMode,ComposerAttachmentBlock,ComposerAttachmentItem,ComposerAttachmentQueue,ProviderModelOption,ActiveBackgroundTask, VoiceTurnTarget } from '@/shared/types';
+import type { LLMProvider, SessionActivity, ScheduledMessage,AsyncQuestion,BackgroundSendChoice,BackgroundSendPrompt,PendingPermissionRequest,PendingSteer,PermissionMode,ComposerAttachmentBlock,ComposerAttachmentItem,ComposerAttachmentQueue,ProviderModelOption,ActiveBackgroundTask, VoiceButtonMode, VoiceTurnTarget } from '@/shared/types';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
 import { cn } from '@/shared/utils';
 import { recordViewportSample } from '@/shared/diagnostics/viewportDiagnostics';
@@ -27,7 +27,6 @@ import ActivityIndicator from '@/modules/chat/composer/ActivityIndicator';
 import ComposerOverflowMenu from '@/modules/chat/composer/ComposerOverflowMenu';
 import ComposerAttachment from '@/modules/chat/composer/ComposerAttachment';
 import VoiceInputButton from '@/modules/chat/composer/VoiceInputButton';
-import type { VoiceButtonMode } from '@/modules/chat/composer/VoiceInputButton';
 import VoiceInputSurface from '@/modules/chat/composer/VoiceInputSurface';
 import PermissionRequestsBanner from '@/modules/chat/composer/PermissionRequestsBanner';
 import { useApprovalNoteStatuses } from '@/modules/chat/utils/approvalNoteStatusStore';
@@ -549,14 +548,15 @@ function ChatComposer({
     }
   }, [voice.state, voice.text, voice.error, input, voiceScope, voiceAccount, replaceVoiceDraft, onVoiceSettleWithoutAccept]);
 
+  const dismissVoice = voice.dismiss;
   const isSoftEmptyVoiceError = voice.state === 'idle' && (voice.error === 'empty' || voice.error === 'empty_audio');
   useEffect(() => {
     if (!isSoftEmptyVoiceError) return;
     const timer = window.setTimeout(() => {
-      voice.dismiss();
+      dismissVoice();
     }, 1800);
     return () => window.clearTimeout(timer);
-  }, [isSoftEmptyVoiceError, voice]);
+  }, [isSoftEmptyVoiceError, dismissVoice]);
 
   useEffect(() => {
     if (!voiceExitGhost) return;
@@ -588,7 +588,7 @@ function ChatComposer({
   }, [i18n, t, voice.error]);
 
   const voicePlaceholder = voice.state === 'connecting'
-    ? t('voice.connecting')
+    ? ''
     : voice.state === 'finalizing'
       ? (voice.text ? '' : t('voice.transcribing'))
       : (voice.text ? '' : t('voice.waitingForSpeech'));

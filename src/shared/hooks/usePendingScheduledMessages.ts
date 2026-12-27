@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api, readApiJson } from '@/shared/api';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
@@ -16,20 +16,25 @@ import type { ScheduledMessage } from '@/shared/types';
  * were announced to nobody.
  */
 export function usePendingScheduledMessages() {
+  // The latest pending list drives both panel rows and badge counts.
   const [messages, setMessages] = useState<ScheduledMessage[]>([]);
   // True only until the first load lands, so an empty list never reads as
   // "still loading" forever.
   const [loading, setLoading] = useState(true);
   const { subscribe } = useWebSocket();
 
+  const latestRequest = useRef(0);
   const refresh = useCallback(async () => {
+    // A slow pre-cancel response must not resurrect a removed row.
+    const request = ++latestRequest.current;
     try {
       const payload = await readApiJson<{ data: ScheduledMessage[] }>(await api.scheduledMessages.list());
+      if (request !== latestRequest.current) return;
       setMessages(Array.isArray(payload.data) ? payload.data : []);
     } catch (caught) {
       console.error('Failed to load pending scheduled messages:', caught);
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
   }, []);
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -9,6 +9,7 @@ import { test, type TestContext } from 'node:test';
 
 import { findApplicationRoot, getModuleDirectory } from '@/shared/utils.js';
 
+import { conflictingDataSetting } from '../../../../shared/updatePackage.js';
 import { isProcessAlive } from '../../../../shared/processLock.js';
 
 /**
@@ -49,6 +50,8 @@ type Scenario = {
 };
 
 type FixedRuntimeScenario = {
+  embeddedDatabase?: boolean;
+  dataLocation?: 'dotenv' | 'staging';
   registry?: boolean;
   wrongVersion?: boolean;
   healthStatuses?: number[];
@@ -537,6 +540,9 @@ async function runFixedRuntimeDeploy(context: TestContext, scenario: FixedRuntim
   writeFileSync(expectedServerEntry, 'old-server');
   writeFileSync(path.join(expectedRuntimePath, 'package.json'), JSON.stringify({ version: '2.39.0' }));
 
+  if (scenario.dataLocation === 'dotenv') {
+    writeFileSync(path.join(expectedRuntimePath, '.env'), 'DATABASE_PATH=./auth.db');
+  }
   const orphanStaging = path.join(runtimeHome, 'runtime-next-999999');
   mkdirSync(orphanStaging, { recursive: true });
   const deployDir = path.join(runtimeHome, 'deploy');
@@ -576,7 +582,12 @@ async function runFixedRuntimeDeploy(context: TestContext, scenario: FixedRuntim
         name: 'test-app',
         cwd: expectedRuntimePath,
         script: expectedServerEntry,
-        env: { SERVER_PORT: port, HOST: '127.0.0.1' },
+        env: {
+          SERVER_PORT: port, HOST: '127.0.0.1',
+          DATABASE_PATH: scenario.dataLocation === 'dotenv' ? undefined
+            : path.join(runtimeHome, scenario.embeddedDatabase ? 'runtime' : 'runtime-data', 'auth.db'),
+          CLOUDCLI_DATA_DIR: scenario.dataLocation === 'staging' ? orphanStaging : undefined,
+        },
       }],
     })};`,
   );
@@ -821,3 +832,36 @@ test('fixed runtime rejects a matching commit with the wrong npm version', async
   assert.equal(result.liveServer, 'old-server');
   assert.match(result.log, /rollback/);
 });
+
+for (const registry of [true, false]) {
+  test(`protects runtime database before ${registry ? 'npm update' : 'source deploy'}`, async (context) => {
+    const result = await runFixedRuntimeDeploy(context, { registry, embeddedDatabase: true });
+    assert.equal(result.state.state, 'failed');
+    assert.match(result.state.error ?? '', /DATABASE_PATH/);
+    assert.equal(result.liveServer, 'old-server');
+    assert.equal(result.previousExists, false);
+    assert.deepEqual(result.pm2Calls, []);
+  });
+}
+
+test('data checks follow aliases and keep adjacent directories eligible', (context) => {
+  const base = mkdtempSync(path.join(os.tmpdir(), 'runtime-path-'));
+  context.after(() => rmSync(base, { recursive: true, force: true }));
+  const runtime = path.join(base, 'runtime');
+  mkdirSync(runtime);
+  symlinkSync(runtime, path.join(base, 'alias'), 'dir');
+  assert.equal(conflictingDataSetting([runtime], { DATABASE_PATH: 'alias/new/auth.db' }, base), 'DATABASE_PATH');
+  assert.equal(conflictingDataSetting([runtime], { CLOUDCLI_DATA_DIR: '.' }, runtime), 'CLOUDCLI_DATA_DIR');
+  assert.equal(conflictingDataSetting([runtime], { DATABASE_PATH: 'runtime-data/auth.db' }, base), null);
+  assert.equal(conflictingDataSetting([runtime], {}, base), null);
+});
+
+for (const dataLocation of ['dotenv', 'staging'] as const) {
+  test(`preserves configured data before cleanup (${dataLocation})`, async (context) => {
+    const result = await runFixedRuntimeDeploy(context, { dataLocation });
+    assert.equal(result.state.state, 'failed');
+    assert.match(result.state.error ?? '', /DATABASE_PATH|CLOUDCLI_DATA_DIR/);
+    assert.equal(result.orphanExists, true);
+    assert.deepEqual(result.pm2Calls, []);
+  });
+}

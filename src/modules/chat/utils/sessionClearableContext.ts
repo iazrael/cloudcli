@@ -5,7 +5,7 @@ type ClearableContextMessageRow = Pick<
   'id' | 'type' | 'contextCleared' | 'sideQuestion'
 >;
 
-export type SessionClearableContextInput = {
+type SessionClearableContextInput = {
   sessionId: string | null | undefined;
   routeSessionId?: string | null;
   messages: ReadonlyArray<ClearableContextMessageRow>;

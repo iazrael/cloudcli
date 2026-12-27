@@ -1,48 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
 import { getConnection } from '@/modules/database/connection.js';
-
-/**
- * Status lifecycle of a persisted scheduled message row.
- *
- * Consumer: scheduled-messages service and database repository barrel.
- */
-export type ScheduledMessageStatus = 'pending' | 'sent' | 'failed' | 'cancelled';
-
-/**
- * Raw SQLite row shape for `scheduled_messages`.
- *
- * Consumer: scheduled-messages service and dispatcher via `@/modules/database/index.js`.
- */
-export type ScheduledMessageRow = {
-  id: string;
-  user_id: number;
-  session_id: string;
-  content: string;
-  options: string;
-  scheduled_for: string;
-  status: ScheduledMessageStatus;
-  failure_reason: string | null;
-  created_at: string;
-  updated_at: string;
-};
+import type { ScheduledMessageRow, ScheduledMessageWithContextRow } from '@/shared/types.js';
 
 const COLUMNS =
   'id, user_id, session_id, content, options, scheduled_for, status, failure_reason, created_at, updated_at';
-
-/**
- * A scheduled-message row joined with its session's workspace context, for
- * cross-session lists. The context fields are null when the session row has
- * been removed.
- *
- * Consumer: scheduled-messages service (`listPending`) via `@/modules/database/index.js`.
- */
-export type ScheduledMessageWithContextRow = ScheduledMessageRow & {
-  project_path: string | null;
-  provider: string | null;
-  /** The session's custom name; null when the session has none. */
-  session_title: string | null;
-};
 
 /**
  * Persistence operations for `scheduled_messages`.

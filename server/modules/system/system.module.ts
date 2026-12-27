@@ -15,7 +15,7 @@ import {
   releaseProcessLock,
   resolveUpdateDirectory,
 } from '../../../shared/processLock.js';
-import { isGlobalNpmInstall, parseUpdateManifest, runtimeHome } from '../../../shared/updatePackage.js';
+import { conflictingDataSetting, isGlobalNpmInstall, parseUpdateManifest, runtimeHome } from '../../../shared/updatePackage.js';
 
 import { createKeepAwakeService } from './keep-awake.service.js';
 import { createSystemRouter } from './system.routes.js';
@@ -129,10 +129,11 @@ export function createSystemModule(options: SystemModuleOptions): Router {
   const supervised = Boolean(process.send && process.connected && process.env.CLOUDCLI_CLI_PARENT === String(process.ppid));
   const npmInstall = options.installMode === 'npm' && !options.isPlatform && !repoRoot;
   const globalInstall = npmInstall && !fixed && isGlobalNpmInstall(options.appRoot);
-  // A mutable database must never move along with a replaceable package.
-  const database = process.env.DATABASE_PATH;
-  const dataInPackage = database && path.resolve(database).startsWith(options.appRoot + path.sep);
-  const strategy = npmInstall && !dataInPackage && process.platform !== 'win32' && process.env.SERVER_PORT !== '0'
+  const dataConflict = (fixed || globalInstall) && conflictingDataSetting(
+    fixed ? [path.join(CLOUDCLI_HOME, 'runtime'), path.join(CLOUDCLI_HOME, 'runtime-previous')] : [options.appRoot],
+    process.env, process.cwd(),
+  );
+  const strategy = npmInstall && !dataConflict && process.platform !== 'win32' && process.env.SERVER_PORT !== '0'
     ? fixed && pm2AppName ? 'fixed-runtime' : globalInstall && (pm2AppName || supervised) ? 'npm-global' : null
     : null;
   const manualInstall = options.appRoot.split(path.sep).includes('_npx') ? 'npx'
@@ -159,6 +160,7 @@ export function createSystemModule(options: SystemModuleOptions): Router {
     statePath,
     logPath,
     repoRoot,
+    dataConflict: dataConflict || null,
     pathExists: (filePath) => fs.existsSync(filePath),
     runGit: (args, cwd) => new Promise((resolve) => {
       execFile('git', args, {

@@ -70,7 +70,7 @@ export function ScheduledMessagesSection({
                   )}
                   <span className="inline-flex max-w-[160px] items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px]">
                     <MessageSquare className="h-2.5 w-2.5 shrink-0" />
-                    <span className="truncate">{message.sessionTitle ?? t('messages.unnamedSession')}</span>
+                    <span className="truncate">{message.sessionTitle?.trim() || (message.sessionId.length > 8 ? `${message.sessionId.slice(0, 8)}…` : message.sessionId)}</span>
                   </span>
                 </div>
               </button>

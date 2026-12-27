@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { useExecutionEnabled, useExecutionTasks } from '@/modules/executions';
-import { usePendingScheduledMessages, useScheduledJobsEnabled } from '@/modules/scheduled-jobs';
+import { useScheduledJobsEnabled } from '@/modules/scheduled-jobs';
+import { usePendingScheduledMessages } from '@/shared/hooks/usePendingScheduledMessages';
 import { OPEN_TASKS_HUB_EVENT } from '@/shared/constants';
 import type { SidebarTasksHubTab } from '@/shared/types';
 

@@ -1,5 +1,5 @@
 import { scheduledMessagesDb, sessionsDb } from '@/modules/database/index.js';
-import type { ScheduledMessageRow, ScheduledMessageWithContextRow } from '@/modules/database/index.js';
+import type { ScheduledMessageRow, ScheduledMessageWithContextRow } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 import { broadcastScheduledMessagesChanged } from '@/modules/websocket/index.js';
 

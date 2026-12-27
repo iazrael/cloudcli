@@ -47,6 +47,5 @@ export type {
   BotSessionTurnInput,
   BotSessionTurnPreparation,
   ExecutionSessionLease,
-  InteractiveVoiceTurnTarget,
   ProviderRuntimeGateway,
 } from './services/chat-websocket.service.js';

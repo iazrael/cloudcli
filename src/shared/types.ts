@@ -1075,6 +1075,9 @@ type CommandModalKind = 'help' | 'models' | 'cost' | 'status';
 
 //----------------- CHAT VOICE ------------
 
+/** Microphone placement next to send controls or in the active recording dock. */
+export type VoiceButtonMode = 'primary' | 'secondary' | 'dock';
+
 /** State of the independent ASR turn; the normal composer owns its draft separately. */
 export type VoiceInputState = 'idle' | 'connecting' | 'recording' | 'finalizing' | 'uncertain';
 

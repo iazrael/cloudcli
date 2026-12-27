@@ -659,7 +659,7 @@ async function submitInteractiveChatTurn(
 }
 
 /** Snapshot of the server-owned destination; shared with the voice coordinator. */
-export type InteractiveVoiceTurnTarget = Readonly<{
+type InteractiveVoiceTurnTarget = Readonly<{
   projectPath: string;
   projectId: string;
   worktreePath: string | null;

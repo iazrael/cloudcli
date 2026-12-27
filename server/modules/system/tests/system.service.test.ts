@@ -681,3 +681,13 @@ test('a different source commit needs confirmation again', async () => {
   await assertRefused(createSystemUpdateService(harness.dependencies).startUpdate('dddd'), 'target-changed');
   assert.deepEqual(harness.launched, []);
 });
+
+test('a configured source repository cannot bypass the runtime data check', async () => {
+  const harness = createHarness({
+    overrides: { installMode: 'npm', repoRoot: REPO_ROOT, dataConflict: 'DATABASE_PATH' },
+  });
+  const status = await createSystemUpdateService(harness.dependencies).getStatus();
+  assert.equal(status.canStart, false);
+  assert.match(status.statusError ?? '', /DATABASE_PATH/);
+  assert.deepEqual(harness.gitCalls, []);
+});

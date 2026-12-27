@@ -18,6 +18,7 @@
     "browse": "עיון"
   },
   "tabs": {
+    "pendingMessages": "הודעות מתוזמנות",
     "chat": "צ'אט",
     "shell": "Shell",
     "files": "קבצים",

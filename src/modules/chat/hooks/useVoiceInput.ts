@@ -660,13 +660,22 @@ export function useVoiceInput(
     setVoiceCaptureActive(true);
     voicePlayer.stop();
     if (typeof speechSynthesis !== 'undefined' && (speechSynthesis.speaking || speechSynthesis.pending)) {
-      try { speechSynthesis.cancel(); } catch { /* ignore */ }
+      try {
+        speechSynthesis.cancel();
+      } catch {
+        recordVoiceDiagnostic('speech_cancel_failed');
+      }
     }
+    const reportResumeFailure = (error: unknown) => {
+      recordVoiceDiagnostic('context_resume_failed', {
+        code: error instanceof DOMException ? error.name : 'audio_context_failed',
+      });
+    };
     if (isIosDevice()) {
       closeNotificationAudioContext();
     } else if (sharedContextRef.current && sharedContextRef.current.state !== 'running' && sharedContextRef.current.state !== 'closed') {
       // Unlock an existing desktop shared AudioContext synchronously inside the user-gesture call stack.
-      void sharedContextRef.current.resume().catch(() => {});
+      void sharedContextRef.current.resume().catch(reportResumeFailure);
     }
     const live = () => turnRef.current === turn && accountRef.current === turn.account && !turn.abort.signal.aborted;
     const fail = (code: string) => {
@@ -795,7 +804,7 @@ export function useVoiceInput(
           return;
         }
         // Transient iOS/Bluetooth route switches briefly suspend or interrupt the context; attempt self-resume with a grace window.
-        void context.resume().catch(() => {});
+        void context.resume().catch(reportResumeFailure);
         if (!turn.stateRecoveryTimer) {
           turn.stateRecoveryTimer = setTimeout(() => {
             turn.stateRecoveryTimer = undefined;

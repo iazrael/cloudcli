@@ -24,7 +24,7 @@ vi.mock('@/shared/hooks/useAsrModel', () => ({
 }));
 
 vi.mock('@/modules/chat/hooks/useVoiceInput', () => ({
-  useVoiceInput: () => voiceFixture,
+  useVoiceInput: () => ({ ...voiceFixture }),
 }));
 
 vi.mock('@/modules/chat/utils/approvalNoteStatusStore', () => ({
@@ -134,6 +134,22 @@ describe('ChatComposer fullscreen editor', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     voiceFixture.state = 'idle'; voiceFixture.text = ''; voiceFixture.error = null;
+  });
+
+  test('silent recording hint expires even when the composer rerenders', () => {
+    vi.useFakeTimers();
+    try {
+      voiceFixture.error = 'empty';
+      voiceFixture.dismiss.mockClear();
+      const { props, rerender } = renderComposer();
+      vi.advanceTimersByTime(1000);
+      rerender(<ChatComposer {...props} providerLabel="changed" />);
+      assert.equal(voiceFixture.dismiss.mock.calls.length, 0);
+      vi.advanceTimersByTime(800);
+      assert.equal(voiceFixture.dismiss.mock.calls.length, 1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test('hides the expand button until input exceeds two lines', () => {

@@ -3557,3 +3557,45 @@ export type SessionTitleWriteResult = SessionTitleDecision & {
   previousName: string | null;
   previousSource: SessionTitleSource;
 };
+
+// ---------------------------
+//----------------- SCHEDULED MESSAGE ROWS ------------
+
+/**
+ * Status lifecycle of a persisted scheduled message row.
+ *
+ * Consumer: scheduled-messages service and repository.
+ */
+type ScheduledMessageStatus = 'pending' | 'sent' | 'failed' | 'cancelled';
+
+/**
+ * Raw SQLite row shape for `scheduled_messages`.
+ *
+ * Consumer: scheduled-messages service and dispatcher.
+ */
+export type ScheduledMessageRow = {
+  id: string;
+  user_id: number;
+  session_id: string;
+  content: string;
+  options: string;
+  scheduled_for: string;
+  status: ScheduledMessageStatus;
+  failure_reason: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/**
+ * A scheduled-message row joined with its session's workspace context, for
+ * cross-session lists. The context fields are null when the session row has
+ * been removed.
+ *
+ * Consumer: scheduled-messages service (`listPending`).
+ */
+export type ScheduledMessageWithContextRow = ScheduledMessageRow & {
+  project_path: string | null;
+  provider: string | null;
+  /** The session's custom name; null when the session has none. */
+  session_title: string | null;
+};

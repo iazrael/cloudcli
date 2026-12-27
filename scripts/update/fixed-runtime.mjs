@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import { preserveEnvironment, stageRelease } from './npm-global.mjs';
 import { isProcessAlive } from '../../shared/processLock.js';
-import { parseUpdateManifest } from '../../shared/updatePackage.js';
+import { conflictingDataSetting, parseUpdateManifest } from '../../shared/updatePackage.js';
 const OFFICIAL_NPM_REGISTRY = 'https://registry.npmjs.org';
 const PROXY_ENV_KEYS = [
   'http_proxy', 'https_proxy', 'all_proxy',
@@ -27,10 +27,6 @@ export function createFixedRuntimeStrategy({
   const nextRuntimeDir = path.join(cloudcliHome, `runtime-next-${process.pid}`);
   const previousRuntimeDir = path.join(cloudcliHome, 'runtime-previous');
   const deployDir = path.join(cloudcliHome, 'deploy');
-
-  cleanupCallbacks.push(() => {
-    fs.rmSync(nextRuntimeDir, { recursive: true, force: true });
-  });
 
   const progress = {
     cutOver: false,
@@ -64,6 +60,27 @@ export function createFixedRuntimeStrategy({
       || comparablePath(configuredApp.cwd) !== comparablePath(progress.expectedRuntimePath)
     ) {
       throw new Error(`PM2 app "${appName}" in ${ecosystemPath} must point at fixed runtime ${progress.expectedRuntimePath}`);
+    }
+    // CLI deploys don't inherit the live server's .env. Match server/load-env.ts
+    // for these two settings without importing any other package configuration.
+    const dataEnv = {};
+    const envPath = path.join(progress.expectedRuntimePath, '.env');
+    if (fs.existsSync(envPath)) {
+      for (const line of fs.readFileSync(envPath, 'utf8').split('\n')) {
+        const match = /^(DATABASE_PATH|CLOUDCLI_DATA_DIR)=(.*)$/.exec(line.trim());
+        if (match) dataEnv[match[1]] ||= match[2].trim();
+      }
+    }
+    const replaced = [runtimeDir, previousRuntimeDir, nextRuntimeDir];
+    if (fs.existsSync(cloudcliHome)) {
+      for (const entry of fs.readdirSync(cloudcliHome)) {
+        if (/^runtime-next-\d+$/.test(entry)) replaced.push(path.join(cloudcliHome, entry));
+      }
+    }
+    for (const env of [childEnvironment, configuredApp.env, configuredApp.env_production, dataEnv]) {
+      if (!env) continue;
+      const conflict = conflictingDataSetting(replaced, env, configuredApp.cwd);
+      if (conflict) throw new Error(`${conflict} must be outside the runtime directories before deployment.`);
     }
     progress.ecosystemPath = ecosystemPath;
   }
@@ -244,6 +261,11 @@ export function createFixedRuntimeStrategy({
 
       // Validate PM2 ecosystem contract up front before running an expensive build.
       assertFixedEcosystem();
+
+      // Register cleanup only after checking that staging is safe to remove.
+      cleanupCallbacks.push(() => {
+        fs.rmSync(nextRuntimeDir, { recursive: true, force: true });
+      });
 
       // Mirror fixed-runtime logs to `<cloudcliHome>/deploy.log` via hard link
       // once `deploy.lock` is held, so SSH operators watching `~/.cloudcli/deploy.log`

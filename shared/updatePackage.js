@@ -40,3 +40,30 @@ export function isGlobalNpmInstall(root) {
     return false;
   }
 }
+
+/** Resolve aliases even when the configured database has not been created yet. */
+function resolveDataPath(value) {
+  let current = value;
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) throw new Error('Cannot resolve update data path');
+    current = parent;
+  }
+  return path.resolve(fs.realpathSync(current), path.relative(current, value));
+}
+
+/** Return the conflicting setting, never its value. PM2 resolves relative paths from app.cwd. */
+export function conflictingDataSetting(directories, env, cwd) {
+  for (const key of ['DATABASE_PATH', 'CLOUDCLI_DATA_DIR']) {
+    const value = env[key]?.trim();
+    if (!value || (key === 'DATABASE_PATH' && value === ':memory:')) continue;
+    const candidate = path.resolve(cwd, value);
+    for (const dir of directories) {
+      // A symlink inside the replaced directory disappears even if its target survives.
+      if (candidate === dir || candidate.startsWith(dir + path.sep)) return key;
+      const relative = path.relative(resolveDataPath(dir), resolveDataPath(candidate));
+      if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) return key;
+    }
+  }
+  return null;
+}

@@ -4,7 +4,7 @@ import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import '@/modules/chat/composer/voice-input.css';
-import type { VoiceInputState } from '@/shared/types';
+import type { VoiceButtonMode, VoiceInputState } from '@/shared/types';
 import { cn } from '@/shared/utils';
 
 // WeChat-style slide-to-cancel: crossing the enter threshold only arms the visual
@@ -17,8 +17,6 @@ const CANCEL_SLIDE_EXIT_PX = 48;
 const HOLD_RELEASE_THRESHOLD_MS = 300;
 // Only when a press is held for >=1.2s into a stalled `connecting` setup do we treat release as an aborted hold.
 const CONNECTING_ABORT_HOLD_MS = 1200;
-
-export type VoiceButtonMode = 'primary' | 'secondary' | 'dock';
 
 type Props = {
   state: VoiceInputState;

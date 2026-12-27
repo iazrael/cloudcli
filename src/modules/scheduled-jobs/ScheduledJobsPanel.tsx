@@ -4,7 +4,7 @@ import { Clock, Loader2, Plus, RefreshCw, X } from 'lucide-react';
 
 import type { Project, ProjectSession, ScheduledJob, ScheduledJobFormInput, ScheduledMessage } from '@/shared/types';
 import { formatWorkspaceProjectLabel } from '@/shared/utils';
-import { usePendingScheduledMessages } from '@/modules/scheduled-jobs/hooks/usePendingScheduledMessages';
+import { usePendingScheduledMessages } from '@/shared/hooks/usePendingScheduledMessages';
 import { useScheduledJobs } from '@/modules/scheduled-jobs/hooks/useScheduledJobs';
 import { ScheduledJobForm } from '@/modules/scheduled-jobs/ScheduledJobForm';
 import { ScheduledJobList } from '@/modules/scheduled-jobs/ScheduledJobList';

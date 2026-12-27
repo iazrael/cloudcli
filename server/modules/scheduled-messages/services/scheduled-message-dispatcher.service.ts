@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 
 import { scheduledMessagesDb, sessionDraftsDb, sessionsDb } from '@/modules/database/index.js';
-import type { QueuedSessionMessageRecord, ScheduledMessageRow } from '@/modules/database/index.js';
+import type { QueuedSessionMessageRecord } from '@/modules/database/index.js';
 import { broadcastQueuedMessageDispatched, broadcastScheduledMessagesChanged, chatRunRegistry, runDetachedChatTurn } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
 import { readQueuedChatMessage } from '@/shared/utils.js';
-import type { LLMProvider } from '@/shared/types.js';
+import type { LLMProvider, ScheduledMessageRow } from '@/shared/types.js';
 
 /**
  * How often due messages are looked for.

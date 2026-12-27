@@ -1,4 +1,7 @@
 {
+  "tasksHub": {
+    "pendingMessages": "הודעות מתוזמנות הממתינות לשליחה"
+  },
   "projects": {
     "title": "פרויקטים",
     "newProject": "פרויקט חדש",

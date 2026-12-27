@@ -8,10 +8,6 @@ export { useScheduledJobs } from '@/modules/scheduled-jobs/hooks/useScheduledJob
 // gate the tab and the repeat entry behind the global feature switch.
 export { useScheduledJobsEnabled } from '@/modules/scheduled-jobs/hooks/useScheduledJobsEnabled';
 
-// usePendingScheduledMessages: used by the Scheduled panels' delayed-messages
-// section (tasks hub + workspace tab) and the sidebar/workspace count badges.
-export { usePendingScheduledMessages } from '@/modules/scheduled-jobs/hooks/usePendingScheduledMessages';
-
 // Schedule helpers: used by the chat composer's repeat entry and banner to
 // build expressions and to label them without duplicating the parsing rules.
 export {

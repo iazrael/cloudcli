@@ -4,7 +4,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, test, vi } from 'vitest';
 
 import { api } from '@/shared/api';
-import { usePendingScheduledMessages } from '@/modules/scheduled-jobs/hooks/usePendingScheduledMessages';
+import { usePendingScheduledMessages } from '@/shared/hooks/usePendingScheduledMessages';
 import type { ScheduledMessage, ServerEvent } from '@/shared/types';
 
 // A stand-in socket: tests push frames through `emitFrame`.
@@ -118,4 +118,23 @@ test('cancel refreshes the list', async () => {
   assert.equal(cancel.mock.calls.length, 1);
   // Once on mount, once after the cancel.
   assert.equal(list.mock.calls.length, 2);
+});
+
+test('a slow list from before cancellation cannot restore a cancelled message', async () => {
+  let resolveList!: (response: Response) => void;
+  const slowList = new Promise<Response>((resolve) => { resolveList = resolve; });
+  vi.spyOn(api.scheduledMessages, 'list')
+    .mockResolvedValueOnce(okResponse([MESSAGE_A]))
+    .mockReturnValueOnce(slowList)
+    .mockResolvedValue(okResponse([]));
+  vi.spyOn(api.scheduledMessages, 'cancel').mockResolvedValue(okResponse({ cancelled: true }));
+  const { result } = renderHook(() => usePendingScheduledMessages());
+  await waitFor(() => assert.equal(result.current.messages.length, 1));
+  const pending = result.current.refresh();
+  await act(async () => { await result.current.cancel('msg-a'); });
+  await act(async () => {
+    resolveList(okResponse([MESSAGE_A]));
+    await pending;
+  });
+  assert.equal(result.current.messages.length, 0);
 });

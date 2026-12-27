@@ -316,7 +316,8 @@ describe('ChatComposer voice draft migration, persistence, and send gating', () 
     voiceFixture.text = '';
     const { container, props, rerender } = renderComposer({ input: '' });
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
-    expect(textarea.placeholder).toBe('voice.connecting');
+    expect(textarea.placeholder).toBe('');
+    expect(container.querySelector('.sr-only[role="status"]')?.textContent).toBe('voice.connecting');
 
     voiceFixture.state = 'recording';
     rerender(<ChatComposer {...props} input="" providerLabel="rec" />);

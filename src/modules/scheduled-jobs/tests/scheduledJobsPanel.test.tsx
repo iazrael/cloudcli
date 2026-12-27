@@ -385,3 +385,14 @@ test('clicking a delayed message row navigates to its conversation', async () =>
   await waitFor(() => assert.equal(onNavigateToMessageSession.mock.calls.length, 1));
   assert.equal(onNavigateToMessageSession.mock.calls[0][0].id, 'msg-a');
 });
+
+test('untitled conversations show distinct short session IDs', async () => {
+  vi.spyOn(api.scheduledJobs, 'list').mockResolvedValue(okResponse([]));
+  vi.spyOn(api.scheduledMessages, 'list').mockResolvedValue(okResponse([
+    { ...PENDING_MESSAGE_A, sessionId: 'abcdefgh-1234', sessionTitle: null },
+    { ...PENDING_MESSAGE_B, sessionId: 'xyz', sessionTitle: '  ' },
+  ]));
+  const { container } = render(<ScheduledJobsPanel projectPath="/workspace/a" allProjects />);
+  await waitFor(() => assert.match(container.textContent ?? '', /abcdefgh…/));
+  assert.match(container.textContent ?? '', /xyz/);
+});

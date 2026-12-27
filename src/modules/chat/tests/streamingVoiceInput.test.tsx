@@ -932,6 +932,11 @@ test('recovers in-place from 800ms zero-frame stall, 30-frame pure digital silen
     // 2. Transient AudioContext interruption self-resumes within 1s grace window without dropping the turn.
     const activeCtx = FakeContext.instances[1] as FakeContext & { onstatechange?: () => void };
     activeCtx.state = 'interrupted';
+    activeCtx.resume.mockRejectedValueOnce(new DOMException('ignored detail', 'NotAllowedError'));
+    await act(async () => { activeCtx.onstatechange?.(); });
+    expect(readVoiceDiagnostics()).toContainEqual(expect.objectContaining({
+      event: 'context_resume_failed', code: 'NotAllowedError',
+    }));
     activeCtx.resume = vi.fn(async () => {
       setTimeout(() => {
         activeCtx.state = 'running';

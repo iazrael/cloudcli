@@ -33,6 +33,8 @@ type SystemUpdateDependencies = {
   pathExists(filePath: string): boolean;
   /** Source checkout a `fixed-runtime` deploy builds from (`CLOUDCLI_SOURCE_REPO`); null on installs without one. */
   repoRoot: string | null;
+  /** A persistent path inside a directory replaced by deployment blocks source builds too. */
+  dataConflict?: string | null;
   writeTextFile(filePath: string, content: string): void;
   isProcessAlive(pid: number): boolean;
   /** Claims this installation for one update; false while another one holds it. Must be synchronous. */
@@ -393,6 +395,12 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
    */
   async function getFixedRuntimeUpdateStatus(): Promise<SystemUpdateStatus> {
     const repoRoot = dependencies.repoRoot;
+    if (repoRoot && dependencies.dataConflict) {
+      return finalizeStatus({
+        ...emptyStatusDraft('repo-invalid', 'fixed-runtime'), deployConfigured: true,
+        statusError: `${dependencies.dataConflict} must be outside the runtime directories before deployment.`,
+      });
+    }
     if (!repoRoot) {
       return finalizeStatus({ ...emptyStatusDraft('not-configured', null), manualInstall: dependencies.manualInstall });
     }
