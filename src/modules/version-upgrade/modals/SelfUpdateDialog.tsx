@@ -152,10 +152,11 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                         )}
                         <InfoRow
                             label={t(isFixedRuntime ? 'versionUpdate.sourceRepo' : 'versionUpdate.localHead')}
-                            value={`${status?.branch ?? '—'} @ ${shortHash(status?.headCommit)}${isFixedRuntime && status?.repoVersion ? ` · v${status.repoVersion}` : ''}`}
+                            // Compact "branch@hash·v1.2.3" (no spaces) so 20 mono chars still fit the value column on narrow phones.
+                            value={`${status?.branch ?? '—'}@${shortHash(status?.headCommit)}${isFixedRuntime && status?.repoVersion ? `·v${status.repoVersion}` : ''}`}
                         />
                         {!isFixedRuntime && (
-                            <InfoRow label={t('versionUpdate.remote')} value={`${status?.upstream ?? '—'} @ ${shortHash(status?.remoteCommit)}`} />
+                            <InfoRow label={t('versionUpdate.remote')} value={`${status?.upstream ?? '—'}@${shortHash(status?.remoteCommit)}`} />
                         )}
                     </dl>}
                     {!showJob && status && !status.supported && (

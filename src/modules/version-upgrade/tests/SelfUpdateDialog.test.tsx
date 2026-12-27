@@ -134,7 +134,7 @@ it('offers deploy for an npm install with a newer source repository', () => {
         headCommit: 'eeeeeee4', repoVersion: '2.40.0', availableMode: 'deploy', deployConfigured: true,
     }))));
     expect(screen.getByText('versionUpdate.deployHint')).toBeTruthy();
-    expect(screen.getByText('main @ eeeeeee · v2.40.0')).toBeTruthy();
+    expect(screen.getByText('main@eeeeeee·v2.40.0')).toBeTruthy();
     expect(screen.queryByText('versionUpdate.remote')).toBeNull();
     expect(screen.getByText('versionUpdate.buttons.deploy')).toBeTruthy();
 });
