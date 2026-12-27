@@ -20,9 +20,11 @@ import path from 'node:path';
 import test from 'node:test';
 
 import express from 'express';
+import { encode } from 'silk-wasm';
 
 import { botsService, createBotsRuntime } from '@/modules/bots/index.js';
 import { closeConnection, getConnection, initializeDatabase, projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
+import { localAsr } from '@/modules/voice/index.js';
 import { chatRunRegistry, setBotSessionTurnHook } from '@/modules/websocket/index.js';
 import type { AnyRecord, ImInboundEvent, LLMProvider } from '@/shared/types.js';
 
@@ -783,21 +785,49 @@ test('published adapter → durable inbox → Bot turn → final owner DM (offli
     assert.match(sent[0].item_list[0].text_item.text,/hello from Weixin/);
     const inbox = m.db.listRecentInboxByConnection(conn.connection_id)[0];
     assert.ok(m.db.listOutboxByInboxId(inbox.inbox_id).every(r=>r.status==='sent'));
+    const info = t.mock.method(console, 'info', () => {});
+    const open = t.mock.method(localAsr, 'open', async () => {});
     peers.push(['owner','微信语音测试']);
     await poll();
     await poll();
     await waitUntil(()=>sent.length===2);
     assert.match(sent[1].item_list[0].text_item.text,/微信语音测试/);
+    assert.equal(open.mock.callCount(), 0);
+    t.mock.method(localAsr, 'push', async () => {});
+    t.mock.method(localAsr, 'finish', async () => '本机识别结果');
+    peers.push(['owner','audio fixture']);
+    await poll();
+    await waitUntil(()=>sent.length===3);
+    assert.match(sent[2].item_list[0].text_item.text,/本机识别结果/);
+    const logs = info.mock.calls.map(call => call.arguments)
+      .filter(args => args[0] === '[ImWeixinTransport] Inbound text');
+    assert.equal(logs.length, 2);
+    for (const [index, source] of ['weixin_text', 'local_asr'].entries()) {
+      const at = logs[index][1].at;
+      assert.equal(new Date(at).toISOString(), at);
+      assert.deepEqual(logs[index], ['[ImWeixinTransport] Inbound text', { source, at }]);
+    }
     loseReplyAfterSending = true;
     peers.push(['owner','ack-loss scenario']);
     await poll();
     await waitUntil(()=>m.db.listIssuesByConnectionId(conn.connection_id).failedOutbox.some(r=>r.status==='uncertain'));
     await m.dispatcher.processOutboxOnce();
     await poll();
-    assert.equal(runtimeCalls.length,3);
-    assert.equal(sent.length,3,'the same final reply must not be automatically posted again');
+    assert.equal(runtimeCalls.length,4);
+    assert.equal(sent.length,4,'the same final reply must not be automatically posted again');
   },{loadWeixin:async()=>({...pkg,createWeixinAdapter(options){
-    const overrides={...options,fetchFn,polling:{enabled:false}};
+    const overrides={...options,fetchFn,polling:{enabled:false},
+      async durableInbound(event: Parameters<typeof options.durableInbound>[0]) {
+        if (event.message.text === 'audio fixture') {
+          const silk = await encode(Buffer.alloc(3200), 16000);
+          event.message.text = '';
+          event.message.attachments.push({
+            type: 'audio', mimeType: 'audio/silk', fetchData: async () => Buffer.from(silk.data),
+          });
+        }
+        await options.durableInbound(event);
+      },
+    };
     const adapter=pkg.createWeixinAdapter(overrides) as ReturnType<typeof pkg.createWeixinAdapter> & {pollOnce():Promise<void>};
     poll=()=>adapter.pollOnce();
     return adapter;

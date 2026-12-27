@@ -89,12 +89,15 @@ export async function createWeixinTransport(input: {
       if (accountId !== credentials.accountId || peer.accountId !== accountId || peer.userId !== credentials.ownerId
         || message.author.userId !== peer.userId || message.author.isMe || message.author.isBot === true) return;
       if (!eventId) return;
-      const text = message.text.trim() ? message.text : await transcribeWeixinVoice(message.attachments);
+      // The adapter merges regular text and any Weixin voice transcript into message.text.
+      const source = message.text.trim() ? 'weixin_text' : 'local_asr';
+      const text = source === 'weixin_text' ? message.text : await transcribeWeixinVoice(message.attachments);
       if (!isCurrent()) throw new Error('Weixin connection stopped.');
       if (!text.trim()) return;
       await input.onInbound({connectionId:connection.connection_id,platform:'weixin',workspaceId:accountId,
         externalUserId:peer.userId,channelId:threadId,eventId,messageTs:message.id,replyThreadTs:null,
         isDM:true,isSelf:false,isSystemChange:false,text});
+      console.info('[ImWeixinTransport] Inbound text', { source, at: new Date().toISOString() });
     },
     onConnectionState({status}) {
       if (!db.isHealthy() || !isCurrent()) return;
