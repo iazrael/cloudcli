@@ -831,3 +831,33 @@ test('retired host active turns block remove/switch, are stopped by disable, and
   await assert.rejects(asr.push('turn-retired-active', Buffer.alloc(640)), /bad-frame/);
   await assert.rejects(asr.finish('turn-retired-active'), /unknown-turn/);
 });
+
+test('Paraformer flushes buffered right context before endpoint reset and on final stop', async () => {
+  const { createWorkerCommandHandler } = await import('../sherpa-asr/recognizer-worker.js');
+  let segment = 0, buffered = false, text = '', ended = false;
+  const messages: Array<Record<string, unknown>> = [];
+  const handler = createWorkerCommandHandler({
+    recognizer: {
+      createStream: () => ({
+        acceptWaveform: ({ samples }) => { buffered = samples.length === 16000; },
+        inputFinished: () => { ended = true; },
+      }),
+      isReady: () => buffered,
+      decode: () => { buffered = false; text = segment ? '第二句' : '第一句'; },
+      isEndpoint: () => !segment,
+      getResult: () => ({ text }),
+      reset: () => { assert.equal(ended, false); segment++; text = ''; },
+    },
+    punctuator: null, tailPaddingMs: 1000, padEndpoint: true,
+    send: (message) => messages.push(message),
+  });
+  handler({ operation: 'open', id: 1, turnId: 'a' });
+  handler({ operation: 'audio', id: 2, turnId: 'a', pcm: Buffer.alloc(1280) });
+  handler({ operation: 'finish', id: 3, turnId: 'a' });
+  assert.equal(ended, true);
+  assert.deepEqual(messages.filter(m => m.kind === 'subtitle').map(m => m.event), [
+    { type: 'segmentFinal', segment: 0, revision: 1, text: '第一句' },
+    { type: 'segmentFinal', segment: 1, revision: 1, text: '第二句' },
+  ]);
+  assert.equal(messages.at(-1)?.text, '第一句第二句');
+});

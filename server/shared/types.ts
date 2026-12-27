@@ -3513,6 +3513,10 @@ export type ModelSpec = {
   source: string;
   files: readonly (readonly [string, number, string])[];
   archive?: { bytes: number; digest: string };
+  /** Absent on the existing transducer manifests and the separate punctuation asset. */
+  architecture?: 'paraformer';
+  /** Language coverage exposed to the host settings; legacy models are bilingual. */
+  language?: 'zh-en' | 'zh-yue-en';
   /** Final silence is model-specific; chosen with tail-word regression measurements. */
   tailPaddingMs?: number;
 };

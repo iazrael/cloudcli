@@ -200,14 +200,14 @@ export class LocalAsrService {
     await this.init();
     const cachedById = new Map(await Promise.all(catalog.map(async (spec) => [spec.id, await this.isCached(spec)] as const)));
     const present = (spec: ModelSpec) => ({
-      modelId: spec.id, label: spec.label, revision: spec.revision, source: spec.source,
+      modelId: spec.id, label: spec.label, language: spec.language ?? 'zh-en', revision: spec.revision, source: spec.source,
       totalBytes: modelBytes(spec), downloadBytes: spec.archive?.bytes ?? modelBytes(spec),
       importDirectory: '~/.cloudcli/models/sherpa-asr/import/' + cacheName(spec),
       cached: cachedById.get(spec.id) ?? false,
     });
     return {
       ...present(this.current), status: this.stage, bytes: this.bytes,
-      language: 'zh-en', license: 'Apache-2.0', error: this.code,
+      license: 'Apache-2.0', error: this.code,
       catalog: catalog.map(present),
       pendingModel: this.pending ? present(this.pending) : undefined,
       active: this.hasActiveTurns(),
