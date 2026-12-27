@@ -290,6 +290,7 @@ export class LocalAsrService {
           : knownErrors.has(raw)
             ? raw
             : 'model-unavailable';
+        if (this.code !== 'aborted') this.logDiagnostic('model-install', this.code);
         if (switching && committed && this.host === previous) {
           const rollback = this.marker + '.' + randomUUID();
           try {
