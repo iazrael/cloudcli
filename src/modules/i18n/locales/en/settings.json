@@ -75,7 +75,7 @@
     "cancelChanges": "Cancel Changes"
   },
   "voiceSettings": {
-    "asrDownloadSize": "Download {{size}} MiB",
+    "asrDownloadSize": "{{size}} MiB",
     "asrInstalledSize": "Installed {{size}} MiB",
     "asrVerifying": "Verifying model files…",
     "asrCurrentModel": "Current: {{model}}",
@@ -87,7 +87,6 @@
     "asrReuseCache": "Existing cached models are reused.",
     "asrUnknownSize": "Size unknown",
     "asrProgress": "Model download progress",
-    "asrReadyHint": "Ready to speak",
     "asrWarming": "Preparing the model. Voice input will be ready shortly.",
     "asrErrorHint": "Model unavailable. Retry or import offline.",
     "asrUnavailableShort": "Unavailable",

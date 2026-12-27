@@ -75,7 +75,7 @@
     "cancelChanges": "取消更改"
   },
   "voiceSettings": {
-    "asrDownloadSize": "下载 {{size}} MiB",
+    "asrDownloadSize": "{{size}} MiB",
     "asrInstalledSize": "占用 {{size}} MiB",
     "asrVerifying": "正在校验模型文件…",
     "asrCurrentModel": "当前使用：{{model}}",
@@ -87,7 +87,6 @@
     "asrReuseCache": "已缓存的模型会直接复用。",
     "asrUnknownSize": "大小未知",
     "asrProgress": "模型下载进度",
-    "asrReadyHint": "可以开始说话",
     "asrWarming": "正在预热模型，请稍等片刻。",
     "asrErrorHint": "模型暂不可用，请重试或离线导入。",
     "asrUnavailableShort": "暂不可用",

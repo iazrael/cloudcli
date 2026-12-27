@@ -41,17 +41,32 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-test('uses actual host size, enable/download and cancel; cached models are not promised another download', async () => {
-  render(<LocalAsrSettingsCard />);
-  const enable=await screen.findByRole('button',{name:'Enable and download'});
+test('uses master switch to expand without auto-downloading uncached models; cached models enable directly', async () => {
+  const { unmount } = render(<LocalAsrSettingsCard />);
+  const toggle = await screen.findByRole('switch', { name: 'Voice input' });
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  expect(screen.queryByRole('button', { name: 'Enable and download' })).toBeNull();
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+  expect(writes).toEqual([]);
+  const enable = await screen.findByRole('button', { name: 'Enable and download' });
   expect(screen.getByText('100.0')).toBeTruthy();
   expect(screen.getByText('Existing cached models are reused.')).toBeTruthy();
   fireEvent.click(enable);
   await screen.findByRole('progressbar');
   expect(writes).toEqual(['enable']);
-  fireEvent.click(await screen.findByRole('button',{name:'Cancel download'}));
-  await screen.findByRole('button',{name:'Enable and download'});
-  expect(writes).toEqual(['enable','cancel']);
+  fireEvent.click(await screen.findByRole('button', { name: 'Cancel download' }));
+  await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+  expect(writes).toEqual(['enable', 'cancel']);
+  unmount();
+
+  // Already-cached model turns straight on without expanding a download prompt.
+  state = { ...state, status: 'disabled', cached: true };
+  render(<LocalAsrSettingsCard />);
+  const cachedToggle = await screen.findByRole('switch', { name: 'Voice input' });
+  await waitFor(() => expect((cachedToggle as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(cachedToggle);
+  await waitFor(() => expect(writes).toEqual(['enable', 'cancel', 'enable']));
 });
 
 test('progress uses bytes and omits numeric value for unknown total',async()=>{
@@ -66,7 +81,7 @@ test('progress uses bytes and omits numeric value for unknown total',async()=>{
   expect(screen.getByText('42.0 / — MiB')).toBeTruthy();
 });
 
-test('warming is not downloading; ready can disable and unsupported is noninteractive', async()=>{
+test('warming is not downloading; ready shows Ready without extra hint and disables via switch; unsupported disables switch', async()=>{
   state={...state,status:'warming'};
   const view=render(<LocalAsrSettingsCard/>);
   expect(await screen.findByRole('button',{name:'Cancel warmup'})).toBeTruthy();
@@ -74,13 +89,19 @@ test('warming is not downloading; ready can disable and unsupported is nonintera
   view.unmount();
   state={...state,status:'ready'};
   const ready=render(<LocalAsrSettingsCard/>);
-  expect(await screen.findByText('Ready to speak')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button',{name:'Disable voice input'}));
-  await screen.findByRole('button',{name:'Enable and download'});
+  expect(await screen.findByText('Ready')).toBeTruthy();
+  expect(screen.queryByText('Ready to speak')).toBeNull();
+  expect(screen.queryByRole('button',{name:'Disable voice input'})).toBeNull();
+  const toggle=screen.getByRole('switch',{name:'Voice input'});
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(toggle);
+  await waitFor(()=>expect(writes).toEqual(['disable']));
+  await waitFor(()=>expect(toggle.getAttribute('aria-checked')).toBe('false'));
   ready.unmount();
   state={...state,status:'unsupported',error:'unsupported-platform'};
   render(<LocalAsrSettingsCard/>);
   expect(await screen.findByText('This model currently supports Apple Silicon Mac hosts only.')).toBeTruthy();
+  expect((screen.getByRole('switch',{name:'Voice input'}) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.queryByRole('button',{name:'Enable and download'})).toBeNull();
 });
 
@@ -107,7 +128,11 @@ test('details include source, path and explicit remove confirmation; import and 
 
   fireEvent.click(screen.getAllByRole('button',{name:'Delete model'}).at(-1)!);
   await waitFor(()=>expect(writes).toEqual(['remove']));
+  const toggle=await screen.findByRole('switch',{name:'Voice input'});
+  await waitFor(()=>expect(toggle.getAttribute('aria-checked')).toBe('false'));
+  fireEvent.click(toggle);
   await screen.findByRole('button',{name:'Enable and download'});
+  fireEvent.click(screen.getByText('Model and more actions'));
   rejectAction='owner-required';
   fireEvent.click(screen.getByRole('button',{name:'Import on host'}));
   expect(await screen.findByText('Only the host owner can manage the model.')).toBeTruthy();
@@ -124,6 +149,7 @@ test('selecting a catalog entry is inert until explicitly switched and uses the 
   state = {...state, ...original, status:'ready', catalog:[original,next]};
   render(<LocalAsrSettingsCard/>);
   const select = await screen.findByRole('combobox', {name:'Model'});
+  expect(screen.getByRole('option', {name:'X-ASR 160ms · 80.0 MiB'})).toBeTruthy();
   fireEvent.change(select, {target:{value:next.modelId}});
   expect(writes).toEqual([]);
   expect(screen.getByText('Current: Zipformer')).toBeTruthy();

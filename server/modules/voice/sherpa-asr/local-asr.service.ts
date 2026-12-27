@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -182,12 +182,28 @@ export class LocalAsrService {
       }
     })());
   }
+  private async isCached(spec: ModelSpec): Promise<boolean> {
+    const dir = path.join(this.root, cacheName(spec));
+    try {
+      const stat = await lstat(dir);
+      if (!stat.isDirectory()) return false;
+      for (const [name, size] of spec.files) {
+        const fileStat = await lstat(path.join(dir, name));
+        if (!fileStat.isFile() || fileStat.size !== size) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
   async status() {
     await this.init();
+    const cachedById = new Map(await Promise.all(catalog.map(async (spec) => [spec.id, await this.isCached(spec)] as const)));
     const present = (spec: ModelSpec) => ({
       modelId: spec.id, label: spec.label, revision: spec.revision, source: spec.source,
       totalBytes: modelBytes(spec), downloadBytes: spec.archive?.bytes ?? modelBytes(spec),
       importDirectory: '~/.cloudcli/models/sherpa-asr/import/' + cacheName(spec),
+      cached: cachedById.get(spec.id) ?? false,
     });
     return {
       ...present(this.current), status: this.stage, bytes: this.bytes,

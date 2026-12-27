@@ -1092,6 +1092,7 @@ export type AsrModelOption = {
   totalBytes: number;
   downloadBytes: number;
   importDirectory: string;
+  cached?: boolean;
 };
 
 /** Authenticated host ASR model status, shared by chat and settings. */
@@ -1112,6 +1113,7 @@ export type AsrModelStatus = {
   active?: boolean;
   downloadBytes?: number;
   transferBytes?: number;
+  cached?: boolean;
   /** Optional punctuation restoration model state managed independently from the ASR weights. */
   punctuation?: {
     enabled: boolean;
