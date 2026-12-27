@@ -256,15 +256,20 @@ export default function SidebarModals({
           document.body,
         )}
 
-      <VersionUpgradeModal
-        isOpen={showVersionModal}
-        onClose={onCloseVersionModal}
-        releaseInfo={releaseInfo}
-        currentVersion={currentVersion}
-        latestVersion={latestVersion}
-        updateAvailable={updateAvailable}
-        selfUpdate={selfUpdate}
-      />
+      {/* Portal like every other modal here: on mobile the sidebar lives in the transformed
+          drawer, whose box would otherwise hijack the dialog's `fixed inset-0` positioning. */}
+      {ReactDOM.createPortal(
+        <VersionUpgradeModal
+          isOpen={showVersionModal}
+          onClose={onCloseVersionModal}
+          releaseInfo={releaseInfo}
+          currentVersion={currentVersion}
+          latestVersion={latestVersion}
+          updateAvailable={updateAvailable}
+          selfUpdate={selfUpdate}
+        />,
+        document.body,
+      )}
     </>
   );
 }
