@@ -1385,12 +1385,17 @@ export const sessionsService = {
       });
     }
 
-    sessionsDb.applySessionTitle({
+    const result = sessionsDb.applySessionTitle({
       sessionId: session.session_id,
       name: summary,
       source: 'user',
       caller: 'user-rename',
     });
+    if (result.textChanged) {
+      void broadcastSessionUpserted(session.session_id, { metadataOnly: true }).catch((error: unknown) => {
+        console.warn('[Sessions] Failed to broadcast renamed session:', error);
+      });
+    }
     return { sessionId: session.session_id, summary };
   },
 

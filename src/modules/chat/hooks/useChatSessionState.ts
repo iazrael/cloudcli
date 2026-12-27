@@ -605,15 +605,18 @@ export function useChatSessionState({
 
   // Session replay/subscription remains active regardless of which main tab is
   // visible. Only persisted-history HTTP traffic is visibility-gated below.
+  // Depend on the session/project ids rather than the full objects so metadata
+  // refreshes (for example a new session title) do not re-send chat.subscribe.
+  const selectedProjectId = selectedProject?.projectId ?? null;
   useEffect(() => {
-    if (!selectedSession || !selectedProject || !ws) return;
+    if (!openSessionId || !selectedProjectId || !ws) return;
 
-    statusCheckSentAtRef.current.set(selectedSession.id, Date.now());
+    statusCheckSentAtRef.current.set(openSessionId, Date.now());
     sendMessage({
       type: 'chat.subscribe',
-      sessions: [sessionStore.getSubscriptionCursor(selectedSession.id)],
+      sessions: [sessionStore.getSubscriptionCursor(openSessionId)],
     });
-  }, [selectedProject, selectedSession, sendMessage, sessionStore, statusCheckSentAtRef, ws]);
+  }, [openSessionId, selectedProjectId, sendMessage, sessionStore, statusCheckSentAtRef, ws]);
 
   // Main session loading effect — store-based
   useEffect(() => {

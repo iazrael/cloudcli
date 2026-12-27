@@ -283,3 +283,139 @@ test('a superseded first load never renders the sidebar as empty', async () => {
     `the sidebar must never see a settled empty list while the load is still in flight: ${JSON.stringify(renderedStates)}`,
   );
 });
+
+test('a websocket reconnect refresh updates the selected session title and worktree metadata', async () => {
+  respondWith([
+    buildProject({
+      sessions: [{ id: 'session-1', summary: 'Untitled Session', __provider: 'antigravity' }],
+      sessionMeta: { hasMore: false, total: 1 },
+    }),
+  ]);
+  const { result } = await renderProjectsState();
+  await waitFor(() => {
+    assert.equal(result.current.projects.length, 1);
+  });
+
+  act(() => {
+    result.current.handleSessionSelect(result.current.projects[0].sessions![0]);
+  });
+  assert.equal(result.current.selectedSession?.summary, 'Untitled Session');
+
+  respondWith([
+    buildProject({
+      sessions: [
+        {
+          id: 'session-1',
+          summary: '优化录音按钮长按动画',
+          __provider: 'antigravity',
+          worktreePath: '/repo/.worktrees/voice',
+          worktreeBranch: 'feat/voice',
+        },
+      ],
+      sessionMeta: { hasMore: false, total: 1 },
+    }),
+  ]);
+
+  await act(async () => {
+    emit({ kind: 'websocket_reconnected', timestamp: Date.now() });
+    await Promise.resolve();
+  });
+
+  await waitFor(() => {
+    assert.equal(result.current.selectedSession?.summary, '优化录音按钮长按动画');
+  });
+  assert.equal(result.current.selectedSession?.worktreeBranch, 'feat/voice');
+});
+
+test('a refresh that only changes sidebar activity fields keeps selectedSession identity', async () => {
+  respondWith([
+    buildProject({
+      sessions: [
+        {
+          id: 'session-1',
+          summary: '稳定标题',
+          __provider: 'antigravity',
+          __projectId: 'project-1',
+          lastActivity: '2026-12-27T09:00:00.000Z',
+          messageCount: 2,
+        },
+      ],
+      sessionMeta: { hasMore: false, total: 1 },
+    }),
+  ]);
+  const { result } = await renderProjectsState();
+  await waitFor(() => {
+    assert.equal(result.current.projects.length, 1);
+  });
+
+  act(() => {
+    result.current.handleSessionSelect(result.current.projects[0].sessions![0]);
+  });
+  const selectedBefore = result.current.selectedSession;
+
+  respondWith([
+    buildProject({
+      sessions: [
+        {
+          id: 'session-1',
+          summary: '稳定标题',
+          __provider: 'antigravity',
+          __projectId: 'project-1',
+          lastActivity: '2026-12-27T09:05:00.000Z',
+          messageCount: 6,
+        },
+      ],
+      sessionMeta: { hasMore: false, total: 1 },
+    }),
+  ]);
+  await act(async () => {
+    await result.current.refreshProjectsSilently();
+  });
+
+  assert.equal(result.current.selectedSession, selectedBefore);
+});
+
+test('session_upserted syncs worktree metadata onto selectedSession even when summary is unchanged', async () => {
+  respondWith([
+    buildProject({
+      sessions: [{ id: 'session-1', summary: '现有标题', __provider: 'codex', __projectId: 'project-1' }],
+      sessionMeta: { hasMore: false, total: 1 },
+    }),
+  ]);
+  const { result } = await renderProjectsState();
+  await waitFor(() => {
+    assert.equal(result.current.projects.length, 1);
+  });
+
+  act(() => {
+    result.current.handleSessionSelect(result.current.projects[0].sessions![0]);
+  });
+
+  act(() => {
+    emit({
+      kind: 'session_upserted',
+      sessionId: 'session-1',
+      providerSessionId: null,
+      provider: 'codex',
+      session: {
+        id: 'session-1',
+        summary: '现有标题',
+        messageCount: 3,
+        lastActivity: '2026-12-27T09:10:00.000Z',
+        worktreePath: '/repo/.worktrees/fix',
+        worktreeBranch: 'fix/sync',
+      },
+      project: {
+        projectId: 'project-1',
+        path: '/repo',
+        fullPath: '/repo',
+        displayName: 'Original name',
+        isStarred: false,
+      },
+      timestamp: '2026-12-27T09:10:00.000Z',
+    });
+  });
+
+  assert.equal(result.current.selectedSession?.worktreeBranch, 'fix/sync');
+  assert.equal(result.current.selectedSession?.worktreePath, '/repo/.worktrees/fix');
+});

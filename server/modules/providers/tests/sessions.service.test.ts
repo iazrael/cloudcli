@@ -793,3 +793,30 @@ for (const legacy of [false, true]) {
     });
   });
 }
+
+test('renameSessionById broadcasts metadataOnly session_upserted only when title text changes', { concurrency: false }, async () => {
+  await withIsolatedDatabase(async () => {
+    const projectPath = '/tmp/rename-broadcast-project';
+    projectsDb.updateCustomProjectName(projectPath, 'Rename Broadcast');
+    sessionsDb.createAppSession('rename-session-1', 'antigravity', projectPath, 'Untitled Session');
+
+    const client = new FakeConnection();
+    connectedClients.add(client as never);
+
+    sessionsService.renameSessionById('rename-session-1', '新会话标题');
+    // Broadcast runs asynchronously after the synchronous rename returns.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(client.frames.length, 1);
+    assert.equal(client.frames[0]?.kind, 'session_upserted');
+    assert.equal(client.frames[0]?.sessionId, 'rename-session-1');
+    assert.equal(client.frames[0]?.metadataOnly, true);
+    assert.equal((client.frames[0]?.session as { summary?: string })?.summary, '新会话标题');
+
+    // Re-applying the identical title does not emit a redundant broadcast.
+    sessionsService.renameSessionById('rename-session-1', '新会话标题');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(client.frames.length, 1);
+  });
+});

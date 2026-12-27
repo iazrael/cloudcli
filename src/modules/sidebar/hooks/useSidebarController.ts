@@ -85,6 +85,7 @@ type UseSidebarControllerArgs = {
   onProjectSelect: (project: Project) => void;
   onSessionSelect: (session: ProjectSession) => void;
   onSessionDelete?: (sessionId: string) => void;
+  onRenameSession?: (sessionId: string, summary: string) => Promise<boolean>;
   onLoadMoreSessions?: (projectId: string) => Promise<void> | void;
   // `projectId` is the DB-assigned identifier; callbacks use that post-migration.
   onProjectDelete?: (projectId: string) => void;
@@ -120,6 +121,7 @@ export function useSidebarController({
   onProjectSelect,
   onSessionSelect,
   onSessionDelete,
+  onRenameSession,
   onLoadMoreSessions,
   onProjectDelete,
   setSidebarVisible,
@@ -1372,20 +1374,28 @@ export function useSidebarController({
         return;
       }
       try {
-        const response = await api.renameSession(sessionId, trimmed);
-        if (response.ok) {
-          // onRefresh reloads projects, not the recents feed, so a row renamed
-          // from the Conversations list kept its old title until the next fetch.
-          // Patching in place also preserves the pages already loaded past the
-          // first, which refetching page zero would discard.
+        let renamed = false;
+        if (onRenameSession) {
+          renamed = await onRenameSession(sessionId, trimmed);
+        } else {
+          const response = await api.renameSession(sessionId, trimmed);
+          if (response.ok) {
+            renamed = true;
+            await onRefresh();
+          } else {
+            console.error('[Sidebar] Failed to rename session:', response.status);
+          }
+        }
+
+        if (renamed) {
+          // Keep the Conversations feed in step in place so pages loaded past
+          // the first are not discarded.
           setRecentConversations((previous) => previous.map((conversation) => (
             conversation.sessionId === sessionId
               ? { ...conversation, sessionTitle: trimmed }
               : conversation
           )));
-          await onRefresh();
         } else {
-          console.error('[Sidebar] Failed to rename session:', response.status);
           alert(t('messages.renameSessionFailed'));
         }
       } catch (error) {
@@ -1395,7 +1405,7 @@ export function useSidebarController({
         setActiveRename(null);
       }
     },
-    [onRefresh, t],
+    [onRefresh, onRenameSession, t],
   );
 
   /**
