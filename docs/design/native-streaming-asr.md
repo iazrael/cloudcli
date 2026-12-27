@@ -1,7 +1,6 @@
 # 聊天语音输入：CloudCLI 内置流式 ASR
-
-> 状态：实施中 · 基准：42cacf06e / 2026-12-27
-> 对齐：[需求 #90](https://github.com/iazrael/cloudcli/issues/90)、[聊天链路](../core/chat.md)、[系统全景](../core/overview.md)。本期为设计，不代表已上线。
+> 状态：实施中 · 基准：002b7ae8a / 2026-12-27
+> 对齐：[需求 #90](https://github.com/iazrael/cloudcli/issues/90)、[聊天链路](../core/chat.md)、[系统全景](../core/overview.md)。待独立端到端验收。已实现的交互见[聊天输入](../requirements/聊天输入.md)，持久化规则见[前端架构](../core/frontend.md#语音回合与草稿)。
 
 ## 1. 手机上的一次使用
 

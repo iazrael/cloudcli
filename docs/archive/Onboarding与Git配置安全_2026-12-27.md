@@ -1,6 +1,5 @@
 # Onboarding 与 Git 配置安全
-
-> 状态：实施中 · 基准：80f1afebf / 2026-12-26
+> 已存档：功能已落地。现行文档见 [Git操作](../requirements/Git操作.md)。
 
 ## 目标
 

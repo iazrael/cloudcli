@@ -1,6 +1,5 @@
 # 系统全景（Overview）
-
-> 基准：cb5616df7 / 2026-12-27
+> 基准：002b7ae8a / 2026-12-27
 
 > **核心文档**：本文描述整个系统的进程拓扑、目录地图、数据分布与部署方式。
 > 改动 `server/index.ts`、数据库 schema、构建产物结构或部署方式时**必须同步更新本文**。
@@ -131,6 +130,8 @@ Web 端按安装方式选择升级来源。PM2 托管的 Git 仓库支持拉取�
 
 **统一升级规划与执行器**：`server/modules/system` 负责探测环境并输出统一升级计划（`installStrategy`、`versionSource`、`availableMode`、`canStart`、`blockReason`、`statusError`），前端只按计划展示。点击升级或部署后，服务端同步占用本安装的 `update.lock`、写入 `state.json`（按安装目录隔离在 `~/.cloudcli/updates/<目录名>-<哈希>/`，路径派生函数 `resolveUpdateDirectory` 由 `shared/processLock.js` 统一提供给服务端与 CLI），并拉起**当前运行安装自身携带**的 `scripts/self-update.mjs`（随 `package.json` `files` 一并打入运行包，不由待部署源仓库提供执行器）。PM2 场景下执行器先二次 detach 脱离服务进程树，接管 `update.lock` 并抢占全局 `~/.cloudcli/deploy.lock`，所有外部命令均在独立进程组与超时守卫下运行，且在修改运行环境或停机后对终止信号执行回滚恢复保护：
 
+固定目录部署和 npm 更新都检查持久数据路径。服务按当前进程配置判断可用性，执行器在清理暂存目录前和切换前复查进程、PM2 配置和运行包 `.env`。检查覆盖整个 `runtime`、`runtime-previous` 和暂存目录，也解析软链接与尚未创建的文件路径。命中时只报告配置名。路径判断见 `shared/updatePackage.js`，切换顺序见 `scripts/update/fixed-runtime.mjs`。
+
 - **`git-checkout` 策略**：`ff-only` 拉取（`pull`）→ 依赖变更时先硬链接备份 `node_modules.old` 再停机装依赖 → 前端构建到 `dist.next`、服务端原子晋升 → 替换 `dist`；失败或健康检查未通过时先停掉可能在跑的新服务，再回退提交与 `*.old` 并拉起旧版（停不掉则保留 `*.old` 并阻断后续更新直至人工确认），验证成功后清理 `*.old`。
 - **`fixed-runtime` 策略**：在源仓库构建（`pnpm build`，从产物 `dist/build-info.json` 读取实际目标提交）并打包（`pnpm pack` 落入 `~/.cloudcli/deploy`）→ 在独立的 `~/.cloudcli/runtime-next-<pid>` 完成两档源回退的生产依赖安装（剥离代理直连默认源 → 失败后显式走官方源 + 代理）及 `better-sqlite3` / `node-pty` 原生兜底 → 校验 `ecosystem.config.cjs` 固定入口后原子切换 `~/.cloudcli/runtime`（旧版移至 `~/.cloudcli/runtime-previous`）；失败或健康检查未通过时自动换回 `runtime-previous` 并重新校验就绪，验证成功后原子更新全局 `cloudcli` CLI 软链并只保留最新 2 个历史部署包。
 - **npm 发布包**：服务端查询官方 registry 中 `@azrael/cloudcli` 的稳定版，提交时重新校验用户确认的版本。执行器在独立目录安装精确版本，验证包名、版本、入口与原生依赖后再切换。全局安装只替换包目录，保留其外部的命令链接。健康检查同时匹配版本和构建提交，失败时恢复旧目录并重启。
@@ -174,3 +175,13 @@ npm run typecheck    # 前后端双 tsconfig --noEmit
 ## 本机语音输入
 
 本机 ASR 与现有手动朗读互相独立。聊天入口通过同步受理回调写入语音回执，供重启后核对。默认未启用，不随安装下载模型。管理员操作经同一主站的已鉴权 REST，内置模型目录只列固定 ID 与版本；官方归档先校验整包再校验必要文件，缓存到 CloudCLI 用户目录。DOM、插件和语音请求不能指定下载 URL。切换仅在无活动录音时执行，独立 worker 验证及预热成功后才写入启用标记并释放旧 worker，失败保留旧模型。重启仅恢复已记录版本，不隐式下载。音频走主站同源专用 WebSocket；主进程只协调身份、容量、帧与回执，通过有界 IPC 把音频交给无监听端口的 Node 子进程。只有该进程加载 CPU 原生识别库，崩溃不应影响文字聊天；子进程不继承 provider 凭证。回执存储保留身份、会话、状态、runId 和时间，不保留录音或字幕副本。带时间戳的请求 ID 只接受最近 24 小时；回执保留 48 小时后可清理，且限制每用户 4096 条、整个宿主 32768 条。启动引擎前以 CAS 写入 runId；若未能证明已受理，重启后置为待核对，不会再发。
+
+## 会话标题写入
+
+会话的 `title_source` 和标题一起保存。按优先级从高到低依次为应用内手动改名、引擎内手动改名、本地 AI 标题、引擎自动标题、消息内容和占位标题。Bot 已有有效标题时，引擎自动标题和内容兜底不能覆盖它。具体的同级更新和占位判断以 `server/shared/utils.ts` 的 `decideSessionTitle` 为准。
+
+同步器和异步标题生成器提交候选值。会话仓库在同一 SQLite 事务中读取最新值、判断来源并写入，防止异步任务覆盖刚完成的改名。排查时按会话 ID 查 `[SessionTitle]` 日志中的调用方、来源变化和原因。
+
+## Git 身份
+
+应用身份按用户保存。显式写入和恢复宿主全局配置由 `server/modules/user/user.service.ts` 处理，先记录宿主原值，恢复时区分未设置和有值的字段。操作入口见 [Git 操作](../requirements/Git操作.md)。
