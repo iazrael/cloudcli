@@ -100,3 +100,24 @@ test('an old engine with no config RPC may encode the independently requested ef
   assert.deepEqual(calls, ['session/set_config_option', 'session/set_model']);
   assert.equal(cfg.currentModelId, 'beta-high');
 });
+
+test('hybrid legacy model switch requires newly advertised levels, including on retries', async () => {
+  const models = { currentModelId: 'alpha', availableModels: ['alpha', 'beta'].map(modelId => ({ modelId })) };
+  for (const refreshed of [true, false]) {
+    const cfg = new AntigravityAcpModelConfig({ models, configOptions: [levels('low', ['low', 'high'])] });
+    const calls: string[] = [];
+    const select = () => cfg.select('s', async method => {
+      calls.push(method);
+      if (method === 'session/set_model') return refreshed ? { configOptions: [levels('low', ['low', 'high'])] } : {};
+      return { configOptions: [levels('high', ['low', 'high'])] };
+    }, signal, { model: 'beta', effort: 'high' });
+    if (refreshed) {
+      await select();
+      assert.deepEqual(calls, ['session/set_model', 'session/set_config_option']);
+    } else {
+      await assert.rejects(select(), /did not advertise/);
+      await assert.rejects(select(), /did not advertise/);
+      assert.deepEqual(calls, ['session/set_model']);
+    }
+  }
+});

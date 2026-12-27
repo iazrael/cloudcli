@@ -40,6 +40,7 @@ vi.mock('@/shared/api', () => ({
       }
       return Response.json({ success: true, data: { model: url.includes('/two/') ? 'other' : 'original' } });
     }
+    if (url.endsWith('/sessions/live-one/active-effort')) return Response.json({ success: true, data: { effort: 'deep' } });
     if (url.endsWith('/active-effort')) return Response.json({ success: true, data: { effort: 'high' } });
     return Response.json({ success: true, data: { models: {
       DEFAULT: 'other',
@@ -173,7 +174,15 @@ test('resident Antigravity capabilities belong only to the open composer; global
   expect(result.current.currentProviderEffortOptions.map(row => row.value)).toEqual(['deep']);
   expect(result.current.providerModelCatalog.antigravity?.DEFAULT).toBe('other');
   expect(localStorage.getItem('antigravity-model')).not.toBe('live-model');
+  save.mockResolvedValueOnce(Response.json({ success: true, data: { model: 'live-model' } }));
+  await act(async () => { await result.current.selectProviderModel('antigravity', 'live-model', 'live-one'); });
+  await act(async () => { await result.current.selectProviderEffort('antigravity', 'deep', 'live-one'); });
+  expect(result.current.currentProviderEffort).toBe('deep');
+  expect(localStorage.getItem('antigravity-model')).not.toBe('live-model');
+  expect(localStorage.getItem('antigravity-effort')).not.toBe('deep');
   rerender('live-two');
   await waitFor(() => expect(result.current.currentProviderModelOptions.map(row => row.value)).toContain('other'));
   expect(result.current.currentProviderModelOptions.map(row => row.value)).not.toContain('live-model');
+  expect(result.current.currentProviderModel).toBe('other');
+  expect(result.current.currentProviderEffort).not.toBe('deep');
 });

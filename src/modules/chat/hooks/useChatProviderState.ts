@@ -601,7 +601,7 @@ export function useChatProviderState({
   /**
    * Applies a model choice.
    *
-   * The pick always becomes the per-provider default so the next new chat
+   * A globally available pick becomes the per-provider default so the next new chat
    * inherits it, and — when a session is open — is also recorded against that
    * session so reopening it later restores this model.
    */
@@ -629,7 +629,8 @@ export function useChatProviderState({
         throw new Error('Unable to change the active model for this session.');
       }
       const storedModel = body.data?.model?.trim() || model;
-      if (pickId > (defaultModelVersions.current[targetProvider] ?? 0)) {
+      if ((targetProvider !== 'antigravity' || getModelOption(targetProvider, storedModel))
+        && pickId > (defaultModelVersions.current[targetProvider] ?? 0)) {
         defaultModelVersions.current[targetProvider] = pickId;
         setProviderModel(targetProvider, storedModel);
       }
@@ -669,7 +670,7 @@ export function useChatProviderState({
         });
       }
     }
-  }, [setProviderModel]);
+  }, [getModelOption, setProviderModel]);
 
   /**
    * Applies an effort choice optimistically and persists it for the open
@@ -681,9 +682,15 @@ export function useChatProviderState({
     effort: string,
     sessionId?: string | null,
   ) => {
-    setStoredProviderEffort(targetProvider, effort);
-
     const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    const targetKey = normalizedSessionId ? getSessionSelectionKey(targetProvider, normalizedSessionId) : null;
+    const scopedModel = targetKey && targetKey === selectedSessionKey
+      ? pendingModels[targetKey] ?? sessionModel ?? sessionCatalog?.DEFAULT ?? providerModels[targetProvider]
+      : null;
+    if (!normalizedSessionId || targetProvider !== 'antigravity' || (scopedModel
+      && getModelOption(targetProvider, scopedModel)?.effort?.values.some(row => row.value === effort))) {
+      setStoredProviderEffort(targetProvider, effort);
+    }
     if (!normalizedSessionId) {
       return { scope: 'default' as const, effort };
     }
@@ -748,7 +755,7 @@ export function useChatProviderState({
       }
       throw error;
     }
-  }, [sessionSelection, setStoredProviderEffort]);
+  }, [getModelOption, pendingModels, providerModels, selectedSessionKey, sessionCatalog, sessionModel, sessionSelection, setStoredProviderEffort]);
 
   // The open session's model wins over the per-provider default, so switching
   // sessions shows (and sends) what each session actually runs with.

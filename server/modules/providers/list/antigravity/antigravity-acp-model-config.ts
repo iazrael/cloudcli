@@ -52,6 +52,7 @@ export class AntigravityAcpModelConfig {
   private legacyCurrent: string | null;
   private model: Selector | null = null;
   private thought: Selector | null = null;
+  private hasAdvertisedLevels = false;
 
   constructor(payload: Record<string, unknown>) {
     const legacy = readObjectRecord(payload.models);
@@ -65,6 +66,7 @@ export class AntigravityAcpModelConfig {
     if (!Array.isArray(options)) return;
     this.model = readSelector(options, 'model');
     this.thought = readSelector(options, 'thought_level');
+    if (this.thought) this.hasAdvertisedLevels = true;
   }
 
   get currentModelId(): string | null { return this.model?.current ?? this.legacyCurrent; }
@@ -96,7 +98,6 @@ export class AntigravityAcpModelConfig {
     selection: { model?: string; base?: string; effort?: string; legacy?: string; legacyEffort?: string },
   ): Promise<boolean> {
     const before = this.currentModelId;
-    const hadSeparateLevel = !!this.thought;
     const level = selection.effort === 'default' ? undefined : selection.effort;
     const legacyCandidates = [
       selection.legacy && selection.legacyEffort ? selection.legacy + '-' + selection.legacyEffort : null,
@@ -113,7 +114,13 @@ export class AntigravityAcpModelConfig {
       if (!target) return false;
       if (this.currentModelId !== target) {
         signal.throwIfAborted();
-        await request('session/set_model', { sessionId, modelId: target });
+        const response = await request('session/set_model', { sessionId, modelId: target });
+        // Hybrid agents can advertise independent levels but use the legacy
+        // model RPC. Levels are scoped to the old model until freshly confirmed.
+        if (!this.model) {
+          this.thought = null;
+          this.update(readObjectRecord(response)?.configOptions);
+        }
         this.legacyCurrent = target;
       }
       return true;
@@ -167,7 +174,7 @@ export class AntigravityAcpModelConfig {
           this.thought = null;
         }
       }
-    } else if (level && hadSeparateLevel && !this.currentModelId?.endsWith('-' + level)) {
+    } else if (level && this.hasAdvertisedLevels && !this.currentModelId?.endsWith('-' + level)) {
       throw new Error('The new Antigravity model did not advertise the requested effort.');
     }
     return before !== this.currentModelId;
