@@ -47,10 +47,14 @@ const TASK_CHOICES: ScheduleChoiceId[] = ['once', 'daily', 'weekdays', 'weekly',
 // prevents Safari focus zoom; desktop stays compact at 12px (`sm:text-xs`).
 const SELECT_FIELD_CLASS =
   'block h-10 w-full min-w-0 rounded-lg border border-border/60 bg-background px-2.5 text-base text-foreground sm:h-8 sm:rounded-md sm:px-2 sm:text-xs';
-// `min-w-0 max-w-full appearance-none` stops iOS Safari's intrinsic time/date
-// widget width from overflowing the container's right edge.
+// iOS Safari top-aligns `::-webkit-date-and-time-value` inside a fixed-height
+// `appearance-none` date/time input. Put the height, border, and flex centering
+// on a wrapper so the height-auto input centers vertically and stays inside its
+// track without overflowing.
+const DATE_TIME_WRAPPER_CLASS =
+  'flex h-10 w-full min-w-0 items-center rounded-lg border border-border/60 bg-background px-2.5 transition-colors focus-within:border-primary sm:h-8 sm:rounded-md sm:px-2';
 const DATE_TIME_INPUT_CLASS =
-  'block h-10 w-full min-w-0 max-w-full appearance-none rounded-lg border border-border/60 bg-background px-2.5 text-base tabular-nums text-foreground sm:h-8 sm:rounded-md sm:px-2 sm:text-xs';
+  'w-full min-w-0 max-w-full appearance-none border-0 bg-transparent p-0 text-base leading-none tabular-nums text-foreground outline-none [&::-webkit-date-and-time-value]:m-0 sm:text-xs';
 const TEXT_FIELD_CLASS =
   'block h-10 w-full min-w-0 rounded-lg border border-border/60 bg-background px-2.5 font-mono text-base text-foreground sm:h-8 sm:rounded-md sm:px-2 sm:text-xs';
 
@@ -203,13 +207,15 @@ export function ScheduleMessageContent({
             <label className="block text-xs font-medium text-muted-foreground sm:text-[11px]" htmlFor="schedule-at">
               {t('schedule.customLabel')}
             </label>
-            <input
-              id="schedule-at"
-              type="datetime-local"
-              value={customValue}
-              onChange={(event) => setCustomValue(event.target.value)}
-              className={cn('mt-1.5 sm:mt-1', DATE_TIME_INPUT_CLASS)}
-            />
+            <div className={cn('mt-1.5 sm:mt-1', DATE_TIME_WRAPPER_CLASS)}>
+              <input
+                id="schedule-at"
+                type="datetime-local"
+                value={customValue}
+                onChange={(event) => setCustomValue(event.target.value)}
+                className={cn(DATE_TIME_INPUT_CLASS, 'text-left [&::-webkit-date-and-time-value]:text-left')}
+              />
+            </div>
             <button
               type="button"
               onClick={() => {
@@ -242,22 +248,26 @@ export function ScheduleMessageContent({
             </select>
 
             {needsTimeInput && (
-              <input
-                type="time"
-                value={time}
-                onChange={(event) => setTime(event.target.value)}
-                className={DATE_TIME_INPUT_CLASS}
-              />
+              <div className={DATE_TIME_WRAPPER_CLASS}>
+                <input
+                  type="time"
+                  value={time}
+                  onChange={(event) => setTime(event.target.value)}
+                  className={cn(DATE_TIME_INPUT_CLASS, 'text-center [&::-webkit-date-and-time-value]:text-center')}
+                />
+              </div>
             )}
           </div>
 
           {choice === 'once' && (
-            <input
-              type="datetime-local"
-              value={onceValue}
-              onChange={(event) => setOnceValue(event.target.value)}
-              className={DATE_TIME_INPUT_CLASS}
-            />
+            <div className={DATE_TIME_WRAPPER_CLASS}>
+              <input
+                type="datetime-local"
+                value={onceValue}
+                onChange={(event) => setOnceValue(event.target.value)}
+                className={cn(DATE_TIME_INPUT_CLASS, 'text-left [&::-webkit-date-and-time-value]:text-left')}
+              />
+            </div>
           )}
 
           {choice === 'custom' && (

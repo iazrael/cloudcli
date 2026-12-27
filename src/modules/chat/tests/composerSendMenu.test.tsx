@@ -433,3 +433,25 @@ test('on phone viewports, the send menu renders as a bottom sheet, locks body sc
     document.body.style.overflow = '';
   }
 });
+
+test('date and time inputs sit inside flex-centered wrappers so iOS Safari does not top-align their value', () => {
+  renderScheduledMenu('idle', true);
+  fireEvent.click(item(open(), 'Schedule send'));
+
+  const customInput = document.body.querySelector<HTMLInputElement>('input[type="datetime-local"]');
+  assert.ok(customInput, 'once view renders a datetime-local input');
+  assert.ok(customInput.parentElement?.classList.contains('flex'));
+  assert.ok(customInput.parentElement?.classList.contains('items-center'));
+  assert.ok(customInput.parentElement?.classList.contains('h-10'));
+  assert.doesNotMatch(customInput.className, /\bh-10\b/, 'height belongs on the wrapper, not the input');
+  assert.match(customInput.className, /\[&::-webkit-date-and-time-value\]:m-0/);
+
+  fireEvent.click(screen.getByRole('button', { name: 'composer.recurring' }));
+  const timeInput = document.body.querySelector<HTMLInputElement>('input[type="time"]');
+  assert.ok(timeInput, 'recurring view renders a time input');
+  assert.ok(timeInput.parentElement?.classList.contains('flex'));
+  assert.ok(timeInput.parentElement?.classList.contains('items-center'));
+  assert.ok(timeInput.parentElement?.classList.contains('h-10'));
+  assert.doesNotMatch(timeInput.className, /\bh-10\b/, 'height belongs on the wrapper, not the input');
+  assert.match(timeInput.className, /\[&::-webkit-date-and-time-value\]:text-center/);
+});
