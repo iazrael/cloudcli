@@ -108,6 +108,8 @@ type ChatRun = {
    * The gateway records explicit aborts and dispatch errors. Otherwise the
    * terminal engine frame supplies the reason for manual worker settlement.
    */
+  /** Bound to this writer's exact run by the authenticated interactive dispatcher. */
+  reportFinished?: (outcome:RunOutcomeReason)=>void;
   endReason: RunOutcomeReason | null;
 };
 
@@ -334,6 +336,12 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
     evictRunLater(run);
   }
 
+  if (run.status === 'completed' && run.reportFinished && run.endReason &&
+      (message.kind === 'complete' || isBackgroundTasksSnapshot(message)) && !retainCompletedRun(run.appSessionId)) {
+    // A newer round must never consume a previous round's late drain.
+    const finish=run.reportFinished;run.reportFinished=undefined;
+    if(runs.get(run.appSessionId)===run) queueMicrotask(()=>{try{finish(run.endReason!);}catch{/* Report failure does not affect chat. */}});
+  }
   bufferSessionEvent(run.channel, outbound);
   if (message.kind === 'complete' || isBackgroundTasksSnapshot(message)) {
     onWorkChanged?.();

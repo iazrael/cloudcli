@@ -53,14 +53,13 @@
   "voiceSettings": {
     "title": "Suara",
     "enable": "Aktifkan suara",
-    "backendTitle": "Backend",
-    "backendDescription": "Arahkan ke OpenAI, Groq, atau server lokal (LocalAI, Speaches, Kokoro-FastAPI). Kosongkan untuk menggunakan default server.",
-    "baseUrl": "URL Dasar",
-    "apiKey": "Kunci API",
-    "ttsModel": "Model text-to-speech",
-    "voice": "Suara",
-    "format": "Format audio",
-    "note": "URL dasar kustom dipanggil langsung oleh browser dan harus mengizinkan permintaan CORS browser. Kosongkan untuk menggunakan backend yang dikonfigurasi di server."
+    "reportTitle": "Voice report",
+    "reportVoice": "Voice",
+    "reportFemale": "Female",
+    "reportMale": "Male",
+    "reportPreview": "Preview",
+    "reportAuto": "Announce after a task",
+    "reportSample": "The task is complete. Please check the result."
   },
   "quickSettings": {
     "title": "Pengaturan Cepat",

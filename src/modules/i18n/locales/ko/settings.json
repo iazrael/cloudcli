@@ -76,14 +76,13 @@
   "voiceSettings": {
     "title": "음성",
     "enable": "음성 활성화",
-    "backendTitle": "백엔드",
-    "backendDescription": "OpenAI, Groq 또는 로컬 서버(LocalAI, Speaches, Kokoro-FastAPI)를 지정하세요. 비워두면 서버 기본값을 사용합니다.",
-    "baseUrl": "기본 URL",
-    "apiKey": "API 키",
-    "ttsModel": "텍스트-음성 변환 모델",
-    "voice": "음성",
-    "format": "오디오 형식",
-    "note": "사용자 지정 기본 URL은 브라우저에서 직접 호출되므로 브라우저 CORS 요청을 허용해야 합니다. 비워두면 서버에 설정된 백엔드를 사용합니다."
+    "reportTitle": "Voice report",
+    "reportVoice": "Voice",
+    "reportFemale": "Female",
+    "reportMale": "Male",
+    "reportPreview": "Preview",
+    "reportAuto": "Announce after a task",
+    "reportSample": "The task is complete. Please check the result."
   },
   "quickSettings": {
     "title": "빠른 설정",

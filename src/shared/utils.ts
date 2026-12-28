@@ -160,7 +160,9 @@ let voiceCaptureActive = false;
 
 /** Marks whether live microphone capture is active; used by `useVoiceInput` to suppress competing notification playback. */
 export const setVoiceCaptureActive = (active: boolean): void => {
+  if (voiceCaptureActive === active) return;
   voiceCaptureActive = active;
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("voice-capture:change"));
 };
 
 /** Reports whether live microphone capture currently owns the page's audio session. */
@@ -193,6 +195,7 @@ export const setNotificationSoundEnabled = (enabled: boolean): void => {
   }
 
   localStorage.setItem(NOTIFICATION_SOUND_ENABLED_STORAGE_KEY, String(enabled));
+  if(typeof window !== 'undefined')window.dispatchEvent(new Event('notification-sound:change'));
 };
 
 /** Returns the shared AudioContext, creating it on first use. Private to the sound helpers. */

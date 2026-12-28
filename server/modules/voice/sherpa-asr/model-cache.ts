@@ -564,7 +564,13 @@ export async function installModel(
         getResponse,
         options,
       );
-      for (const entry of spec.files) await extractMember(archivePart, spec, entry, tmp, signal);
+      if (spec.archive.raw) {
+        if (spec.files.length !== 1) throw new Error('invalid-model');
+        const [file, size, digest] = spec.files[0];
+        await writeVerified((await open(archivePart, constants.O_RDONLY | constants.O_NOFOLLOW)).createReadStream({ signal }), path.join(tmp, file), size, digest, signal, () => {});
+      } else {
+        for (const entry of spec.files) await extractMember(archivePart, spec, entry, tmp, signal);
+      }
     } else if (partialDir) {
       let completed = 0;
       for (const [file, size, digest] of spec.files) {

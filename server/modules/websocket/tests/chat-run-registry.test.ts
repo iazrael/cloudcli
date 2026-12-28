@@ -832,3 +832,30 @@ test('an engine abort frame takes precedence over a zero exit code', async () =>
     assert.equal(run.endReason, 'client_abort');
   });
 });
+
+test('spoken report belongs to the exact finished writer, waits for background drain, never suppresses the next round', async () => {
+  const session = 'local-speech-report';
+  const ticks: string[] = [];
+  let retained = true;
+  chatRunRegistry.clearAll();
+  chatRunRegistry.setRetentionGuard(id=>id===session&&retained);
+  const start=()=>{
+    const run=chatRunRegistry.startRun({appSessionId:session,provider:'claude',providerSessionId:null,connection:null,userId:'1'})!;
+    run.reportFinished=outcome=>ticks.push(run.runId+':'+outcome);
+    return run;
+  };
+  try{
+    const first=start();
+    first.writer.sendComplete({exitCode:0});await Promise.resolve();assert.deepEqual(ticks,[]);
+    retained=false;
+    first.writer.send({kind:'status',provider:'claude',text:'background_tasks',backgroundTasks:[]});
+    first.writer.send({kind:'status',provider:'claude',text:'background_tasks',backgroundTasks:[]});
+    await Promise.resolve();assert.deepEqual(ticks,[first.runId+':engine_completed']);
+    retained=true;
+    const stale=start();stale.writer.sendComplete({exitCode:0});
+    const next=start();retained=false;
+    stale.writer.send({kind:'status',provider:'claude',text:'background_tasks',backgroundTasks:[]});
+    next.writer.sendComplete({exitCode:1});await Promise.resolve();
+    assert.deepEqual(ticks,[first.runId+':engine_completed',next.runId+':engine_failed']);
+  } finally {chatRunRegistry.setRetentionGuard(()=>false);chatRunRegistry.clearAll();}
+});

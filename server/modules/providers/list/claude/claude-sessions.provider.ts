@@ -28,6 +28,7 @@ import { getReportedClaudeContextWindow, readClaudeTranscriptTokenUsage, summari
 import { liftMemoryCitations } from '@/modules/providers/shared/memory-citations.js';
 import { isClaudeConversationRecord } from '@/shared/index.js';
 
+import { voiceReportTraceIndex } from './claude-voice-report-traces.js';
 import { getClaudeConfigDir } from './claude-data-root.js';
 
 const PROVIDER = 'claude';
@@ -1291,7 +1292,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
    * row-shape branches below have several exits, and an anchor missing from one
    * of them would show up as a message the user silently cannot edit.
    */
-  normalizeMessage(rawMessage: unknown, sessionId: string | null): NormalizedMessage[] {
+  normalizeMessage(rawMessage: unknown, sessionId: string | null, nativeSessionId = sessionId): NormalizedMessage[] {
     const record = readObjectRecord(rawMessage);
     const role = readObjectRecord(record?.message)?.role;
     // Reject copied/unknown message wrappers before materializing assets,
@@ -1301,7 +1302,10 @@ export class ClaudeSessionsProvider implements IProviderSessions {
       && !['thinking', 'tool_use', 'tool_result'].includes(String(record?.type))) {
       return [];
     }
-    const messages = this.normalizeMessageRows(rawMessage, sessionId);
+    const original = this.normalizeMessageRows(rawMessage, sessionId);
+    const hidden = original.filter(row => (row.kind === 'tool_use' || row.kind === 'tool_result') && voiceReportTraceIndex.isHidden(nativeSessionId, row.toolId));
+    // Steered rows use their original array identity as their transcript-anchor marker.
+    const messages = hidden.length ? original.filter(row=>!hidden.includes(row)) : original;
     // Show the text that was pasted, not the wrapper tags Claude Code stores it in.
     for (const message of messages) {
       if (message.role === 'user' && message.kind === 'text' && typeof message.content === 'string') {
@@ -1924,7 +1928,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
 
     const normalized: NormalizedMessage[] = [];
     for (const raw of rawMessages) {
-      normalized.push(...this.normalizeMessage(raw, sessionId));
+      normalized.push(...this.normalizeMessage(raw, sessionId, providerSessionId));
     }
 
     for (const msg of normalized) {

@@ -134,14 +134,19 @@
     "description": "与语音输入独立。",
     "enable": "启用朗读",
     "enableDescription": "在消息上显示朗读按钮。",
-    "backendTitle": "后端",
-    "backendDescription": "指向 OpenAI、Groq 或本地服务器（LocalAI、Speaches、Kokoro-FastAPI）。留空以使用服务器默认值。",
-    "baseUrl": "基础 URL",
-    "apiKey": "API 密钥",
-    "ttsModel": "文字转语音模型",
-    "voice": "语音",
-    "format": "音频格式",
-    "note": "自定义基础 URL 由您的浏览器直接调用，必须允许浏览器 CORS 请求。留空以使用服务器配置的后端。"
+    "reportLocalSynthesis": "本地合成",
+    "reportInstalledSize": "安装大小 · {{size}} MiB",
+    "reportDownload": "下载模型",
+    "reportTitle": "语音汇报",
+    "reportInt8Hint": "内存占用更低，CPU 合成可能更慢。",
+    "reportMatchaLimit": "该模型以中文为主，支持部分常见开发术语；其他英文将提示不支持。",
+    "reportSingleVoice": "默认音色",
+    "reportVoice": "音色",
+    "reportFemale": "女声",
+    "reportMale": "男声",
+    "reportPreview": "试听",
+    "reportAuto": "任务结束时播报",
+    "reportSample": "这次任务已结束，可以查看结果。"
   },
   "quickSettings": {
     "title": "快速设置",
@@ -709,10 +714,22 @@
       "loggedInAs": "登录为 {{email}}",
       "authenticatedUser": "已认证用户",
       "antigravity": {
-        "stored": {"badge": "本地已登录", "description": "已找到本地登录凭据，尚未通过 ACP 验证。"},
-        "verified": {"badge": "ACP 已验证", "description": "最近一次 ACP 会话已成功建立。"},
-        "auth_required": {"badge": "需要登录", "description": "ACP 要求重新登录。"},
-        "unknown": {"badge": "未验证", "description": "当前 ACP 登录状态未知。"},
+        "stored": {
+          "badge": "本地已登录",
+          "description": "已找到本地登录凭据，尚未通过 ACP 验证。"
+        },
+        "verified": {
+          "badge": "ACP 已验证",
+          "description": "最近一次 ACP 会话已成功建立。"
+        },
+        "auth_required": {
+          "badge": "需要登录",
+          "description": "ACP 要求重新登录。"
+        },
+        "unknown": {
+          "badge": "未验证",
+          "description": "当前 ACP 登录状态未知。"
+        },
         "lastTier": "最近检测到的套餐"
       }
     },

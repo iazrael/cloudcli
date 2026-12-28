@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { BrowserRouter as Router, Route, Routes } from 'react-router-dom';
 import { I18nextProvider } from 'react-i18next';
 import { Toaster } from 'sonner';
+import VoiceReportReceiver from '@/shared/context/VoiceReportReceiver';
 
 import { DownloadHost } from '@/modules/downloads';
 import { ThemeProvider, useTheme } from '@/shared/context/ThemeContext';
@@ -148,6 +149,7 @@ export default function App() {
               <ProtectedRoute>
                 <DownloadHost>
                   <Router basename={routerBasename}>
+                    <VoiceReportReceiver/>
                     <Routes>
                       <Route path="/" element={<ProjectWorkspaceRoute />} />
                       <Route path="/session/:sessionId" element={<ProjectWorkspaceRoute />} />

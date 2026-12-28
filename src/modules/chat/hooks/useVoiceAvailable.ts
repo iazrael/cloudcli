@@ -1,20 +1,18 @@
 import { useEffect, useState } from 'react';
 
 import { api } from '@/shared/api';
-import { useUiPreferences } from '@/shared/context/UiPreferencesContext';
-import { readVoiceConfig, VOICE_CONFIG_SYNC_EVENT } from '@/shared/voiceConfig';
+import { VOICE_CONFIG_SYNC_EVENT } from '@/shared/voiceConfig';
 
-// Voice UI is gated on the `voiceEnabled` UI preference (toggled in Quick Settings /
-// the Settings modal) and a configured voice backend.
+// Manual playback only requires a ready local model; the automatic-report switch is independent.
 let healthRequest: Promise<boolean> | null = null;
 
 function checkVoiceHealth(): Promise<boolean> {
   if (healthRequest) return healthRequest;
-  const request = api.voice.health()
+  const request = api.voice.ttsStatus()
     .then(async (response) => {
       if (!response.ok) throw new Error(`Voice health check failed (${response.status})`);
       const data = await response.json();
-      return data?.configured === true;
+      return data?.activeReady ?? data?.phase === 'ready';
     })
     .finally(() => {
       healthRequest = null;
@@ -24,10 +22,6 @@ function checkVoiceHealth(): Promise<boolean> {
 }
 
 export function useVoiceAvailable(): boolean {
-  // Read through the shared preferences owner. This used to re-parse the
-  // preferences blob and register its own storage + sync listeners, once per
-  // assistant message row.
-  const { voiceEnabled: enabled } = useUiPreferences();
   const [available, setAvailable] = useState(false);
 
   useEffect(() => {
@@ -35,14 +29,6 @@ export function useVoiceAvailable(): boolean {
     let requestId = 0;
 
     const check = async () => {
-      if (!enabled) {
-        setAvailable(false);
-        return;
-      }
-      if (readVoiceConfig().baseUrl.trim()) {
-        setAvailable(true);
-        return;
-      }
       const id = ++requestId;
       try {
         const result = await checkVoiceHealth();
@@ -58,7 +44,7 @@ export function useVoiceAvailable(): boolean {
       active = false;
       window.removeEventListener(VOICE_CONFIG_SYNC_EVENT, check);
     };
-  }, [enabled]);
+  }, []);
 
-  return enabled && available;
+  return available;
 }

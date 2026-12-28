@@ -3,9 +3,10 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import type { WebSocket } from 'ws';
+import {reportHub} from '@/modules/voice/index.js';
 
 
-import { botsDb, projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
+import { botsDb, projectsDb, sessionsDb, userDb, notificationPreferencesDb } from '@/modules/database/index.js';
 import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import { MAX_CONCURRENT_SIDE_QUESTIONS_PER_SESSION, providerCapabilitiesService, providerModelsService, sessionsService, sideQuestionsService } from '@/modules/providers/index.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
@@ -1140,6 +1141,17 @@ async function dispatchRun(
     return { started: false, busy: true, error: 'A run is already in progress for this session.' };
   }
 
+  // Reporting is strictly optional and belongs to this trusted interactive run.
+  const reportOwner=readTaskOwnerId(userId);
+  const reportProject=session.project_path;
+  const reportSlot=reportOwner && reportProject && (ws || extraRuntimeOptions.interactiveVoice===true) && !extraRuntimeOptions.botRunSource
+    ? reportHub.begin(reportOwner,()=>{
+      const checked=readVoiceTarget(reportOwner,sessionId,dependencies,false);
+      const prefs=notificationPreferencesDb.getPreferences(reportOwner);
+      const error=run.endReason==='dispatch_failed'||run.endReason==='engine_failed';
+      return prefs.channels.sound && (error?prefs.events.error:prefs.events.stop) && checked.allowed && checked.target.projectPath===reportProject && checked.target.botId===session.bot_id;
+    }):undefined;
+  run.reportFinished=reportSlot?.finish;
   if (typeof extraRuntimeOptions.onRunCreated === 'function') {
     try {
       (extraRuntimeOptions.onRunCreated as (info: { runId: string; appSessionId: string }) => void)({
@@ -1288,6 +1300,9 @@ async function dispatchRun(
       ...(extraRuntimeOptions.suppressNotifications === true ? { suppressNotifications: true } : {}),
       ...(extraRuntimeOptions.botRunSource === 'im' ? { strictPermissionMode: true } : {}),
     };
+    delete runtimeOptions.reportVoiceSummary;
+    if (reportSlot?.canReport && provider==='claude') runtimeOptions.reportVoiceSummary=(value:string)=>
+      run.status==='running' && chatRunRegistry.getRunById(run.runId)===run && reportSlot.report(value);
     delete runtimeOptions.botRunSource;
     delete runtimeOptions.botRunToken;
     delete runtimeOptions.onBeforeEngineLaunch;
