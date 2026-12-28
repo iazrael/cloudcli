@@ -257,3 +257,32 @@ test('auto punctuation switch triggers enable-punctuation and disable-punctuatio
   fireEvent.click(toggle);
   await waitFor(() => expect(writes).toEqual(['enable-punctuation', 'disable-punctuation']));
 });
+
+test('applying POST action response updates to downloading immediately without an extra GET', async () => {
+  const getCalls: number[] = [];
+  const original = { modelId: 'para', label: 'Paraformer INT8 (ZH/EN)', revision: 'r1', source: 'https://example.com/a', totalBytes: 100 * 1048576, downloadBytes: 100 * 1048576, importDirectory: '/test/a', cached: true };
+  const uncached = { ...original, modelId: 'zip', label: 'Zipformer', cached: false };
+  state = { ...state, ...original, status: 'ready', catalog: [original, uncached] };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/api/voice/asr/model' && (!options?.method || options.method === 'GET')) {
+      getCalls.push(1);
+      return json(state);
+    }
+    if (url === '/api/voice/asr/model/enable' && options?.method === 'POST') {
+      state = { ...state, status: 'downloading', bytes: 0, pendingModel: uncached };
+      return json(state);
+    }
+    return json({}, 404);
+  }));
+
+  render(<LocalAsrSettingsCard />);
+  const trigger = await screen.findByRole('button', { name: /Model/ });
+  const initialGets = getCalls.length;
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole('option', { name: /Zipformer/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Download and switch' }));
+
+  await screen.findByRole('progressbar');
+  expect(getCalls.length).toBe(initialGets);
+  expect(screen.getByRole('status').textContent).toContain('Paraformer INT8 (ZH/EN)');
+});

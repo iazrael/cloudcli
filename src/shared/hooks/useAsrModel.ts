@@ -6,8 +6,12 @@ import type { AsrModelStatus } from '@/shared/types';
 const MODEL_CHANGED = 'asr-model:changed';
 
 /** Used by settings and chat to refresh the local ASR capability independently of TTS. */
-export function notifyAsrModelChanged() {
-  window.dispatchEvent(new Event(MODEL_CHANGED));
+export function notifyAsrModelChanged(next?: AsrModelStatus) {
+  window.dispatchEvent(
+    next
+      ? new CustomEvent<AsrModelStatus>(MODEL_CHANGED, { detail: next })
+      : new Event(MODEL_CHANGED),
+  );
 }
 
 let request: Promise<AsrModelStatus | null> | null = null;
@@ -33,14 +37,8 @@ export function useAsrModel(enabled = true, poll = false) {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let revision = 0;
-    const read = async () => {
-      const id = ++revision;
+    const schedule = (result: AsrModelStatus | null) => {
       if (timer) clearTimeout(timer);
-      const result = await fetchModel();
-      if (!active || id !== revision) return;
-      // On transient poll failure after ready, keep status='ready' so active recordings are not cancelled
-      // and settings does not report model corruption, while flagging error='status-unavailable' to disable new starts.
-      setModel((previous) => result ?? (previous?.status === 'ready' ? { ...previous, error: 'status-unavailable' } : previous));
       // Keep the composer responsive while a model is changing, then return
       // to the low-rate health check. Settings always displays live progress.
       const transitioning = result?.status === 'downloading'
@@ -49,13 +47,42 @@ export function useAsrModel(enabled = true, poll = false) {
         || result?.punctuation?.status === 'warming';
       timer = setTimeout(read, poll || transitioning ? 1000 : 10000);
     };
+    const read = async () => {
+      const id = ++revision;
+      if (timer) clearTimeout(timer);
+      const result = await fetchModel();
+      if (!active || id !== revision) return;
+      // On transient poll failure after ready, keep status='ready' so active recordings are not cancelled
+      // and settings does not report model corruption, while flagging error='status-unavailable' to disable new starts.
+      setModel((previous) => result ?? (previous?.status === 'ready' ? { ...previous, error: 'status-unavailable' } : previous));
+      schedule(result);
+    };
+    const handleModelChanged = (event: Event) => {
+      const detail = event instanceof CustomEvent ? event.detail as unknown : null;
+      if (
+        detail
+        && typeof detail === 'object'
+        && 'status' in detail
+        && typeof detail.status === 'string'
+        && 'modelId' in detail
+        && typeof detail.modelId === 'string'
+      ) {
+        const next = detail as AsrModelStatus;
+        // Supersede any in-flight GET so stale status cannot overwrite an action response.
+        revision += 1;
+        setModel(next);
+        schedule(next);
+        return;
+      }
+      void read();
+    };
     void read();
-    window.addEventListener(MODEL_CHANGED, read);
+    window.addEventListener(MODEL_CHANGED, handleModelChanged);
     window.addEventListener('focus', read);
     return () => {
       active = false;
       if (timer) clearTimeout(timer);
-      window.removeEventListener(MODEL_CHANGED, read);
+      window.removeEventListener(MODEL_CHANGED, handleModelChanged);
       window.removeEventListener('focus', read);
     };
   }, [enabled, poll]);

@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 
-import { useAsrModel } from '@/shared/hooks/useAsrModel';
+import { notifyAsrModelChanged, useAsrModel } from '@/shared/hooks/useAsrModel';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -63,4 +63,40 @@ test('poll failure keeps ready placeholder with transient status-unavailable fla
   } finally {
     warn.mockRestore();
   }
+});
+
+test('notifyAsrModelChanged with status applies immediately and discards stale in-flight GET', async () => {
+  let resolveStale!: (value: Response) => void;
+  const stale = new Promise<Response>((resolve) => { resolveStale = resolve; });
+  const fetchModel = vi.fn().mockReturnValueOnce(stale);
+  vi.stubGlobal('fetch', fetchModel);
+
+  const { result } = renderHook(() => useAsrModel(true, true));
+  act(() => {
+    notifyAsrModelChanged({
+      status: 'downloading',
+      modelId: 'm1',
+      bytes: 10,
+      totalBytes: 100,
+      language: 'zh-en',
+      license: 'Apache-2.0',
+      source: 'https://example.com',
+    });
+  });
+  expect(result.current?.status).toBe('downloading');
+
+  await act(async () => {
+    resolveStale(new Response(JSON.stringify({
+      status: 'ready',
+      modelId: 'm1',
+      bytes: 100,
+      totalBytes: 100,
+      language: 'zh-en',
+      license: 'Apache-2.0',
+      source: 'https://example.com',
+    }), { status: 200 }));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(result.current?.status).toBe('downloading');
 });

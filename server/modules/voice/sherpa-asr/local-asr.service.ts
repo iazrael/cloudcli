@@ -222,7 +222,12 @@ export class LocalAsrService {
       },
     };
   }
-  private begin(allowDownload: boolean, importing: boolean, spec = this.current) {
+  private begin(
+    allowDownload: boolean,
+    importing: boolean,
+    spec = this.current,
+    initialStage: 'downloading' | 'warming' = importing ? 'downloading' : 'warming',
+  ) {
     const ctl = (this.aborter = new AbortController());
     // macOS /tmp and some HOME roots are legitimate parent symlinks. Resolve
     // only the cache root; the version directory and every file must NOT be links.
@@ -236,7 +241,7 @@ export class LocalAsrService {
     this.transferBytes = importing ? modelBytes(spec) : spec.archive?.bytes ?? modelBytes(spec);
     this.bytes = 0;
     this.code = undefined;
-    this.stage = 'warming';
+    this.stage = initialStage;
     let committed = false;
     this.job = (async () => {
       let exists = true;
@@ -364,7 +369,9 @@ export class LocalAsrService {
           this.host.stop();
           this.host.resetFailures();
         }
-        this.begin(true, action === 'import', spec);
+        // Check local presence before returning status so uncached switches report downloading immediately.
+        const initialStage = action === 'import' || !(await this.isCached(spec)) ? 'downloading' : 'warming';
+        this.begin(true, action === 'import', spec, initialStage);
       } else if (['cancel', 'disable', 'remove'].includes(action)) {
         if (action === 'remove' && (this.hasActiveTurns() || this.job || this.punctJob)) throw new Error('busy');
         if (action === 'remove' && spec !== this.current) {

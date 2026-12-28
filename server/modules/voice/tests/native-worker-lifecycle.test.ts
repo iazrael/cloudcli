@@ -861,3 +861,34 @@ test('Paraformer flushes buffered right context before endpoint reset and on fin
   ]);
   assert.equal(messages.at(-1)?.text, '第一句第二句');
 });
+
+test('switching to an uncached model reports downloading immediately instead of flashing warming', async (t) => {
+  const { catalog, cacheName } = await import('../sherpa-asr/model-manifest.js');
+  const [old, uncached] = catalog;
+  const root = await mkdtemp(path.join(os.tmpdir(), 'asr-initial-stage-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, cacheName(old)));
+  await writeFile(path.join(root, 'enabled'), cacheName(old));
+  const warmed = new Set<WorkerHost>();
+  t.mock.method(WorkerHost.prototype, 'warmup', async function (this: WorkerHost) { warmed.add(this); });
+  t.mock.getter(WorkerHost.prototype, 'warm', function (this: WorkerHost) { return warmed.has(this); });
+  t.mock.method(WorkerHost.prototype, 'stop', function (this: WorkerHost) { warmed.delete(this); });
+  t.mock.method(globalThis, 'fetch', async (_url: string | URL | Request, init?: RequestInit) => {
+    return await new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    });
+  });
+
+  const asr = new LocalAsrService(root, { verify: async () => {}, commitMarker: rename }, () => undefined);
+  t.after(() => asr.shutdown());
+  await asr.status();
+  await asr['job'];
+  assert.equal((await asr.status()).status, 'ready');
+
+  const immediate = await asr.command('enable', uncached.id);
+  assert.equal(immediate.status, 'downloading');
+  assert.equal(immediate.pendingModel?.modelId, uncached.id);
+
+  await asr.command('cancel');
+  assert.equal((await asr.status()).status, 'ready');
+});

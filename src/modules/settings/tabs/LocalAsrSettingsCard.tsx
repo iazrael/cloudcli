@@ -235,21 +235,29 @@ export default function LocalAsrSettingsCard() {
     actionLock.current = true;
     setBusy(true);
     setError(null);
+    let nextStatus: AsrModelStatus | undefined;
     try {
       const response = await api.voice.asrModelAction(name, ['enable', 'retry', 'import', 'remove'].includes(name) ? target?.modelId : undefined);
       if (!response.ok) {
         const body = await response.json().catch(() => null) as {error?: string} | null;
         const code = body?.error;
         setError(code === 'origin-required' || code === 'owner-required' || code === 'busy' ? code : 'generic');
-      } else if (name === 'disable' || name === 'cancel' || name === 'remove') {
-        setExpanded(false);
+      } else {
+        const body = await response.json().catch(() => null) as AsrModelStatus | null;
+        if (body && typeof body.status === 'string' && typeof body.modelId === 'string') {
+          nextStatus = body;
+        }
+        if (name === 'disable' || name === 'cancel' || name === 'remove') {
+          setExpanded(false);
+        }
       }
     } catch {
       setError('generic');
     } finally {
       actionLock.current = false;
+      // Apply the returned host state before releasing busy so controls do not flash back to idle.
+      notifyAsrModelChanged(nextStatus);
       setBusy(false);
-      notifyAsrModelChanged();
     }
   };
   const remove = async () => {
