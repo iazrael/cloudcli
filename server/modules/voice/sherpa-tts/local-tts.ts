@@ -1,6 +1,7 @@
 import { fork, type ChildProcess } from 'node:child_process';
 import { realpath, rm, readFile, writeFile, rename } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import path from 'node:path';
 import { getCloudCliDataDir } from '@/shared/utils.js';
@@ -23,6 +24,7 @@ export class LocalTts {
   private active = kokoro;
   private cached = new Set<string>();
   private switchError = false;
+  private committing = false;
   private bytes = 0;
   private transferTotal = 0;
   private child?: ChildProcess;
@@ -58,11 +60,11 @@ export class LocalTts {
     }));
     const describe = (s:ModelSpec) => options.find(o=>o.modelId===s.id)!;
     return {...describe(this.active),phase:this.phase,bytes:this.bytes,total:this.pending ? this.transferTotal : downloadSize(this.active),
-      catalog:options,pendingModel:this.pending?describe(this.pending):undefined,switchError:this.switchError,busy:this.busy};
+      activeReady:this.cached.has(this.active.id),catalog:options,pendingModel:this.pending?describe(this.pending):undefined,switchError:this.switchError,busy:this.busy};
   }
   async command(action: string, modelId?: unknown) {
     await this.check();
-    if (action === 'cancel') { this.downloading?.abort(); return this.status(); }
+    if (action === 'cancel') { if(this.committing) throw Error('busy'); this.downloading?.abort(); return this.status(); }
     if (this.phase === 'unsupported') throw Error('unsupported');
     if (this.downloading || this.busy || localAsr.hasCaptureWork()) throw Error('busy');
     const spec = modelId===undefined ? this.active : ttsCatalog.find(s=>s.id===modelId);
@@ -82,10 +84,11 @@ export class LocalTts {
       if (spec === this.active && this.phase === 'ready') return this.status();
       const ctl = new AbortController();
       this.downloading=ctl;this.pending=spec;this.switchError=false;this.bytes=0;
-      this.phase='downloading';this.stop();
+      this.phase='downloading';
       const transfer=(asset:ModelSpec)=>action==='import'?asset.files.reduce((n,f)=>n+f[1],0):asset.archive!.bytes;
       this.transferTotal=assetsFor(spec).reduce((n,a)=>n+transfer(a),0);
       void (async()=>{
+        let candidateWorker=false;
         try {
           let offset=0;
           for(const asset of assetsFor(spec)){
@@ -97,6 +100,9 @@ export class LocalTts {
             offset+=transfer(asset);this.bytes=offset;
           }
           this.phase='warming';
+          while(this.busy) await delay(50,undefined,{signal:ctl.signal});
+          ctl.signal.throwIfAborted();
+          this.stop();candidateWorker=true;
           await this.generate('你好。',voicesFor(spec)[0],ctl.signal,true,spec);
           ctl.signal.throwIfAborted();
           const marker=path.join(this.directory(spec),'.tts-ready');
@@ -106,13 +112,14 @@ export class LocalTts {
           const selected=path.join(this.root,'.active-model');
           await writeFile(selected+'.tmp',spec.id,{mode:0o600});
           ctl.signal.throwIfAborted();
+          this.committing=true;
           await rename(selected+'.tmp',selected);
           this.active=spec;this.phase='ready';
         } catch {
-          this.stop();
+          if(candidateWorker)this.stop();
           this.phase=this.cached.has(this.active.id)?'ready':ctl.signal.aborted?'missing':'error';
           this.switchError=!ctl.signal.aborted;
-        } finally {this.downloading=undefined;this.pending=undefined;}
+        } finally {this.committing=false;this.downloading=undefined;this.pending=undefined;}
       })();
     } else throw Error('unknown-action');
     return this.status();
@@ -155,6 +162,8 @@ export class LocalTts {
   /** Each HTTP request is one short segment. No queue, retained text or cross-user cache. */
   async synthesize(text: string, sid: number, signal: AbortSignal) {
     await this.check();
+    const deadline=Date.now()+45000;
+    while(this.phase==='warming'){if(Date.now()>deadline)throw Error('busy');await delay(50,undefined,{signal});}
     return this.generate(text, voicesFor(this.active).length === 1 ? 0 : sid === 0 ? 3 : sid, signal, false);
   }
   preempt() {
@@ -162,9 +171,8 @@ export class LocalTts {
   }
   private async generate(text: string, sid: number, signal: AbortSignal, warmup: boolean, spec = this.active): Promise<Buffer> {
     if (!voicesFor(spec).includes(sid) || !text.trim() || Array.from(text).length > 160) throw Error('invalid-input');
-    await this.check();
     signal.throwIfAborted();
-    if (!warmup && this.phase !== 'ready') throw Error('model-not-ready');
+    if (!warmup && !this.cached.has(this.active.id)) throw Error('model-not-ready');
     if (this.busy || localAsr.hasCaptureWork()) throw Error('busy');
     this.busy = true;
     if (this.idle) clearTimeout(this.idle);

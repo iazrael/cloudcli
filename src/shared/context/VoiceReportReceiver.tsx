@@ -49,7 +49,9 @@ export default function VoiceReportReceiver() {
       loop = ctl;
       try {
         const status = await api.voice.ttsStatus();
-        if (!status.ok || (await status.json()).phase !== 'ready') return;
+        if (!status.ok) return;
+        const capability=await status.json();
+        if (!(capability.activeReady ?? capability.phase==='ready')) return;
         const res = await api.voice.delivery('register', {}, ctl.signal);
         if (!res.ok) return;
         const key = (await res.json()).client;

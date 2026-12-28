@@ -12,7 +12,7 @@ function checkVoiceHealth(): Promise<boolean> {
     .then(async (response) => {
       if (!response.ok) throw new Error(`Voice health check failed (${response.status})`);
       const data = await response.json();
-      return data?.phase === 'ready';
+      return data?.activeReady ?? data?.phase === 'ready';
     })
     .finally(() => {
       healthRequest = null;
