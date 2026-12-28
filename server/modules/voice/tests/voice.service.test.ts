@@ -118,3 +118,10 @@ test('second turn while first WAV is playing keeps its own authorized text; devi
   ctl.abort();
   assert.equal(await waiting, null);
 });
+
+test('pronunciation for the fixed Kokoro lexicon changes neither lookalike identifiers nor decimal numbers', async () => {
+  const { kokoroPronunciation: say } = await import('../sherpa-tts/pronunciation.js');
+  assert.equal(say('GitHub，NPM，ci，PR，api。'), ' git hub ， n p m ， c i ， p r ， a p i 。');
+  assert.equal(say('v2.41.0 与 1.02.3'), '版本二点四十一点零 与 一点零二点三');
+  assert.equal(say('principle apiClient pnpm 2.41'), 'principle apiClient pnpm 2.41');
+});

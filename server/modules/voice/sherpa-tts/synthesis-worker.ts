@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { kokoroPronunciation } from './pronunciation.js';
 
 // Isolated native worker; the server supplies only one verified model directory.
 // Audio travels through private IPC, never disk, and process exit cancels a generation.
@@ -25,7 +26,7 @@ process.on('disconnect', () => process.exit(0));
 process.on('message', (job: { text: string; sid: number }) => {
   try {
     const { samples, sampleRate } = engine.generate({
-      text: job.text,
+      text: kokoroPronunciation(job.text),
       generationConfig: new native.GenerationConfig({ sid: job.sid, speed: 1, silenceScale: 0.25 }),
     });
     if (sampleRate !== 24000 || !samples.length || samples.length > sampleRate * 120) throw new Error();

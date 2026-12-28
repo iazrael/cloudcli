@@ -7,7 +7,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 
 import { LocalAsrService } from '../sherpa-asr/local-asr.service.js';
-import { modelRevision } from '../sherpa-asr/model-manifest.js';
+import { cacheName as installedName, defaultModel as defaultAsr } from '../sherpa-asr/model-manifest.js';
 import { WorkerHost } from '../sherpa-asr/worker-host.js';
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -148,7 +148,7 @@ test('worker diagnostics report only bounded classifications, not child or excep
 test('cancel during enabled-marker rename removes it and stays disabled across restart', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'asr-marker-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(path.join(root, modelRevision));
+  await mkdir(path.join(root, installedName(defaultAsr)));
   t.mock.method(WorkerHost.prototype, 'warmup', async () => {});
   t.mock.getter(WorkerHost.prototype, 'warm', () => true);
   let allowRename!: () => void, reachedRename!: () => void;
@@ -185,7 +185,7 @@ test('cancel during enabled-marker rename removes it and stays disabled across r
 test('manual retry cancels a scheduled recovery instead of making a second model attempt', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'asr-retry-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(path.join(root, modelRevision));
+  await mkdir(path.join(root, installedName(defaultAsr)));
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const asr = new LocalAsrService(
     root,
