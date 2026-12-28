@@ -1147,7 +1147,7 @@ test('Weixin restarts mid-batch, passes actual image/file bytes to one run and p
         assert.ok(dir);
         await writeFile(path.join(dir,'1.png'),png);
         await writeFile(path.join(dir,'2.txt'),'done');
-        writer.send({kind:'text',role:'assistant',provider,id:'out',content:('好'.repeat(239)+'。').repeat(3),timestamp:new Date().toISOString()});
+        writer.send({kind:'text',role:'assistant',provider,id:'out',content:('好'.repeat(599)+'。').repeat(3),timestamp:new Date().toISOString()});
         return {terminalStatus:'completed'};
       });
       await m.connectionManager.startConnection(id);
@@ -1194,4 +1194,166 @@ test('Weixin restarts mid-batch, passes actual image/file bytes to one run and p
       return adapter;
     },
   })});
+});
+
+test('Weixin flushes committed prose on tool barriers with throttling, max cap, and no empty terminal notice', async (t) => {
+  const pkg = await loadWeixinPackage();
+  const realNow = Date.now.bind(Date);
+  let clockOffsetMs = 0;
+  t.mock.method(Date, 'now', () => realNow() + clockOffsetMs);
+  const waitUntilReal = async (predicate: () => boolean, timeoutMs = 3000): Promise<void> => {
+    const deadline = realNow() + timeoutMs;
+    while (!predicate() && realNow() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    assert.equal(predicate(), true, 'Timed out waiting for condition');
+  };
+
+  const sent: string[] = [];
+  let releaseTurn!: () => void;
+  let turnGate = new Promise<void>((resolve) => { releaseTurn = resolve; });
+  let poll!: () => Promise<void>;
+  let flush!: () => Promise<void>;
+  const inboundQueue: Array<[string, string]> = [['owner', 'first task']];
+
+  const fetchFn: typeof fetch = async (url, init) => {
+    const { pathname } = new URL(String(url));
+    if (pathname.endsWith('/getupdates')) {
+      const batch = inboundQueue.splice(0, inboundQueue.length);
+      return Response.json({
+        get_updates_buf: 'next',
+        msgs: batch.map(([peer, text], i) => ({
+          message_type: 1,
+          from_user_id: peer,
+          to_user_id: 'prog',
+          message_id: Math.floor(Math.random() * 1e9) + i,
+          context_token: 'fixture',
+          item_list: [{ type: 1, text_item: { text } }],
+        })),
+      });
+    }
+    if (pathname.endsWith('/sendmessage')) {
+      const body = JSON.parse(String(init?.body)) as { msg: { item_list: Array<{ text_item?: { text: string } }> } };
+      const text = body.msg.item_list[0]?.text_item?.text ?? '';
+      sent.push(text);
+      return Response.json({ ret: 0 });
+    }
+    return Response.json({ ret: 0, typing_ticket: 'typing' });
+  };
+
+  await withImTestHarness(async ({ imModule: m, botId, userId, setRuntimeBehavior }) => {
+    const credentials = m.credentials.saveWeixinCredentials({
+      accountId: 'prog', ownerId: 'owner', token: 'fixture', baseUrl: 'https://ilinkai.weixin.qq.com',
+    });
+    const conn = m.db.createWeixinOwnerConnection({
+      botId, displayName: 'wx', accountId: 'prog', ownerId: 'owner', principalUserId: userId, ...credentials,
+    });
+    const id = conn.connection_id;
+    let scenario = 1;
+
+    setRuntimeBehavior(async (provider, _cmd, _opts, writer) => {
+      const emitText = (rowId: string, content: string) =>
+        writer.send({ kind: 'text', role: 'assistant', provider, id: rowId, content, timestamp: new Date().toISOString() });
+      const emitTool = (toolId: string) =>
+        writer.send({ id: toolId, kind: 'tool_use', provider, toolId, toolName: 'Bash', timestamp: new Date().toISOString() });
+
+      if (scenario === 1) {
+        // Short text stays buffered until enough prose accumulates; first long segment flushes before turn completes.
+        emitText('s1-short', '好的');
+        emitTool('t1-short');
+        emitText('s1-p1', '我先检查一下日志文件和相关配置，确认具体原因。');
+        emitTool('t1-p1');
+        // Late duplicate update for the already-flushed row must not resend.
+        emitText('s1-p1', '我先检查一下日志文件和相关配置，确认具体原因。（重复）');
+        await turnGate;
+        // Second segment inside the 10s throttle window stays buffered until turn end.
+        emitText('s1-p2', '这是 10 秒节流窗口内的第二段说明文字，应该等下一次允许时再发。');
+        emitTool('t1-p2');
+        emitText('s1-final', '全部处理完成。');
+        return { terminalStatus: 'completed' };
+      }
+
+      if (scenario === 2) {
+        // Four early flushes hit the cap; the 5th segment waits for final delivery.
+        for (let i = 0; i < 5; i += 1) {
+          emitText(`s2-${i}`, `第 ${i + 1} 段进度汇报内容，长度超过二十个字符以便触发早发。`);
+          emitTool(`t2-${i}`);
+          clockOffsetMs += 11_000;
+        }
+        return { terminalStatus: 'completed' };
+      }
+
+      // Scenario 3: early progress sent and no trailing text -> completed cleanly without fallback terminal_notice.
+      emitText('s3-0', '已经完成检查并修改了目标配置，接下来只剩一个收尾校验命令。');
+      emitTool('t3-0');
+      return { terminalStatus: 'completed' };
+    });
+
+    await m.connectionManager.startConnection(id);
+    await poll();
+    clockOffsetMs += 3000;
+    await flush();
+
+    // Must deliver the first segment BEFORE releaseTurn() resolves.
+    await waitUntilReal(() => sent.length === 1);
+    assert.equal(sent[0], '好的\n\n我先检查一下日志文件和相关配置，确认具体原因。');
+    releaseTurn();
+
+    await waitUntilReal(() => sent.length === 2);
+    assert.equal(sent[1], '这是 10 秒节流窗口内的第二段说明文字，应该等下一次允许时再发。\n\n全部处理完成。');
+    const firstInbox = m.db.listRecentInboxByConnection(id)[0]!;
+    assert.deepEqual(
+      m.db.listOutboxByInboxId(firstInbox.inbox_id).map((r) => r.segment_key),
+      ['progress:0', 'final:0'],
+    );
+
+    // Scenario 2: max 4 progress messages + 1 final holding the 5th segment.
+    scenario = 2;
+    const sentBefore2 = sent.length;
+    inboundQueue.push(['owner', 'second task']);
+    await poll();
+    clockOffsetMs += 3000;
+    await flush();
+    await waitUntilReal(() => sent.length === sentBefore2 + 5);
+    const secondInbox = m.db.listRecentInboxByConnection(id)[0]!;
+    assert.deepEqual(
+      m.db.listOutboxByInboxId(secondInbox.inbox_id).map((r) => r.segment_key),
+      ['progress:0', 'progress:1', 'progress:2', 'progress:3', 'final:0'],
+    );
+    assert.match(sent[sentBefore2 + 4]!, /^第 5 段/);
+
+    // Scenario 3: no fallback terminal_notice when progress already went out and no trailing prose exists.
+    scenario = 3;
+    const sentBefore3 = sent.length;
+    inboundQueue.push(['owner', 'third task']);
+    await poll();
+    clockOffsetMs += 3000;
+    await flush();
+    await waitUntilReal(() => sent.length === sentBefore3 + 1);
+    await waitUntilReal(() => m.db.listRecentInboxByConnection(id)[0]?.status === 'completed');
+    const thirdInbox = m.db.listRecentInboxByConnection(id)[0]!;
+    assert.deepEqual(
+      m.db.listOutboxByInboxId(thirdInbox.inbox_id).map((r) => r.segment_key),
+      ['progress:0'],
+    );
+    assert.doesNotMatch(sent[sentBefore3]!, /已完成本轮处理/);
+    assert.equal(sent.length, sentBefore3 + 1);
+  }, {
+    diskInbox: true,
+    loadWeixin: async () => ({
+      ...pkg,
+      WeixinBatchInbox: class extends pkg.WeixinBatchInbox {
+        constructor(options: ConstructorParameters<typeof pkg.WeixinBatchInbox>[0]) {
+          super({ ...options, clock: () => realNow() + clockOffsetMs });
+        }
+      },
+      createWeixinAdapter(options) {
+        const overrides = { ...options, fetchFn, polling: { enabled: false } };
+        const adapter = pkg.createWeixinAdapter(overrides) as ReturnType<typeof pkg.createWeixinAdapter> & { pollOnce(): Promise<void> };
+        poll = () => adapter.pollOnce();
+        flush = () => options.messageBatching.flushDue();
+        return adapter;
+      },
+    }),
+  });
 });

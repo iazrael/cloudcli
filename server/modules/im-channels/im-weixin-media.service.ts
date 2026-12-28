@@ -15,7 +15,8 @@ import { transcribeWeixinVoice } from './im-weixin-voice.service.js';
 type StagedFile = { filename: string; data: string; mimeType: string };
 
 const fileLimit = 8 * 1024 * 1024;
-const limits = { min: 200, target: 300, max: 500 };
+const limits = { min: 200, target: 600, max: 1000 };
+const longReplyThreshold = 4000;
 
 /** Convert authorized batch parts to the attachment descriptors used by the chat runtime. */
 export async function readWeixinBatch(batch: WeixinInboundBatch, inbox: WeixinBatchInbox) {
@@ -122,11 +123,11 @@ export function weixinReplyParts(markdown: string, render: (text:string) => stri
   const renderProse = (source: string) => render(source
     .replace(/^( *)[-*+] +/gm, '$1• ')
     .replace(/^( *)(\d+)[.)] +/gm, '$1$2、'));
-  const long = markdown.length > 2000;
+  const long = markdown.length > longReplyThreshold;
   const parts: OrderedInputPart[] = [];
   if (long) {
     const excerpt = Array.from(markdown.slice(0, 2000)).slice(0, 1000).join('');
-    const preview = splitReadableMessage(excerpt, { ...limits, max: 460 }, renderProse)[0] ?? '';
+    const preview = splitReadableMessage(excerpt, { ...limits, max: 960 }, renderProse)[0] ?? '';
     const data = Buffer.from(markdown);
     const fits = data.length <= fileLimit && files.length < 8 &&
       files.reduce((n,f) => n + Buffer.byteLength(f.data, 'base64'), data.length) <= 32 * 1024 * 1024;

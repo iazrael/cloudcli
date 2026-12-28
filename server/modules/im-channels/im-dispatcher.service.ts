@@ -49,6 +49,9 @@ const OUTBOX_MAX_ATTEMPTS = 8;
 const OUTBOX_POLL_INTERVAL_MS = 2000;
 const INBOX_SWEEP_INTERVAL_MS = 3000;
 const DEFAULT_PREVIEW_THROTTLE_MS = 1500;
+const WEIXIN_PROGRESS_MIN_CHARS = 20;
+const WEIXIN_PROGRESS_MIN_INTERVAL_MS = 10_000;
+const WEIXIN_PROGRESS_MAX_MESSAGES = 4;
 const RETENTION_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 const APPROVAL_SUMMARY_MAX_CHARS = 160;
@@ -250,6 +253,7 @@ function buildPublicSessionUrl(sessionId: string): string | null {
  */
 export function createImTurnTextAccumulator() {
   const segments: Array<{ key: string; text: string; syntheticStream: boolean }> = [];
+  const flushedKeys = new Set<string>();
   let activeStream = '';
   let lastClosedStreamKey: string | null = null;
   let streamSeq = 0;
@@ -281,6 +285,9 @@ export function createImTurnTextAccumulator() {
     },
 
     upsertFinalText(rowKey: string, content: string): boolean {
+      if (flushedKeys.has(rowKey)) {
+        return false;
+      }
       const trimmed = content.trim();
       if (!trimmed) {
         return false;
@@ -311,6 +318,24 @@ export function createImTurnTextAccumulator() {
     markNonTextBarrier(): void {
       commitActiveStream();
       lastClosedStreamKey = null;
+    },
+
+    drainCommitted(options?: { minChars?: number }): string | null {
+      const combined = segments.map((seg) => seg.text).filter((text) => text.length > 0).join('\n\n').trim();
+      if (!combined) {
+        return null;
+      }
+      if (options?.minChars !== undefined && combined.length < options.minChars) {
+        return null;
+      }
+      for (const seg of segments) {
+        if (!seg.syntheticStream) {
+          flushedKeys.add(seg.key);
+        }
+      }
+      segments.length = 0;
+      lastClosedStreamKey = null;
+      return combined;
     },
 
     getSegmentCount(): number {
@@ -801,6 +826,49 @@ export function createImDispatcher(dependencies: {
       let previewTimer: ReturnType<typeof setTimeout> | null = null;
       let previewInFlight: Promise<void> | null = null;
       let turnSettled = false;
+      let weixinProgressCount = 0;
+      let lastWeixinProgressAt = 0;
+
+      const flushWeixinProgress = (): void => {
+        if (connection.platform !== 'weixin' || turnSettled || stopped) {
+          return;
+        }
+        if (weixinProgressCount >= WEIXIN_PROGRESS_MAX_MESSAGES) {
+          return;
+        }
+        const now = Date.now();
+        if (lastWeixinProgressAt > 0 && now - lastWeixinProgressAt < WEIXIN_PROGRESS_MIN_INTERVAL_MS) {
+          return;
+        }
+        if (
+          !isUserAuthorizedForDelivery(
+            connection.connection_id,
+            claimed!.external_user_id,
+            claimed!.principal_user_id,
+          ).ok
+        ) {
+          return;
+        }
+        const chunk = textAccumulator.drainCommitted({ minChars: WEIXIN_PROGRESS_MIN_CHARS });
+        if (!chunk) {
+          return;
+        }
+        const segmentKey = `progress:${weixinProgressCount}`;
+        weixinProgressCount += 1;
+        lastWeixinProgressAt = now;
+        dependencies.db.enqueueOutboxIdempotent({
+          inboxId: claimed!.inbox_id,
+          connectionId: connection.connection_id,
+          runId: observedRunId,
+          segmentKey,
+          channelId: claimed!.channel_id,
+          threadTs: claimed!.reply_thread_ts,
+          externalUserId: claimed!.external_user_id,
+          principalUserId: claimed!.principal_user_id,
+          contentMarkdown: chunk,
+        });
+        pokeOutbox();
+      };
 
       const formatPreviewMarkdown = (raw: string): string => {
         const cap = Math.max(200, SLACK_SAFE_CHUNK_CHARS - 40);
@@ -928,6 +996,7 @@ export function createImDispatcher(dependencies: {
 
         if (outbound.kind === 'permission_request' && outbound.requestId) {
           textAccumulator.markNonTextBarrier();
+          flushWeixinProgress();
           if (
             !isUserAuthorizedForDelivery(
               connection.connection_id,
@@ -963,6 +1032,7 @@ export function createImDispatcher(dependencies: {
 
         if (outbound.kind === 'tool_use' && !outbound.parentToolUseId) {
           textAccumulator.markNonTextBarrier();
+          flushWeixinProgress();
         }
 
         if (
@@ -1169,7 +1239,9 @@ export function createImDispatcher(dependencies: {
             principalUserId: claimed!.principal_user_id,
             contentMarkdown: chunk,
           }))
-        : [{
+        : (weixin && weixinProgressCount > 0 && !wasAborted && !sawApprovalTimeout && !failed)
+          ? []
+          : [{
             connectionId: connection.connection_id,
             runId: observedRunId,
             segmentKey: 'terminal_notice',
