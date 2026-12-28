@@ -593,7 +593,8 @@
     "cancel": "取消排程訊息",
     "dismiss": "關閉失敗提示",
     "recall": "撤回編輯",
-    "recallFailed": "無法撤回排程訊息，請重試。"
+    "recallFailed": "無法撤回排程訊息，請重試。",
+    "createFailed": "無法建立排程訊息，請重試。"
   },
   "cost": {
     "readingUsage": "正在讀取會話用量…",

@@ -572,7 +572,8 @@
     "cancel": "Cancel scheduled message",
     "dismiss": "Dismiss failure notice",
     "recall": "Recall to edit",
-    "recallFailed": "Could not recall the scheduled message. Please try again."
+    "recallFailed": "Could not recall the scheduled message. Please try again.",
+    "createFailed": "Could not schedule this message. Please try again."
   },
   "cost": {
     "readingUsage": "Reading session usage…",

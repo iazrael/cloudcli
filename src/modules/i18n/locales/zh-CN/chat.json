@@ -661,7 +661,8 @@
     "cancel": "取消定时消息",
     "dismiss": "关闭失败提示",
     "recall": "撤回编辑",
-    "recallFailed": "无法撤回定时消息，请重试。"
+    "recallFailed": "无法撤回定时消息，请重试。",
+    "createFailed": "无法创建定时消息，请重试。"
   },
   "cost": {
     "readingUsage": "正在读取会话用量…",
