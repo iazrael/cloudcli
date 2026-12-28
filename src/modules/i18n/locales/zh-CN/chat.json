@@ -224,7 +224,7 @@
     "timeLimitWarning": "剩余 {{seconds}} 秒 · 请及时结束发送",
     "slideCancelHint": "松开手指，取消发送",
     "startHint": "语音输入 · 按住或点按，结束即发送",
-    "connecting": "连接及准备麦克风…",
+    "connecting": "正在开启麦克风…",
     "recording": "正在听 · 结束即发送",
     "uncertain": "提交状态待核对，请勿重复发送",
     "checkingStatus": "正在查询语音消息是否已送达…",

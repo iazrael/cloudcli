@@ -648,7 +648,7 @@ describe('ChatComposer voice draft migration, persistence, and send gating', () 
 });
 
 describe('VoiceInputSurface dock & 90s last-15s amber cue', () => {
-  test('renders sr-only status, timer, 24-bar waveform, wake ripple, and amber warning without auto-sending', () => {
+  test('renders neutral mic-startup indicator while connecting, then switches to timer, 24-bar waveform, and amber warning without auto-sending', () => {
     vi.useFakeTimers();
     const waveformRef = createRef<HTMLDivElement>();
     const onCancel = vi.fn();
@@ -658,12 +658,17 @@ describe('VoiceInputSurface dock & 90s last-15s amber cue', () => {
     );
     expect(screen.getByRole('status').textContent).toBe('voice.connecting');
     expect(container.querySelector('.voice-dock-row')?.getAttribute('data-voice-state')).toBe('connecting');
-    expect(container.querySelectorAll('.voice-history i')).toHaveLength(24);
+    expect(container.querySelector('.voice-connecting-stage')).not.toBeNull();
+    expect(container.querySelector('.voice-dock-timer')).toBeNull();
+    expect(container.querySelectorAll('.voice-history i')).toHaveLength(0);
     expect(screen.queryByText('voice.tapHint')).toBeNull();
 
     rerender(
       <VoiceInputSurface state="recording" waveformRef={waveformRef} onCancel={onCancel} cancelZone={false} isHolding={true} />,
     );
+    expect(container.querySelector('.voice-connecting-stage')).toBeNull();
+    expect(container.querySelector('.voice-dock-timer')?.textContent).toBe('00:00');
+    expect(container.querySelectorAll('.voice-history i')).toHaveLength(24);
     expect(screen.queryByText('voice.gestureHint')).toBeNull();
 
     rerender(

@@ -99,11 +99,21 @@
   cursor: not-allowed;
 }
 
-/* Active dock send anchor: unified emerald circle with `↑` arrow and breathing halo. */
+/* Active dock send anchor: neutral muted circle while microphone initializes (`connecting`),
+   switching cleanly to emerald circle with `↑` arrow once live audio is flowing (`recording`). */
 .voice-action[data-voice-mode="dock"] {
   z-index: 25;
 }
-.voice-action[data-voice-mode="dock"][data-voice-state="connecting"]::before,
+.voice-action[data-voice-mode="dock"][data-voice-state="connecting"] {
+  color: hsl(var(--muted-foreground));
+}
+.voice-action[data-voice-mode="dock"][data-voice-state="connecting"]::before {
+  background: hsl(var(--muted));
+  box-shadow: none;
+}
+.dark .voice-action[data-voice-mode="dock"][data-voice-state="connecting"]::before {
+  background: hsl(var(--muted) / 0.85);
+}
 .voice-action[data-voice-mode="dock"][data-voice-state="recording"]::before,
 .voice-action[data-voice-mode="dock"][data-voice-state="finalizing"]::before {
   background: linear-gradient(155deg, #17c48d, #0d9672);
@@ -206,7 +216,6 @@
   z-index: 0;
 }
 
-.voice-action[data-voice-state="connecting"] .voice-halo,
 .voice-action[data-voice-state="recording"] .voice-halo,
 .voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo {
   display: block;
@@ -284,10 +293,6 @@
   border: 2.5px solid rgba(244, 63, 94, 0.8);
   background: radial-gradient(circle, rgba(244, 63, 94, 0.06) 44%, rgba(244, 63, 94, 0.3) 82%, rgba(244, 63, 94, 0) 100%);
   opacity: var(--cancel-progress, 0);
-}
-
-.voice-action[data-voice-state="connecting"]:not([data-voice-holding="true"]) .voice-halo {
-  animation: voice-halo-breathe 1.3s ease-in-out infinite;
 }
 
 /* Thumb-clear floating HUD pill anchored above the bottom-right voice button. */
@@ -719,20 +724,60 @@
   background: #34d399;
 }
 
-/* Right-to-left wake-up ripple during microphone initialization (`connecting`), replacing static spinners. */
-.voice-dock-row[data-voice-state="connecting"] .voice-history i {
-  animation: voice-wake-ripple 1.05s ease-in-out infinite;
-  animation-delay: calc(var(--bar-order, 0) * 26ms);
+/* Neutral muted preparation indicator during microphone initialization (`connecting`).
+   Intentionally avoids emerald green and moving waveform bars so users wait for green before speaking. */
+.voice-connecting-stage {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+}
+.voice-connecting-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  opacity: calc(1 - var(--cancel-progress, 0) * 0.85);
+  transition: opacity 90ms linear;
+}
+.voice-connecting-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  background: hsl(var(--muted-foreground) / 0.65);
+  animation: voice-connecting-pulse 1.2s ease-in-out infinite;
 }
 
-@keyframes voice-wake-ripple {
+@keyframes voice-connecting-pulse {
   0%, 100% {
-    transform: scaleY(0.2);
     opacity: 0.35;
+    transform: scale(0.84);
   }
-  45% {
-    transform: scaleY(0.62);
-    opacity: 0.92;
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+/* Crisp light-up entrance when transitioning from neutral `connecting` into live `recording`. */
+.voice-dock-row[data-voice-state="recording"] .voice-history {
+  animation: voice-waveform-ignite 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes voice-waveform-ignite {
+  from {
+    opacity: 0.25;
+    transform: scaleY(0.55);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
   }
 }
 
@@ -938,6 +983,7 @@
   .voice-dock-row,
   .voice-dock-cancel,
   .voice-dock-arrow,
+  .voice-connecting-dot,
   .voice-history,
   .voice-history i,
   .voice-stream-cursor-dot,
@@ -950,7 +996,6 @@
     transition: none !important;
     animation: none !important;
   }
-  .voice-action[data-voice-state="connecting"] .voice-halo,
   .voice-action[data-voice-state="recording"] .voice-halo,
   .voice-action[data-voice-state="recording"] .voice-halo-outer,
   .voice-action[data-voice-holding="true"]:not(:disabled) .voice-halo-outer {

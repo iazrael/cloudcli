@@ -233,7 +233,7 @@ export default function VoiceInputButton({
     const rise = Math.max(0, current.y - clientY);
     const slideLeft = Math.max(0, current.x - clientX);
     const distance = Math.hypot(rise, slideLeft);
-    if (distance >= HOLD_SLIDE_WAKE_PX && !current.visualBloomed) {
+    if (distance >= HOLD_SLIDE_WAKE_PX && !current.visualBloomed && stateRef.current === 'recording') {
       current.visualBloomed = true;
       if (holdVisualTimerRef.current !== null) {
         window.clearTimeout(holdVisualTimerRef.current);
@@ -433,13 +433,15 @@ export default function VoiceInputButton({
 
   const label = inZone
     ? t('voice.cancel')
-    : active
-      ? t('voice.stopRecording')
-      : state === 'finalizing'
-        ? t('voice.transcribing')
-        : state === 'uncertain'
-          ? t('voice.checkStatus')
-          : t('voice.startHint');
+    : state === 'connecting'
+      ? t('voice.connecting')
+      : state === 'recording'
+        ? t('voice.stopRecording')
+        : state === 'finalizing'
+          ? t('voice.transcribing')
+          : state === 'uncertain'
+            ? t('voice.checkStatus')
+            : t('voice.startHint');
 
   return (
     <button
@@ -453,7 +455,7 @@ export default function VoiceInputButton({
       data-voice-shake={shake ? 'true' : undefined}
       aria-busy={state === 'connecting' || state === 'finalizing'}
       aria-label={label}
-      aria-pressed={active}
+      aria-pressed={state === 'recording'}
       className={cn(
         'voice-action relative inline-flex h-10 w-10 shrink-0 touch-none select-none items-center justify-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
       )}
@@ -536,9 +538,9 @@ export default function VoiceInputButton({
       </span>
       {inZone ? (
         <X className="voice-action-icon relative z-[2] size-5" strokeWidth={2.35} />
-      ) : state === 'finalizing' ? (
+      ) : state === 'connecting' || state === 'finalizing' ? (
         <Loader2 className="voice-action-icon relative z-[2] size-5 motion-safe:animate-spin" />
-      ) : active ? (
+      ) : state === 'recording' ? (
         <ArrowUp className="voice-action-icon voice-dock-arrow relative z-[2] size-5" strokeWidth={2.5} />
       ) : state === 'uncertain' ? (
         <History className="voice-action-icon relative z-[2] size-[18px]" />

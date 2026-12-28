@@ -20,10 +20,11 @@ type Props = {
 };
 
 /** Left and center stages of ChatComposer's 3-part bottom recording dock:
- * circular `✕` discard button + tabular `mm:ss` timer + 24 rounded emerald pill/dot bars
- * (with wake-up ripple while connecting, continuous rubber-band dampening on upward slide,
- * and amber pulse during the final 15 seconds). The right-hand `↑` finish anchor is the
- * persistent `VoiceInputButton` mounted beside this surface in `PromptInputFooter`. */
+ * circular `✕` discard button + neutral mic-startup indicator while `connecting`,
+ * switching cleanly to tabular `mm:ss` timer + 24 emerald live waveform bars once
+ * real PCM frames are flowing in `recording` (with amber pulse during the final 15s).
+ * The right-hand `↑` finish anchor is the persistent `VoiceInputButton` mounted beside
+ * this surface in `PromptInputFooter`. */
 export default function VoiceInputSurface({ state, waveformRef, onCancel, cancelZone, isHolding = false }: Props) {
   const { t } = useTranslation('chat');
   // Isolated display timer; neither the dock nor the surrounding chat re-renders at audio rate.
@@ -49,6 +50,8 @@ export default function VoiceInputSurface({ state, waveformRef, onCancel, cancel
         ? t('voice.timeLimitWarning', { seconds: remaining })
         : t('voice.recording');
 
+  const isConnecting = state === 'connecting';
+
   return (
     <>
       <div role="status" className="sr-only">{status}</div>
@@ -71,37 +74,59 @@ export default function VoiceInputSurface({ state, waveformRef, onCancel, cancel
           <X className="relative size-[17px]" strokeWidth={2.2} aria-hidden="true" />
         </button>
 
-        <span
-          className={
-            isTimeLimitWarning
-              ? 'voice-dock-timer voice-timer-warning shrink-0 select-none text-[13px] font-medium tabular-nums'
-              : 'voice-dock-timer shrink-0 select-none text-[13px] font-medium tabular-nums text-muted-foreground'
-          }
-          aria-label={timerText}
-        >
-          {timerText}
-        </span>
-
-        <div className="voice-waveform-stage">
-          <div className="voice-history" aria-hidden="true">
-            {Array.from({ length: VOICE_WAVE_HISTORY_SIZE }, (_, i) => (
-              <i
-                key={i}
-                style={{
-                  '--wave': `var(--wave-${i}, 0)`,
-                  '--bar-order': VOICE_WAVE_HISTORY_SIZE - 1 - i,
-                } as CSSProperties}
-              />
-            ))}
+        {isConnecting ? (
+          <div className="voice-connecting-stage">
+            {!cancelZone && (
+              <div className="voice-connecting-label" aria-hidden="true">
+                <span className="voice-connecting-dot" />
+                <span className="truncate text-xs font-medium text-muted-foreground">
+                  {t('voice.connecting')}
+                </span>
+              </div>
+            )}
+            {cancelZone && (
+              <div className="voice-cancel-pill" role="status" data-voice-state={state}>
+                <span className="truncate text-xs font-medium">
+                  {t('voice.slideCancelHint', { defaultValue: 'Release to cancel' })}
+                </span>
+              </div>
+            )}
           </div>
-          {cancelZone && (
-            <div className="voice-cancel-pill" role="status" data-voice-state={state}>
-              <span className="truncate text-xs font-medium">
-                {t('voice.slideCancelHint', { defaultValue: 'Release to cancel' })}
-              </span>
+        ) : (
+          <>
+            <span
+              className={
+                isTimeLimitWarning
+                  ? 'voice-dock-timer voice-timer-warning shrink-0 select-none text-[13px] font-medium tabular-nums'
+                  : 'voice-dock-timer shrink-0 select-none text-[13px] font-medium tabular-nums text-muted-foreground'
+              }
+              aria-label={timerText}
+            >
+              {timerText}
+            </span>
+
+            <div className="voice-waveform-stage">
+              <div className="voice-history" aria-hidden="true">
+                {Array.from({ length: VOICE_WAVE_HISTORY_SIZE }, (_, i) => (
+                  <i
+                    key={i}
+                    style={{
+                      '--wave': `var(--wave-${i}, 0)`,
+                      '--bar-order': VOICE_WAVE_HISTORY_SIZE - 1 - i,
+                    } as CSSProperties}
+                  />
+                ))}
+              </div>
+              {cancelZone && (
+                <div className="voice-cancel-pill" role="status" data-voice-state={state}>
+                  <span className="truncate text-xs font-medium">
+                    {t('voice.slideCancelHint', { defaultValue: 'Release to cancel' })}
+                  </span>
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          </>
+        )}
       </div>
     </>
   );

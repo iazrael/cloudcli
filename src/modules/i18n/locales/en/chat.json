@@ -160,7 +160,7 @@
     "timeLimitWarning": "{{seconds}}s left · tap Stop to send",
     "slideCancelHint": "Release to cancel",
     "startHint": "Voice input · hold or tap, stop to send",
-    "connecting": "Connecting and preparing microphone…",
+    "connecting": "Starting microphone…",
     "recording": "Listening · stop to send",
     "uncertain": "Delivery uncertain; do not resend",
     "checkingStatus": "Checking delivery status…",

@@ -28,6 +28,7 @@ type Turn = {
   startedAt: number;
   seq: number;
   preBuffer: Int16Array[];
+  captureReady?: boolean;
   hasNonZeroAudio?: boolean;
   silentFrames: number;
   captureRebuilt?: boolean;
@@ -737,6 +738,14 @@ export function useVoiceInput(
       sendSocketCancel(turn);
       dispose(turn, 'capture_stalled');
     };
+    const markCaptureReady = () => {
+      if (turn.captureReady || !live() || turn.intent !== 'record') return;
+      turn.captureReady = true;
+      recordVoiceDiagnostic('capture_ready', {
+        elapsedMs: Math.round(performance.now() - turn.startedAt),
+      });
+      setState('recording');
+    };
     const attachAudioGraph = (context: AudioContext, stream: MediaStream) => {
       const capture = turn.capture = new AudioWorkletNode(context, 'asr-pcm', {numberOfInputs:1, numberOfOutputs:1, channelCount:1});
       const source = turn.source = context.createMediaStreamSource(stream);
@@ -762,6 +771,7 @@ export function useVoiceInput(
           if (hasNonZeroSample(samples)) {
             turn.hasNonZeroAudio = true;
             turn.silentFrames = 0;
+            markCaptureReady();
           } else if (!turn.hasNonZeroAudio && turn.intent === 'record') {
             turn.silentFrames++;
             if (turn.silentFrames === SILENT_REBUILD_FRAMES && !turn.captureRebuilt) {
@@ -965,7 +975,9 @@ export function useVoiceInput(
         track.onmute = () => recordVoiceDiagnostic('track_muted', { elapsedMs: Math.round(performance.now() - turn.startedAt) });
       });
 
-      // Start local capture immediately on mic grant so users can speak without waiting for WS ready.
+      // Start local capture immediately on mic grant, but keep the UI in `connecting`
+      // until the worklet delivers the first non-zero PCM frame so the user only sees
+      // the green recording state once audio is genuinely flowing into preBuffer/socket.
       attachAudioGraph(context, stream);
       // Attempt one silent in-place audio graph rebuild at 800ms before surfacing capture_stalled at 2s.
       turn.captureRebuildTimer = setTimeout(() => {
@@ -978,7 +990,6 @@ export function useVoiceInput(
         if (!live() || turn.intent !== 'record' || turn.seq > 0 || turn.preBuffer.length > 0) return;
         stallCapture();
       }, CAPTURE_STALL_MS);
-      setState('recording');
 
       // Prepare target session and request single-use voice ticket in parallel while recording locally.
       phase = 'target';

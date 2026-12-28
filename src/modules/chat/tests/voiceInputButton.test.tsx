@@ -121,10 +121,15 @@ test('exposes a standalone stable control with state semantics, modes, and non-s
   expect(v.button.getAttribute('data-voice-mode')).toBe('primary');
   v.rerender('connecting');
   expect(v.button.getAttribute('data-voice-mode')).toBe('dock');
+  expect(v.button.getAttribute('data-voice-state')).toBe('connecting');
   expect(v.button.getAttribute('aria-busy')).toBe('true');
+  expect(v.button.getAttribute('aria-pressed')).toBe('false');
+  expect(v.button.getAttribute('aria-label')).toBe('voice.connecting');
+  expect(v.button.querySelector('.voice-dock-arrow')).toBeNull();
   v.rerender('recording');
   expect(v.button.getAttribute('data-voice-state')).toBe('recording');
   expect(v.button.getAttribute('aria-pressed')).toBe('true');
+  expect(v.button.querySelector('.voice-dock-arrow')).not.toBeNull();
   expect(v.button.querySelector('.voice-halo')).not.toBeNull();
   expect(v.button.querySelector('.voice-bars')).toBeNull();
   v.rerender('uncertain');

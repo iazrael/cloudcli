@@ -74,7 +74,7 @@ async function ready(accepted = vi.fn()) {
   await act(async()=>hook.result.current.start());
   act(()=>latest().open());
   await act(async()=>latest().deliver({type:'ready',turnId:'turn',codec:'pcm_s16le',rate:16000,channels:1}));
-  await waitFor(()=>expect(hook.result.current.state).toBe('recording'));
+  await waitFor(()=>expect(hook.result.current.state).toBe('connecting'));
   return hook;
 }
 test('single-use same-origin ticket, ordered binary PCM, revised independent subtitles and one finish', async()=>{
@@ -86,6 +86,7 @@ test('single-use same-origin ticket, ordered binary PCM, revised independent sub
   expect(start.sessionId).toBe('session-1');
   expect(start.clientRequestId).toMatch(/^\d{13}-[0-9a-f-]+$/);
   act(()=>node().emit({type:'pcm',samples:new Int16Array(640).fill(123)}));
+  expect(hook.result.current.state).toBe('recording');
   act(()=>latest().deliver({type:'partial',turnId:'turn',segment:0,revision:1,text:'first'}));
   act(()=>latest().deliver({type:'partial',turnId:'turn',segment:0,revision:2,text:'final'}));
   act(()=>latest().deliver({type:'partial',turnId:'turn',segment:0,revision:1,text:'stale'}));
@@ -112,8 +113,8 @@ test('release freezes the draft; only a draft-capable host receives it in the fi
   await act(async()=>hook.result.current.start());
   act(()=>latest().open());
   await act(async()=>latest().deliver({type:'ready',turnId:'turn',codec:'pcm_s16le',rate:16000,channels:1,supportsDraft:true}));
-  await waitFor(()=>expect(hook.result.current.state).toBe('recording'));
   act(()=>node().emit({type:'pcm',samples:new Int16Array(640).fill(123)}));
+  await waitFor(()=>expect(hook.result.current.state).toBe('recording'));
   act(()=>hook.result.current.finish());
   // A draft write after release must not leak into the already-frozen finish frame.
   draft='释放之后才改的新草稿';
@@ -130,8 +131,8 @@ test('release freezes the draft; only a draft-capable host receives it in the fi
   await act(async()=>legacy.result.current.start());
   act(()=>latest().open());
   await act(async()=>latest().deliver({type:'ready',turnId:'turn-legacy',codec:'pcm_s16le',rate:16000,channels:1}));
-  await waitFor(()=>expect(legacy.result.current.state).toBe('recording'));
   act(()=>node().emit({type:'pcm',samples:new Int16Array(640).fill(123)}));
+  await waitFor(()=>expect(legacy.result.current.state).toBe('recording'));
   act(()=>legacy.result.current.finish());
   act(()=>node().emit({type:'flushed'}));
   expect(JSON.parse(latest().sent.at(-1) as string)).toEqual({type:'finish',turnId:'turn-legacy',lastSeq:0});
@@ -142,9 +143,9 @@ test('a draft past the character cap fails locally instead of overflowing the so
   await act(async()=>hook.result.current.start());
   act(()=>latest().open());
   await act(async()=>latest().deliver({type:'ready',turnId:'turn',codec:'pcm_s16le',rate:16000,channels:1,supportsDraft:true}));
-  await waitFor(()=>expect(hook.result.current.state).toBe('recording'));
   act(()=>latest().deliver({type:'partial',turnId:'turn',segment:0,revision:1,text:'已经显示的转写'}));
   act(()=>node().emit({type:'pcm',samples:new Int16Array(640).fill(123)}));
+  await waitFor(()=>expect(hook.result.current.state).toBe('recording'));
   act(()=>hook.result.current.finish());
   act(()=>node().emit({type:'flushed'}));
   // No finish frame may leave: an oversized draft would close the socket as a plain
@@ -340,25 +341,29 @@ test('closing during an outstanding receipt query cannot discard a late acceptan
   expect(accepted).toHaveBeenCalledExactlyOnceWith('session-1');
 });
 
-test('starts local capture immediately on mic grant and drains pre-buffered PCM frames in order once ready', async () => {
+test('starts local capture immediately on mic grant, stays connecting until first non-zero PCM frame, and drains pre-buffered frames in order once ready', async () => {
   let resolveTicket!: (response: Response) => void;
   api.asrTicket.mockImplementationOnce(() => new Promise(done => { resolveTicket = done; }));
   const accepted = vi.fn();
   const hook = renderHook(() => useVoiceInput('session-1', target, accepted, '1'));
   await act(async () => { void hook.result.current.start(); await Promise.resolve(); });
-  await waitFor(() => expect(hook.result.current.state).toBe('recording'));
-  // User speaks before ticket and WebSocket ready arrive.
+  // Still connecting before the worklet delivers a non-zero audio frame (leading digital silence must not flip UI to recording).
+  expect(hook.result.current.state).toBe('connecting');
+  act(() => node().emit({ type: 'pcm', samples: new Int16Array(640) }));
+  expect(hook.result.current.state).toBe('connecting');
+  // First non-zero PCM frame transitions to recording and is preserved in preBuffer.
   act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(111) }));
+  expect(hook.result.current.state).toBe('recording');
   act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(222) }));
   await act(async () => { resolveTicket(ok({ ticket: 'single-use' })); await Promise.resolve(); });
   await waitFor(() => expect(sockets.length).toBeGreaterThan(0));
   act(() => latest().open());
   await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-pre', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
-  // Frames 0 and 1 must be drained in order right after start message.
-  const firstFrame = new DataView(latest().sent[1] as ArrayBuffer);
-  const secondFrame = new DataView(latest().sent[2] as ArrayBuffer);
-  expect([firstFrame.getUint32(4, true), firstFrame.getInt16(8, true)]).toEqual([0, 111]);
-  expect([secondFrame.getUint32(4, true), secondFrame.getInt16(8, true)]).toEqual([1, 222]);
+  // Frames 0 (leading zero), 1 (111), and 2 (222) must be drained in order right after start message.
+  const firstFrame = new DataView(latest().sent[2] as ArrayBuffer);
+  const secondFrame = new DataView(latest().sent[3] as ArrayBuffer);
+  expect([firstFrame.getUint32(4, true), firstFrame.getInt16(8, true)]).toEqual([1, 111]);
+  expect([secondFrame.getUint32(4, true), secondFrame.getInt16(8, true)]).toEqual([2, 222]);
   act(() => hook.result.current.cancel());
 });
 
@@ -444,11 +449,11 @@ test('draining >64KB of pre-buffered frames on ready succeeds and records privac
   api.asrTicket.mockImplementationOnce(() => new Promise(done => { resolveTicket = done; }));
   const hook = renderHook(() => useVoiceInput('session-1', target, vi.fn(), '1'));
   await act(async () => { void hook.result.current.start(); await Promise.resolve(); });
-  await waitFor(() => expect(hook.result.current.state).toBe('recording'));
   // 60 frames * 1288B = 77,280B (> old 64KB limit).
   for (let i = 0; i < 60; i++) {
-    act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(i) }));
+    act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(i + 1) }));
   }
+  expect(hook.result.current.state).toBe('recording');
   await act(async () => { resolveTicket(ok({ ticket: 'single-use' })); await Promise.resolve(); });
   await waitFor(() => expect(sockets.length).toBeGreaterThan(0));
   const sock = latest();
@@ -530,6 +535,8 @@ test('does not create or cache AudioContext when the first start is cancelled du
   permission = Promise.resolve(stream);
   await act(async () => { await hook.result.current.start(); });
   expect(FakeContext.instances).toHaveLength(1);
+  expect(hook.result.current.state).toBe('connecting');
+  act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(5) }));
   expect(hook.result.current.state).toBe('recording');
   act(() => hook.result.current.cancel());
   hook.unmount();
@@ -709,8 +716,8 @@ test('ready arriving after finish keeps the flush deadline and late confirmation
     api.asrTicket.mockImplementationOnce(() => new Promise(done => { resolveTicket = done; }));
     const hook = renderHook(() => useVoiceInput('session-1', target, vi.fn(), '1'));
     await act(async () => { void hook.result.current.start(); await Promise.resolve(); });
-    expect(hook.result.current.state).toBe('recording');
     act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(42) }));
+    expect(hook.result.current.state).toBe('recording');
     // User releases before WS ready arrives; finish arms the flush deadline.
     act(() => hook.result.current.finish());
     expect(hook.result.current.state).toBe('finalizing');
@@ -734,6 +741,7 @@ test('ready arriving after finish keeps the flush deadline and late confirmation
 test('desktop window blur while visible keeps recording alive; visibility hide and track end preserve recoverable subtitles', async () => {
   // 1. Desktop window blur while document remains visible (e.g., clicking IDE/DevTools) must NOT kill capture.
   let hook = await ready();
+  act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(12) }));
   act(() => latest().deliver({ type: 'partial', turnId: 'turn', segment: 0, revision: 1, text: '你好世界' }));
   act(() => { window.dispatchEvent(new Event('blur')); });
   expect(hook.result.current.state).toBe('recording');
@@ -812,11 +820,12 @@ test('uncertain receipt blocks auto-resend until dismissed or expired, clears im
 
     // 2. Immediately starting a new recording succeeds without replaying the old turn.
     await act(async () => { await hook.result.current.start(); });
-    expect(hook.result.current.state).toBe('recording');
+    expect(hook.result.current.state).toBe('connecting');
     expect(sockets.length).toBe(beforeSockets + 1);
     act(() => latest().open());
     await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-404', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
     act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(7) }));
+    expect(hook.result.current.state).toBe('recording');
     act(() => hook.result.current.finish());
     act(() => node().emit({ type: 'flushed' }));
     const secondReqId = JSON.parse(latest().sent[0] as string).clientRequestId;
@@ -832,7 +841,7 @@ test('uncertain receipt blocks auto-resend until dismissed or expired, clears im
     expect(localStorage.getItem(secondKey)).toBeNull();
     // Even without clicking dismiss, start() recovers once the stored receipt is gone/expired.
     await act(async () => { await hook.result.current.start(); });
-    expect(hook.result.current.state).toBe('recording');
+    expect(hook.result.current.state).toBe('connecting');
 
     // 4. Server returning finalizing/submitting extends status polling beyond 10 attempts until accepted.
     act(() => latest().open());
@@ -879,9 +888,10 @@ test('consecutive recordings reuse AudioContext and record first-frame and tail-
 
   for (let round = 1; round <= 2; round++) {
     await act(async () => { await hook.result.current.start(); });
-    expect(hook.result.current.state).toBe('recording');
-    // Speak immediately before WS ready (zero wait for first frame).
+    expect(hook.result.current.state).toBe('connecting');
+    // First non-zero PCM frame before WS ready switches to recording and enters preBuffer.
     act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(round * 10) }));
+    expect(hook.result.current.state).toBe('recording');
     act(() => latest().open());
     await act(async () => latest().deliver({ type: 'ready', turnId: `turn-${round}`, codec: 'pcm_s16le', rate: 16000, channels: 1 }));
     act(() => node().emit({ type: 'pcm', samples: new Int16Array(320).fill(round * 20) }));
@@ -924,6 +934,8 @@ test('closes uncached AudioContext on failed resume without leaking instances an
   await act(async () => { await hook.result.current.start(); });
   expect(FakeContext.instances).toHaveLength(2);
   expect(FakeContext.instances[0].close).toHaveBeenCalledTimes(1);
+  expect(hook.result.current.state).toBe('connecting');
+  act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(7) }));
   expect(hook.result.current.state).toBe('recording');
   act(() => hook.result.current.cancel());
 
@@ -974,7 +986,8 @@ test('recovers in-place from 800ms zero-frame stall, 30-frame pure digital silen
     await act(async () => { await vi.advanceTimersByTimeAsync(850); });
     expect(firstCtx.close).toHaveBeenCalledTimes(1);
     expect(FakeContext.instances).toHaveLength(2);
-    expect(hook.result.current.state).toBe('recording');
+    // Still connecting until the rebuilt graph actually delivers real audio.
+    expect(hook.result.current.state).toBe('connecting');
     // Rebuilt node emits real PCM before 2s stall deadline.
     act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(33) }));
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });

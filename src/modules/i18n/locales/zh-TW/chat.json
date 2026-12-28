@@ -158,7 +158,7 @@
     "timeLimitWarning": "剩餘 {{seconds}} 秒 · 請及時結束傳送",
     "slideCancelHint": "鬆開手指，取消傳送",
     "startHint": "語音輸入 · 按住或點按，結束即傳送",
-    "connecting": "連線及準備麥克風…",
+    "connecting": "正在開啟麥克風…",
     "recording": "正在聆聽 · 結束即傳送",
     "uncertain": "提交狀態待核對，請勿重複傳送",
     "checkingStatus": "正在查詢語音訊息是否已送達…",
