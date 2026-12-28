@@ -1985,6 +1985,7 @@ async function queryCodex(
         threadId: capturedSessionId,
         input: toolOutputParam ? [] : toAppServerInput(inputItems as AnyRecord[]),
         ...(toolOutputParam ? { toolOutput: toolOutputParam } : {}),
+        summary: 'auto',
         ...(resolvedEffort ? { effort: resolvedEffort } : {}),
       }));
       const startedTurn = readObjectRecord(startResult?.turn);

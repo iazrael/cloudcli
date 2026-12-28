@@ -1221,6 +1221,7 @@ export async function submitCodexResidentRound(
       await session.connection.call('thread/settings/update', {
         threadId: session.threadId,
         ...(options.model ? { model: options.model } : {}),
+        summary: 'auto',
         ...(options.effort ? { effort: options.effort } : {}),
         ...(options.workingDirectory ? { cwd: options.workingDirectory } : {}),
         ...(options.approvalPolicy ? { approvalPolicy: options.approvalPolicy } : {}),

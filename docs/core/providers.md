@@ -1,5 +1,5 @@
 # Provider 架构与接入指南
-> 基准：2ed7f6e0c / 2026-12-28
+> 基准：131b4bdc8 / 2026-12-28
 > **核心文档**：改动 `server/modules/providers/**` 或 `server/shared/{types,interfaces}.ts` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 > 引用一律给"文件路径 + 符号名"，不用行号。
@@ -49,6 +49,8 @@ Codex 的聊天、认证状态里的版本探测和额度读取共用一个启�
 **会话生命周期**：运行时切面回答四个问题——会话还有没有工作（`hasSessionWork`）、先关掉准入再确认（`closeSessionAdmission`）、释放会话占着的资源（`releaseSession`；provider 可在此强终止进程——Claude 在 SDK 短宽限后 abort，调用方须先确认会话无工作）、动作做完后重新开准入（`openSessionAdmission`）。归档与删除走同一套：手动操作遇到还有工作的会话直接报冲突（`SESSION_HAS_ACTIVE_WORK`），空闲会话先关准入、确认无活动、释放资源、再落库，最后重新开准入（删掉的会话不再开）；自动归档逐个会话按同样的顺序处理，跳过还有工作的会话而不是失败。宿主退出时统一关掉所有驻留进程。
 
 **引擎自发的回合走会话通道**：引擎为汇报后台结果自己起的回合不属于用户那一轮，它的事件经 `chatRunRegistry` 的会话通道发出（见 chat.md 的会话通道），由装配层注入的发布入口交给网关编号和投递；运行时自己不向浏览器发包。
+
+**Codex 主对话的思考摘要。** 驻留会话在入队前通过 `thread/settings/update` 请求自动摘要，短连接在 `turn/start` 中传入同样的 `summary: "auto"`。模型可能不返回摘要。只有推理条目包含可见文字时，CloudCLI 才显示思考消息。
 
 **回合中途提问与插话。** `request_user_input_async` 让模型在不结束回合的情况下提问：工具立即返回 `{"accepted":true}`，提问作为 `agentMessage`（`delivery: "async"` + `questions[{title, options}]`）下发，正文是引擎自己拼的「标题 + 选项行」。`codex-thread-items.ts` 的两个读取器（rollout 与 app-server 字段名相同）把问题收进 `agent_message.questions`，id 取官方客户端回信信封里的 `questionItemId`（`JSON.stringify(["request_user_input_async", <消息项 id>, <问题下标>])`）；只在正文与引擎拼法完全一致时剥掉选项行，对不上就保留原文（与官方 TUI 一致：元数据与正文分歧就不再修饰）。用户消息是官方应答信封（`<send_user_message_question_reply>` 包 `[{answer, question, questionItemId}]`，单对象或数组都可）时解析成 `answeredQuestions`、正文换成回答本身；信封不完整或前后有别的文字时按普通文字处理。运行时的 `steer` 用 `turn/steer`（`expectedTurnId` 前置条件）把消息写进在途回合，常驻进程经会话管理器在它自己的连接上调用并校验进程代次，短连接用本轮连接；无在途回合、回合已终态或引擎拒绝都返回 false，消息由网关回退成普通发送。发送（`chat.send` 的 `answeredQuestions` 选项）与插话两个方向都由服务端把答案包成官方信封再交引擎，前端只见到友好文本与结构化答案。
 

@@ -234,6 +234,7 @@ for (const resumed of [false, true]) {
 
       const turn = server.calls.find((call) => call.method === 'turn/start');
       assert.ok(turn);
+      assert.equal(turn.params.summary, 'auto');
       assert.deepEqual(turn.params.input, [{ type: 'text', text: 'hey there', text_elements: [] }]);
 
       assert.ok(messages.some((message) => message.kind === 'complete' && message.exitCode === 0));
@@ -253,6 +254,8 @@ test('a resident round is written to the engine queue instead of starting a turn
     }, { isWebSocketWriter: true, send: (message) => messages.push(message) }, runtimeContext(false));
 
     assert.ok(!server.calls.some((call) => call.method === 'turn/start'));
+    const settings = server.calls.find((call) => call.method === 'thread/settings/update');
+    assert.equal(settings?.params.summary, 'auto');
     const added = server.calls.find((call) => call.method === 'thread/queue/add');
     assert.ok(added, 'the round must be queued');
     assert.deepEqual(added.params.input, [{ type: 'text', text: 'hey there', text_elements: [] }]);
