@@ -28,6 +28,7 @@ export default function VoiceSettingsTab() {
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
   const [selectedId,setSelectedId] = useState<string>();
+  const [attemptedId,setAttemptedId] = useState<string>();
   const revision=useRef(0);
   const actionLock=useRef(false);
   useEffect(() => {
@@ -40,7 +41,7 @@ export default function VoiceSettingsTab() {
         if (!res.ok) throw Error();
         const value: Status = await res.json();
         if (active) {
-          if(id===revision.current) setModel(value);
+          if(id===revision.current) {setModel(value); if(value.pendingModel) setAttemptedId(value.pendingModel.modelId);}
           setError((previous) => (previous === 'asrUnavailable' ? '' : previous));
           timer = setTimeout(refresh, ['downloading', 'warming'].includes(value.phase) ? 600 : 5000);
         }
@@ -70,6 +71,7 @@ export default function VoiceSettingsTab() {
     setBusy(true);
     setError('');
     try {
+      if(name==='enable'||name==='retry'||name==='import')setAttemptedId(target?.modelId);
       const r = await api.voice.ttsAction(name === 'enable' || name === 'retry' ? 'download' : name, target?.modelId);
       if (!r.ok) {
         const result = await r.json().catch(()=>null);
@@ -87,8 +89,9 @@ export default function VoiceSettingsTab() {
   const status=model?.phase;
   const activeReady=model?.activeReady ?? status==='ready';
   const downloading=status==='downloading'||status==='warming';
-  const failed=status==='error'||Boolean(model?.switchError&&different);
-  const headerStatus=activeReady?'ready':status;
+  const failureId=model?.pendingModel?.modelId??attemptedId??model?.modelId;
+  const failed=Boolean(target?.modelId===failureId&&(status==='error'||(model?.switchError&&different)));
+  const headerStatus=activeReady?'ready':status==='error'&&!failed?'missing':status;
   const liveLabel=activeReady?model?.label:downloading?target?.label:failed?target?.label:null;
   const statusText=t('voiceSettings.asrState.'+(headerStatus??'missing'));
   const remove=async()=>{
@@ -127,7 +130,7 @@ export default function VoiceSettingsTab() {
               {target.limitedEnglish && !downloading && <p className="text-xs text-amber-600 dark:text-amber-400">{t('voiceSettings.reportMatchaLimit')}</p>}
               <VoiceModelProgress status={status} bytes={Number.isFinite(model.bytes)?model.bytes:null} total={model.total>0?model.total:null}/>
               {failed && !error && <p role="alert" className="text-sm text-destructive">{t(activeReady?'voiceSettings.asrSwitchFailed':'voiceSettings.asrErrorHint')}</p>}
-              <VoiceModelActions available={!failed&&status==='missing'} status={failed&&!activeReady&&!downloading?'error':status} different={different} target={target}
+              <VoiceModelActions available={!failed&&(status==='missing'||status==='error')} status={failed&&!activeReady&&!downloading?'error':headerStatus==='missing'?'missing':status} different={different} target={target}
                 busy={busy} modelBusy={model.busy} active={downloading} downloadLabel="voiceSettings.reportDownload" allowCachedActivation action={action}/>
               {activeReady && !different && !downloading && <div className="flex min-w-0 items-center gap-2">
                 <label htmlFor="tts-speaker" className="shrink-0 text-sm text-muted-foreground">{t('voiceSettings.reportVoice')}</label>

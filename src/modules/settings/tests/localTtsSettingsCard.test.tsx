@@ -70,3 +70,17 @@ it('switch failure preserves the ready model and the same download-and-switch ac
  expect(screen.getByRole('status').textContent).toContain('Kokoro FP32');
  unmount();
 });
+
+it('does not mark a newly selected model as failed after another model failed',async()=>{
+ const a={modelId:'a',label:'Kokoro FP32',cached:false,downloadBytes:100,sids:[3,24,58,77]};
+ const b={modelId:'b',label:'Kokoro INT8',cached:false,downloadBytes:80,sids:[3,24,58,77]};
+ vi.stubGlobal('fetch',vi.fn(async()=>Response.json({...a,phase:'error',activeReady:false,switchError:true,catalog:[a,b],bytes:0,total:100})));
+ const {unmount}=render(<VoiceSettingsTab/>);
+ expect(await screen.findByRole('button',{name:/^retry$/i})).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:/Model/}));
+ fireEvent.click(await screen.findByRole('option',{name:/Kokoro INT8/}));
+ expect(screen.queryByRole('button',{name:/^retry$/i})).toBeNull();
+ expect(screen.getByRole('button',{name:/download model/i})).toBeTruthy();
+ expect(screen.queryByText('Model unavailable. Retry or import offline.')).toBeNull();
+ unmount();
+});
