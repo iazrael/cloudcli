@@ -13,7 +13,7 @@ import { VOICE_CONFIG_SYNC_EVENT } from '@/shared/voiceConfig';
 
 import type { AsrModelOption, AsrModelStatus } from '@/shared/types';
 type Option = AsrModelOption & { sids:number[]; limitedEnglish?:boolean; extraImportDirectory?:string };
-type Status = Option & { phase: AsrModelStatus['status']; bytes: number; total: number; catalog:Option[];pendingModel?:Option;switchError?:boolean;busy?:boolean };
+type Status = Option & { phase: AsrModelStatus['status']; bytes: number; total: number; catalog:Option[];pendingModel?:Option;switchError?:boolean;busy?:boolean;activeReady?:boolean };
 const size = (n:number) => (n/1048576).toFixed(1);
 /** Local voice models, with independent microphone and speaker controls. */
 export default function VoiceSettingsTab() {
@@ -96,7 +96,7 @@ export default function VoiceSettingsTab() {
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-teal-600/10 text-teal-700 dark:text-teal-300"><Volume2 size={23}/></span>
-                <div className="min-w-0"><p className="text-sm font-semibold">{t('voiceSettings.reportAuto')}</p><p className="truncate text-xs text-muted-foreground">{model?.label} · {t('voiceSettings.asrState.'+(model?.phase??'missing'))}</p></div>
+                <div className="min-w-0"><p className="text-sm font-semibold">{t('voiceSettings.reportAuto')}</p><p className="truncate text-xs text-muted-foreground">{model?.label} · {t('voiceSettings.asrState.'+(model?.activeReady?'ready':model?.phase??'missing'))}</p></div>
               </div>
               <SettingsToggle checked={config.auto} onChange={auto=>update({auto})} ariaLabel={t('voiceSettings.reportAuto')}/>
             </div>
@@ -108,6 +108,8 @@ export default function VoiceSettingsTab() {
                   activeSwitchInProgress={downloading && different} disabled={busy||downloading||!!model.busy}
                   onChange={setSelectedId}/>
               </div>
+              {target.modelId==='kokoro-int8-multi-lang-v1_1' && <p className="text-xs text-muted-foreground">{t('voiceSettings.reportInt8Hint',{defaultValue:'Smaller model; CPU synthesis may be slower.'})}</p>}
+              {downloading && different && <p className="text-xs text-muted-foreground">{target.label} · {t('voiceSettings.asrState.'+model.phase)}</p>}
               {target.limitedEnglish && <p className="text-xs text-amber-600">{t('voiceSettings.reportMatchaLimit',{defaultValue:'Matcha supports Chinese and selected technical terms only; other English text is rejected.'})}</p>}
               {model.phase==='downloading' && <div className="space-y-2.5 rounded-lg border border-border/70 bg-background/60 px-3 py-3">
                 <div className="flex justify-between items-end"><span className="text-2xl font-semibold tabular-nums">{Math.min(100,Math.floor(model.bytes/model.total*100))}%</span><span className="text-xs text-muted-foreground">{size(model.bytes)} / {size(model.total)} MiB</span></div>

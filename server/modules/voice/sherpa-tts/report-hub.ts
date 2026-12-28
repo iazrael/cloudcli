@@ -20,6 +20,8 @@ type Receipt = {
 };
 const ttl = 15_000,
   lease = 12_000;
+// Only already-claimed reports may spend the longer native inference budget.
+export const reportSynthesisBudget = 45_000;
 const generic = '本轮回复已结束。',
   failed = '这次任务没能完成，请查看错误信息。';
 /** Reject rather than truncate: clipping can reverse the meaning of a result. */
@@ -169,17 +171,21 @@ export class ReportHub {
     if (!r || r.owner !== owner || r.client !== key || r.state !== 'offered' || !r.allowed())
       throw Error('expired');
     r.state = 'claimed';
+    r.deadline = this.clock() + reportSynthesisBudget;
     return {
       text: r.text,
       signal: r.abort.signal,
-      valid: () => this.receipts.get(id) === r && r.deadline > this.clock() && r.allowed(),
+      valid: () => {
+        this.purge();
+        return this.receipts.get(id) === r && r.deadline > this.clock() && r.allowed();
+      },
     };
   }
   ack(owner: number, key: string, id: string, phase: string) {
     this.purge();
     const r = this.receipts.get(id);
     if (!r || r.owner !== owner || r.client !== key) return;
-    if (phase === 'playing' && r.state === 'claimed') r.state = 'playing';
+    if (phase === 'playing' && r.state === 'claimed') {r.state = 'playing';r.deadline=this.clock()+30_000;}
     if (phase === 'ended' || phase === 'error') {
       r.abort.abort();
       this.receipts.delete(id);

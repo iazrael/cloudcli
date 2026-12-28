@@ -3,7 +3,7 @@ import express from 'express';
 import { isFirstActiveUser } from '@/modules/user/index.js';
 import { asyncHandler, getSecureSameOriginRequestOrigin } from '@/shared/utils.js';
 
-import { reportHub } from './sherpa-tts/report-hub.js';
+import { reportHub, reportSynthesisBudget } from './sherpa-tts/report-hub.js';
 import { localTts } from './sherpa-tts/local-tts.js';
 
 /** Local authenticated speech endpoints. No URL, filesystem path or key is accepted from clients. */
@@ -103,7 +103,7 @@ voiceRoutes.post(
           return;
         case 'claim': {
           const receipt = reportHub.claim(owner, client, id);
-          const sig = AbortSignal.any([ctl.signal, receipt.signal, AbortSignal.timeout(12000)]);
+          const sig = AbortSignal.any([ctl.signal, receipt.signal, AbortSignal.timeout(reportSynthesisBudget)]);
           const wav = await localTts.synthesize(receipt.text, sid, sig);
           if (!receipt.valid() || sig.aborted) throw Error('expired');
           res.type('audio/wav').send(wav);

@@ -135,6 +135,7 @@
     "enable": "啟用朗讀",
     "enableDescription": "在訊息上顯示朗讀按鈕。",
     "reportTitle": "语音汇报",
+    "reportInt8Hint": "記憶體占用較低，CPU 合成可能較慢。",
     "reportMatchaLimit": "此模型以中文為主，支援部分開發術語；其他英文將提示不支援。",
     "reportSingleVoice": "預設音色",
     "reportVoice": "音色",

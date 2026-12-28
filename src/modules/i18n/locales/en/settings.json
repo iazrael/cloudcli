@@ -135,6 +135,7 @@
     "enable": "Enable read aloud",
     "enableDescription": "Show the speak button on messages.",
     "reportTitle": "Voice report",
+    "reportInt8Hint": "Smaller model; CPU synthesis may be slower.",
     "reportMatchaLimit": "Chinese and selected development terms only; other English is rejected.",
     "reportSingleVoice": "Default voice",
     "reportVoice": "Voice",

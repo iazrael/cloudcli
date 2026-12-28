@@ -134,3 +134,15 @@ test('TTS catalog offers two multi-speaker Kokoro models and honest single-speak
   assert.doesNotMatch(pronunciationFor('GitHub npm CI PR API 2.41.0',true),/[a-z]/i);
   assert.throws(()=>pronunciationFor('arbitrary English',true),/unsupported-text/);
 });
+
+test('claimed reports have a finite 45s inference lease without extending unclaimed offers',async()=>{
+  let now=1;
+  const hub=new ReportHub(()=>now),key=hub.register(1),ctl=new AbortController();
+  const submit=async()=>{const offer=hub.poll(1,key,false,ctl.signal);hub.begin(1,()=>true).finish('engine_completed');return (await offer)!;};
+  const id=await submit(),receipt=hub.claim(1,key,id);
+  for(let i=0;i<4;i++){now+=10000;hub.pulse(1,key,false);assert.ok(receipt.valid());}
+  now+=5001;hub.pulse(1,key,false);assert.equal(receipt.valid(),false);assert.ok(receipt.signal.aborted);
+  const second=await submit();now+=12001;hub.pulse(1,key,false);assert.throws(()=>hub.claim(1,key,second));
+  const third=await submit(),r=hub.claim(1,key,third);hub.leave(1,key);assert.ok(r.signal.aborted);
+  ctl.abort();
+});
