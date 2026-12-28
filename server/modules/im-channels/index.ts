@@ -79,7 +79,7 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
     // Only explicit permanent policy decisions may drain the Weixin cursor without an inbox row.
     if (event.platform === 'weixin' && !result.accepted && ![
       'duplicate_event','ignored_event','connection_disabled','workspace_mismatch','group_disabled',
-      'user_not_authorized','principal_user_inactive','bot_inactive','empty_prompt','weixin_command_unsupported',
+      'user_not_authorized','principal_user_inactive','bot_inactive','empty_prompt',
     ].includes(result.reason ?? '')) throw new Error('IM inbox did not accept the event.');
   });
 

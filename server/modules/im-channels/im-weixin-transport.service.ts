@@ -108,7 +108,17 @@ export async function createWeixinTransport(input: {
       isCommand: text => /^\s*[!/]/u.test(text),
       async receive(batch) {
         const {threadId, id:eventId} = batch;
-        if (batch.command) return;
+        if (batch.command) {
+          // Command batches carry text only; media/ASR handling does not apply.
+          if (!batch.text) return;
+          await batch.assertAuthorized();
+          if (bindingFor(threadId) !== batch.bindingVersion) throw new Error('Weixin binding changed');
+          await input.onInbound({connectionId,platform:'weixin',workspaceId:accountId,
+            externalUserId:ownerId,channelId:threadId,eventId,messageTs:eventId,replyThreadTs:null,
+            isDM:true,isSelf:false,isSystemChange:false,text:batch.text});
+          console.info('[ImWeixinTransport] Inbound command', { at: new Date().toISOString() });
+          return;
+        }
         const namespace = 'conn:' + connectionId + ':wx-in';
         const cached = db.sdkStateGet(namespace, eventId);
         const payload = cached ? JSON.parse(cached) : await readWeixinBatch(batch, inbox);

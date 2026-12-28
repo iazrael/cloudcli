@@ -777,17 +777,23 @@ test('published adapter → durable inbox → Bot turn → final owner DM (offli
     await poll();
     assert.ok(full.mock.callCount() > 0);
     assert.equal(m.db.listRecentInboxByConnection(conn.connection_id).length,0);
-    assert.equal(sent.length,0);
+    // `/new` is a control command: it executes even while ordinary prompts hit the queue cap.
+    // Weixin has no direct-send path for control replies (sendId is mandatory), so the
+    // feedback lands asynchronously through the durable outbox.
+    await waitUntil(()=>sent.length===1);
+    assert.match(sent[0].item_list[0].text_item.text,/开启新会话/);
     full.mock.restore();
     await poll();
     await poll();
-    await waitUntil(()=>sent.length===1);
+    await waitUntil(()=>sent.length===2);
     assert.equal(runtimeCalls.length,1);
     assert.ok(typingStatuses.includes(1), 'Weixin turn should emit typing start (status=1)');
     assert.ok(typingStatuses.includes(2), 'Weixin turn should emit typing cancel (status=2)');
     assert.equal(m.db.listRecentInboxByConnection(conn.connection_id).length,1);
     assert.equal(sent[0].to_user_id,'owner');
-    assert.match(sent[0].item_list[0].text_item.text,/hello from Weixin[\s\S]*second line/);
+    assert.match(sent[0].item_list[0].text_item.text,/开启新会话/);
+    assert.equal(sent[1].to_user_id,'owner');
+    assert.match(sent[1].item_list[0].text_item.text,/hello from Weixin[\s\S]*second line/);
     const inbox = m.db.listRecentInboxByConnection(conn.connection_id)[0];
     assert.ok(m.db.listOutboxByInboxId(inbox.inbox_id).every(r=>r.status==='sent'));
     const info = t.mock.method(console, 'info', () => {});
@@ -795,15 +801,15 @@ test('published adapter → durable inbox → Bot turn → final owner DM (offli
     peers.push(['owner','微信语音测试']);
     await poll();
     await poll();
-    await waitUntil(()=>sent.length===2);
-    assert.match(sent[1].item_list[0].text_item.text,/微信语音测试/);
+    await waitUntil(()=>sent.length===3);
+    assert.match(sent[2].item_list[0].text_item.text,/微信语音测试/);
     assert.equal(open.mock.callCount(), 0);
     t.mock.method(localAsr, 'push', async () => {});
     t.mock.method(localAsr, 'finish', async () => '本机识别结果');
     peers.push(['owner','audio fixture']);
     await poll();
-    await waitUntil(()=>sent.length===3);
-    assert.match(sent[2].item_list[0].text_item.text,/本机识别结果/);
+    await waitUntil(()=>sent.length===4);
+    assert.match(sent[3].item_list[0].text_item.text,/本机识别结果/);
     const logs = info.mock.calls.map(call => call.arguments)
       .filter(args => args[0] === '[ImWeixinTransport] Inbound text');
     assert.equal(logs.length, 2);
@@ -819,7 +825,15 @@ test('published adapter → durable inbox → Bot turn → final owner DM (offli
     await m.dispatcher.processOutboxOnce();
     await poll();
     assert.equal(runtimeCalls.length,4);
-    assert.equal(sent.length,4,'the same final reply must not be automatically posted again');
+    assert.equal(sent.length,5,'the same final reply must not be automatically posted again');
+    loseReplyAfterSending = false;
+    // Weixin slash commands: `/help` and an unknown command reply through control feedback.
+    peers.push(['owner','/help'],['owner','/no-such-command']);
+    await poll();
+    await poll();
+    await waitUntil(()=>sent.length===7);
+    assert.match(sent[5].item_list[0].text_item.text,/可用指令/);
+    assert.match(sent[6].item_list[0].text_item.text,/未找到指令或 Skill/);
   },{loadWeixin:async()=>({...pkg,
     WeixinBatchInbox: class extends pkg.WeixinBatchInbox {
       constructor(options: ConstructorParameters<typeof pkg.WeixinBatchInbox>[0]) {

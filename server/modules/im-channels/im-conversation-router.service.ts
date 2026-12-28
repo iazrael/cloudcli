@@ -117,7 +117,7 @@ export function createImConversationRouter(dependencies: {
     ]);
     const caps = dependencies.commandRouter.getCapabilities(provider);
     const lines = [
-      `**${bot.name}** 可用指令（Slack 私聊可用 \` /指令\`（前面加空格）、\`!指令\` 或 \`/bot 指令\`）：`,
+      `**${bot.name}** 可用指令（私聊可用 \`/指令\` 或 \`!指令\`，指令前可加空格；Slack 另支持 \`/bot 指令\`）：`,
       '- `help`：查看本帮助',
       '- `skills`：列出当前工作区可用 Skills 与自定义命令',
       '- `status`：查看当前绑定会话、引擎与排队状态',
@@ -154,7 +154,7 @@ export function createImConversationRouter(dependencies: {
     }
     const lines: string[] = [];
     if (skills.length > 0) {
-      lines.push(`**${bot.name}**（${provider}）可用 Skills（共 ${skills.length} 个，Slack 私聊可用 \` /skill\` 或 \`!skill\` 调用）：`);
+      lines.push(`**${bot.name}**（${provider}）可用 Skills（共 ${skills.length} 个，私聊可用 \` /skill\` 或 \`!skill\` 调用）：`);
       for (const skill of skills.slice(0, 30)) {
         const desc = skill.description?.trim() ? ` — ${skill.description.trim().slice(0, 80)}` : '';
         lines.push(`- \`${skill.command}\`${desc}`);
@@ -218,9 +218,6 @@ export function createImConversationRouter(dependencies: {
         return { accepted: false, reason: 'bot_inactive' };
       }
 
-      if (event.platform === 'weixin' && /^[\s\u3000]*[!/]/u.test(event.text)) {
-        return { accepted: false, reason: 'weixin_command_unsupported' };
-      }
       const canonicalThreadKey = buildDmThreadKey(
         event.workspaceId,
         event.channelId,
@@ -272,7 +269,7 @@ export function createImConversationRouter(dependencies: {
         : null;
       const effectiveProvider: LLMProvider = targetModel.provider;
 
-      const routed = event.platform === 'weixin' ? {kind:'plain_prompt' as const,promptText:event.text} : await dependencies.commandRouter.route({
+      const routed = await dependencies.commandRouter.route({
         rawText: event.text,
         provider: effectiveProvider,
         workspacePath: bot.projectPath,
@@ -303,7 +300,8 @@ export function createImConversationRouter(dependencies: {
         const askSideQuestion = dependencies.runtime.askSideQuestion;
         const targetSessionId = matchingActiveSession.session_id;
         const targetProviderSessionId = matchingActiveSession.provider_session_id || matchingActiveSession.session_id;
-        const canReact = Boolean(event.messageTs && !event.eventId?.startsWith('slash:'));
+        // Weixin has no reactions (same reason `reactReceivedBestEffort` skips it).
+        const canReact = Boolean(event.platform !== 'weixin' && event.messageTs && !event.eventId?.startsWith('slash:'));
         const swapBtwReaction = async (fromEmoji: string | null, toEmoji: string | null): Promise<void> => {
           if (!canReact) return;
           if (!isStillAuthorized(connection.connection_id, event.workspaceId, event.externalUserId, binding.principal_user_id)) {

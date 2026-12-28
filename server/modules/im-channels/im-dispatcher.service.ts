@@ -625,7 +625,9 @@ export function createImDispatcher(dependencies: {
             continue;
           }
 
-          if (authCheck.connection.platform === 'weixin') {
+          // Control replies (`ctrl_`) have no parent inbox row; their recipient identity
+          // was stored on the row itself and re-verified by isUserAuthorizedForDelivery above.
+          if (authCheck.connection.platform === 'weixin' && !item.inbox_id.startsWith('ctrl_')) {
             const inbox = parentInbox ?? dependencies.db.getInboxById(item.inbox_id);
             const session = inbox?.session_id ? sessionsDb.getSessionById(inbox.session_id) : null;
             if (item.target_message_ts || !inbox || inbox.config_version_at_accept !== authCheck.connection.config_version
