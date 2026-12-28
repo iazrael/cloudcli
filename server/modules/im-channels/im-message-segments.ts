@@ -2,6 +2,14 @@
  * Split a reply for reading on a small screen. Callers choose their own limits
  * and markup renderer. No transport, storage or platform policy lives here.
  */
+
+// Markdown headings (ATX or a standalone bold line) are found on the source
+// text because the markup renderer strips heading marks. A heading always
+// starts a new message, and a message must never end on a heading line.
+const headingLine = /^(?: {0,3}#{1,6}[ \t]+\S.*| {0,3}\*\*[^*\n]+\*\*)[ \t]*$/;
+const fenceOpen = /^ {0,3}(`{3,}|~{3,})/;
+const fenceClose = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+
 export function splitReadableMessage(
   text: string,
   { min, target, max }: { min: number; target: number; max: number },
@@ -15,6 +23,51 @@ export function splitReadableMessage(
   const split = (source: string, code: boolean) => {
     const rendered = code ? source : renderProse?.(source) || source;
     const units = Array.from(graphemes.segment(rendered), part => part.segment);
+    const renderedLines = rendered.split('\n');
+    // Map source heading lines onto rendered lines by content, so the render
+    // step may reshape anything except heading lines themselves.
+    const headingAt = new Set<number>();
+    if (!code) {
+      const plain = (line: string) => (renderProse ? renderProse(line) : line).trim().replace(/[ \t]+/gu, ' ');
+      let inFence = false;
+      let cursor = 0;
+      for (const line of source.split('\n')) {
+        if (inFence) {
+          if (fenceClose.test(line)) inFence = false;
+        } else if (fenceOpen.test(line)) inFence = true;
+        else if (headingLine.test(line)) {
+          const want = plain(line);
+          const at = renderedLines.findIndex((l, j) => j >= cursor && l.trim().replace(/[ \t]+/gu, ' ') === want);
+          if (at >= 0) {
+            headingAt.add(at);
+            cursor = at + 1;
+          }
+        }
+      }
+    }
+    // Unit offset of each rendered line, used only when headings exist.
+    let lineStarts: number[] | null = null;
+    const lineAt = (unit: number) => {
+      if (!lineStarts) {
+        const starts = [0];
+        for (let u = 0; u < units.length; u++) if (units[u].includes('\n')) starts.push(u + 1);
+        lineStarts = starts;
+      }
+      const starts = lineStarts;
+      let lo = 0;
+      let hi = starts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (starts[mid] <= unit) lo = mid; else hi = mid - 1;
+      }
+      return lo;
+    };
+    const nearestLine = (from: number, step: number) => {
+      for (let l = from; l >= 0 && l < renderedLines.length; l += step) {
+        if (renderedLines[l].trim()) return l;
+      }
+      return -1;
+    };
     let start = 0;
     while (start < units.length) {
       let end = units.length;
@@ -26,11 +79,18 @@ export function splitReadableMessage(
           if (i < units.length && units.length - i < Math.ceil(min / 3)) continue;
           const c = units[i - 1];
           let rank = 0;
-          if (c === '\n') rank = units[i - 2] === '\n' ? 5 : 4;
-          else if (!code) {
-            if (/[。！？!?；;]/u.test(c) || (c === '.' && /\s/.test(units[i] ?? ''))) rank = 3;
-            else if (/[，、,：:]/u.test(c)) rank = 2;
-            else if (/\s/u.test(c)) rank = 1;
+          if (headingAt.size) {
+            // A heading line may only be preceded by a message break, never followed by one.
+            if (headingAt.has(nearestLine(lineAt(i - 1), -1))) continue;
+            if (c === '\n' && headingAt.has(nearestLine(lineAt(i), 1))) rank = 6;
+          }
+          if (!rank) {
+            if (c === '\n') rank = units[i - 2] === '\n' ? 5 : 4;
+            else if (!code) {
+              if (/[。！？!?；;]/u.test(c) || (c === '.' && /\s/.test(units[i] ?? ''))) rank = 3;
+              else if (/[，、,：:]/u.test(c)) rank = 2;
+              else if (/\s/u.test(c)) rank = 1;
+            }
           }
           if (!rank) continue;
           const score = rank * max - Math.abs(i - start - target);

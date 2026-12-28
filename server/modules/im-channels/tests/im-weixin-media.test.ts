@@ -26,6 +26,16 @@ test('Weixin keeps indentation across long fenced code segments', () => {
   assert.equal(parts.map(part => part.text).join('\n'), code.trimEnd());
 });
 
+test('Weixin long replies break at Markdown headings, never after them', () => {
+  const chapter = (title: string, body: string) => `## ${title}\n\n${body}`;
+  const article = ['前言。', chapter('一、甲', '甲'.repeat(210) + '。'), chapter('二、乙', '乙'.repeat(210) + '。')].join('\n\n');
+  const parts = weixinReplyParts(article, markdownToPlainText).filter(part => part.text);
+  assert.equal(parts.length, 2);
+  assert.match(parts[0].text!, /^前言。/);
+  assert.ok(!parts[0].text!.includes('二、乙'));
+  assert.match(parts[1].text!, /^二、乙/);
+});
+
 test('Weixin rejects links and oversized staged files without returning a partial set', async () => {
   for (const kind of ['symlink','hardlink','oversize']) {
     const delivery = await createWeixinDelivery();

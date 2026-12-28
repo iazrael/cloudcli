@@ -23,3 +23,45 @@ test('configurable hard bounds preserve emoji and handle invalid limits', () => 
   assert.deepEqual(splitReadableMessage('  ', limits), []);
   assert.throws(() => splitReadableMessage('x', {...limits,max:1}), RangeError);
 });
+
+test('a Markdown heading starts its own message instead of trailing the previous one', () => {
+  const intro = '前'.repeat(70) + '。';
+  const chapter = (title: string, body: string) => `## ${title}\n\n${body}。`;
+  const text = [intro, chapter('一、甲', '甲'.repeat(210)), chapter('二、乙', '乙'.repeat(210))].join('\n\n');
+  // The boundary just after that second title is even closer to the target,
+  // yet it must lose: rank outranks distance.
+  assert.deepEqual(splitReadableMessage(text, limits), [intro + '\n\n' + chapter('一、甲', '甲'.repeat(210)), chapter('二、乙', '乙'.repeat(210))]);
+});
+
+test('a standalone bold line counts as a heading too', () => {
+  const text = '前'.repeat(260) + '。' + '\n\n**一、甲**\n\n' + '甲'.repeat(250) + '。';
+  assert.deepEqual(splitReadableMessage(text, limits), ['前'.repeat(260) + '。', '**一、甲**\n\n' + '甲'.repeat(250) + '。']);
+});
+
+test('headings are still found after the markup renderer strips them', () => {
+  const render = (source: string) => source.replace(/^## /gmu, '');
+  const text = '前'.repeat(260) + '。' + '\n\n## 一、甲\n\n' + '甲'.repeat(250) + '。';
+  assert.deepEqual(splitReadableMessage(text, limits, render), ['前'.repeat(260) + '。', '一、甲\n\n' + '甲'.repeat(250) + '。']);
+});
+
+test('a message may not end on a heading even when other boundaries are missing', () => {
+  const parts = splitReadableMessage('## 甲\n\n' + '甲'.repeat(8) + '\n\n' + '乙'.repeat(20), {min:6,target:10,max:14});
+  assert.ok(parts.some(part => part.startsWith('## 甲')));
+  assert.ok(parts.every(part => !part.trimEnd().endsWith('## 甲')));
+});
+
+test('heading marks inside fenced code stay plain text', () => {
+  // The line break after “# h” is 1 unit closer to the target than the one
+  // before it, so plain newline ranks win; heading ranks would flip the split.
+  const parts = splitReadableMessage('```md\n' + 'a'.repeat(289) + '\n# h\n' + 'b'.repeat(289) + '\n```', limits);
+  assert.deepEqual(parts.map(part => part.length), [299, 293]);
+  assert.ok(parts[0].startsWith('```md\na'));
+  assert.ok(parts[0].endsWith('# h'));
+});
+
+test('a heading after an unclosed fence stays code text', () => {
+  // Fence suppression keeps every “# …” line inert: the split lands on the
+  // plain newline after it, exactly where the old boundary ranks put it.
+  const text = '前'.repeat(260) + '。' + '\n```md\n# 假标题\n' + '甲'.repeat(250) + '。';
+  assert.deepEqual(splitReadableMessage(text, limits).map(part => part.length), [273, 251]);
+});
