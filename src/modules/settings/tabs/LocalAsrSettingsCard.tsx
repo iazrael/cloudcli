@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowLeftRight, Check, ChevronDown, Download, FolderInput, Info, Loader2, Mic, RotateCw, Trash2, X } from 'lucide-react';
 
@@ -6,12 +7,203 @@ import SettingsCard from '@/modules/settings/SettingsCard';
 import SettingsToggle from '@/modules/settings/SettingsToggle';
 import { api } from '@/shared/api';
 import { notifyAsrModelChanged, useAsrModel } from '@/shared/hooks/useAsrModel';
+import type { AsrModelOption, AsrModelStatus } from '@/shared/types';
 import { Button, useConfirmDialog } from '@/shared/ui';
+import { cn } from '@/shared/utils';
 
 type ModelAction = 'enable' | 'retry' | 'import' | 'cancel' | 'disable' | 'remove' | 'enable-punctuation' | 'disable-punctuation';
 
+type AsrModelSelectProps = {
+  id: string;
+  labelId: string;
+  options: AsrModelOption[];
+  value: string;
+  activeModelId?: string;
+  activeStatus?: AsrModelStatus['status'];
+  activeSwitchInProgress: boolean;
+  disabled: boolean;
+  onChange: (modelId: string) => void;
+};
+
 function sizeMiB(bytes: number): string {
   return (bytes / 1048576).toFixed(1);
+}
+
+function AsrModelSelect({
+  id,
+  labelId,
+  options,
+  value,
+  activeModelId,
+  activeStatus,
+  activeSwitchInProgress,
+  disabled,
+  onChange,
+}: AsrModelSelectProps) {
+  const { t } = useTranslation('settings');
+  // Controls whether the custom model picker dropdown panel is open.
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const isOpen = open && !disabled;
+  const selected = options.find((option) => option.modelId === value) ?? options[0];
+  const isLiveOption = (option: AsrModelOption) =>
+    option.modelId === activeModelId && (activeStatus === 'ready' || activeStatus === 'error' || activeSwitchInProgress);
+  const selectedIsLive = selected ? isLiveOption(selected) : false;
+  const selectedNeedsDownload = selected ? !selected.cached && !selectedIsLive : false;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const selectedIndex = Math.max(0, options.findIndex((option) => option.modelId === value));
+    optionRefs.current[selectedIndex]?.focus();
+    const handlePointerDown = (event: MouseEvent | TouchEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+    };
+  }, [isOpen, options, value]);
+
+  const closeAndFocusTrigger = () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  const handleListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      // Prevent closing the parent Settings modal when only dismissing this dropdown.
+      event.preventDefault();
+      event.stopPropagation();
+      closeAndFocusTrigger();
+      return;
+    }
+    const items = optionRefs.current.filter((item): item is HTMLButtonElement => Boolean(item));
+    if (items.length === 0) return;
+    const currentIndex = items.findIndex((item) => item === document.activeElement);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      items[(currentIndex + 1 + items.length) % items.length]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      items[(currentIndex - 1 + items.length) % items.length]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  };
+
+  if (!selected) return null;
+
+  return (
+    <div ref={rootRef} className="relative">
+      <button
+        ref={triggerRef}
+        id={id}
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-controls={`${id}-listbox`}
+        aria-labelledby={`${labelId} ${id}`}
+        disabled={disabled}
+        onClick={() => setOpen((prev) => !prev)}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            setOpen(true);
+          } else if (event.key === 'Escape' && isOpen) {
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(false);
+          }
+        }}
+        className="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-left text-sm text-foreground transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          {selectedIsLive && (
+            activeStatus === 'error'
+              ? <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-destructive" />
+              : <Check size={15} aria-hidden="true" className="shrink-0 text-teal-600 dark:text-teal-400" />
+          )}
+          <span className="truncate font-medium">{selected.label}</span>
+        </span>
+        <span className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-muted-foreground sm:gap-2 sm:text-xs">
+          <span className="flex items-center gap-0.5 sm:gap-1">
+            {selectedNeedsDownload && <Download size={12} aria-hidden="true" />}
+            {t('voiceSettings.asrDownloadSize', { size: sizeMiB(selected.downloadBytes) })}
+          </span>
+          <ChevronDown
+            size={16}
+            aria-hidden="true"
+            className={cn('text-muted-foreground transition-transform motion-reduce:transition-none', isOpen && 'rotate-180')}
+          />
+        </span>
+      </button>
+
+      {isOpen && (
+        <div
+          id={`${id}-listbox`}
+          role="listbox"
+          aria-labelledby={labelId}
+          onKeyDown={handleListKeyDown}
+          className="absolute left-0 right-0 top-full z-30 mt-1.5 max-h-64 overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-lg"
+        >
+          {options.map((option, index) => {
+            const isSelected = option.modelId === selected.modelId;
+            const isLive = isLiveOption(option);
+            const needsDownload = !option.cached && !isLive;
+            return (
+              <button
+                key={option.modelId}
+                ref={(node) => { optionRefs.current[index] = node; }}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                onClick={() => {
+                  onChange(option.modelId);
+                  closeAndFocusTrigger();
+                }}
+                className={cn(
+                  'flex min-h-10 w-full items-center gap-1.5 rounded-lg px-2 py-2 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:gap-2 sm:text-sm',
+                  isSelected ? 'bg-accent/70 text-foreground' : 'text-foreground/90 hover:bg-muted/60',
+                )}
+              >
+                <span className="flex w-4 shrink-0 items-center justify-center" aria-hidden="true">
+                  {isLive
+                    ? (activeStatus === 'error'
+                      ? <span className="size-2 rounded-full bg-destructive" />
+                      : <Check size={15} className="text-teal-600 dark:text-teal-400" />)
+                    : isSelected
+                      ? <span className="size-1.5 rounded-full bg-primary" />
+                      : null}
+                </span>
+                <span className={cn(
+                  'min-w-0 flex-1 truncate',
+                  isLive ? 'font-medium text-teal-700 dark:text-teal-300' : isSelected ? 'font-medium' : '',
+                  isLive && activeStatus === 'error' && 'text-destructive dark:text-destructive',
+                )}>
+                  {option.label}
+                </span>
+                <span className="flex shrink-0 items-center gap-0.5 text-[11px] tabular-nums text-muted-foreground sm:gap-1 sm:text-xs">
+                  {needsDownload && <Download size={12} aria-hidden="true" />}
+                  {t('voiceSettings.asrDownloadSize', { size: sizeMiB(option.downloadBytes) })}
+                </span>
+                {isLive && <span className="sr-only">({t('voiceSettings.asrState.' + (activeSwitchInProgress ? 'ready' : activeStatus))})</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** VoiceSettingsTab's local-only model control; all capability and progress data come from the authenticated host. */
@@ -82,6 +274,13 @@ export default function LocalAsrSettingsCard() {
   const safeSource = target?.source && /^https:\/\//i.test(target.source) ? target.source : null;
   const modelSize = total !== null ? `${sizeMiB(total)} MiB` : t('voiceSettings.asrUnknownSize');
   const statusText = status ? t('voiceSettings.asrState.' + status) : t('voiceSettings.asrUnavailableShort');
+  const activeSwitchInProgress = active && different;
+  const liveModelLabel = activeSwitchInProgress || status === 'ready' || status === 'error'
+    ? (model?.label ?? null)
+    : active
+      ? (target?.label ?? model?.label ?? null)
+      : null;
+  const showHeaderModel = Boolean(model && (status === 'ready' || status === 'error' || active));
   const handleToggle = (next: boolean) => {
     if (next) {
       // Only warm up immediately when the selected model is already cached; never auto-download.
@@ -99,7 +298,7 @@ export default function LocalAsrSettingsCard() {
   return (
     <section aria-labelledby="asr-settings-title" className="space-y-3">
       <h3 id="asr-settings-title" className="text-base font-semibold">{t('voiceSettings.asrTitle')}</h3>
-      <SettingsCard className="overflow-hidden">
+      <SettingsCard>
         <div className="space-y-4 p-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
@@ -108,7 +307,23 @@ export default function LocalAsrSettingsCard() {
               </div>
               <div className="min-w-0">
                 <p className="text-sm font-semibold">{t('voiceSettings.asrLocalRecognition')}</p>
-                <p className="mt-0.5 text-xs text-muted-foreground">{t(target?.language === 'zh-yue-en' ? 'voiceSettings.asrLanguagesCantonese' : 'voiceSettings.asrLanguages')}</p>
+                {showHeaderModel && (
+                  <p role="status" className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                    {active && !activeSwitchInProgress ? (
+                      <Loader2 size={12} aria-hidden="true" className="shrink-0 text-teal-600 motion-safe:animate-spin dark:text-teal-400" />
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'size-2 shrink-0 rounded-full',
+                          status === 'error' ? 'bg-destructive' : 'bg-teal-600 dark:bg-teal-400',
+                        )}
+                      />
+                    )}
+                    <span className="truncate font-medium text-foreground/85">{liveModelLabel ?? statusText}</span>
+                    {liveModelLabel && <span className="sr-only">{statusText}</span>}
+                  </p>
+                )}
               </div>
             </div>
             <SettingsToggle
@@ -129,11 +344,18 @@ export default function LocalAsrSettingsCard() {
             <>
               {model?.catalog && (
                 <div className="space-y-1.5">
-                  <label htmlFor="asr-model-choice" className="text-xs font-medium text-muted-foreground">{t('voiceSettings.asrModel')}</label>
-                  <select id="asr-model-choice" className="min-h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground" value={target?.modelId ?? model.modelId} disabled={busy || active || model.active} onChange={(event) => setSelectedId(event.target.value)}>
-                    {model.catalog.map(option => <option key={option.modelId} value={option.modelId}>{option.label} · {t('voiceSettings.asrDownloadSize', { size: sizeMiB(option.downloadBytes) })}</option>)}
-                  </select>
-                  {active && different && <p className="text-xs text-muted-foreground">{t('voiceSettings.asrCurrentModel', { model: model.label ?? model.modelId })}</p>}
+                  <label id="asr-model-choice-label" htmlFor="asr-model-choice" className="text-xs font-medium text-muted-foreground">{t('voiceSettings.asrModel')}</label>
+                  <AsrModelSelect
+                    id="asr-model-choice"
+                    labelId="asr-model-choice-label"
+                    options={model.catalog}
+                    value={target?.modelId ?? model.modelId}
+                    activeModelId={model.modelId}
+                    activeStatus={status}
+                    activeSwitchInProgress={activeSwitchInProgress}
+                    disabled={busy || active || Boolean(model.active)}
+                    onChange={(nextId) => setSelectedId(nextId)}
+                  />
                 </div>
               )}
               {available && (
@@ -168,15 +390,6 @@ export default function LocalAsrSettingsCard() {
                   <Loader2 size={15} aria-hidden="true" className="shrink-0 motion-safe:animate-spin"/>
                   {t('voiceSettings.asrWarming')}
                 </p>
-              )}
-              {status === 'ready' && (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-3">
-                  <span role="status" className="flex min-w-0 items-center gap-2 text-sm font-medium text-teal-700 dark:text-teal-300">
-                    <Check size={15} className="shrink-0" aria-hidden="true"/>
-                    <span className="truncate">{model?.label ? t('voiceSettings.asrModelReady', { model: model.label }) : statusText}</span>
-                  </span>
-                  <span className="shrink-0 text-sm tabular-nums text-muted-foreground">{model ? t('voiceSettings.asrInstalledSize', { size: sizeMiB(model.totalBytes) }) : modelSize}</span>
-                </div>
               )}
               {status === 'error' && <p className="text-sm text-destructive">{t('voiceSettings.asrErrorHint')}</p>}
             </>
@@ -238,7 +451,7 @@ export default function LocalAsrSettingsCard() {
         </div>
         {model && toggleChecked && (
           <details className="group border-t border-border">
-            <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2 text-sm text-muted-foreground hover:bg-muted/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-b-xl px-4 py-2 text-sm text-muted-foreground hover:bg-muted/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring group-open:rounded-b-none [&::-webkit-details-marker]:hidden">
               <span className="flex items-center gap-2"><Info size={15} aria-hidden="true"/>{t('voiceSettings.asrMore')}</span>
               <ChevronDown size={16} className="transition-transform group-open:rotate-180 motion-reduce:transition-none" aria-hidden="true"/>
             </summary>

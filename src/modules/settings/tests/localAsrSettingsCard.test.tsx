@@ -143,36 +143,76 @@ test('details include source, path and explicit remove confirmation; import and 
 });
 
 
-test('selecting a catalog entry is inert until explicitly switched and shows model-specific ready status and action', async () => {
+test('custom dropdown panel previews models with icon cues while header keeps live model name', async () => {
   const original = { modelId: 'test-model', label:'Zipformer', revision:'abc123', source:'https://example.com/model', totalBytes:100*1048576, downloadBytes:100*1048576, importDirectory:'/test/import', cached: true };
   const uncached = { ...original, modelId:'x-asr-480', label:'X-ASR 480ms', totalBytes:120*1048576, downloadBytes:80*1048576, cached: false };
-  const cachedNext = { ...original, modelId:'x-asr-160', label:'X-ASR 160ms', totalBytes:120*1048576, downloadBytes:80*1048576, cached: true };
+  const cachedNext = { ...original, modelId:'x-asr-160', label:'X-ASR 160ms', totalBytes:120*1048576, downloadBytes:90*1048576, cached: true };
   const trilingual = { ...original, modelId: 'para-tri', label: 'Paraformer INT8 (ZH/YUE/EN)', language: 'zh-yue-en' as const };
   state = {...state, ...original, status:'ready', catalog:[original, uncached, cachedNext, trilingual]};
-  render(<LocalAsrSettingsCard/>);
-  expect(await screen.findByText('Zipformer ready')).toBeTruthy();
-  const select = screen.getByRole('combobox', {name:'Model'});
-  expect(screen.getByRole('option', {name:'X-ASR 160ms · 80.0 MiB'})).toBeTruthy();
-  expect(screen.getByText('Installed 100.0 MiB')).toBeTruthy();
-  fireEvent.change(select, {target:{value:trilingual.modelId}});
-  expect(screen.getByText('Mandarin, Cantonese & English')).toBeTruthy();
-  expect(writes).toEqual([]);
-  fireEvent.change(select, {target:{value:uncached.modelId}});
-  expect(writes).toEqual([]);
-  expect(screen.getByRole('button',{name:'Download and switch'})).toBeTruthy();
-  fireEvent.change(select, {target:{value:cachedNext.modelId}});
-  expect(writes).toEqual([]);
-  const switchButton = screen.getByRole('button',{name:'Switch model'});
-  expect(switchButton.querySelector('svg.lucide-arrow-left-right')).toBeTruthy();
-  fireEvent.click(switchButton);
-  await waitFor(() => expect(requested).toEqual(['x-asr-160']));
-  expect(writes).toEqual(['enable']);
+  const onDocKeyDown = vi.fn();
+  document.addEventListener('keydown', onDocKeyDown);
+  try {
+    render(<LocalAsrSettingsCard/>);
+    const status = await screen.findByRole('status');
+    expect(status.textContent).toContain('Zipformer');
+    expect(screen.queryByText(/Installed/)).toBeNull();
+    expect(screen.queryByText('Chinese & English')).toBeNull();
+
+    const trigger = screen.getByRole('button', { name: /Model/ });
+    expect(trigger.getAttribute('aria-haspopup')).toBe('listbox');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.querySelector('svg.lucide-check')).toBeTruthy();
+
+    // Open the custom dropdown panel and verify Escape dismisses it without bubbling to modal handlers.
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const listbox = screen.getByRole('listbox');
+    const uncachedOption = screen.getByRole('option', { name: /X-ASR 480ms/ });
+    const cachedOption = screen.getByRole('option', { name: /X-ASR 160ms/ });
+    const liveOption = screen.getByRole('option', { name: /Zipformer/ });
+    expect(liveOption.querySelector('svg.lucide-check')).toBeTruthy();
+    expect(uncachedOption.querySelector('svg.lucide-download')).toBeTruthy();
+    expect(cachedOption.querySelector('svg.lucide-download')).toBeNull();
+    expect(cachedOption.querySelector('svg.lucide-check')).toBeNull();
+
+    fireEvent.keyDown(listbox, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(onDocKeyDown).not.toHaveBeenCalled();
+
+    // Reopen and pick an uncached option: inert until confirmed, header still shows live model.
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('option', { name: /X-ASR 480ms/ }));
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(writes).toEqual([]);
+    expect(screen.getByRole('status').textContent).toContain('Zipformer');
+    expect(trigger.querySelector('svg.lucide-download')).toBeTruthy();
+    expect(screen.getByRole('button',{name:'Download and switch'})).toBeTruthy();
+
+    // Outside click dismisses an open dropdown without switching.
+    fireEvent.click(trigger);
+    expect(screen.getByRole('listbox')).toBeTruthy();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole('listbox')).toBeNull();
+
+    // Pick a cached option and confirm explicit switch.
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('option', { name: /X-ASR 160ms/ }));
+    expect(writes).toEqual([]);
+    const switchButton = screen.getByRole('button',{name:'Switch model'});
+    expect(switchButton.querySelector('svg.lucide-arrow-left-right')).toBeTruthy();
+    fireEvent.click(switchButton);
+    await waitFor(() => expect(requested).toEqual(['x-asr-160']));
+    expect(writes).toEqual(['enable']);
+  } finally {
+    document.removeEventListener('keydown', onDocKeyDown);
+  }
 });
 
-test('pending archive uses actual transfer size and orders model, progress, cancel, then punctuation', async () => {
+test('pending archive keeps current live model in header and orders model, progress, cancel, then punctuation', async () => {
   const pending = {modelId:'x-asr', label:'X-ASR 160ms', revision:'new', source:'https://example.com/asset', totalBytes:120*1048576, downloadBytes:80*1048576, importDirectory:'/test/new'};
   state = {
     ...state,
+    label:'Paraformer INT8 (ZH/EN)',
     status:'downloading',
     bytes:40*1048576,
     transferBytes:pending.downloadBytes,
@@ -184,10 +224,13 @@ test('pending archive uses actual transfer size and orders model, progress, canc
   const progress = await screen.findByRole('progressbar');
   expect(progress.getAttribute('aria-valuenow')).toBe('50');
   expect(screen.getByText('40.0 / 80.0 MiB')).toBeTruthy();
-  const select = screen.getByRole('combobox', { name: 'Model' });
+  expect(screen.getByRole('status').textContent).toContain('Paraformer INT8 (ZH/EN)');
+  expect(screen.queryByText(/Current:/)).toBeNull();
+  const trigger = screen.getByRole('button', { name: /Model/ });
+  expect((trigger as HTMLButtonElement).disabled).toBe(true);
   const cancel = screen.getByRole('button', { name: 'Cancel download' });
   const punct = screen.getByRole('switch', { name: 'Auto punctuation' });
-  expect(select.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(trigger.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(progress.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(cancel.compareDocumentPosition(punct) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
