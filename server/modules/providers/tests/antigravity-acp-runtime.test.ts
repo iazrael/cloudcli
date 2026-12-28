@@ -772,27 +772,14 @@ test('a silent wait on an unfinished tool call is not a wedge', async () => {
   assert.equal(messages.filter((message) => message.kind === 'complete').length, 1);
 });
 
-test('a turn can be aborted while its model catalog is loading', async () => {
+test('a requested model requires a native selector and never loads the global catalog', async () => {
   process.env.AGY_ACP_STUB_MODE = 'acp-turn';
   const { messages, writer } = createWriter();
-  const sessionId = 'sess-acp-abort-catalog';
-  let loading = false;
-  let unblock = () => {};
-  const run = runtime.run('must wait for catalog', { sessionId, cwd: workspaceDir, model: 'test-model' }, writer, {
+  await assert.rejects(runtime.run('must stop', { sessionId: 'missing-selector', cwd: workspaceDir, model: 'test-model' }, writer, {
     ...context,
-    getProviderModels: () => new Promise((resolve) => {
-      unblock = () => resolve({ OPTIONS: [], DEFAULT: 'test-model' });
-      loading = true;
-    }),
-  });
-  try {
-    await waitFor(() => loading);
-    assert.equal(await runtime.abort(sessionId), true);
-    assert.deepEqual(await run, { sessionId: 'acp-conv-1', success: true, aborted: true });
-    assert.ok(!messages.some((message) => message.kind === 'stream_delta'));
-  } finally {
-    unblock();
-  }
+    getProviderModels: async () => assert.fail('unexpected catalog query'),
+  }), /did not advertise/);
+  assert.ok(!messages.some(message => message.kind === 'stream_delta'));
 });
 
 test('consumeReplayChunk consumes the tail with a cursor', async () => {

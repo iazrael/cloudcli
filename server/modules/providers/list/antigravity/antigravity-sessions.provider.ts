@@ -1037,8 +1037,12 @@ export class AntigravitySessionsProvider implements IProviderSessions {
           // Planner entries carry tool invocations, reasoning, and/or the assistant's
           // reply text. Real transcripts emit replies as PLANNER_RESPONSE.
           if (type === 'PLANNER_RESPONSE') {
-            // Historical thinking lacks a matching live identity, so exposing
-            // it makes refresh introduce rows that were absent while streaming.
+            if (typeof entry.thinking === 'string' && entry.thinking.trim()) {
+              normalizedMessages.push(createNormalizedMessage({
+                id: `msg_${providerSessionId}_${stepIndex}_thinking`, sessionId, timestamp: createdAt, provider: PROVIDER,
+                kind: 'thinking', content: entry.thinking, sequence: stepIndex,
+              }));
+            }
 
             if (rawContent) {
               const cleanedContent = cleanAntigravityMessageContent(rawContent, 'assistant');

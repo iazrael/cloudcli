@@ -55,6 +55,32 @@ function runCredentialStoreCommand(command: string, args: string[]): string {
   });
 }
 
+function macKeychainAttributes(run: CredentialStoreCommandRunner): string {
+  return run('security', [
+    'find-generic-password',
+    '-s', ANTIGRAVITY_KEYCHAIN_SERVICE,
+    '-a', ANTIGRAVITY_KEYCHAIN_ACCOUNT,
+  ]);
+}
+
+function credentialStoreDisabled(): boolean {
+  return process.env[SKIP_CREDENTIAL_STORE_ENV] === '1'
+    || LEGACY_SKIP_ENV_VARS.some(name => process.env[name] === '1');
+}
+
+/** Account observations use only the macOS item's modification date, never its secret. */
+export function antigravityKeychainGeneration(run: CredentialStoreCommandRunner = runCredentialStoreCommand): string | null {
+  if (run === runCredentialStoreCommand && (credentialStoreDisabled() || process.platform !== 'darwin')) return null;
+  try {
+    return macKeychainAttributes(run).match(/"mdat"<timedate>=0x([0-9a-f]+)/i)?.[1] ?? null;
+  } catch (error) {
+    if ((error as { status?: number }).status !== 44) {
+      console.warn('[Antigravity] Could not verify keychain modification date');
+    }
+    return null;
+  }
+}
+
 /**
  * macOS login keychain: `security find-generic-password` exits non-zero when
  * the item is missing, so a successful run is the signal. `security` prints
@@ -66,11 +92,7 @@ function runCredentialStoreCommand(command: string, args: string[]): string {
  */
 export function hasMacKeychainCredential(run: CredentialStoreCommandRunner = runCredentialStoreCommand): boolean {
   try {
-    run('security', [
-      'find-generic-password',
-      '-s', ANTIGRAVITY_KEYCHAIN_SERVICE,
-      '-a', ANTIGRAVITY_KEYCHAIN_ACCOUNT,
-    ]);
+    macKeychainAttributes(run);
     return true;
   } catch {
     return false;
@@ -165,10 +187,7 @@ export function hasLinuxSecretServiceCredential(
  * OAuth token file is absent.
  */
 export function hasStoredAntigravityCredential(): boolean {
-  if (
-    process.env[SKIP_CREDENTIAL_STORE_ENV] === '1'
-    || LEGACY_SKIP_ENV_VARS.some((name) => process.env[name] === '1')
-  ) {
+  if (credentialStoreDisabled()) {
     return false;
   }
   if (process.platform === 'darwin') {

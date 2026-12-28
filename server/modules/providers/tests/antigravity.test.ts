@@ -18,6 +18,7 @@ import type { ProviderModelOption } from '@/shared/types.js';
 
 import { AntigravityProviderAuth } from '../list/antigravity/antigravity-auth.provider.js';
 import {
+  antigravityKeychainGeneration,
   hasLinuxSecretServiceCredential,
   hasMacKeychainCredential,
   hasWindowsCredentialManagerCredential,
@@ -25,16 +26,8 @@ import {
 import { getAntigravitySummariesDbPath } from '../list/antigravity/antigravity-data-root.js';
 import { clearEnginePathCache, getEngineVersion } from '../list/antigravity/antigravity-engine-path.js';
 import {
-  ANTIGRAVITY_BUILTIN_MODELS,
   AntigravityProviderModels,
 } from '../list/antigravity/antigravity-models.provider.js';
-import {
-  ANTIGRAVITY_EFFORT_TIERS,
-  dedupeAntigravityVariantModels,
-  findCatalogOptionForModelString,
-  resolveAntigravityModelArgs,
-  stripEffortTierFromLabel,
-} from '../list/antigravity/antigravity-model-effort.js';
 import { AntigravityMcpProvider } from '../list/antigravity/antigravity-mcp.provider.js';
 import { AntigravitySessionSynchronizer } from '../list/antigravity/antigravity-session-synchronizer.provider.js';
 import { AntigravitySkillsProvider } from '../list/antigravity/antigravity-skills.provider.js';
@@ -163,6 +156,15 @@ test('AntigravityProviderAuth only reports authenticated with an OAuth token fil
   }
 });
 
+test('macOS observations use a modification timestamp without requesting password data', () => {
+  assert.equal(antigravityKeychainGeneration((command, args) => {
+    assert.equal(command, 'security');
+    assert.deepEqual(args, ['find-generic-password', '-s', 'gemini', '-a', 'antigravity']);
+    return '"mdat"<timedate>=0x32303236';
+  }), '32303236');
+  assert.equal(antigravityKeychainGeneration(() => 'attributes'), null);
+});
+
 test('credential-store probes detect macOS keychain and Windows Credential Manager logins', () => {
   // macOS: `security find-generic-password` exits non-zero for a missing item,
   // so a successful run alone is the signal.
@@ -267,12 +269,37 @@ test('Linux Secret Service probe detects an agy keyring login', () => {
   }
 });
 
-test('AntigravityProviderModels returns builtin models fallback', async () => {
-  // Isolate from the machine's real Antigravity install: the engine stub is
-  // an empty script, so `agy models` reports no entries and the provider must
-  // fall back to the builtin catalog even where the CLI is installed and
-  // logged in. The engine-path cache is process-wide, so it is cleared around
-  // the fixture or a previous test's resolution would win over the stub.
+test('catalog follows same-chunk ACP updates and retains other models after an effort query fails', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-catalog-'));
+  const engine = path.join(root, 'agy');
+  const restore = withEnvValue('CLOUDCLI_AGY_PATH', engine);
+  clearEnginePathCache();
+  try {
+    await fs.writeFile(engine, `#!/usr/bin/env node
+const readline = require('node:readline');
+const model = { id: 'model', currentValue: 'a', options: [{value:'a'}, {value:'b'}] };
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method } = JSON.parse(line);
+  const frames = method === 'initialize' ? [{ id, result: {} }] : method === 'session/new' ? [
+    { id, result: { sessionId: 's', configOptions: [model] } },
+    { method: 'session/update', params: { sessionId: 's', update: {
+      sessionUpdate: 'config_option_update', configOptions: [{...model, currentValue:'b'}],
+    } } },
+  ] : [{ id, error: { code: -32601, message: 'unavailable' } }];
+  process.stdout.write(frames.map(frame => JSON.stringify({jsonrpc:'2.0', ...frame})).join('\\n') + '\\n');
+});
+`, { mode: 0o755 });
+    const catalog = await new AntigravityProviderModels().getSupportedModels();
+    assert.equal(catalog.DEFAULT, 'b');
+    assert.deepEqual(catalog.OPTIONS.map(row => row.value), ['a', 'b']);
+  } finally {
+    restore();
+    clearEnginePathCache();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('AntigravityProviderModels offers only the engine default when ACP cannot be queried', async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'antigravity-models-'));
   const restoreAgyPath = withEnvValue('CLOUDCLI_AGY_PATH', path.join(tempRoot, 'agy'));
   await fs.writeFile(path.join(tempRoot, 'agy'), '#!/bin/sh\n', { mode: 0o755 });
@@ -282,7 +309,7 @@ test('AntigravityProviderModels returns builtin models fallback', async () => {
     const definition = await models.getSupportedModels();
     assert.ok(definition.OPTIONS.length > 0);
     assert.ok(definition.DEFAULT);
-    assert.ok(definition.OPTIONS.some((m) => m.value === 'gemini-4-argon'));
+    assert.ok(definition.OPTIONS.some((m) => m.value === 'default'));
   } finally {
     restoreAgyPath();
     clearEnginePathCache();
@@ -291,7 +318,7 @@ test('AntigravityProviderModels returns builtin models fallback', async () => {
 });
 
 test('AntigravityProviderModels retries the CLI once the fallback cache expires', async () => {
-  // The builtin catalog is only a stopgap while `agy models` is failing
+  // The builtin catalog is only a stopgap while ACP discovery is failing
   // (cold start, slow fetch). It must not pin the picker to a stale list
   // for five minutes, so the fallback TTL expires fast; 0 makes the
   // retry immediate in this test. The loader is injected, so the cache is
@@ -307,12 +334,12 @@ test('AntigravityProviderModels retries the CLI once the fallback cache expires'
   });
 
   const fallback = await models.getSupportedModels();
-  assert.ok(fallback.OPTIONS.some((m) => m.value === 'gemini-4-argon'));
+  assert.ok(fallback.OPTIONS.some((m) => m.value === 'default'));
 
   // The expired fallback is served at once while the CLI is re-queried
   // behind it; the call after that refresh gets the real catalog.
   const stale = await models.getSupportedModels();
-  assert.ok(stale.OPTIONS.some((m) => m.value === 'gemini-4-argon'));
+  assert.ok(stale.OPTIONS.some((m) => m.value === 'default'));
 
   let refreshed = stale;
   for (let i = 0; i < 100 && refreshed !== cliCatalog; i += 1) {
@@ -324,7 +351,7 @@ test('AntigravityProviderModels retries the CLI once the fallback cache expires'
 });
 
 test('AntigravityProviderModels never holds a caller behind a hung CLI once it has a catalog', async () => {
-  // Every turn reads the catalog before spawning agy. A CLI whose `models`
+  // A CLI whose catalog
   // query hangs (offline token refresh) must not delay each turn by the
   // query's timeout: the expired catalog is served while the refresh runs.
   let reads = 0;
@@ -346,7 +373,7 @@ test('AntigravityProviderModels never holds a caller behind a hung CLI once it h
   const startedAt = Date.now();
   const [first, second] = await Promise.all([models.getSupportedModels(), models.getSupportedModels()]);
   assert.ok(Date.now() - startedAt < 1_000, 'an expired catalog must be served without waiting on the CLI');
-  assert.ok(first.OPTIONS.some((m) => m.value === 'gemini-4-argon'));
+  assert.ok(first.OPTIONS.some((m) => m.value === 'default'));
   assert.equal(second, first);
   assert.equal(reads, 2, 'concurrent callers share one refresh');
 
@@ -373,318 +400,6 @@ test('AntigravityProviderModels keeps caching a healthy CLI catalog', async () =
   assert.equal(first, cliCatalog);
   assert.equal(second, cliCatalog);
   assert.equal(reads, 1);
-});
-
-test('ANTIGRAVITY_BUILTIN_MODELS collapses multi-tier families and keeps fixed models', () => {
-  assert.equal(ANTIGRAVITY_BUILTIN_MODELS.DEFAULT, 'gemini-4-argon');
-
-  const values = ANTIGRAVITY_BUILTIN_MODELS.OPTIONS.map((option) => option.value);
-  for (const expected of [
-    'gemini-4-neon',
-    'gemini-4-carbon',
-    'gemini-4-argon',
-    'gemini-4-hydrogen',
-    'gemini-pro-orchestrator-neon',
-    'gemini-pro-orchestrator',
-    'gemini-pro-orchestrator-argon',
-    'gemini-3.8-flash',
-    'claude-opus-5-5',
-    'claude-sonnet-5-5',
-    'gpt-oss-120b-medium',
-  ]) {
-    assert.ok(values.includes(expected), `${expected} must be listed`);
-  }
-  // A retired CLI id must not linger in the stopgap catalog.
-  assert.ok(!values.includes('gemini-pro-orchestrator-g1-pro'));
-  // Multi-tier families collapse to base ids; the single-variant gpt-oss
-  // row keeps its real agy id.
-  assert.equal(
-    values.filter((value) => value !== 'gpt-oss-120b-medium' && /-(low|medium|high|xhigh|max)$/?.test(value)).length,
-    0,
-    `no suffixed ids may survive: ${JSON.stringify(values)}`,
-  );
-
-  const argon = ANTIGRAVITY_BUILTIN_MODELS.OPTIONS.find((o) => o.value === 'gemini-4-argon');
-  assert.equal(argon?.label, 'Gemini 4 Argon');
-  assert.equal(argon?.description, 'Google Gemini 4 Argon');
-  assert.equal(argon?.effort?.encoding, 'model-suffix');
-  assert.deepEqual(argon?.effort?.values.map((v) => v.value), ['low', 'medium', 'high']);
-  assert.equal(argon?.effort?.default, 'high');
-
-  const hydrogen = ANTIGRAVITY_BUILTIN_MODELS.OPTIONS.find((o) => o.value === 'gemini-4-hydrogen');
-  assert.equal(hydrogen?.label, 'Gemini 4 Hydrogen');
-  assert.equal(hydrogen?.effort?.encoding, 'model-suffix');
-  assert.deepEqual(hydrogen?.effort?.values.map((v) => v.value), ['low', 'medium', 'high', 'xhigh']);
-  assert.equal(hydrogen?.effort?.default, 'high');
-
-  const neon = ANTIGRAVITY_BUILTIN_MODELS.OPTIONS.find((o) => o.value === 'gemini-4-neon');
-  assert.equal(neon?.label, 'Gemini 4 Neon');
-  assert.equal(neon?.description, 'Google Gemini 4 Neon');
-  assert.deepEqual(neon?.effort?.values.map((v) => v.value), ['low', 'medium', 'high', 'xhigh']);
-
-  const carbon = ANTIGRAVITY_BUILTIN_MODELS.OPTIONS.find((o) => o.value === 'gemini-4-carbon');
-  assert.equal(carbon?.label, 'Gemini 4 Carbon');
-  assert.deepEqual(carbon?.effort?.values.map((v) => v.value), ['low', 'medium', 'high']);
-
-  // The three orchestrator rows are separate passthrough models, not tiers.
-  for (const value of ['gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator', 'gemini-pro-orchestrator-argon']) {
-    const orchestrator = ANTIGRAVITY_BUILTIN_MODELS.OPTIONS.find((o) => o.value === value);
-    assert.ok(orchestrator, `${value} must be listed`);
-    assert.equal(orchestrator?.effort, undefined);
-  }
-
-  // Claude tiers became adjustable in the current agy catalog, unlike
-  // older releases where sonnet was a passthrough.
-  const opus = ANTIGRAVITY_BUILTIN_MODELS.OPTIONS.find((o) => o.value === 'claude-opus-5-5');
-  assert.deepEqual(opus?.effort?.values.map((v) => v.value), ['low', 'medium', 'high']);
-
-  // Models without adjustable tiers carry no effort config at all, so the
-  // WebUI hides the Reasoning menu for them.
-  const gptOss = ANTIGRAVITY_BUILTIN_MODELS.OPTIONS.find((o) => o.value === 'gpt-oss-120b-medium');
-  assert.equal(gptOss?.label, 'GPT-OSS 120B (Medium)');
-  assert.equal(gptOss?.effort, undefined);
-});
-
-test('dedupeAntigravityVariantModels merges CLI variant rows into base models', () => {
-  const options = dedupeAntigravityVariantModels([
-    { value: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
-    { value: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
-    { value: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
-    { value: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
-    { value: 'gemini-3.8-flash-max', label: 'Gemini 3.8 Flash (Max)' },
-    { value: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
-    { value: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)' },
-    { value: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' },
-    { value: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (Thinking)' },
-    { value: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' },
-  ]);
-
-  // Multi-tier family collapses; passthrough and single-variant rows keep
-  // their original ids, interleaved in first-appearance order.
-  assert.deepEqual(
-    options.map((option) => option.value),
-    ['gemini-4-hydrogen', 'gemini-3.8-flash', 'claude-sonnet-4-6', 'gpt-oss-120b-medium'],
-  );
-
-  const hydrogen = options[0];
-  assert.equal(hydrogen?.label, 'Gemini 4 Hydrogen');
-  assert.equal(hydrogen?.effort?.encoding, 'model-suffix');
-  assert.deepEqual(hydrogen?.effort?.values.map((v) => v.value), ['low', 'medium', 'high', 'xhigh']);
-  assert.equal(hydrogen?.effort?.default, 'high');
-
-  const flash = options[1];
-  assert.equal(flash?.label, 'Gemini 3.8 Flash');
-  assert.equal(flash?.effort?.encoding, 'model-suffix');
-  assert.deepEqual(flash?.effort?.values.map((v) => v.value), ['low', 'medium', 'high', 'max']);
-  assert.deepEqual([...ANTIGRAVITY_EFFORT_TIERS], ['low', 'medium', 'high', 'xhigh', 'max']);
-  assert.equal(flash?.effort?.default, 'high');
-
-  // Fixed-tier and passthrough models keep their original row with no
-  // effort config, so the WebUI hides their Reasoning menu.
-  const claude = options[2];
-  assert.equal(claude?.label, 'Claude Sonnet 4.6 (Thinking)');
-  assert.equal(claude?.effort, undefined);
-  const gptOss = options[3];
-  assert.equal(gptOss?.label, 'GPT-OSS 120B (Medium)');
-  assert.equal(gptOss?.effort, undefined);
-});
-
-test('stripEffortTierFromLabel only removes tier qualifiers', () => {
-  assert.equal(stripEffortTierFromLabel('Gemini 3.8 Flash (High)'), 'Gemini 3.8 Flash');
-  assert.equal(stripEffortTierFromLabel('Gemini 4 Hydrogen (XHigh)'), 'Gemini 4 Hydrogen');
-  assert.equal(stripEffortTierFromLabel('Gemini 4 Hydrogen (Max)'), 'Gemini 4 Hydrogen');
-  assert.equal(stripEffortTierFromLabel('Claude Sonnet 4.6 (Thinking)'), 'Claude Sonnet 4.6 (Thinking)');
-  assert.equal(stripEffortTierFromLabel('GPT-OSS 120B'), 'GPT-OSS 120B');
-});
-
-test('resolveAntigravityModelArgs maps catalog selections onto agy arguments', () => {
-  const flashOption: ProviderModelOption = {
-    value: 'gemini-3.7-flash',
-    label: 'Gemini 3.7 Flash',
-    effort: {
-      default: 'high',
-      values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
-      encoding: 'model-suffix',
-    },
-  };
-  const hydrogenOption: ProviderModelOption = {
-    value: 'gemini-4-hydrogen',
-    label: 'Gemini 4 Hydrogen',
-    effort: {
-      default: 'high',
-      values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'xhigh' }, { value: 'max' }],
-      encoding: 'model-suffix',
-    },
-  };
-  const proOption: ProviderModelOption = {
-    value: 'gemini-3.1-pro',
-    label: 'Gemini 3.1 Pro',
-    effort: {
-      default: 'high',
-      values: [{ value: 'low' }, { value: 'high' }],
-      encoding: 'model-suffix',
-    },
-  };
-  const fixedOption: ProviderModelOption = { value: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' };
-  const claudeOption: ProviderModelOption = { value: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (Thinking)' };
-
-  // Base model + chosen tier -> suffixed id, no flag.
-  assert.deepEqual(
-    resolveAntigravityModelArgs('gemini-3.7-flash', 'medium', flashOption),
-    { model: 'gemini-3.7-flash-medium' },
-  );
-  assert.deepEqual(
-    resolveAntigravityModelArgs('gemini-4-hydrogen', 'xhigh', hydrogenOption),
-    { model: 'gemini-4-hydrogen-xhigh' },
-  );
-  assert.deepEqual(
-    resolveAntigravityModelArgs('gemini-4-hydrogen', 'max', hydrogenOption),
-    { model: 'gemini-4-hydrogen-max' },
-  );
-  // 'default' (or absent) resolves through the family default tier.
-  assert.deepEqual(
-    resolveAntigravityModelArgs('gemini-3.7-flash', 'default', flashOption),
-    { model: 'gemini-3.7-flash-high' },
-  );
-  assert.deepEqual(
-    resolveAntigravityModelArgs('gemini-3.7-flash', undefined, flashOption),
-    { model: 'gemini-3.7-flash-high' },
-  );
-  // A tier the family lacks snaps to the default instead of an invalid id.
-  assert.deepEqual(
-    resolveAntigravityModelArgs('gemini-3.1-pro', 'medium', proOption),
-    { model: 'gemini-3.1-pro-high' },
-  );
-  // Legacy suffixed ids rewrite within their family.
-  assert.deepEqual(
-    resolveAntigravityModelArgs('gemini-3.7-flash-high', 'low', flashOption),
-    { model: 'gemini-3.7-flash-low' },
-  );
-  // Cataloged models without effort support run with their id verbatim; a
-  // stale effort choice is dropped and no id is ever invented.
-  assert.deepEqual(
-    resolveAntigravityModelArgs('gpt-oss-120b-medium', 'high', fixedOption),
-    { model: 'gpt-oss-120b-medium' },
-  );
-  assert.deepEqual(
-    resolveAntigravityModelArgs('claude-sonnet-4-6', 'high', claudeOption),
-    { model: 'claude-sonnet-4-6' },
-  );
-  assert.deepEqual(
-    resolveAntigravityModelArgs('claude-sonnet-4-6', 'default', claudeOption),
-    { model: 'claude-sonnet-4-6' },
-  );
-  // Models missing from the catalog (user-defined custom ones) keep the
-  // --effort flag channel.
-  assert.deepEqual(
-    resolveAntigravityModelArgs('my-custom-model', 'low', undefined),
-    { model: 'my-custom-model', effort: 'low' },
-  );
-  // An unknown suffixed id is never rewritten into an id agy may not have.
-  assert.deepEqual(
-    resolveAntigravityModelArgs('gemini-3.7-flash-high', 'low', undefined),
-    { model: 'gemini-3.7-flash-high' },
-  );
-  // No model at all still forwards a valid effort flag.
-  assert.deepEqual(resolveAntigravityModelArgs(undefined, 'low', undefined), { effort: 'low' });
-  assert.deepEqual(resolveAntigravityModelArgs(undefined, undefined, undefined), {});
-});
-
-test('findCatalogOptionForModelString resolves ids, suffixed ids, and display labels', () => {
-  const options = dedupeAntigravityVariantModels([
-    { value: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
-    { value: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
-    { value: 'gemini-4-hydrogen-max', label: 'Gemini 4 Hydrogen (Max)' },
-    { value: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
-    { value: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)' },
-    { value: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' },
-    { value: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (Thinking)' },
-    { value: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' },
-  ]);
-  const flash = options.find((option) => option.value === 'gemini-3.8-flash');
-  const hydrogen = options.find((option) => option.value === 'gemini-4-hydrogen');
-
-  // Exact catalog id.
-  assert.deepEqual(findCatalogOptionForModelString('gemini-3.8-flash', options), { option: flash, labelTier: null });
-  // Legacy suffixed id reduces to its base family.
-  assert.deepEqual(findCatalogOptionForModelString('gemini-3.8-flash-low', options), { option: flash, labelTier: null });
-  assert.deepEqual(findCatalogOptionForModelString('gemini-4-hydrogen-xhigh', options), { option: hydrogen, labelTier: null });
-  // Display label with a tier qualifier — the form agy's own picker writes
-  // into settings.json and the form that poisons session rows. The label's
-  // tier rides along as recorded user intent.
-  assert.deepEqual(findCatalogOptionForModelString('Gemini 3.8 Flash (Medium)', options), { option: flash, labelTier: 'medium' });
-  assert.deepEqual(findCatalogOptionForModelString('Gemini 4 Hydrogen (XHigh)', options), { option: hydrogen, labelTier: 'xhigh' });
-  assert.deepEqual(findCatalogOptionForModelString('Gemini 4 Hydrogen (Max)', options), { option: hydrogen, labelTier: 'max' });
-  // Bare display label.
-  assert.deepEqual(findCatalogOptionForModelString('Gemini 3.8 Flash', options), { option: flash, labelTier: null });
-  // Fixed-tier and passthrough rows match on their verbatim label.
-  assert.deepEqual(
-    findCatalogOptionForModelString('GPT-OSS 120B (Medium)', options),
-    {
-      option: options.find((option) => option.value === 'gpt-oss-120b-medium'),
-      labelTier: 'medium',
-    },
-  );
-  assert.deepEqual(
-    findCatalogOptionForModelString('Claude Sonnet 4.6 (Thinking)', options),
-    {
-      option: options.find((option) => option.value === 'claude-sonnet-4-6'),
-      labelTier: null,
-    },
-  );
-  // Surrounding whitespace must not leak into the match or the spawn id.
-  assert.deepEqual(
-    findCatalogOptionForModelString('  claude-sonnet-4-6  ', options),
-    { option: options.find((option) => option.value === 'claude-sonnet-4-6'), labelTier: null },
-  );
-  // Unknown ids and labels stay unknown so custom models keep their channel.
-  assert.equal(findCatalogOptionForModelString('my-custom-gpt', options), null);
-  assert.equal(findCatalogOptionForModelString('', options), null);
-});
-
-test('a display label plus effort resolves to the family id without the --effort flag', () => {
-  // Regression pin for the poisoned-row spawn: the label must ride the
-  // model-suffix channel, never the flag channel agy rejects.
-  const options = dedupeAntigravityVariantModels([
-    { value: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
-    { value: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)' },
-    { value: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' },
-  ]);
-  const resolved = findCatalogOptionForModelString('Gemini 3.8 Flash (Medium)', options);
-
-  assert.deepEqual(
-    resolveAntigravityModelArgs('Gemini 3.8 Flash (Medium)', 'medium', resolved?.option),
-    { model: 'gemini-3.8-flash-medium' },
-  );
-  // Without any tier the family default applies; applying the label's own
-  // tier is the runtime wiring's job (it passes labelTier as the effort).
-  assert.deepEqual(
-    resolveAntigravityModelArgs('Gemini 3.8 Flash (Medium)', undefined, resolved?.option),
-    { model: 'gemini-3.8-flash-high' },
-  );
-});
-
-test('non-family label rows resolve onto their catalog id, not the label', () => {
-  // The claude passthrough and the fixed-tier gpt-oss row carry no effort
-  // family, but a label-form row must still spawn the real id — agy knows
-  // no model by its display label.
-  const options = dedupeAntigravityVariantModels([
-    { value: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (Thinking)' },
-    { value: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' },
-  ]);
-
-  for (const [raw, expected] of [
-    ['Claude Sonnet 4.6 (Thinking)', 'claude-sonnet-4-6'],
-    ['claude-sonnet-4-6', 'claude-sonnet-4-6'],
-    ['GPT-OSS 120B (Medium)', 'gpt-oss-120b-medium'],
-  ] as const) {
-    const resolved = findCatalogOptionForModelString(raw, [...options]);
-    assert.deepEqual(
-      resolveAntigravityModelArgs(raw, 'high', resolved?.option),
-      { model: expected },
-      raw,
-    );
-  }
 });
 
 test('AntigravitySkillsProvider returns correct skill roots', async () => {
@@ -1722,7 +1437,7 @@ test('AntigravitySessionsProvider fetchHistory returns empty for unknown session
   }
 });
 
-test('AntigravitySessionsProvider fetchHistory omits history-only thinking alongside companion text and tool calls', async () => {
+test('AntigravitySessionsProvider fetchHistory shows thinking alongside companion text and tool calls', async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-data-planner-'));
   const sessionId = 'session-planner-combo';
   const transcriptDir = path.join(tempRoot, 'brain', sessionId, '.system_generated', 'logs');
@@ -1762,13 +1477,15 @@ test('AntigravitySessionsProvider fetchHistory omits history-only thinking along
   try {
     const sessions = new AntigravitySessionsProvider();
     const result = await sessions.fetchHistory(sessionId, {});
-    assert.equal(result.total, 3); // user prompt + text message + tool_use
+    assert.equal(result.total, 4);
     assert.equal(result.messages[0]?.role, 'user');
-    assert.equal(result.messages[1]?.kind, 'text');
-    assert.equal(result.messages[1]?.role, 'assistant');
-    assert.equal(result.messages[1]?.content, 'I will list the directory contents to see the structure.');
-    assert.equal(result.messages[2]?.kind, 'tool_use');
-    assert.equal(result.messages[2]?.toolName, 'run_command');
+    assert.equal(result.messages[1]?.kind, 'thinking');
+    assert.equal(result.messages[1]?.content, entries[1].thinking);
+    assert.equal(result.messages[2]?.kind, 'text');
+    assert.equal(result.messages[2]?.role, 'assistant');
+    assert.equal(result.messages[2]?.content, 'I will list the directory contents to see the structure.');
+    assert.equal(result.messages[3]?.kind, 'tool_use');
+    assert.equal(result.messages[3]?.toolName, 'run_command');
   } finally {
     restoreDataDir();
     await fs.rm(tempRoot, { recursive: true, force: true });
@@ -1928,40 +1645,12 @@ test('AntigravitySessionSynchronizer indexes only top-level summaries and archiv
   }
 });
 
-test('AntigravityProviderModels reads the default model from the overridden data root', async () => {
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-models-'));
-  // Empty mocked home: only the env-overridden root holds settings.json, so
-  // the settings fallback must resolve through the shared data root.
-  const emptyHome = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-models-home-'));
-  const restoreDataDir = withEnvValue('CLOUDCLI_ANTIGRAVITY_DATA_DIR', tempRoot);
-  const restoreHomedir = mock.method(os, 'homedir', () => emptyHome);
-
-  try {
-    await fs.writeFile(
-      path.join(tempRoot, 'settings.json'),
-      JSON.stringify({ model: 'fixture-model-from-settings' }),
-      'utf8',
-    );
-
-    const models = new AntigravityProviderModels();
-    const active = await models.getCurrentActiveModel();
-    assert.equal(active.model, 'fixture-model-from-settings');
-
-    // agy stores the full suffixed id; the reported model matches the
-    // base-model catalog, so the picker can resolve a label for it.
-    await fs.writeFile(
-      path.join(tempRoot, 'settings.json'),
-      JSON.stringify({ model: 'gemini-3.7-flash-medium' }),
-      'utf-8',
-    );
-    const suffixed = await models.getCurrentActiveModel();
-    assert.equal(suffixed.model, 'gemini-3.7-flash');
-  } finally {
-    restoreHomedir.mock.restore();
-    restoreDataDir();
-    await fs.rm(tempRoot, { recursive: true, force: true });
-    await fs.rm(emptyHome, { recursive: true, force: true });
-  }
+test('AntigravityProviderModels reads native defaults without guessing from a label in settings.json', async () => {
+  const catalog = (value: string) => ({ DEFAULT: value, OPTIONS: [{ value, label: 'Display label' }] });
+  const models = new AntigravityProviderModels(10, async () => catalog('global'),
+    id => id === 'open' ? catalog('live') : null);
+  assert.equal((await models.getCurrentActiveModel('open')).model, 'live');
+  assert.equal((await models.getCurrentActiveModel('closed')).model, 'global');
 });
 
 test('AntigravityProviderAuth validates token expiry and extracts the account email', async () => {

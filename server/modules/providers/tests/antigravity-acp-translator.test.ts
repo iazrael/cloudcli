@@ -55,13 +55,27 @@ test('closeOpenSegment emits the final stream_end at a turn boundary', () => {
   assert.equal(translator.closeOpenSegment(), null, 'second close is a no-op');
 });
 
-test('thought chunks are dropped for print parity', () => {
+test('native thought step ids match transcript rows and non-text frames stay out', () => {
+  const translator = new AntigravityAcpTranslator();
+  translator.setSessionId('native');
+  const frame = (type: string) => update({ sessionUpdate: 'agent_thought_chunk', messageId: 'step-4', content: { type, text: 'details' } });
+  assert.equal(translator.translate(frame('text')).messages[0].id, 'msg_native_4_thinking');
+  assert.deepEqual(translator.translate(frame('resource')).messages, []);
+});
+
+test('thought chunks share a row until prose or tool activity', () => {
   const translator = new AntigravityAcpTranslator();
   const thought = translator.translate(update({
     sessionUpdate: 'agent_thought_chunk',
     content: { type: 'text', text: 'thinking' },
   }));
-  assert.equal(thought.messages.length, 0);
+  assert.equal(thought.messages[0].kind, 'thinking');
+  const next = () => translator.translate(update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: ' more' } }));
+  assert.equal(next().messages[0].id, thought.messages[0].id);
+  translator.translate(update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answer' } }));
+  const after = next().messages;
+  assert.deepEqual(after.map(row => row.kind), ['stream_end', 'thinking']);
+  assert.notEqual(after[1].id, thought.messages[0].id);
 });
 
 test('tool_call_update completed flattens text and diff content blocks', () => {

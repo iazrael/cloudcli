@@ -147,6 +147,7 @@ const createTestService = (options: {
     settings,
     resolveProvider: (provider) => ({
       models: {
+        getSessionCatalog: (id: string) => id === 'live' ? createModels('native') : null,
         getSupportedModels: async () => {
           options.onCatalogRead?.(provider);
           return createModels(`${provider}-default`);
@@ -161,6 +162,16 @@ const createTestService = (options: {
 
   return { service, catalog, sessions, settings };
 };
+
+test('live catalog respects the custom model filter and does not manufacture missing sessions', async () => {
+  const { service } = createTestService();
+  await service.createCustomModel('antigravity', { model: 'Custom', id: 'custom' });
+  const read = () => service.getSessionCatalog('antigravity', 'live')?.OPTIONS.map(row => row.value);
+  assert.equal(service.getSessionCatalog('antigravity', 'closed'), null);
+  assert.deepEqual(read(), ['native', 'custom']);
+  await service.setCustomModelsOnly('antigravity', true);
+  assert.deepEqual(read(), ['custom']);
+});
 
 test('provider catalogs merge source-controlled defaults with custom persistence rows', async () => {
   const calls: LLMProvider[] = [];

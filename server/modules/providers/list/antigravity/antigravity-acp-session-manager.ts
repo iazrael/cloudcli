@@ -31,7 +31,9 @@ import type { SessionDynamicMcpServer } from '@/shared/types.js';
 import { readObjectRecord, readOptionalString, sanitizeLeafDirectoryName } from '@/shared/utils.js';
 
 import { getAntigravityAcpDataRoot, getAntigravityCliDataDirArgs, getAntigravityDataRoot } from './antigravity-data-root.js';
+import { AntigravityAcpModelConfig } from './antigravity-acp-model-config.js';
 import { buildAntigravitySubprocessEnv } from './antigravity-subprocess-env.js';
+import { beginAntigravityAccountObservation } from './antigravity-account-observation.js';
 import {
   AntigravityAcpClient,
   AcpConnectionClosedError,
@@ -168,9 +170,7 @@ type AcpSessionHandle = {
   /** agy conversation id (equals the ACP session id). */
   sessionId: string;
   availableModeIds: string[];
-  currentModelId: string | null;
-  /** The engine's settable model ids (tier-suffixed families included). */
-  availableModelIds: string[];
+  modelConfig: AntigravityAcpModelConfig;
   /**
    * How this turn got its conversation: `started` (session/new), `resumed`
    * (session/load, which replays the history as live frames), or `reused`
@@ -356,6 +356,7 @@ export class AntigravityAcpSessionManager {
 
     const opening = new AbortController();
     this.opening.set(appSessionId, opening);
+    let accountObservation: ReturnType<typeof beginAntigravityAccountObservation> | undefined;
     try {
       if (existing) await this.stopAndWait(existing);
       opening.signal.throwIfAborted();
@@ -375,6 +376,7 @@ export class AntigravityAcpSessionManager {
         // from agy's own config reads its caller's session id from here.
         env[EXECUTION_SESSION_ENV] = appSessionId;
       }
+      accountObservation = beginAntigravityAccountObservation(this.enginePath);
       const client = new AntigravityAcpClient({
         enginePath: this.enginePath,
         args: spawnArgs,
@@ -398,15 +400,23 @@ export class AntigravityAcpSessionManager {
         clientCapabilities: { fs: { readTextFile: true, writeTextFile: true } },
       });
       const workspace = { cwd: options.cwd, mcpServers };
+      // A native handle must own notifications immediately after the result
+      // frame, even when stdout delivers result + update in the same chunk.
+      // Pre-response updates cannot override the later handshake snapshot.
+      const acceptSession = (result: unknown) => {
+        opening.signal.throwIfAborted();
+        session.handle = this.toHandle(client, readObjectRecord(result), resumeId);
+        this.trackBackgroundCommands(appSessionId, session, session.handle.sessionId);
+      };
       const payload = readObjectRecord(resumeId
-        ? await client.request('session/load', { ...workspace, sessionId: resumeId })
-        : await client.request('session/new', workspace));
+        ? await client.request('session/load', { ...workspace, sessionId: resumeId }, undefined, acceptSession)
+        : await client.request('session/new', workspace, undefined, acceptSession));
       opening.signal.throwIfAborted();
-      if (client.isClosed()) throw new Error('Antigravity ACP closed during setup');
-      session.handle = this.toHandle(client, payload, resumeId);
-      this.trackBackgroundCommands(appSessionId, session, session.handle.sessionId);
+      if (client.isClosed() || !session.handle) throw new Error('Antigravity ACP closed during setup');
+      accountObservation.succeeded(payload);
       return session.handle;
     } catch (error) {
+      if (!opening.signal.aborted) accountObservation?.failed(error);
       const failed = this.sessions.get(appSessionId);
       if (failed && failed !== existing) {
         failed.busy = false;
@@ -553,6 +563,11 @@ export class AntigravityAcpSessionManager {
     }
   }
 
+  /** The models facet reads a live handle only; discovery never starts or revives a process. */
+  getSessionCatalog(appSessionId: string) {
+    return this.sessions.get(appSessionId)?.handle?.modelConfig.catalog() ?? null;
+  }
+
   private trackBackgroundCommands(appSessionId: string, session: ManagedSession, sessionId: string): void {
     session.client.onNotification(({ method, params }) => {
       if (method !== 'session/update') return;
@@ -588,18 +603,15 @@ export class AntigravityAcpSessionManager {
     }
     const modes = readObjectRecord(payload?.modes);
     const modeList = Array.isArray(modes?.availableModes) ? modes.availableModes : [];
-    const models = readObjectRecord(payload?.models);
-    const modelList = Array.isArray(models?.availableModels) ? models.availableModels : [];
+    const modelConfig = new AntigravityAcpModelConfig(payload);
+    modelConfig.observe(client, sessionId);
     return {
       client,
       sessionId,
       availableModeIds: modeList
         .map((mode) => readOptionalString(readObjectRecord(mode)?.id))
         .filter((id): id is string => Boolean(id)),
-      currentModelId: readOptionalString(models?.currentModelId) ?? null,
-      availableModelIds: modelList
-        .map((model) => readOptionalString(readObjectRecord(model)?.modelId))
-        .filter((id): id is string => Boolean(id)),
+      modelConfig,
       continuity: resumeId ? 'resumed' : 'started',
     };
   }

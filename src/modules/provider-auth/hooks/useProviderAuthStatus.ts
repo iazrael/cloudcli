@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 import { api } from '@/shared/api';
 import type {
@@ -40,7 +40,14 @@ const createInitialProviderAuthStatusFor = (
   loading: boolean,
 ): ProviderAuthStatus => (
   cachedProviderAuthStatus[provider]
-    ? { ...cachedProviderAuthStatus[provider] }
+    ? {
+      ...cachedProviderAuthStatus[provider]!,
+      // Preserve the installed-set optimization, but not account evidence
+      // from an old Settings dialog: login may have changed meanwhile.
+      ...(provider === 'antigravity' && cachedProviderAuthStatus[provider]?.antigravityAccount
+        ? { antigravityAccount: { state: 'unknown' }, email: null }
+        : {}),
+    }
     : createInitialProviderAuthStatus(loading)
 );
 
@@ -62,6 +69,7 @@ type ProviderAuthStatusPayload = {
   loginCommand?: string | null;
   subscriptionOverride?: ProviderAuthSubscriptionOverride | null;
   installedVersion?: string | null;
+  antigravityAccount?: ProviderAuthStatus['antigravityAccount'];
 };
 
 type ProviderAuthStatusApiResponse = {
@@ -94,6 +102,7 @@ const toProviderAuthStatus = (
   // Servers older than this field leave it out; keep it absent rather than
   // claiming the version is unknown.
   ...(payload.installedVersion !== undefined ? { installedVersion: payload.installedVersion } : {}),
+  ...(payload.antigravityAccount ? { antigravityAccount: payload.antigravityAccount } : {}),
 });
 
 type UseProviderAuthStatusOptions = {
@@ -106,6 +115,8 @@ export function useProviderAuthStatus(
   const [providerAuthStatus, setProviderAuthStatus] = useState<ProviderAuthStatusMap>(() => (
     createInitialProviderAuthStatusMap(initialLoading)
   ));
+
+  const antigravityStatusRevision = useRef(0);
 
   const setProviderLoading = useCallback((provider: LLMProvider) => {
     setProviderAuthStatus((previous) => ({
@@ -126,6 +137,8 @@ export function useProviderAuthStatus(
   }, []);
 
   const checkProviderAuthStatus = useCallback(async (provider: LLMProvider): Promise<ProviderAuthStatus> => {
+    const revision = provider === 'antigravity' ? ++antigravityStatusRevision.current : 0;
+    const current = () => provider !== 'antigravity' || revision === antigravityStatusRevision.current;
     setProviderLoading(provider);
 
     try {
@@ -141,14 +154,16 @@ export function useProviderAuthStatus(
           loading: false,
           error: FALLBACK_STATUS_ERROR,
         };
-        setProviderStatus(provider, status);
+        if (current()) setProviderStatus(provider, status);
         return status;
       }
 
       const payload = (await response.json()) as ProviderAuthStatusApiResponse;
       const status = toProviderAuthStatus(payload.data);
-      cachedProviderAuthStatus[provider] = status;
-      setProviderStatus(provider, status);
+      if (current()) {
+        cachedProviderAuthStatus[provider] = status;
+        setProviderStatus(provider, status);
+      }
       return status;
     } catch (caughtError) {
       console.error(`Error checking ${provider} auth status:`, caughtError);
@@ -161,7 +176,7 @@ export function useProviderAuthStatus(
         loading: false,
         error: toErrorMessage(caughtError),
       };
-      setProviderStatus(provider, status);
+      if (current()) setProviderStatus(provider, status);
       return status;
     }
   }, [setProviderLoading, setProviderStatus]);

@@ -87,14 +87,6 @@ export function getAntigravitySummariesDbPath(): string {
 }
 
 /**
- * Resolves the `settings.json` file where agy persists the user's default
- * model. Consumed by the models provider's default-model fallback.
- */
-export function getAntigravitySettingsPath(): string {
-  return path.join(getAntigravityDataRoot(), 'settings.json');
-}
-
-/**
  * Resolves the OAuth token file written by a completed `agy` login — the only
  * file that counts as authenticated. Consumed by the auth provider.
  */

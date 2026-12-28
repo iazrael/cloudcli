@@ -12,6 +12,10 @@ vi.mock('@/shared/hooks/useProviderCapabilities', () => ({
 vi.mock('@/shared/api', () => ({
   api: {
     providers: {
+      sessionModels: async (_provider: string, sessionId: string) => Response.json({ success: true, data: {
+        models: sessionId === 'live-one' ? { DEFAULT: 'live-model',
+          OPTIONS: [{ value: 'live-model', label: 'Live', effort: { values: [{value:'deep'}] } }] } : null,
+      } }),
       setSessionActiveModel: save,
       setSessionActivePermissionMode: savePermissionMode,
     },
@@ -20,6 +24,7 @@ vi.mock('@/shared/api', () => ({
     },
   },
   authenticatedFetch: async (url: string) => {
+    if (url.includes('/sessions/live-') && url.endsWith('/active-model')) return Response.json({success: true, data: {source:'default'}});
     if (url.endsWith('/active-model')) {
       if (url.includes('/bot-default/')) {
         return Response.json({
@@ -35,6 +40,7 @@ vi.mock('@/shared/api', () => ({
       }
       return Response.json({ success: true, data: { model: url.includes('/two/') ? 'other' : 'original' } });
     }
+    if (url.endsWith('/sessions/live-one/active-effort')) return Response.json({ success: true, data: { effort: 'deep' } });
     if (url.endsWith('/active-effort')) return Response.json({ success: true, data: { effort: 'high' } });
     return Response.json({ success: true, data: { models: {
       DEFAULT: 'other',
@@ -157,4 +163,26 @@ test('Bot sessions inherit server permissionMode instead of leaking global provi
   expect(result.current.permissionMode).toBe('bypassPermissions');
   expect(localStorage.getItem('permissionMode-bot-accept')).toBe('bypassPermissions');
   expect(savePermissionMode).toHaveBeenCalledWith('claude', 'bot-accept', 'bypassPermissions');
+});
+
+test('resident Antigravity capabilities belong only to the open composer; global model library remains unchanged', async () => {
+  const { result, rerender } = renderHook((id: string) => useChatProviderState({
+    selectedSession: { id, __provider: 'antigravity' }, selectedProject: null,
+  }), { initialProps: 'live-one' });
+  act(() => { result.current.setProvider('antigravity'); });
+  await waitFor(() => expect(result.current.currentProviderModelOptions.map(row => row.value)).toEqual(['live-model']));
+  expect(result.current.currentProviderEffortOptions.map(row => row.value)).toEqual(['deep']);
+  expect(result.current.providerModelCatalog.antigravity?.DEFAULT).toBe('other');
+  expect(localStorage.getItem('antigravity-model')).not.toBe('live-model');
+  save.mockResolvedValueOnce(Response.json({ success: true, data: { model: 'live-model' } }));
+  await act(async () => { await result.current.selectProviderModel('antigravity', 'live-model', 'live-one'); });
+  await act(async () => { await result.current.selectProviderEffort('antigravity', 'deep', 'live-one'); });
+  expect(result.current.currentProviderEffort).toBe('deep');
+  expect(localStorage.getItem('antigravity-model')).not.toBe('live-model');
+  expect(localStorage.getItem('antigravity-effort')).not.toBe('deep');
+  rerender('live-two');
+  await waitFor(() => expect(result.current.currentProviderModelOptions.map(row => row.value)).toContain('other'));
+  expect(result.current.currentProviderModelOptions.map(row => row.value)).not.toContain('live-model');
+  expect(result.current.currentProviderModel).toBe('other');
+  expect(result.current.currentProviderEffort).not.toBe('deep');
 });

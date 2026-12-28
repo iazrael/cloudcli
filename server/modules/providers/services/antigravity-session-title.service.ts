@@ -12,10 +12,6 @@ import {
   getAntigravityAcpDataRoot,
   getAntigravitySummariesDbPath,
 } from '../list/antigravity/antigravity-data-root.js';
-import {
-  findCatalogOptionForModelString,
-  splitModelEffortSuffix,
-} from '../list/antigravity/antigravity-model-effort.js';
 import { ANTIGRAVITY_BUILTIN_MODELS } from '../list/antigravity/antigravity-models.provider.js';
 import {
   ANTIGRAVITY_TITLE_EFFORT,
@@ -107,19 +103,8 @@ async function fallbackToNativeTitle(target: AntigravitySessionTitleTarget): Pro
 }
 
 function hasAntigravityTitleModel(models: ProviderModelsDefinition): boolean {
-  const matched = findCatalogOptionForModelString(ANTIGRAVITY_TITLE_MODEL, models.OPTIONS);
-  if (!matched) {
-    return false;
-  }
-  if (matched.option.value === ANTIGRAVITY_TITLE_MODEL) {
-    return true;
-  }
-  const { base, effort } = splitModelEffortSuffix(ANTIGRAVITY_TITLE_MODEL);
-  if (matched.option.value !== base) {
-    return false;
-  }
-  const requiredTier = effort ?? ANTIGRAVITY_TITLE_EFFORT;
-  return matched.option.effort?.values.some((entry) => entry.value === requiredTier) === true;
+  return models.OPTIONS.some(option => option.value === ANTIGRAVITY_TITLE_MODEL
+    && (!option.effort || option.effort.values.some(row => row.value === ANTIGRAVITY_TITLE_EFFORT)));
 }
 
 function titleTimeoutError(): AppError {
@@ -285,7 +270,7 @@ export const antigravitySessionTitleService = {
   },
 
   /**
-   * Records whether the account's live `agy models` catalog offers `gemini-helium-low`.
+   * Records whether the account's live ACP catalog offers `gemini-helium`.
    * Ignores the static builtin fallback so a transient CLI probe failure does not
    * falsely mark the title model unavailable.
    */

@@ -74,10 +74,6 @@ import {
   readInvokedAgentSpecs,
   readSpawnReceipts,
 } from './antigravity-subagent.js';
-import {
-  findCatalogOptionForModelString,
-  resolveAntigravityModelArgs,
-} from './antigravity-model-effort.js';
 import type { AntigravityAcpClient } from './antigravity-acp-client.js';
 import { AntigravityAcpSessionManager, readMaxResidentSessions } from './antigravity-acp-session-manager.js';
 import { AntigravityAcpTranslator } from './antigravity-acp-translator.js';
@@ -323,6 +319,10 @@ export function classifyBufferedReplay(
  * lifetime (an engine reinstall takes effect on restart).
  */
 let acpManagerInstance: AntigravityAcpSessionManager | null = null;
+/** Read the live chat picker without creating or waking an engine. */
+export const readAntigravitySessionCatalog = (appSessionId: string) =>
+  acpManagerInstance?.getSessionCatalog(appSessionId) ?? null;
+
 const getAcpManager = (): AntigravityAcpSessionManager => {
   if (!acpManagerInstance) {
     const enginePath = tryResolveEnginePath() ?? '';
@@ -696,19 +696,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         }));
       }
 
-      // Model and effort resolution, shared with the print path's flag
-      // building: the merged catalog decides whether a base model id encodes
-      // effort as an id suffix. A catalog lookup failure degrades to raw ids.
-      const model = readOptionalString(options.model);
-      const effort = readOptionalString(options.effort);
-      const catalog = model ? await new Promise<Awaited<ReturnType<ProviderRuntimeContext['getProviderModels']>> | null>((resolve) => {
-        const onAbort = () => resolve(null);
-        cancellation.signal.addEventListener('abort', onAbort, { once: true });
-        void context.getProviderModels().then(resolve, () => resolve(null)).finally(() => {
-          cancellation.signal.removeEventListener('abort', onAbort);
-        });
-      }) : null;
-      cancellation.signal.throwIfAborted();
+      const catalog = handle.modelConfig.catalog();
       if (catalog) {
         antigravitySessionTitleService.syncModelAvailability(catalog);
       }
@@ -724,18 +712,6 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           });
         }
       };
-      // Start Chinese title generation in parallel as soon as the native
-      // session id is bound so it does not wait for the entire first turn.
-      enqueueSessionTitle();
-      const resolvedModel = model && catalog
-        ? findCatalogOptionForModelString(model, catalog.OPTIONS)
-        : null;
-      const modelArgs = resolveAntigravityModelArgs(
-        model,
-        effort ?? resolvedModel?.labelTier ?? undefined,
-        resolvedModel?.option,
-      );
-
       // Only launch flags can enable bypass mode. A mode change must be
       // acknowledged before the engine can receive the prompt.
       const targetMode = permissionMode === 'acceptEdits' ? 'accept-edits'
@@ -754,32 +730,11 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       }
       cancellation.signal.throwIfAborted();
 
-      // Model selection, best effort: agy's ACP model ids carry the effort
-      // tier as a suffix, so the catalog-resolved family and tier are joined
-      // and matched against the session's available list; an unknown
-      // combination keeps the engine's current model. The real-engine
-      // acceptance pass verifies the switch actually takes effect.
-      let modelChangedForTurn = false;
-      if (modelArgs.model) {
-        const candidates = [
-          modelArgs.effort ? `${modelArgs.model}-${modelArgs.effort}` : null,
-          modelArgs.model,
-        ].filter((id): id is string => Boolean(id));
-        const target = handle.availableModelIds.length > 0
-          ? candidates.find((id) => handle.availableModelIds.includes(id)) ?? null
-          : null;
-        if (target && handle.currentModelId !== target) {
-          try {
-            await handle.client.request('session/set_model', { sessionId: handle.sessionId, modelId: target });
-            handle.currentModelId = target;
-            modelChangedForTurn = true;
-          } catch (error) {
-            if (handle.client.isClosed()) throw error;
-            console.warn(`[AntigravityAcp] set_model ${target} failed; keeping ${handle.currentModelId}:`, error);
-          }
-        }
-      }
-
+      const selection = await handle.modelConfig.select(
+        handle.client, handle.sessionId, readOptionalString(options.model) ?? undefined,
+        readOptionalString(options.effort) ?? undefined, cancellation.signal,
+      );
+      let modelChangedForTurn = selection.changed;
       // Baseline for the engine's recorded active context window (`gen_metadata`
       // in `conversations/<id>.db`). After a mid-session model switch the DB
       // still holds the previous model's row until this turn's generation lands,
@@ -1039,6 +994,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           try {
             const history = await historyReader.fetchHistory(capturedSessionId, { limit: 6 });
             const tail = history.messages
+              .filter(message => message.kind !== 'thinking')
               .slice(-4)
               .map((message) => String(message.content ?? ''))
               .filter((text) => text.length > 0)
@@ -1566,7 +1522,10 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       await seedBoundSpawnIds();
       cancellation.signal.throwIfAborted();
       notes.markTurnLoopActive(true);
+      selection.verifyBeforePrompt();
       let promptPromise = sendPrompt(promptWithAttachments);
+      // Start title generation only after the first prompt passed selection checks.
+      enqueueSessionTitle();
 
       type AcpRaceOutcome =
         | { ended: 'response'; result: unknown }

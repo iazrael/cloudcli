@@ -145,7 +145,7 @@ export const PROVIDER_CATALOG = {
   antigravity: {
     permissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
     defaultPermissionMode: 'default',
-    defaultModel: 'gemini-4-argon',
+    defaultModel: 'default',
     supportsImages: true,
     supportsFiles: true,
     supportsAbort: true,

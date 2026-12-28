@@ -305,15 +305,6 @@ export type ProviderModelOption = {
       value: string;
       description?: string;
     }[];
-    /**
-     * Marks effort tiers the provider CLI encodes as model-id suffixes
-     * (antigravity's `gemini-3.7-flash-medium`) instead of a separate effort
-     * flag. The antigravity models facet sets this on variant-family base
-     * models; the antigravity runtime reads it to append the chosen tier to
-     * the model id rather than passing `--effort`. Omitted for models that
-     * take the CLI's own effort flag.
-     */
-    encoding?: 'model-suffix';
   };
 };
 
@@ -964,6 +955,19 @@ export type ProviderAuthStatus = {
    * existing consumers that never look for it are unaffected.
    */
   subscriptionOverride?: ProviderAuthSubscriptionOverride;
+  /**
+   * Antigravity-only account evidence. 'stored' means local credentials
+   * exist but ACP has not verified this generation. 'verified' is the most
+   * recent successful real session handshake, not a fresh online check.
+   * 'auth_required' denotes an explicit ACP rejection; 'unknown' is absent
+   * or inconclusive evidence. Optional tier is provider-reported, never
+   * inferred from quota or email. observedAt is epoch milliseconds.
+   */
+  antigravityAccount?: {
+    state: 'stored' | 'verified' | 'auth_required' | 'unknown';
+    tier?: string;
+    observedAt?: number;
+  };
 };
 
 // ---------------------------

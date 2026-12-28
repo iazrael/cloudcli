@@ -77,7 +77,7 @@ function handle(frame) {
       result: {
         sessionId,
         modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] },
-        models: { currentModelId: 'gemini-4-neon-high', availableModels: [{ modelId: 'gemini-4-neon-high' }] },
+        configOptions: [{ id: 'model', currentValue: 'gemini-4-neon', options: [{value:'gemini-4-neon'}] }],
       },
     });
     return;
@@ -89,12 +89,12 @@ function handle(frame) {
       result: {
         sessionId,
         modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] },
-        models: { currentModelId: 'gemini-4-neon-high', availableModels: [{ modelId: 'gemini-4-neon-high' }] },
+        configOptions: [{ id: 'model', currentValue: 'gemini-4-neon', options: [{value:'gemini-4-neon'}] }],
       },
     });
     return;
   }
-  if (method === 'session/set_mode' || method === 'session/set_model') {
+  if (method === 'session/set_mode') {
     send({ id, result: {} });
     return;
   }
@@ -125,6 +125,7 @@ function handle(frame) {
       send({ id, result: { stopReason: 'end_turn', usage: { totalTokens: 7 } } });
       return;
     }
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Checking' } } } });
     send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OK' } } } });
     send({ id, result: { stopReason: 'end_turn', usage: { totalTokens: 42 } } });
   }
@@ -326,7 +327,19 @@ test('chat.send drives the full WebUI path over ACP: REST session → WS stream 
   const ws = await connectWebSocket();
   try {
     const appSessionId = await createAppSession('hello from e2e');
+    const catalog = (id: string) => fetch(`http://127.0.0.1:${serverPort}/api/providers/antigravity/sessions/${id}/models`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    assert.equal((await catalog('bad%20id')).status, 400);
+    const readCatalog = async () => {
+      const body = await (await catalog(appSessionId)).json() as { data: { models: { DEFAULT: string } | null } };
+      return body.data.models;
+    };
+    assert.equal(await readCatalog(), null);
     sendChat(ws, appSessionId, 'hello from e2e');
+    const thought = await waitFor(ws, msg => msg.kind === 'thinking', 'thinking', appSessionId);
+    assert.equal(thought.content, 'Checking');
+    assert.equal((await readCatalog())?.DEFAULT, 'gemini-4-neon');
 
     const delta = await waitFor(ws, (msg) => msg.kind === 'stream_delta', 'stream_delta', appSessionId);
     assert.equal(delta.content, 'OK');

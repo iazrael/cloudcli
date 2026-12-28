@@ -286,7 +286,11 @@ const convId = process.env.AGY_TEST_CONV_ID;
 const blobGemini = Buffer.from(process.env.AGY_TEST_BLOB_GEMINI, 'hex');
 const blobClaude = Buffer.from(process.env.AGY_TEST_BLOB_CLAUDE, 'hex');
 
-let currentModel = 'gemini-4-neon-high';
+let currentModel = 'gemini-4-neon';
+const configOptions = () => [
+  { id: 'model', currentValue: currentModel, options: [{value:'gemini-4-neon'}, {value:'claude-sonnet-5-5'}] },
+  { id: 'thought_level', currentValue: 'high', options: [{value:'high'}] },
+];
 let genIdx = 0;
 
 function writeRow(blob) {
@@ -321,20 +325,14 @@ process.stdin.on('data', (chunk) => {
         result: {
           sessionId: convId,
           modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] },
-          models: {
-            currentModelId: currentModel,
-            availableModels: [
-              { modelId: 'gemini-4-neon-high' },
-              { modelId: 'claude-sonnet-5-5-high' },
-            ],
-          },
+          configOptions: configOptions(),
         },
       });
     } else if (frame.method === 'session/set_mode') {
       send({ jsonrpc: '2.0', id: frame.id, result: {} });
-    } else if (frame.method === 'session/set_model') {
-      currentModel = frame.params.modelId;
-      send({ jsonrpc: '2.0', id: frame.id, result: {} });
+    } else if (frame.method === 'session/set_config_option') {
+      currentModel = frame.params.value;
+      send({ jsonrpc: '2.0', id: frame.id, result: { configOptions: configOptions() } });
     } else if (frame.method === 'session/prompt') {
       const isClaude = currentModel.startsWith('claude-');
       const catalogCeiling = isClaude ? 1000000 : 1048576;
@@ -381,29 +379,7 @@ const createWriter = (): { messages: NormalizedMessage[]; writer: ProviderRuntim
 const createContext = (): ProviderRuntimeContext => ({
   normalizeMessage: () => [],
   isProviderInstalled: async () => true,
-  getProviderModels: async () => ({
-    OPTIONS: [
-      {
-        value: 'gemini-4-neon',
-        label: 'Gemini 4 Neon',
-        effort: {
-          default: 'high',
-          values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
-          encoding: 'model-suffix',
-        },
-      },
-      {
-        value: 'claude-sonnet-5-5',
-        label: 'Claude Sonnet 5.5',
-        effort: {
-          default: 'high',
-          values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
-          encoding: 'model-suffix',
-        },
-      },
-    ],
-    DEFAULT: 'gemini-4-neon',
-  }),
+  getProviderModels: async () => assert.fail('ACP reads its own model configuration'),
   resolveProviderSessionId: () => null,
   resolveResumeModel: async () => undefined,
 });

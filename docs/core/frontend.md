@@ -1,5 +1,5 @@
 # 前端架构（Frontend）
-> 基准：e3ab0bb65 / 2026-12-28
+> 基准：2ed7f6e0c / 2026-12-28
 > **核心文档**：改动 `src/shared/**` 或聊天渲染/性能相关代码时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -10,6 +10,10 @@ Bot 列表和会话栏通过 Bot 摘要读取议程未读提醒数（`agendaUnre
 聊天输入框和快捷设置共用 `useProjectSlashCommands`，仅在当前引擎声明 `supportsContextClearing` 时显示内建 `/clear`。
 
 聊天和定时任务的多行输入框共用 `src/shared/utils.ts` 中的 `resizeComposerTextarea`，按行高、内边距和最大高度计算尺寸，保留滚动位置。聊天输入框紧凑态高度上限为移动端 3 行（`5.5rem`）/ 桌面端 6 行（`10rem`），iOS 虚拟键盘态不超过 `5.5rem`，超过 2 行时显示全屏编辑按钮。
+
+## Antigravity 聊天与账户
+
+聊天框打开会话和回合结束时加载该会话的模型目录。切换前可从新聊天目录读取目标模型的独立档位，切换后以当前会话公布的档位为准。会话独有的选项不写入新聊天偏好。思考文字复用可折叠的 Reasoning 组件和展示开关。设置页分别展示本地凭据、最近一次握手验证、需要登录和未知状态。数据来源见 [Provider 架构](providers.md#antigravity-原生模型和账户)。
 
 ## 技术栈与入口
 

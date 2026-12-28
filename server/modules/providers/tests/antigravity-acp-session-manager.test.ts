@@ -60,7 +60,7 @@ function handle(frame) {
     if (mode === 'load-fails') {
       send({ jsonrpc: '2.0', id: frame.id, error: { code: -32000, message: 'no such conversation' } });
     } else {
-      send({ jsonrpc: '2.0', id: frame.id, result: { sessionId: frame.params.sessionId, modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] }, models: { currentModelId: 'gemini-4-neon-high' } } });
+      send({ jsonrpc: '2.0', id: frame.id, result: { sessionId: frame.params.sessionId, modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] }, configOptions: [{ id: 'model', currentValue: 'neon', options: [{value:'neon'}] }] } });
     }
     return;
   }
@@ -69,7 +69,7 @@ function handle(frame) {
     const conversations = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'conversations');
     fs.mkdirSync(conversations, { recursive: true });
     fs.writeFileSync(path.join(conversations, sessionId + '.db'), 'stub conversation');
-    send({ jsonrpc: '2.0', id: frame.id, result: { sessionId, modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] }, models: { currentModelId: 'gemini-4-neon-high' } } });
+    send({ jsonrpc: '2.0', id: frame.id, result: { sessionId, modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] }, configOptions: [{ id: 'model', currentValue: 'neon', options: [{value:'neon'}] }] } });
     return;
   }
   if (frame.method === 'session/prompt') {
@@ -121,7 +121,7 @@ test('acquire opens a session and reports its facts', async () => {
     const handle = await manager.acquire('app-1', { cwd: stubDir });
     assert.equal(handle.sessionId, 'new-conv');
     assert.equal(handle.continuity, 'started');
-    assert.equal(handle.currentModelId, 'gemini-4-neon-high');
+    assert.equal(handle.modelConfig.catalog()?.DEFAULT, 'neon');
     assert.equal(manager.size, 1);
 
     // A second acquire reuses the resident process (same client object).

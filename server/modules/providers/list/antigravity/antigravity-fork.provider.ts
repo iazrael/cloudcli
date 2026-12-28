@@ -32,11 +32,7 @@ import {
   getAntigravityDataRoot,
 } from './antigravity-data-root.js';
 import { tryResolveEnginePath } from './antigravity-engine-path.js';
-import {
-  findCatalogOptionForModelString,
-  resolveAntigravityModelArgs,
-} from './antigravity-model-effort.js';
-import { AntigravityProviderModels } from './antigravity-models.provider.js';
+import { AntigravityAcpModelConfig } from './antigravity-acp-model-config.js';
 import { AntigravitySessionsProvider } from './antigravity-sessions.provider.js';
 import { buildAntigravitySubprocessEnv } from './antigravity-subprocess-env.js';
 import { forkHistoryPath, readCanonicalAntigravityTranscript } from './antigravity-transcript.provider.js';
@@ -108,6 +104,7 @@ async function withFork<T>(
     client: AntigravityAcpClient,
     sessionId: string,
     forkResult: Record<string, unknown>,
+    config: AntigravityAcpModelConfig,
   ) => Promise<T>,
   afterExit?: (sessionId: string, consumed: T) => Promise<T>,
 ): Promise<T> {
@@ -182,12 +179,19 @@ async function withFork<T>(
       meta.antigravity = { systemPrompt: { append: systemPromptAppend } };
     }
     // Let an in-flight fork settle even on cancellation so cleanup knows its id.
+    const config = new AntigravityAcpModelConfig({});
     const result = readObjectRecord(await client.request('session/fork', {
       cwd,
       mcpServers: [],
       sessionId: source,
       ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}),
-    }, 60_000));
+    }, 60_000, response => {
+      const payload = readObjectRecord(response);
+      if (disposable && typeof payload?.sessionId === 'string') {
+        config.update(payload.configOptions);
+        config.observe(client, payload.sessionId);
+      }
+    }));
     const id = result?.sessionId;
     if (typeof id !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)
       || id === source || existing.has(id) || existing.has(`${id}.db`)) {
@@ -202,7 +206,7 @@ async function withFork<T>(
       signal.throwIfAborted();
       signal.addEventListener('abort', abort, { once: true });
     }
-    const consumed = await consume(client, id, result ?? {});
+    const consumed = await consume(client, id, result ?? {}, config);
     signal?.removeEventListener('abort', abort);
     await shutdownClient();
     const output = afterExit ? await afterExit(id, consumed) : consumed;
@@ -284,32 +288,6 @@ function handleSideQuestionPermission(request: { params: unknown }): Record<stri
   return { outcome: { outcome: 'cancel' } };
 }
 
-async function resolveSideQuestionModelTarget(
-  requestedModel: string,
-  availableModelIds: readonly string[],
-): Promise<string | null> {
-  if (availableModelIds.includes(requestedModel)) {
-    return requestedModel;
-  }
-  const catalog = await new AntigravityProviderModels().getSupportedModels().catch((error: unknown) => {
-    console.warn('[Antigravity] Model catalog unavailable, using requested model:', error instanceof Error ? error.name : 'unknown');
-    return null;
-  });
-  const resolved = catalog ? findCatalogOptionForModelString(requestedModel, catalog.OPTIONS) : null;
-  const modelArgs = resolveAntigravityModelArgs(
-    requestedModel,
-    resolved?.labelTier ?? undefined,
-    resolved?.option,
-  );
-  const candidates = [
-    modelArgs.model && modelArgs.effort ? `${modelArgs.model}-${modelArgs.effort}` : null,
-    modelArgs.model,
-  ].filter((id): id is string => Boolean(id));
-  const exact = candidates.find((id) => availableModelIds.includes(id));
-  if (exact) return exact;
-  return availableModelIds.find((id) => id.startsWith(`${requestedModel}-`)) ?? null;
-}
-
 /**
  * Runtime side questions run on a disposable ACP process with an isolated
  * `strict` settings directory (`--cli_dir_name`), allowing only read-only
@@ -331,7 +309,7 @@ export async function askAntigravitySideQuestion(
         systemPromptAppend: SIDE_QUESTION_SYSTEM_PROMPT_APPEND,
         onPermissionRequest: handleSideQuestionPermission,
       },
-      async (client, sessionId, forkResult) => {
+      async (client, sessionId, forkResult, config) => {
         const modes = readObjectRecord(forkResult.modes);
         const currentModeId = readOptionalString(modes?.currentModeId);
         const availableModeIds = Array.isArray(modes?.availableModes)
@@ -343,25 +321,7 @@ export async function askAntigravitySideQuestion(
           await client.request('session/set_mode', { sessionId, modeId: 'default' });
         }
 
-        const requestedModel = readOptionalString(request.model);
-        const models = readObjectRecord(forkResult.models);
-        const currentModelId = readOptionalString(models?.currentModelId);
-        const availableModelIds = Array.isArray(models?.availableModels)
-          ? models.availableModels
-              .map((model) => readOptionalString(readObjectRecord(model)?.modelId))
-              .filter((id): id is string => Boolean(id))
-          : [];
-        if (requestedModel && availableModelIds.length > 0) {
-          const target = await resolveSideQuestionModelTarget(requestedModel, availableModelIds);
-          if (target && target !== currentModelId) {
-            try {
-              await client.request('session/set_model', { sessionId, modelId: target });
-            } catch (error) {
-              if (client.isClosed()) throw error;
-              console.warn(`[AntigravitySideQuestion] set_model ${target} failed; keeping ${currentModelId}:`, error);
-            }
-          }
-        }
+        const selection = await config.select(client, sessionId, readOptionalString(request.model) ?? undefined, undefined, request.signal);
 
         let sawToolSinceLastText = false;
         const unsubscribe = client.onNotification(({ method, params }) => {
@@ -387,6 +347,7 @@ export async function askAntigravitySideQuestion(
         });
 
         try {
+          selection.verifyBeforePrompt();
           const result = readObjectRecord(await client.request('session/prompt', {
             sessionId,
             prompt: [{ type: 'text', text: request.question }],

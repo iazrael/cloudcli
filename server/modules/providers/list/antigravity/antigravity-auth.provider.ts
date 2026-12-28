@@ -13,6 +13,7 @@ import type { IProviderAuth } from '@/shared/interfaces.js';
 import type { CliVersionProbe, ProviderAuthStatus, ProviderQuotaData } from '@/shared/types.js';
 import { extractEmailFromJwt } from '@/shared/utils.js';
 
+import { readAntigravityAccountObservation } from './antigravity-account-observation.js';
 import { hasStoredAntigravityCredential } from './antigravity-credential-store.js';
 import { getAntigravityOauthTokenPath } from './antigravity-data-root.js';
 import { getEngineVersion, tryResolveEnginePath } from './antigravity-engine-path.js';
@@ -210,7 +211,18 @@ export class AntigravityProviderAuth implements IProviderAuth {
 
     const version = getEngineVersion();
     const credential = readAntigravityCredential();
-    const authenticated = credential !== null && isCredentialValid(credential);
+    const locallyValid = credential !== null && isCredentialValid(credential);
+    const observed = readAntigravityAccountObservation(enginePath);
+    // A keychain-only observation already matched the item's modification date.
+    // An unreadable or opaque token file has no attributable account.
+    const evidence = (credential?.accessToken || credential?.refreshToken || !fs.existsSync(getAntigravityOauthTokenPath()))
+      ? observed : undefined;
+    // A successful handshake is scoped to the same stored credential
+    // generation. Don't claim verification if the local credential expired.
+    const antigravityAccount = evidence?.state === 'auth_required' || (locallyValid && evidence)
+      ? evidence
+      : { state: locallyValid ? 'stored' as const : 'unknown' as const };
+    const authenticated = locallyValid && antigravityAccount.state !== 'auth_required';
     const expired = credential !== null && !isCredentialValid(credential);
 
     return {
@@ -218,11 +230,14 @@ export class AntigravityProviderAuth implements IProviderAuth {
       provider: 'antigravity',
       installedVersion: version,
       authenticated,
+      antigravityAccount,
       email: authenticated ? credential?.email ?? null : null,
       method: authenticated ? (version ? `Google Antigravity CLI ${version}` : 'Google OAuth') : null,
       error: authenticated
         ? undefined
-        : (expired
+        : (antigravityAccount.state === 'auth_required'
+          ? 'Antigravity ACP requires login. Run `agy` in your terminal to log in again.'
+          : expired
           ? 'Antigravity CLI login has expired. Run `agy` in your terminal to log in again.'
           : 'Antigravity CLI is not logged in. Run `agy` in your terminal to log in.'),
       loginCommand: 'agy',

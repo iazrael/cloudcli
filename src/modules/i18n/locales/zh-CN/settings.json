@@ -707,7 +707,14 @@
       "disconnected": "已断开",
       "checkingAuth": "正在检查认证状态...",
       "loggedInAs": "登录为 {{email}}",
-      "authenticatedUser": "已认证用户"
+      "authenticatedUser": "已认证用户",
+      "antigravity": {
+        "stored": {"badge": "本地已登录", "description": "已找到本地登录凭据，尚未通过 ACP 验证。"},
+        "verified": {"badge": "ACP 已验证", "description": "最近一次 ACP 会话已成功建立。"},
+        "auth_required": {"badge": "需要登录", "description": "ACP 要求重新登录。"},
+        "unknown": {"badge": "未验证", "description": "当前 ACP 登录状态未知。"},
+        "lastTier": "最近检测到的套餐"
+      }
     },
     "account": {
       "claude": {

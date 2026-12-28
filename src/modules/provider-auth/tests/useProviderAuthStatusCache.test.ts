@@ -71,4 +71,48 @@ describe('useProviderAuthStatus cache', () => {
     const remounted = renderHook(() => useProviderAuthStatus());
     expect(remounted.result.current.providerAuthStatus.cursor.installed).toBe(false);
   });
+  it('does not re-display a cached plan on remount before a fresh auth status', async () => {
+    authStatusMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      success: true,
+      data: {
+        installed: true,
+        authenticated: true,
+        email: 'fixture@example.test',
+        antigravityAccount: {state: 'verified', tier: 'Google AI Pro', observedAt: Date.now()},
+      },
+    }), {status: 200}));
+
+    const first = renderHook(() => useProviderAuthStatus());
+    await act(async () => {
+      await first.result.current.checkProviderAuthStatus('antigravity');
+    });
+    expect(first.result.current.providerAuthStatus.antigravity.antigravityAccount?.tier).toBe('Google AI Pro');
+    first.unmount();
+
+    const remounted = renderHook(() => useProviderAuthStatus());
+    expect(remounted.result.current.providerAuthStatus.antigravity.antigravityAccount).toEqual({state: 'unknown'});
+    expect(remounted.result.current.providerAuthStatus.antigravity.email).toBeNull();
+  });
+
+  it('ignores a slow old Antigravity status after a newer status has returned', async () => {
+    let resolveOld!: (response: Response) => void;
+    authStatusMock.mockImplementationOnce(() => new Promise<Response>(resolve => {resolveOld = resolve;}));
+    authStatusMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      success: true,
+      data: {installed: true, authenticated: false, antigravityAccount: {state: 'auth_required'}},
+    }), {status: 200}));
+    const {result} = renderHook(() => useProviderAuthStatus());
+    let old!: Promise<unknown>;
+    act(() => {old = result.current.checkProviderAuthStatus('antigravity');});
+    await act(async () => {await result.current.checkProviderAuthStatus('antigravity');});
+    await act(async () => {
+      resolveOld(new Response(JSON.stringify({
+        success: true,
+        data: {installed: true, authenticated: true, antigravityAccount: {state: 'verified', tier: 'Old Plan'}},
+      }), {status: 200}));
+      await old;
+    });
+    expect(result.current.providerAuthStatus.antigravity.antigravityAccount).toEqual({state: 'auth_required'});
+  });
+
 });

@@ -99,3 +99,34 @@ describe('AccountContent subscription override notice', () => {
     expect(screen.queryByTestId(NOTICE)).toBeNull();
   });
 });
+
+describe('Antigravity account evidence', () => {
+  it('labels local credentials without claiming an ACP verification or a plan', () => {
+    render(<AccountContent agent="antigravity" authStatus={apiKeyStatus({
+      method: 'Google OAuth',
+      email: 'fixture@example.test',
+      antigravityAccount: {state: 'stored'},
+    })} onLogin={() => {}} />);
+    expect(screen.getByText('Stored login')).toBeTruthy();
+    expect(screen.getByText('fixture@example.test')).toBeTruthy();
+    expect(screen.queryByTestId('antigravity-account-tier')).toBeNull();
+  });
+
+  it('renders only the plan from the most recent passive verified ACP session', () => {
+    render(<AccountContent agent="antigravity" authStatus={apiKeyStatus({
+      method: 'Google OAuth',
+      antigravityAccount: {state: 'verified', tier: 'Google AI Pro', observedAt: 1},
+    })} onLogin={() => {}} />);
+    expect(screen.getByText('ACP verified')).toBeTruthy();
+    expect(screen.getByTestId('antigravity-account-tier').textContent).toBe('Google AI Pro');
+  });
+
+  it('does not label a transient observation as authenticated ACP or show stale plan', () => {
+    render(<AccountContent agent="antigravity" authStatus={apiKeyStatus({
+      method: 'Google OAuth',
+      antigravityAccount: {state: 'unknown', tier: 'stale'},
+    })} onLogin={() => {}} />);
+    expect(screen.getByText('Unverified')).toBeTruthy();
+    expect(screen.queryByTestId('antigravity-account-tier')).toBeNull();
+  });
+});

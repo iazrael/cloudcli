@@ -59,13 +59,7 @@ rl.on('line', async (line) => {
     result = {
       sessionId,
       modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'plan' }] },
-      models: {
-        currentModelId: 'gemini-4-neon-high',
-        availableModels: [
-          { modelId: 'gemini-4-neon-high' },
-          { modelId: 'gemini-4-flash-medium' },
-        ],
-      },
+      configOptions: [{ id: 'model', currentValue: 'neon', options: [{value:'neon'}, {value:'gemini-4-flash'}] }],
     };
     if (params.sessionId !== sessionId) {
       fs.mkdirSync(path.join(dataDir, 'conversations'), { recursive: true });
@@ -80,6 +74,9 @@ rl.on('line', async (line) => {
       }
       db.close();
     }
+  }
+  if (method === 'session/set_config_option') {
+    result = { configOptions: [{ id: 'model', currentValue: params.value, options: [{value:params.value}] }] };
   }
   if (method === 'session/close') {
     fs.appendFileSync(path.join(dataDir, 'closed.log'), params.sessionId + '\\n');
@@ -245,7 +242,7 @@ test('Antigravity forks preserve turn boundaries and side questions use strict r
   process.env.TEST_CHILD = randomUUID();
   process.env.TEST_PERMISSIONS = '1';
   let streamedWithTools = '';
-  const permResult = await ask(new AbortController(), (text) => { streamedWithTools += text; }, 'gemini-4-flash-medium');
+  const permResult = await ask(new AbortController(), (text) => { streamedWithTools += text; }, 'gemini-4-flash');
   delete process.env.TEST_PERMISSIONS;
   assert.equal(permResult.status, 'done');
   assert.equal(permResult.answer, 'Checking file.\n\nDone.');
@@ -305,10 +302,10 @@ test('Antigravity forks preserve turn boundaries and side questions use strict r
     frames.some((f) => f.method === 'session/fork' && typeof f.params?._meta?.antigravity?.systemPrompt?.append === 'string'),
     'side question fork must pass _meta.antigravity.systemPrompt.append',
   );
-  // Side question switched model via session/set_model.
+  // Side question switched model via session/set_config_option.
   assert.ok(
-    frames.some((f) => f.method === 'session/set_model' && f.params?.modelId === 'gemini-4-flash-medium'),
-    'side question must sync request.model via session/set_model',
+    frames.some((f) => f.method === 'session/set_config_option' && f.params?.value === 'gemini-4-flash'),
+    'side question must sync request.model via session/set_config_option',
   );
   // Side question cancellation sent session/cancel.
   assert.ok(

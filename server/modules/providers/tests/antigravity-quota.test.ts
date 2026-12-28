@@ -86,7 +86,7 @@ test('fetchAntigravityQuota parses agy CLI output into normalized groups and buc
   );
 
   assert.ok(result);
-  assert.equal(executedCommand.join(' '), '--output-format json --print /usage');
+  assert.equal(executedCommand.join(' '), 'usage --json');
   assert.equal(result.groups.length, 2);
 
   const geminiGroup = result.groups[0];

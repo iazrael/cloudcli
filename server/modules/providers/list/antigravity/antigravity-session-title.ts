@@ -8,12 +8,9 @@ import type {
 
 /**
  * Default Antigravity model id for Chinese session title generation.
- * Uses the suffixed `gemini-helium-low` id so `resolveAntigravityModelArgs`
- * forwards it verbatim even when `agy models` falls back to the builtin catalog.
- *
  * Consumers: `antigravity-session-title.service.ts` and unit tests.
  */
-export const ANTIGRAVITY_TITLE_MODEL = 'gemini-helium-low';
+export const ANTIGRAVITY_TITLE_MODEL = 'gemini-helium';
 
 /**
  * Default reasoning effort paired with `ANTIGRAVITY_TITLE_MODEL`.
@@ -135,7 +132,7 @@ function parseAntigravitySessionTitle(rawOutput: string): string {
 
 /**
  * Generates a concise Chinese single-line session title using Antigravity's
- * ephemeral one-shot channel with `gemini-helium-low` by default.
+ * ephemeral one-shot channel with `gemini-helium` by default.
  *
  * Consumers: `antigravity-session-title.service.ts` and unit tests.
  */

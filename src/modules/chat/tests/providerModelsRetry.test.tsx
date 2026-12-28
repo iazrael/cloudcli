@@ -211,3 +211,14 @@ test('removing a custom entry still offered by the engine preserves the selected
   assert.equal(result.current.currentProviderEffort, 'high');
   assert.equal(result.current.currentProviderModelOptions.find((item) => item.value === 'available')?.label, 'Official');
 });
+
+test('an unavailable ACP catalog preserves the saved Antigravity selection', async () => {
+  localStorage.setItem('antigravity-model', 'neon');
+  localStorage.setItem('antigravity-effort', 'high');
+  mockAuthenticatedFetch.mockImplementation(async () => Response.json(modelsPayload('default')));
+  const { result } = renderProviderState();
+  await settleRetries();
+  assert.equal(result.current.providerModelCatalog.antigravity?.DEFAULT, 'default');
+  assert.equal(localStorage.getItem('antigravity-model'), 'neon');
+  assert.equal(localStorage.getItem('antigravity-effort'), 'high');
+});

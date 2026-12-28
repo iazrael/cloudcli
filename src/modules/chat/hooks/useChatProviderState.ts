@@ -331,7 +331,7 @@ export function useChatProviderState({
 
       for (const targetProvider of PROVIDERS) {
         const definition = providerModelCatalog[targetProvider];
-        if (!definition) {
+        if (!definition || (targetProvider === 'antigravity' && definition.DEFAULT === 'default')) {
           continue;
         }
 
@@ -359,6 +359,9 @@ export function useChatProviderState({
     let hasUpdates = false;
 
     for (const targetProvider of PROVIDERS) {
+      // ACP discovery can fail for a single model. Validate before sending,
+      // but never erase the user's choice because its levels were unavailable.
+      if (targetProvider === 'antigravity') continue;
       const currentEffort = providerEfforts[targetProvider] ?? DEFAULT_EFFORT_VALUE;
       const nextEffort = reconcileStoredEffort(targetProvider, providerModels[targetProvider], currentEffort);
       if (nextEffort === currentEffort) {
@@ -495,6 +498,34 @@ export function useChatProviderState({
   const selectedSessionKeyRef = useRef<string | null>(selectedSessionKey);
   selectedSessionKeyRef.current = selectedSessionKey;
 
+  // A resident ACP engine may expose a different selection for each
+  // conversation. Do not put that view in the global catalog/localStorage.
+  const [liveCatalog, setLiveCatalog] = useState<{ key: string; data: ProviderModelsDefinition } | null>(null);
+  const liveCatalogRequest = useRef(0);
+  const agyDefaults = providerModelCatalog.antigravity;
+  const reloadSessionCatalog = useCallback(async () => {
+    const request = ++liveCatalogRequest.current;
+    if (!selectedSessionId || selectedSessionProvider !== 'antigravity' || !selectedSessionKey) return;
+    try {
+      const response = await api.providers.sessionModels('antigravity', selectedSessionId);
+      const body = await response.json() as ProviderModelsApiResponse;
+      if (selectedSessionKeyRef.current !== selectedSessionKey || request !== liveCatalogRequest.current) return;
+      setLiveCatalog(body.success && body.data?.models ? { key: selectedSessionKey, data: body.data.models } : null);
+    } catch {
+      console.warn('[Antigravity] Could not load the session model catalog');
+      if (selectedSessionKeyRef.current === selectedSessionKey && request === liveCatalogRequest.current) setLiveCatalog(null);
+    }
+  }, [selectedSessionId, selectedSessionKey, selectedSessionProvider]);
+  useEffect(() => {
+    let cancelled = false;
+    // Catalog mutations replace the global object; re-read the merged session
+    // view without writing the scoped choices into the global picker.
+    void Promise.resolve().then(() => { if (!cancelled) void reloadSessionCatalog(); });
+    return () => { cancelled = true; };
+  }, [agyDefaults, reloadSessionCatalog]);
+  const sessionCatalog = liveCatalog?.key === selectedSessionKey && provider === selectedSessionProvider
+    ? liveCatalog?.data : null;
+
   const activeSessionSelection = sessionSelection
     && selectedSessionId
     && sessionSelection.sessionId === selectedSessionId
@@ -572,7 +603,7 @@ export function useChatProviderState({
   /**
    * Applies a model choice.
    *
-   * The pick always becomes the per-provider default so the next new chat
+   * A globally available pick becomes the per-provider default so the next new chat
    * inherits it, and — when a session is open — is also recorded against that
    * session so reopening it later restores this model.
    */
@@ -600,7 +631,8 @@ export function useChatProviderState({
         throw new Error('Unable to change the active model for this session.');
       }
       const storedModel = body.data?.model?.trim() || model;
-      if (pickId > (defaultModelVersions.current[targetProvider] ?? 0)) {
+      if ((targetProvider !== 'antigravity' || getModelOption(targetProvider, storedModel))
+        && pickId > (defaultModelVersions.current[targetProvider] ?? 0)) {
         defaultModelVersions.current[targetProvider] = pickId;
         setProviderModel(targetProvider, storedModel);
       }
@@ -640,7 +672,7 @@ export function useChatProviderState({
         });
       }
     }
-  }, [setProviderModel]);
+  }, [getModelOption, setProviderModel]);
 
   /**
    * Applies an effort choice optimistically and persists it for the open
@@ -652,9 +684,15 @@ export function useChatProviderState({
     effort: string,
     sessionId?: string | null,
   ) => {
-    setStoredProviderEffort(targetProvider, effort);
-
     const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    const targetKey = normalizedSessionId ? getSessionSelectionKey(targetProvider, normalizedSessionId) : null;
+    const scopedModel = targetKey && targetKey === selectedSessionKey
+      ? pendingModels[targetKey] ?? sessionModel ?? sessionCatalog?.DEFAULT ?? providerModels[targetProvider]
+      : null;
+    if (!normalizedSessionId || targetProvider !== 'antigravity' || (scopedModel
+      && getModelOption(targetProvider, scopedModel)?.effort?.values.some(row => row.value === effort))) {
+      setStoredProviderEffort(targetProvider, effort);
+    }
     if (!normalizedSessionId) {
       return { scope: 'default' as const, effort };
     }
@@ -719,27 +757,29 @@ export function useChatProviderState({
       }
       throw error;
     }
-  }, [sessionSelection, setStoredProviderEffort]);
+  }, [getModelOption, pendingModels, providerModels, selectedSessionKey, sessionCatalog, sessionModel, sessionSelection, setStoredProviderEffort]);
 
   // The open session's model wins over the per-provider default, so switching
   // sessions shows (and sends) what each session actually runs with.
   const pendingModel = selectedSessionKey ? pendingModels[selectedSessionKey] : undefined;
-  const currentProviderModel = pendingModel ?? sessionModel ?? providerModels[provider];
+  const currentProviderModel = pendingModel ?? sessionModel ?? sessionCatalog?.DEFAULT ?? providerModels[provider];
   const currentProviderEffortOptions = useMemo(() => {
+    if (sessionCatalog) {
+      const option = findCatalogModelOption(sessionCatalog.OPTIONS, currentProviderModel);
+      // ACP advertises levels only for its current model. Before a switch the
+      // isolated catalog has already queried the target's own levels.
+      if (option?.effort || currentProviderModel === sessionCatalog.DEFAULT || !option) return option?.effort?.values ?? [];
+      return getModelOption(provider, currentProviderModel)?.effort?.values ?? [];
+    }
     return getEffortOptionsForModel(provider, currentProviderModel);
-  }, [currentProviderModel, getEffortOptionsForModel, provider]);
+  }, [currentProviderModel, getEffortOptionsForModel, getModelOption, provider, sessionCatalog]);
   const currentProviderEffort = useMemo(() => {
-    return reconcileStoredEffort(
-      provider,
-      currentProviderModel,
-      activeSessionSelection?.effort
-        ?? providerEfforts[provider]
-        ?? DEFAULT_EFFORT_VALUE,
-    );
-  }, [activeSessionSelection?.effort, currentProviderModel, provider, providerEfforts, reconcileStoredEffort]);
+    const preferred = activeSessionSelection?.effort ?? providerEfforts[provider] ?? DEFAULT_EFFORT_VALUE;
+    return currentProviderEffortOptions.some(level => level.value === preferred) ? preferred : DEFAULT_EFFORT_VALUE;
+  }, [activeSessionSelection?.effort, currentProviderEffortOptions, provider, providerEfforts]);
   const currentProviderModelOptions = useMemo(
-    () => providerModelCatalog[provider]?.OPTIONS ?? [],
-    [provider, providerModelCatalog],
+    () => sessionCatalog?.OPTIONS ?? providerModelCatalog[provider]?.OPTIONS ?? [],
+    [provider, providerModelCatalog, sessionCatalog],
   );
 
   // Capability gates for the transcript affordances (edit & resend, fork from
@@ -924,6 +964,7 @@ export function useChatProviderState({
     providerModelsLoading: providerModelsLoading && !providerModelCatalog[provider],
     providerModelsError,
     providerModelsReload: loadProviderModels,
+    reloadSessionCatalog,
     providerModelActions,
     selectProviderModel,
     selectProviderEffort,

@@ -43,7 +43,6 @@ const CATALOG_WITH_HELIUM = {
       label: 'Gemini Helium',
       effort: {
         default: 'high',
-        encoding: 'model-suffix' as const,
         values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
       },
     },
@@ -58,7 +57,6 @@ const CATALOG_WITHOUT_HELIUM = {
       label: 'Gemini Neon',
       effort: {
         default: 'high',
-        encoding: 'model-suffix' as const,
         values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
       },
     },
@@ -77,7 +75,7 @@ test.afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-test('generateAntigravitySessionTitle calls antigravity ephemeral runner with gemini-helium-low and parses Chinese JSON', async () => {
+test('generateAntigravitySessionTitle calls antigravity ephemeral runner with gemini-helium and parses Chinese JSON', async () => {
   const requests: EphemeralAgentPromptRequest[] = [];
   const title = await generateAntigravitySessionTitle(
     {
@@ -142,7 +140,7 @@ test('enqueue generates Chinese title for new session, deduplicates concurrent c
   let calls = 0;
   t.mock.method(antigravitySessionTitleService, 'generateTitle', async (input: { model?: string; effort?: string }) => {
     calls += 1;
-    assert.equal(input.model, 'gemini-helium-low');
+    assert.equal(input.model, 'gemini-helium');
     assert.equal(input.effort, 'low');
     return '排查登录超时问题';
   });
@@ -370,7 +368,7 @@ test('AntigravitySessionSynchronizer tags native titles as engine and title_sour
   antigravitySessionTitleService.syncModelAvailability(CATALOG_WITH_HELIUM);
 });
 
-test('when gemini-helium-low is unavailable in live catalog, enqueue skips and synchronizer preserves native auto-titles', async (t) => {
+test('when gemini-helium is unavailable in live catalog, enqueue skips and synchronizer preserves native auto-titles', async (t) => {
   sessionsDb.createAppSession('app-retired', 'antigravity', directory, '首句');
   sessionsDb.assignProviderSessionId('app-retired', 'native-retired');
 
@@ -384,7 +382,7 @@ test('when gemini-helium-low is unavailable in live catalog, enqueue skips and s
   antigravitySessionTitleService.syncModelAvailability(CATALOG_WITH_HELIUM);
   assert.equal(antigravitySessionTitleService.syncModelAvailability(ANTIGRAVITY_BUILTIN_MODELS), true);
 
-  // Live catalog without gemini-helium-low disables local override and lets native titles apply.
+  // Live catalog without gemini-helium disables local override and lets native titles apply.
   await antigravitySessionTitleService.enqueue({
     appSessionId: 'app-retired',
     nativeSessionId: 'native-retired',

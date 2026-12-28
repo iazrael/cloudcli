@@ -7,8 +7,6 @@
  * probe-verified against agy 1.5.14 (docs/archive/引擎-Antigravity_2026-12-25.md).
  *
  * Parity decisions:
- * - `agent_thought_chunk` is dropped: the print stream exposes no thought
- *   events, so showing them here only would fork the two runtimes' output.
  * - `invoke_subagent` rows are suppressed like the print path's spawn rows.
  *   The engine names each agent's conversation id only in the parent
  *   transcript's spawn receipt, never on the frame, so the runtime binds
@@ -39,6 +37,7 @@ type AcpToolContent = { type?: string; text?: string; path?: string; newText?: s
 
 /** Non-text update kinds that close an open streaming text segment. */
 const SEGMENT_CLOSING_UPDATES = new Set([
+  'agent_thought_chunk',
   'tool_call',
   'tool_call_update',
   'usage_update',
@@ -99,6 +98,7 @@ export class AntigravityAcpTranslator {
    * those chunks; the runtime releases it when the answer prompt goes out.
    */
   private questionEchoHold = false;
+  private thoughtId: string | null = null;
 
   /** Starts dropping message chunks (call when a question card is emitted). */
   holdQuestionEcho(): void {
@@ -159,6 +159,7 @@ export class AntigravityAcpTranslator {
       closedByThisUpdate = this.streamEndMessage();
     }
 
+    if (kind === 'agent_message_chunk' || kind === 'tool_call' || kind === 'tool_call_update') this.thoughtId = null;
     switch (kind) {
       case 'agent_message_chunk':
         if (this.questionEchoHold) {
@@ -166,9 +167,22 @@ export class AntigravityAcpTranslator {
           return { messages: closedByThisUpdate ? [closedByThisUpdate] : [] };
         }
         return { messages: [...(closedByThisUpdate ? [closedByThisUpdate] : []), ...this.translateTextChunk(update)] };
-      case 'agent_thought_chunk':
-        // Dropped for print parity (module comment).
-        return { messages: closedByThisUpdate ? [closedByThisUpdate] : [] };
+      case 'agent_thought_chunk': {
+        const content = readObjectRecord(update.content);
+        const messages = closedByThisUpdate ? [closedByThisUpdate] : [];
+        if (!this.questionEchoHold && content?.type === 'text' && typeof content.text === 'string' && content.text) {
+          // ACP step-N and the native transcript's step_index identify the same row.
+          const step = typeof update.messageId === 'string' && /^step-\d+$/.test(update.messageId)
+            ? update.messageId.slice(5) : null;
+          if (step) this.thoughtId = `msg_${this.getSessionId()}_${step}_thinking`;
+          this.thoughtId ??= generateMessageId(PROVIDER);
+          messages.push(createNormalizedMessage({
+            id: this.thoughtId, provider: PROVIDER, sessionId: this.getSessionId(),
+            kind: 'thinking', content: content.text,
+          }));
+        }
+        return { messages };
+      }
       case 'tool_call':
       case 'tool_call_update':
         return this.translateToolUpdate(kind, update, closedByThisUpdate);

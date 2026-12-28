@@ -10,7 +10,6 @@ export {
   getAntigravityBrainRoots,
   getAntigravityDataRoot,
   getAntigravityOauthTokenPath,
-  getAntigravitySettingsPath,
   getAntigravitySummariesDbPath,
   getAntigravityTranscriptCandidates,
 } from './antigravity-data-root.js';

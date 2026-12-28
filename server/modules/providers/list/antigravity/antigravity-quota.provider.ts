@@ -309,12 +309,7 @@ export async function fetchAntigravityQuota(
           return null;
         }
 
-        const { stdout } = await deps.runCommand(enginePath, [
-          '--output-format',
-          'json',
-          '--print',
-          '/usage',
-        ]);
+        const { stdout } = await deps.runCommand(enginePath, ['usage', '--json']);
 
         if (!stdout || !stdout.trim()) {
           return null;
