@@ -196,6 +196,7 @@ const CLIENT_RESERVED_RUNTIME_OPTIONS = new Set([
   'taskContinuationLifecycle',
   'taskContinuationTarget',
   'sessionMcpServers',
+  'imMcpServer',
   'botSystemPrompt',
   'botRunSource',
   'botRunToken',
@@ -1891,6 +1892,8 @@ export async function runDetachedChatTurn(
     suppressNotifications?: boolean;
     /** Entry channel for Bot single-flight tracking and wakeup context assembly. */
     botRunSource?: BotRunSource;
+    /** Server-only dynamic tools for the IM dispatcher, never accepted from client options. */
+    imMcpServer?: SessionDynamicMcpServer;
     /** Pre-acquired per-Bot single-flight token when the caller (e.g. scheduled dispatcher) owns the lease. */
     botRunToken?: string;
     /** Explicit remote permission ceiling for IM turns (never trusts stored Web session mode). */
@@ -1990,6 +1993,7 @@ export async function runDetachedChatTurn(
       ...(typeof input.residentBetweenTurns === 'boolean' ? { residentBetweenTurns: input.residentBetweenTurns } : {}),
       ...(input.suppressNotifications === true ? { suppressNotifications: true } : {}),
       ...(input.botRunSource ? { botRunSource: input.botRunSource } : {}),
+      ...(input.botRunSource === 'im' && input.imMcpServer ? {sessionMcpServers:[input.imMcpServer]} : {}),
       ...(input.botRunToken ? { botRunToken: input.botRunToken } : {}),
       ...(input.permissionCeiling ? { permissionCeiling: input.permissionCeiling } : {}),
       ...(input.allowSlashPassthrough === true ? { allowSlashPassthrough: true } : {}),

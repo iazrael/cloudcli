@@ -360,6 +360,7 @@ SQLite 同步器在查询工作树归属前和异步查询返回后都检查临�
 - `purgeSessions`：由引擎负责永久删除，只有回报 `deleted` 的会话才删除应用行。ZCode 用 `v4/storage/sessionData/purge`，它处理子会话树，跳过运行中和被其他会话引用产物的会话。它的引用检查会同步扫描 `part` 表，所以一轮只调用一次，一批最多 200 个。没有实现的引擎走现有的强制删除路径。
 - `measureSessionStorage`：预览时统计永久删除能释放的空间。
 - `listStorageRoots`：引擎保存会话数据的路径。上传文件只有在所有引擎的路径和 `auth.db` 里都没出现时才删除，所以新增引擎必须实现，缺了会跳过上传清理。
+- `listSessionArtifactDirs`：可选。返回单个原生会话在工作区外保存产物的目录列表，由 `sessionsService.listSessionArtifactDirs` 统一暴露给下游（如 IM 附件投递），避免消费方硬编码具体引擎目录。
 
 ## 新增一个引擎：六步清单
 

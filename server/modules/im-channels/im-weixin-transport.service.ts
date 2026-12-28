@@ -171,6 +171,10 @@ export async function createWeixinTransport(input: {
       }
     };
     return {
+      media:{image:'native',video:'native',file:'file'},
+      maxFileBytes:8 * 1024 * 1024,
+      imageFormats:['png','jpeg','webp'],
+      videoFormats:['mp4'],
       async start() { try { await chat.initialize(); } catch (e) { await close(); throw e; } },
       stop:close,
       async startTyping(channelId) {
@@ -182,9 +186,11 @@ export async function createWeixinTransport(input: {
         try { await adapter.stopTyping(channelId); } catch { console.warn('[IM] Weixin adapter could not stop typing indicator.'); }
       },
       async editMessage() {return {ok:false,rateLimited:false,permanent:true,error:'微信不支持编辑消息。'};},
-      async postMessage({channelId,threadTs,markdown,sendId,weixinFilesKey}) {
+      async postMessage({channelId,threadTs,markdown,sendId,weixinFilesKey,attachment}) {
         if (!sendId || threadTs || !isCurrent()) return {ok:false,rateLimited:false,permanent:true,error:'无效的微信出件。'};
-        const snapshot = weixinFilesKey ? db.sdkStateGet('conn:' + connectionId + ':wx-out',weixinFilesKey) : undefined;
+        const snapshot = attachment ? JSON.stringify([{
+          ...attachment, mimeType:attachment.mimeType === 'image/gif' ? 'application/octet-stream' : attachment.mimeType,
+        }]) : weixinFilesKey ? db.sdkStateGet('conn:' + connectionId + ':wx-out',weixinFilesKey) : undefined;
         if (snapshot === null) return {ok:false,rateLimited:false,permanent:true,error:'微信附件不可用。'};
         let parts;
         try {

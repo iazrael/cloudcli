@@ -33,7 +33,8 @@ export type ImOutboundSendInput = {
   markdown: string;
   /** Persistent outbox identity, required for Weixin. */
   sendId?: string;
-  /** Private snapshot reference issued by the dispatcher for a final Weixin reply. */
+  attachment?: {kind:'image'|'file'|'voice'|'video'; filename:string; mimeType:string; data:string};
+  /** Legacy private snapshot reference issued by the dispatcher for a final Weixin reply. */
   weixinFilesKey?: string;
 };
 
@@ -56,6 +57,12 @@ export type ImOutboundSendResult =
   | { ok: false; rateLimited: boolean; retryAfterMs?: number; permanent?: boolean; uncertain?: boolean; error: string };
 
 export type ImPlatformTransport = {
+  maxFileBytes?: number;
+  imageFormats?: readonly string[];
+  videoFormats?: readonly string[];
+  probeUploadScope?: () => Promise<'granted' | 'missing' | 'unknown'>;
+  /** Omitted kinds fall back to a generic upload, then a text notice. */
+  media?: Partial<Record<NonNullable<ImOutboundSendInput['attachment']>['kind'],'native'|'file'>>;
   start(): Promise<void>;
   stop(): Promise<void>;
   postMessage(input: ImOutboundSendInput): Promise<ImOutboundSendResult>;
@@ -85,6 +92,92 @@ function resolveProxyAgent(): HttpsProxyAgent<string> | undefined {
     return undefined;
   }
   return new HttpsProxyAgent(proxyUrl);
+}
+
+/** Used by the Slack transport when the current IM client asks about uploads. */
+export async function probeSlackUploadScope(
+  adapter: ReturnType<typeof createSlackAdapter>,
+): Promise<'granted' | 'missing' | 'unknown'> {
+  try {
+    const response = await adapter.webClient.auth.test();
+    // acceptedScopes describes auth.test itself, not the installation's grants.
+    const scopes = response.response_metadata?.scopes;
+    if (!response.ok || !scopes?.some(Boolean)) return 'unknown';
+    return scopes.includes('files:write') ? 'granted' : 'missing';
+  } catch {
+    console.warn('[IM] Slack upload scope could not be determined.');
+    return 'unknown';
+  }
+}
+
+/** Slack transport delivery through the Chat SDK adapter and its configured WebClient. */
+export async function postSlackMessage(
+  adapter: ReturnType<typeof createSlackAdapter>, input: ImOutboundSendInput,
+): Promise<ImOutboundSendResult> {
+  try {
+    const threadId = adapter.encodeThreadId({
+      channel: input.channelId,
+      threadTs: input.threadTs ?? '',
+    });
+    if (input.attachment) {
+      const {data,filename,kind,mimeType} = input.attachment;
+      const file = Buffer.from(data,'base64');
+      try {
+        if (kind === 'image' && ['image/png','image/jpeg','image/gif'].includes(mimeType)) {
+          // Upload privately first. Sharing in the upload as well would post twice.
+          const upload = await adapter.webClient.filesUploadV2({filename,file});
+          const id = upload.files[0]?.files?.[0]?.id;
+          if (!id) throw new Error('Slack returned no image receipt');
+          try {
+            const message = await adapter.webClient.chat.postMessage({
+              channel:input.channelId, thread_ts:input.threadTs ?? undefined,
+              text:input.markdown || filename, mrkdwn:false, unfurl_links:false, unfurl_media:false,
+              blocks:[{
+                type:'image', slack_file:{id}, alt_text:input.markdown || filename,
+                ...(input.markdown ? {title:{type:'plain_text' as const,text:input.markdown}} : {}),
+              }],
+            });
+            if (!message.ts) throw new Error('Slack returned no message receipt');
+            return {ok:true,messageTs:message.ts};
+          } catch (error) {
+            // Only a confirmed block rejection permits a second delivery attempt.
+            if (!/invalid_blocks|invalid_slack_file/i.test(classifyPlatformError(error).message)) throw error;
+          }
+        }
+        // Share the caption and file together. A separate chat.postMessage could
+        // fail after a successful upload, making a retry duplicate the file.
+        const raw = await adapter.webClient.filesUploadV2({
+          ...(input.threadTs ? {channel_id:input.channelId,thread_ts:input.threadTs} : {channel_id:input.channelId}),
+          initial_comment:input.markdown || undefined,
+          filename, file,
+        });
+        const id = raw.files[0]?.files?.[0]?.id;
+        if (!id) throw new Error('Slack returned no file receipt');
+        return {ok:true,messageTs:id};
+      } catch (error) {
+        const classified = classifyPlatformError(error);
+        if (/missing_scope|file_uploads_disabled|file_type_not_allowed/i.test(classified.message)) {
+          const fallback = await adapter.postMessage(threadId, {
+            markdown:[input.markdown,'当前 Slack 无法上传该附件，请检查文件上传权限和类型限制。'].filter(Boolean).join('\n'),
+          });
+          return {ok:true,messageTs:fallback.id};
+        }
+        if (classified.rateLimited || classified.permanent) throw error;
+        return {ok:false,rateLimited:false,uncertain:true,error:'Slack 附件投递结果未知，请核对。'};
+      }
+    }
+    const raw = await adapter.postMessage(threadId, { markdown: input.markdown });
+    return { ok: true, messageTs: raw.id };
+  } catch (error) {
+    const classified = classifyPlatformError(error);
+    return {
+      ok: false,
+      rateLimited: classified.rateLimited,
+      ...(classified.retryAfterMs !== undefined ? { retryAfterMs: classified.retryAfterMs } : {}),
+      permanent: classified.permanent,
+      error: classified.message,
+    };
+  }
 }
 
 function classifyPlatformError(error: unknown): {
@@ -396,6 +489,10 @@ export function createImConnectionManager(dependencies: {
     });
 
     return {
+      media:{image:'native',file:'file'},
+      maxFileBytes:20 * 1024 * 1024,
+      imageFormats:['png','jpeg','gif'],
+      probeUploadScope:() => probeSlackUploadScope(adapter),
       async start(): Promise<void> {
         await chat.initialize();
       },
@@ -406,25 +503,7 @@ export function createImConnectionManager(dependencies: {
           await chat.shutdown();
         }
       },
-      async postMessage(input: ImOutboundSendInput): Promise<ImOutboundSendResult> {
-        try {
-          const threadId = adapter.encodeThreadId({
-            channel: input.channelId,
-            threadTs: input.threadTs ?? '',
-          });
-          const raw = await adapter.postMessage(threadId, { markdown: input.markdown });
-          return { ok: true, messageTs: raw.id };
-        } catch (error) {
-          const classified = classifyPlatformError(error);
-          return {
-            ok: false,
-            rateLimited: classified.rateLimited,
-            ...(classified.retryAfterMs !== undefined ? { retryAfterMs: classified.retryAfterMs } : {}),
-            permanent: classified.permanent,
-            error: classified.message,
-          };
-        }
-      },
+      postMessage: input => postSlackMessage(adapter,input),
       async editMessage(input: ImOutboundEditInput): Promise<ImOutboundSendResult> {
         try {
           const threadId = adapter.encodeThreadId({
@@ -637,6 +716,12 @@ export function createImConnectionManager(dependencies: {
           permanent: false,
           error: `IM connection "${connectionId}" is not currently connected.`,
         };
+      }
+      if (input.attachment && !transport.media?.[input.attachment.kind] && !transport.media?.file) {
+        return transport.postMessage({
+          channelId:input.channelId,threadTs:input.threadTs,sendId:input.sendId,
+          markdown:[input.markdown,'当前渠道无法发送该附件，请在 CloudCLI 中查看。'].filter(Boolean).join('\n'),
+        });
       }
       return transport.postMessage(input);
     },

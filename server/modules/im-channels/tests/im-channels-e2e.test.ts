@@ -20,6 +20,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import express from 'express';
 import { encode } from 'silk-wasm';
 
@@ -35,6 +37,35 @@ import type {
 import { maskCredentialLikeText } from '../im-dispatcher.service.js';
 import { createImChannelsModule } from '../index.js';
 import { loadWeixinPackage } from '../im-weixin-transport.service.js';
+
+async function serveTools(router: express.Router) {
+  const app = express();
+  app.use('/mcp/im',express.json(),router);
+  const server = app.listen(0,'127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening',resolve));
+  const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/mcp/im';
+  return {
+    close() { server.close(); },
+    async connect(opts:AnyRecord) {
+      const descriptor = opts.sessionMcpServers.find((entry:AnyRecord)=>entry.name === 'cloudcli-im');
+      const client = new Client({name:'im-test',version:'1.0.0'});
+      await client.connect(new StreamableHTTPClientTransport(new URL(url),{requestInit:{headers:descriptor.headers}}));
+      return client;
+    },
+    async call(options: AnyRecord, name: string, args: AnyRecord = {}) {
+      const descriptor = options.sessionMcpServers.find((entry:AnyRecord)=>entry.name === 'cloudcli-im');
+      assert.ok(descriptor);
+      assert.equal(new URL(descriptor.url).pathname,'/mcp/im');
+      const response = await fetch(url,{
+        method:'POST',headers:{...descriptor.headers,accept:'application/json, text/event-stream','content-type':'application/json'},
+        body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'cloudcli-im-'+name,arguments:args}}),
+      });
+      if (response.status === 403) return 'denied';
+      const body = await response.json() as AnyRecord;
+      return body.result?.isError || body.error ? 'error' : 'ok';
+    },
+  };
+}
 
 async function waitUntil(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -164,6 +195,7 @@ async function withImTestHarness(
     loadWeixin: options.loadWeixin,
     onBeforePersistConversation: options.onBeforePersistConversation,
     transportFactory: () => ({
+      media:{file:'file'},
       async start() { await options.onTransportStart?.(); },
       async stop() {},
       async postMessage(input) {
@@ -1096,6 +1128,117 @@ test('auto-connect skips a transport already connected from the web UI', async t
   }, { onTransportStart: async () => { starts++; } });
 });
 
+test('IM tools are discoverable and a running client stops sending on unbind', async () => {
+  await withImTestHarness(async ({imModule,connectionId,sendInbound,setRuntimeBehavior,postedMessages}) => {
+    const tools = await serveTools(imModule.dispatcher.mcpRouter);
+    const discovered: string[] = [];
+    let denied = false;
+    try {
+      setRuntimeBehavior(async (_provider,_command,opts) => {
+        const client = await tools.connect(opts);
+        try {
+          discovered.push(...(await client.listTools()).tools.map(tool=>tool.name));
+          const transport = imModule.connectionManager.getActiveTransport(connectionId)!;
+          transport.media = {image:'native',file:'file'};
+          transport.maxFileBytes = 20 * 1024 * 1024;
+          for (const scope of ['missing','granted','unknown'] as const) {
+            transport.probeUploadScope = async () => scope;
+            const reply = await client.callTool({name:'cloudcli-im-capabilities',arguments:{}});
+            const caps = JSON.parse((reply.content as {text:string}[])[0].text);
+            assert.equal(caps.uploadScopeStatus,scope);
+            assert.equal(caps.image,scope === 'missing' ? 'text' : 'native');
+            assert.equal(caps.voice,scope === 'missing' ? 'text' : 'file');
+            assert.equal(caps.maxBytes,20 * 1024 * 1024);
+            assert.equal(caps.maxTotalBytes,32 * 1024 * 1024);
+          }
+          const send = () => client.callTool({name:'cloudcli-im-send-message',arguments:{text:'开始处理'}});
+          await send();
+          await waitUntil(()=>postedMessages.length === 1);
+          const binding = imModule.db.findActiveBinding(connectionId,'T001','U001')!;
+          imModule.db.deleteBinding(connectionId,binding.binding_id);
+          await assert.rejects(send(),/403|Forbidden/);
+          denied = true;
+        } finally { await client.close(); }
+        return {terminalStatus:'completed'};
+      });
+      await sendInbound({eventId:'tools-unbind',text:'通知我'});
+      await waitUntil(()=>denied);
+      assert.deepEqual(discovered.sort(),['capabilities','send-file','send-image','send-message','send-video','send-voice']
+        .map(name=>'cloudcli-im-'+name));
+      assert.deepEqual(postedMessages.map(message=>message.markdown),['开始处理']);
+    } finally { tools.close(); }
+  });
+});
+
+test('IM tools cancel throttled uploads when /new changes the conversation', async () => {
+  await withImTestHarness(async ({imModule,sendInbound,setRuntimeBehavior,setNextPostResult,projectPath}) => {
+    const tools = await serveTools(imModule.dispatcher.mcpRouter);
+    try {
+      let attempts = 0;
+      setNextPostResult(input => {
+        if (!input.attachment) return {ok:true,messageTs:'control'};
+        attempts++;
+        return {ok:false,rateLimited:true,retryAfterMs:60000,error:'limited'};
+      });
+      await writeFile(path.join(projectPath,'report.md'),'report');
+      setRuntimeBehavior(async (_provider,_command,opts) => {
+        await tools.call(opts,'send-file',{path:'report.md'});
+        return {terminalStatus:'completed'};
+      });
+      const event = await sendInbound({eventId:'file-retry',text:'发报告'});
+      const item = () => imModule.db.listOutboxByInboxId(event.inboxId!)[0];
+      await waitUntil(()=>attempts === 1 && item()?.status === 'pending'
+        && imModule.db.getInboxById(event.inboxId!)?.status === 'completed');
+      const reset = await sendInbound({text:'/new',eventId:'reset-retry'});
+      assert.equal(reset.reason,'control_new');
+      imModule.db.scheduleOutboxRetry(item().outbox_id,Date.now(),'retry');
+      await imModule.dispatcher.processOutboxOnce();
+      assert.equal(item().status,'cancelled');
+      assert.equal(attempts,1);
+    } finally { tools.close(); }
+  });
+});
+
+test('A text-only transport gets a notice and no file contents', async () => {
+  await withImTestHarness(async ({imModule,connectionId,postedMessages}) => {
+    const manager = imModule.connectionManager;
+    delete manager.getActiveTransport(connectionId)!.media;
+    await manager.postMessage(connectionId,{
+      channelId:'D1',threadTs:'17',markdown:'报告',
+      attachment:{kind:'video',filename:'movie.mp4',mimeType:'video/mp4',data:'YQ=='},
+    });
+    assert.equal(postedMessages[0].attachment,undefined);
+    assert.match(postedMessages[0].markdown,/报告\n.*无法发送/);
+  });
+});
+
+test('IM tools reuse a session, route only to the current Slack thread and expire between turns', async () => {
+  await withImTestHarness(async ({imModule,sendInbound,runtimeCalls,setRuntimeBehavior,postedMessages,projectPath}) => {
+    const tools = await serveTools(imModule.dispatcher.mcpRouter);
+    try {
+      const results: string[] = [];
+      await writeFile(path.join(projectPath,'voice.wav'),'audio');
+      setRuntimeBehavior(async (_provider,_command,opts) => {
+        results.push(await tools.call(opts,'capabilities'));
+        results.push(await tools.call(opts,'send-message',{text:'test',channelId:'other'}));
+        results.push(await tools.call(opts,'send-voice',{path:'voice.wav'}));
+        return {terminalStatus:'completed'};
+      });
+      for (const eventId of ['one','two']) {
+        const event = await sendInbound({eventId,text:'发语音',replyThreadTs:eventId});
+        await waitUntil(()=>imModule.db.getInboxById(event.inboxId!)?.status === 'completed');
+        assert.equal(await tools.call(runtimeCalls.at(-1)!.options,'send-message',{text:'late'}),'denied');
+      }
+      assert.deepEqual(results,['ok','error','ok','ok','error','ok']);
+      assert.equal(runtimeCalls[0].sessionId,runtimeCalls[1].sessionId);
+      const header = (opts:AnyRecord) => opts.sessionMcpServers.find((s:AnyRecord)=>s.name==='cloudcli-im').headers.Authorization;
+      assert.ok(header(runtimeCalls[0].options) === header(runtimeCalls[1].options));
+      await waitUntil(()=>postedMessages.length >= 2);
+      assert.deepEqual(postedMessages.map(post=>[post.threadTs,post.attachment?.filename]),[['one','voice.wav'],['two','voice.wav']]);
+    } finally { tools.close(); }
+  });
+});
+
 test('Weixin restarts mid-batch, passes actual image/file bytes to one run and posts ordered results', async () => {
   const pkg = await loadWeixinPackage();
   const png = await (await import('sharp')).default({create:{width:1,height:1,channels:3,background:'red'}}).png().toBuffer();
@@ -1132,7 +1275,8 @@ test('Weixin restarts mid-batch, passes actual image/file bytes to one run and p
     if (pathname.endsWith('/sendmessage')) sent.push(JSON.parse(String(init?.body)).msg.item_list[0]);
     return Response.json({ret:0,typing_ticket:'typing'});
   };
-  await withImTestHarness(async ({tempDir,imModule:m,botId,userId,setRuntimeBehavior,runtimeCalls})=>{
+  await withImTestHarness(async ({tempDir,projectPath,imModule:m,botId,userId,setRuntimeBehavior,runtimeCalls})=>{
+    const tools = await serveTools(m.dispatcher.mcpRouter);
     const previous = process.env.CLOUDCLI_DATA_DIR;
     process.env.CLOUDCLI_DATA_DIR = tempDir;
     try {
@@ -1142,11 +1286,14 @@ test('Weixin restarts mid-batch, passes actual image/file bytes to one run and p
       const conn = m.db.createWeixinOwnerConnection({botId,displayName:'wx',accountId:'media',ownerId:'owner',
         principalUserId:userId,...credentials});
       const id = conn.connection_id;
-      setRuntimeBehavior(async (provider,command,_opts,writer)=>{
-        const dir = command.match(/微信交付目录（仅本轮有效）([^\n]+)/)?.[1];
-        assert.ok(dir);
-        await writeFile(path.join(dir,'1.png'),png);
-        await writeFile(path.join(dir,'2.txt'),'done');
+      setRuntimeBehavior(async (provider,_command,opts,writer)=>{
+        await writeFile(path.join(projectPath,'1.png'),png);
+        await writeFile(path.join(projectPath,'2.txt'),'done');
+        assert.equal(await tools.call(opts,'send-image',{path:'1.png'}),'ok');
+        assert.equal(await tools.call(opts,'send-file',{path:'2.txt'}),'ok');
+        const mp4 = await readFile(new URL('./fixtures/black.mp4',import.meta.url));
+        await writeFile(path.join(projectPath,'clip.mp4'),mp4);
+        assert.equal(await tools.call(opts,'send-video',{path:'clip.mp4'}),'ok');
         writer.send({kind:'text',role:'assistant',provider,id:'out',content:('好'.repeat(599)+'。').repeat(3),timestamp:new Date().toISOString()});
         return {terminalStatus:'completed'};
       });
@@ -1159,13 +1306,14 @@ test('Weixin restarts mid-batch, passes actual image/file bytes to one run and p
       await flush();
       await waitUntil(()=>runtimeCalls.length === 1);
       const {command,options} = runtimeCalls[0];
+      assert.doesNotMatch(command,/微信交付目录|cloudcli-weixin-/);
       assert.match(command,/对照截图和日志\s+\[图片 1\]\s+\[文件 2\]\s+请交付结果/);
       assert.equal(options.images[0].mimeType,'image/png');
       assert.deepEqual(await readFile(options.images[0].path),png);
       assert.equal(await readFile(options.files[0].path,'utf8'),'log');
-      await waitUntil(()=>sent.length === 5,8000);
-      assert.deepEqual(sent.map(item=>item.type),[1,1,1,2,4]);
-      assert.equal(sent[4].file_item?.file_name,'2.txt');
+      await waitUntil(()=>sent.length === 6,8000);
+      assert.deepEqual(sent.map(item=>item.type),[2,4,5,1,1,1]);
+      assert.equal(sent[1].file_item?.file_name,'2.txt');
       await poll();
       now += 3000;
       await flush();
@@ -1177,6 +1325,7 @@ test('Weixin restarts mid-batch, passes actual image/file bytes to one run and p
       assert.equal(m.db.deleteConnection(id),true);
       await assert.rejects(readFile(batchPath),{code:'ENOENT'});
     } finally {
+      tools.close();
       if (previous === undefined) delete process.env.CLOUDCLI_DATA_DIR;
       else process.env.CLOUDCLI_DATA_DIR = previous;
     }

@@ -23,8 +23,10 @@ import { randomUUID } from 'node:crypto';
 import { botsService } from '@/modules/bots/index.js';
 import type { BotsRuntime } from '@/modules/bots/index.js';
 import { projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
+import { sessionsService } from '@/modules/providers/index.js';
 import {
   abortDetachedChatTurn,
+  chatRunRegistry,
   runDetachedChatTurn,
 } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
@@ -35,7 +37,7 @@ import type { ImCommandRouter } from './im-command-router.service.js';
 import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
 import { splitReadableMessage } from './im-message-segments.js';
-import { createWeixinDelivery } from './im-weixin-media.service.js';
+import { createImMcp } from './im-mcp.service.js';
 
 const SLACK_SAFE_CHUNK_CHARS = 3500;
 /**
@@ -358,6 +360,7 @@ export function createImTurnTextAccumulator() {
  * Consumers: `server/modules/im-channels/index.ts` and module tests.
  */
 export function createImDispatcher(dependencies: {
+  mcpPort?: () => number;
   db: ImDatabaseService;
   commandRouter: ImCommandRouter;
   connectionManager: ImConnectionManager;
@@ -376,6 +379,7 @@ export function createImDispatcher(dependencies: {
   let retentionTimer: ReturnType<typeof setInterval> | null = null;
   let unsubscribeBotReleased: (() => void) | null = null;
   let stopped = false;
+  const imMcp = createImMcp();
 
   const verifyExecutionPreconditions = (
     inbox: ImInboxRow,
@@ -585,17 +589,32 @@ export function createImDispatcher(dependencies: {
 
           // Control replies (`ctrl_`) have no parent inbox row; their recipient identity
           // was stored on the row itself and re-verified by isUserAuthorizedForDelivery above.
-          if (authCheck.connection.platform === 'weixin' && !item.inbox_id.startsWith('ctrl_')) {
+          if ((authCheck.connection.platform === 'weixin' || item.segment_key.startsWith('tool:')) && !item.inbox_id.startsWith('ctrl_')) {
             const inbox = parentInbox ?? dependencies.db.getInboxById(item.inbox_id);
             const session = inbox?.session_id ? sessionsDb.getSessionById(inbox.session_id) : null;
+            if (item.segment_key.startsWith('tool:') && inbox) {
+              const current = dependencies.db.getConversationByKey(inbox.connection_id,inbox.canonical_thread_key);
+              if (!session || current?.status !== 'active' || current.session_id !== inbox.session_id || item.run_id !== inbox.run_id) {
+                dependencies.db.cancelOutboxItem(item.outbox_id,'IM conversation changed.');
+                anyProgressed = true;
+                continue;
+              }
+            }
             if (item.target_message_ts || !inbox || inbox.config_version_at_accept !== authCheck.connection.config_version
-              || inbox.bot_id !== authCheck.connection.bot_id || inbox.channel_id !== item.channel_id
+              || inbox.reply_thread_ts !== item.thread_ts || inbox.bot_id !== authCheck.connection.bot_id || inbox.channel_id !== item.channel_id
               || inbox.external_user_id !== externalUserId || inbox.principal_user_id !== principalUserId
               || (inbox.session_id && (!session || session.isArchived || session.bot_id !== inbox.bot_id))) {
-              dependencies.db.cancelOutboxItem(item.outbox_id, 'Weixin authorization or session changed.');
+              dependencies.db.cancelOutboxItem(item.outbox_id, 'IM authorization or session changed.');
               anyProgressed = true;
               continue;
             }
+          }
+          const snapshot = item.segment_key.startsWith('tool:file:')
+            ? dependencies.db.sdkStateGet('conn:' + item.connection_id + ':im-out',item.outbox_id) : undefined;
+          if (snapshot === null) {
+            dependencies.db.markOutboxFailedPermanent(item.outbox_id,'附件快照不可用。');
+            anyProgressed = true;
+            continue;
           }
           const result = item.target_message_ts
             ? await dependencies.connectionManager.editMessage(item.connection_id, {
@@ -609,6 +628,7 @@ export function createImDispatcher(dependencies: {
                 threadTs: item.thread_ts,
                 markdown: item.content_markdown,
                 ...(authCheck.connection.platform === 'weixin' ? {sendId:item.outbox_id} : {}),
+                ...(snapshot ? {attachment:JSON.parse(snapshot)} : {}),
                 ...(item.segment_key === 'final:weixin-files' ? {weixinFilesKey:item.inbox_id} : {}),
               });
 
@@ -672,7 +692,6 @@ export function createImDispatcher(dependencies: {
     }
 
     let claimed: ImInboxRow | null = null;
-    let delivery: Awaited<ReturnType<typeof createWeixinDelivery>> | undefined;
     try {
       claimed = dependencies.db.claimNextQueuedInboxForBot(botId);
       if (!claimed) {
@@ -1107,17 +1126,52 @@ export function createImDispatcher(dependencies: {
       };
 
       const weixin = connection.platform === 'weixin';
-      if (weixin) delivery = await createWeixinDelivery();
       const media = weixin && claimed.source_message_ts
         ? dependencies.db.sdkStateGet('conn:' + connection.connection_id + ':wx-in', claimed.source_message_ts)
         : null;
+      const inbox = claimed;
+      let toolFiles = 0;
+      let toolBytes = 0;
+      let toolMessages = 0;
+      const tools = imMcp.bind(sessionId,dependencies.mcpPort?.() ?? 3001,{
+        platform:connection.platform,
+        root:sessionsDb.getSessionById(sessionId)?.worktree_path ?? verifiedBot.projectPath,
+        sessionArtifactDirs() {
+          // On a first turn the engine can assign the provider session ID after MCP registration.
+          const run = chatRunRegistry.getRun(sessionId);
+          if (!run?.provider || !run.providerSessionId) return [];
+          return sessionsService.listSessionArtifactDirs(run.provider,run.providerSessionId);
+        },
+        transport:dependencies.connectionManager.getActiveTransport(connection.connection_id),
+        authorized() {
+          if (stopped || turnSettled || !observedRunId || !dependencies.db.isHealthy()) return false;
+          const run = chatRunRegistry.getRun(sessionId);
+          if (run?.status !== 'running' || run.runId !== observedRunId) return false;
+          const row = dependencies.db.getInboxById(inbox.inbox_id);
+          const conversation = dependencies.db.getConversationByKey(inbox.connection_id,inbox.canonical_thread_key);
+          const session = sessionsDb.getSessionById(sessionId);
+          return row?.status === 'running' && row.engine_launched === 1 && row.run_id === observedRunId
+            && row.session_id === sessionId && conversation?.status === 'active' && conversation.session_id === sessionId
+            && session?.bot_id === inbox.bot_id && !session.isArchived && verifyExecutionPreconditions(row).ok;
+        },
+        enqueue(markdown,attachment) {
+          const size = attachment ? Buffer.byteLength(attachment.data,'base64') : 0;
+          if (attachment && (toolFiles >= 8 || toolBytes + size > 32 * 1024 * 1024)) throw new Error('Attachment budget exceeded');
+          if (!observedRunId) throw new Error('No active IM run');
+          dependencies.db.enqueueToolDelivery(inbox, observedRunId, markdown, attachment && JSON.stringify(attachment));
+          toolMessages++;
+          if (attachment) { toolFiles++; toolBytes += size; }
+          pokeOutbox();
+        },
+      });
       let turnResult;
       try {
         turnResult = await runDetachedChatTurn(
           {
             sessionId,
             userId: claimed.principal_user_id,
-            content: (delivery?.instruction ?? '') + (claimed.prompt_text ?? ''),
+            content: claimed.prompt_text ?? '',
+            imMcpServer: tools.descriptor,
             options: {
               permissionMode: inheritedPermissionMode,
               ...(targetModel.model ? { model: targetModel.model } : {}),
@@ -1151,6 +1205,7 @@ export function createImDispatcher(dependencies: {
           { runtime: dependencies.runtime },
         );
       } finally {
+        tools.close();
         turnSettled = true;
         endWeixinTyping();
       }
@@ -1212,26 +1267,12 @@ export function createImDispatcher(dependencies: {
         transitionReaction('ok_hand');
       }
 
-      let hasFiles = false;
-      if (delivery && !failed && !wasAborted) {
-        try {
-          const files = await delivery.collect();
-          if (files.length) {
-            dependencies.db.sdkStateSet('conn:' + connection.connection_id + ':wx-out', claimed.inbox_id, JSON.stringify(files), null);
-            hasFiles = true;
-            aggregatedMarkdown ||= '附件已生成。';
-          }
-        } catch {
-          console.warn('[IM] Weixin delivery rejected or unavailable.');
-          aggregatedMarkdown += '\n附件未发送，请检查文件类型、数量和大小。';
-        }
-      }
       // Atomically commit terminal inbox status + all final outbox segments in one transaction (P2-1).
       const outboxItems = aggregatedMarkdown
         ? (weixin ? [aggregatedMarkdown] : splitReadableMessage(aggregatedMarkdown, SLACK_SEGMENT_LIMITS)).map((chunk, index) => ({
             connectionId: connection.connection_id,
             runId: observedRunId,
-            segmentKey: hasFiles ? 'final:weixin-files' : `final:${index}`,
+            segmentKey: `final:${index}`,
             channelId: claimed!.channel_id,
             threadTs: claimed!.reply_thread_ts,
             targetMessageTs: index === 0 ? previewMessageTs : null,
@@ -1239,7 +1280,7 @@ export function createImDispatcher(dependencies: {
             principalUserId: claimed!.principal_user_id,
             contentMarkdown: chunk,
           }))
-        : (weixin && weixinProgressCount > 0 && !wasAborted && !sawApprovalTimeout && !failed)
+        : ((toolMessages > 0 || (weixin && weixinProgressCount > 0)) && !wasAborted && !sawApprovalTimeout && !failed)
           ? []
           : [{
             connectionId: connection.connection_id,
@@ -1283,12 +1324,11 @@ export function createImDispatcher(dependencies: {
       return false;
     } finally {
       lease.release();
-      if (delivery) await delivery.close().catch(() => console.warn('[IM] Weixin staging cleanup failed.'));
     }
   };
 
   const drainBot = async (botId: string): Promise<void> => {
-    if (stopped || activeBotDispatchers.has(botId)) {
+    if (stopped || activeBotDispatchers.has(botId) || dependencies.mcpPort?.() === 0) {
       return;
     }
     activeBotDispatchers.add(botId);
@@ -1314,6 +1354,7 @@ export function createImDispatcher(dependencies: {
   return {
     poke,
     pokeOutbox,
+    mcpRouter:imMcp.router,
     drainBot,
     processOutboxOnce,
 

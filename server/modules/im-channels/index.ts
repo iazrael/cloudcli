@@ -24,6 +24,7 @@ export type ImChannelsModuleDependencies = {
   botsRuntime: BotsRuntime;
   runtime: ProviderRuntimeGateway;
   installMode: 'git' | 'npm';
+  mcpPort?: () => number;
   imDatabasePath?: string;
   credentialsFilePath?: string;
   skipRuntimeLock?: boolean;
@@ -57,6 +58,7 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
   });
   const commandRouter = createImCommandRouter(dependencies.commandRouterDeps);
   const dispatcher = createImDispatcher({
+    mcpPort:dependencies.mcpPort,
     commandRouter,
     db,
     connectionManager,

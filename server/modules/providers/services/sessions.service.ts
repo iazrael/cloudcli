@@ -1418,6 +1418,19 @@ export const sessionsService = {
   },
 
   /**
+   * Resolves provider-owned artifact directories for one active native session.
+   * Providers that do not write session-scoped artifacts outside the workspace
+   * omit `listSessionArtifactDirs` and yield an empty list.
+   */
+  listSessionArtifactDirs(provider: LLMProvider, nativeSessionId: string): string[] {
+    const trimmedId = nativeSessionId.trim();
+    if (!trimmedId) {
+      return [];
+    }
+    return providerRegistry.resolveProvider(provider).sessions.listSessionArtifactDirs?.(trimmedId) ?? [];
+  },
+
+  /**
    * Cleans up provider-native storage (transcripts, brain directories, summary DB rows)
    * for an entire project path when a project is permanently deleted.
    */

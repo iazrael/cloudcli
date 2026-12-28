@@ -1261,9 +1261,9 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
             .run(now, row.inbox_id);
         }
 
-        // Weixin cannot establish whether the last request reached the phone. Never replay it automatically.
-        conn.prepare(`UPDATE im_outbox SET status='uncertain', last_error='微信发送时进程退出，需核对。', updated_at=?
-          WHERE status='sending' AND connection_id IN (SELECT connection_id FROM im_connections WHERE platform='weixin')`).run(now);
+        // Neither Weixin nor a Slack upload can safely replay a send interrupted before its receipt.
+        conn.prepare(`UPDATE im_outbox SET status='uncertain', last_error='发送时进程退出，需核对。', updated_at=?
+          WHERE status='sending' AND (segment_key LIKE 'tool:file:%' OR connection_id IN (SELECT connection_id FROM im_connections WHERE platform='weixin'))`).run(now);
         // Preserve Slack's established retry policy.
         conn
           .prepare(`UPDATE im_outbox SET status = 'pending', updated_at = ? WHERE status = 'sending'`)
@@ -1275,6 +1275,27 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
     },
 
     // --- Outbox ---
+    /** Store the private bytes and their delivery together, without exposing file paths in the outbox. */
+    enqueueToolDelivery(inbox: ImInboxRow, runId: string, markdown: string, snapshot?: string): void {
+      const id = randomUUID();
+      ensureOpen().transaction(() => {
+        if (snapshot) this.sdkStateSet('conn:' + inbox.connection_id + ':im-out', id, snapshot, null);
+        this.enqueueOutboxIdempotent({
+          outboxId: id,
+          inboxId: inbox.inbox_id,
+          connectionId: inbox.connection_id,
+          runId,
+          segmentKey: (snapshot ? 'tool:file:' : 'tool:text:') + id,
+          channelId: inbox.channel_id,
+          threadTs: inbox.reply_thread_ts,
+          externalUserId: inbox.external_user_id,
+          principalUserId: inbox.principal_user_id,
+          contentMarkdown: markdown,
+        });
+      })();
+    },
+
+
     enqueueOutboxIdempotent(input: {
       outboxId?: string;
       nextRetryAt?: number;
@@ -1583,6 +1604,8 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
           (namespace GLOB 'conn:*:wx-in' AND NOT EXISTS (
             SELECT 1 FROM im_inbox i WHERE 'conn:' || i.connection_id || ':wx-in' = s.namespace
               AND i.source_message_ts = s.state_key AND i.status NOT IN ('completed','failed','cancelled')))
+          OR (namespace GLOB 'conn:*:im-out' AND NOT EXISTS (
+            SELECT 1 FROM im_outbox o WHERE o.outbox_id = s.state_key AND o.status NOT IN ('sent','cancelled')))
           OR (namespace GLOB 'conn:*:wx-out' AND NOT EXISTS (
             SELECT 1 FROM im_outbox o WHERE o.inbox_id = s.state_key AND o.status NOT IN ('sent','cancelled')))
         )`).run(contentCutoff);

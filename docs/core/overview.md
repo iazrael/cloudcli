@@ -1,5 +1,5 @@
 # 系统全景（Overview）
-> 基准：fe5a4f6b7 / 2026-12-27
+> 基准：afd432d43 / 2026-12-28
 
 > **核心文档**：本文描述整个系统的进程拓扑、目录地图、数据分布与部署方式。
 > 改动 `server/index.ts`、数据库 schema、构建产物结构或部署方式时**必须同步更新本文**。
@@ -112,6 +112,7 @@ docs/
 
 - **JWT**：`server/modules/auth/auth.middleware.ts`。密钥取 env `JWT_SECRET`，否则自动生成入库（`app_config.jwt_secret`）。token 7 天有效，半衰期自动刷新（响应头 `X-Refreshed-Token`）。`/api/*` 一律 `Cache-Control: no-store` 且关闭 ETag——304 会让浏览器把缓存里旧 200 的过期刷新 token 交回前端；前端对响应头 token 也只接受未过期且不早于当前 token 的（`storeRefreshedAuthToken`）。WS 走 query string 或 Authorization 头鉴权（`websocket-auth.service.ts`）。
 - **执行 MCP 与 REST**：`/mcp/execution` 在通用 `/api` 鉴权之外单独挂载，仅接受本机非浏览器请求并校验传输层凭据；`/api/executions` 与 `/api/settings/execution` 挂在 `authenticateToken` + `parseAuthenticatedBody` 之后。详情见 [execution.md](./execution.md)。
+- **IM 会话 MCP**。本机 HTTP 监听就绪后由 IM 调度器注入 `/mcp/im`，只接受本机非浏览器直连和当前 IM 回合的授权。详见 [Bot 与 IM](./bots.md)。
 - **Bot 记忆 MCP、人设确认、REST 与 IM 通道**：`/mcp/bots`（仅本机非浏览器直连、绑定会话代次的不透明令牌）、`/api/bots` 与 `/api/im-channels`（JWT 鉴权、凭据脱敏）以及失活/强删生命周期接线详见 [bots.md](./bots.md)。
 - Git 面板和编排统一在主仓 `.worktrees/` 创建链接工作树，必要时写入 Git 本地 `info/exclude`。子目录项目保留仓库相对路径。
 - **可选 API key**：普通 `/api` 请求受 `validateApiKey` 保护；任务桥接和签名媒体读取入口在此前挂载并使用各自专用凭据；agent 模块另走 API key / 平台双模鉴权。
