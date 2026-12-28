@@ -469,6 +469,7 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
     imDatabasePath: ':memory:',
     skipRuntimeLock: true,
     previewThrottleMs: 20,
+    plainMessageDebounceMs: 0,
     commandRouterDeps: {
       listProviderSkills: async () => [],
       listCustomCommands: async () => [],

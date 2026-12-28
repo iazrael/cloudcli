@@ -188,6 +188,9 @@ CREATE TABLE IF NOT EXISTS im_inbox (
   attempt_count INTEGER NOT NULL DEFAULT 0,
   lease_expires_at INTEGER,
   engine_launched INTEGER NOT NULL DEFAULT 0,
+  dispatch_after INTEGER NOT NULL DEFAULT 0,
+  merged_into_inbox_id TEXT,
+  merged_source_keys_json TEXT,
   error_code TEXT,
   error_message TEXT,
   expires_at INTEGER NOT NULL,
@@ -452,6 +455,21 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         }
         connection
           .prepare('INSERT OR REPLACE INTO im_schema_migrations (version, applied_at) VALUES (4, ?)')
+          .run(new Date().toISOString());
+      }
+      if (!existingVersion?.v || existingVersion.v < 5) {
+        const inboxCols = connection.pragma('table_info(im_inbox)') as Array<{ name: string }>;
+        if (!inboxCols.some((col) => col.name === 'dispatch_after')) {
+          connection.exec('ALTER TABLE im_inbox ADD COLUMN dispatch_after INTEGER NOT NULL DEFAULT 0');
+        }
+        if (!inboxCols.some((col) => col.name === 'merged_into_inbox_id')) {
+          connection.exec('ALTER TABLE im_inbox ADD COLUMN merged_into_inbox_id TEXT');
+        }
+        if (!inboxCols.some((col) => col.name === 'merged_source_keys_json')) {
+          connection.exec('ALTER TABLE im_inbox ADD COLUMN merged_source_keys_json TEXT');
+        }
+        connection
+          .prepare('INSERT OR REPLACE INTO im_schema_migrations (version, applied_at) VALUES (5, ?)')
           .run(new Date().toISOString());
       }
 
@@ -998,44 +1016,172 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       allowSlashPassthrough?: boolean;
       configVersionAtAccept: number;
       expiresAt: number;
+      debounceMs?: number;
+      maxWaitMs?: number;
     }): { inserted: boolean; row: ImInboxRow } {
       const conn = ensureOpen();
       const inboxId = input.inboxId ?? randomUUID();
-      const now = Date.now();
-      const result = conn
+      const allowSlash = Boolean(input.allowSlashPassthrough);
+      const debounceMs = !allowSlash && (input.debounceMs ?? 0) > 0 ? input.debounceMs! : 0;
+      const maxWaitMs = Math.max(debounceMs, input.maxWaitMs ?? 8000);
+      const tx = conn.transaction(() => {
+        const now = Date.now();
+        let dispatchAfter = 0;
+        let trailingIds: string[] = [];
+        if (debounceMs > 0) {
+          const queued = conn
+            .prepare(
+              `SELECT inbox_id, principal_user_id, config_version_at_accept,
+                      allow_slash_passthrough, expires_at, created_at, dispatch_after
+               FROM im_inbox
+               WHERE connection_id = ? AND canonical_thread_key = ?
+                 AND status IN ('received', 'queued')
+               ORDER BY created_at ASC, rowid ASC`,
+            )
+            .all(input.connectionId, input.canonicalThreadKey) as Array<{
+              inbox_id: string;
+              principal_user_id: number;
+              config_version_at_accept: number;
+              allow_slash_passthrough: number;
+              expires_at: number;
+              created_at: number;
+              dispatch_after: number;
+            }>;
+          const trailing: typeof queued = [];
+          for (let i = queued.length - 1; i >= 0; i -= 1) {
+            const candidate = queued[i]!;
+            if (
+              candidate.allow_slash_passthrough === 1
+              || candidate.principal_user_id !== input.principalUserId
+              || candidate.config_version_at_accept !== input.configVersionAtAccept
+              || candidate.expires_at <= now
+              || candidate.dispatch_after <= now
+            ) {
+              break;
+            }
+            trailing.unshift(candidate);
+          }
+          if (trailing.length > 0) {
+            const firstAt = trailing[0]!.created_at;
+            const due = Math.min(firstAt + maxWaitMs, now + debounceMs);
+            dispatchAfter = due > now ? due : 0;
+            trailingIds = trailing.map((item) => item.inbox_id);
+          } else {
+            dispatchAfter = now + debounceMs;
+          }
+        }
+        const result = conn
+          .prepare(
+            `INSERT OR IGNORE INTO im_inbox (
+              inbox_id, connection_id, idempotency_key, workspace_id, channel_id,
+              reply_thread_ts, source_message_ts, external_user_id, principal_user_id, canonical_thread_key,
+              bot_id, session_id, run_id, prompt_text, allow_slash_passthrough,
+              status, config_version_at_accept, attempt_count, lease_expires_at,
+              engine_launched, dispatch_after, merged_into_inbox_id, merged_source_keys_json,
+              error_code, error_message, expires_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'queued', ?, 0, NULL, 0, ?, NULL, NULL, NULL, NULL, ?, ?, ?)`,
+          )
+          .run(
+            inboxId,
+            input.connectionId,
+            input.idempotencyKey,
+            input.workspaceId,
+            input.channelId,
+            input.replyThreadTs,
+            input.sourceMessageTs ?? null,
+            input.externalUserId,
+            input.principalUserId,
+            input.canonicalThreadKey,
+            input.botId,
+            input.sessionId ?? null,
+            input.promptText,
+            allowSlash ? 1 : 0,
+            input.configVersionAtAccept,
+            dispatchAfter,
+            input.expiresAt,
+            now,
+            now,
+          );
+        if (result.changes > 0 && trailingIds.length > 0) {
+          const placeholders = trailingIds.map(() => '?').join(', ');
+          conn
+            .prepare(
+              `UPDATE im_inbox
+               SET dispatch_after = ?, updated_at = ?
+               WHERE inbox_id IN (${placeholders}) AND status IN ('received', 'queued')`,
+            )
+            .run(dispatchAfter, now, ...trailingIds);
+        }
+        const row = conn
+          .prepare('SELECT * FROM im_inbox WHERE connection_id = ? AND idempotency_key = ?')
+          .get(input.connectionId, input.idempotencyKey) as ImInboxRow;
+        return { inserted: result.changes > 0, row };
+      });
+      return tx();
+    },
+
+    clearPendingDispatchAfter(connectionId: string, canonicalThreadKey: string): number {
+      const result = ensureOpen()
         .prepare(
-          `INSERT OR IGNORE INTO im_inbox (
-            inbox_id, connection_id, idempotency_key, workspace_id, channel_id,
-            reply_thread_ts, source_message_ts, external_user_id, principal_user_id, canonical_thread_key,
-            bot_id, session_id, run_id, prompt_text, allow_slash_passthrough,
-            status, config_version_at_accept, attempt_count, lease_expires_at,
-            engine_launched, error_code, error_message, expires_at, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'queued', ?, 0, NULL, 0, NULL, NULL, ?, ?, ?)`,
+          `UPDATE im_inbox
+           SET dispatch_after = 0, updated_at = ?
+           WHERE connection_id = ? AND canonical_thread_key = ?
+             AND status IN ('received', 'queued') AND dispatch_after > 0`,
         )
-        .run(
-          inboxId,
-          input.connectionId,
-          input.idempotencyKey,
-          input.workspaceId,
-          input.channelId,
-          input.replyThreadTs,
-          input.sourceMessageTs ?? null,
-          input.externalUserId,
-          input.principalUserId,
-          input.canonicalThreadKey,
-          input.botId,
-          input.sessionId ?? null,
-          input.promptText,
-          input.allowSlashPassthrough ? 1 : 0,
-          input.configVersionAtAccept,
-          input.expiresAt,
-          now,
-          now,
-        );
-      const row = conn
-        .prepare('SELECT * FROM im_inbox WHERE connection_id = ? AND idempotency_key = ?')
-        .get(input.connectionId, input.idempotencyKey) as ImInboxRow;
-      return { inserted: result.changes > 0, row };
+        .run(Date.now(), connectionId, canonicalThreadKey);
+      return result.changes;
+    },
+
+    hasLaterQueuedPlainMessage(
+      connectionId: string,
+      canonicalThreadKey: string,
+      excludeInboxId: string,
+      principalUserId: number,
+      configVersion: number,
+      now = Date.now(),
+    ): ImInboxRow | null {
+      const conn = ensureOpen();
+      const refRow = conn
+        .prepare('SELECT rowid AS _rowid, created_at FROM im_inbox WHERE inbox_id = ?')
+        .get(excludeInboxId) as { _rowid: number; created_at: number } | undefined;
+      if (!refRow) {
+        return null;
+      }
+      // Inspect only the immediately following queued row so command, user,
+      // config_version, and expiry barriers block both pre-launch coalescing
+      // and automatic interruption across a barrier.
+      const next = conn
+        .prepare(
+          `SELECT * FROM im_inbox
+           WHERE connection_id = ? AND canonical_thread_key = ?
+             AND status IN ('received', 'queued')
+             AND (created_at > ? OR (created_at = ? AND rowid > ?))
+           ORDER BY created_at ASC, rowid ASC
+           LIMIT 1`,
+        )
+        .get(connectionId, canonicalThreadKey, refRow.created_at, refRow.created_at, refRow._rowid) as ImInboxRow | undefined;
+      if (!next) {
+        return null;
+      }
+      if (
+        next.allow_slash_passthrough === 1
+        || next.principal_user_id !== principalUserId
+        || next.config_version_at_accept !== configVersion
+        || next.expires_at <= now
+      ) {
+        return null;
+      }
+      return next;
+    },
+
+    getNextPendingDispatchAfter(): number | null {
+      const row = ensureOpen()
+        .prepare(
+          `SELECT MIN(dispatch_after) AS next_at FROM im_inbox
+           WHERE status IN ('received', 'queued') AND dispatch_after > 0`,
+        )
+        .get() as { next_at: number | null };
+      return row?.next_at ?? null;
     },
 
     getInboxByEvent(connectionId: string, key: string): {inbox_id:string} | undefined {
@@ -1057,48 +1203,168 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       return row.c;
     },
 
-    listBotIdsWithQueuedInbox(): string[] {
+    listBotIdsWithQueuedInbox(now = Date.now()): string[] {
       const rows = ensureOpen()
-        .prepare(`SELECT DISTINCT bot_id FROM im_inbox WHERE status IN ('received', 'queued')`)
-        .all() as Array<{ bot_id: string }>;
+        .prepare(
+          `SELECT DISTINCT bot_id FROM im_inbox
+           WHERE status IN ('received', 'queued') AND dispatch_after <= ?`,
+        )
+        .all(now) as Array<{ bot_id: string }>;
       return rows.map((r) => r.bot_id);
     },
 
-    claimNextQueuedInboxForBot(botId: string, leaseMs = 60_000): ImInboxRow | null {
+    claimNextQueuedInboxBatchForBot(
+      botId: string,
+      options: { leaseMs?: number; now?: number; maxMessages?: number; maxChars?: number } = {},
+    ): ImInboxRow | null {
+      const leaseMs = options.leaseMs ?? 60_000;
+      const now = options.now ?? Date.now();
+      const maxMessages = Math.max(1, options.maxMessages ?? 10);
+      const maxChars = Math.max(1, options.maxChars ?? 16_000);
       const conn = ensureOpen();
       const tx = conn.transaction((targetBotId: string) => {
-        const next = conn
+        const lead = conn
           .prepare(
-            `SELECT * FROM im_inbox
-             WHERE bot_id = ? AND status IN ('received', 'queued')
+            `SELECT rowid AS _rowid, * FROM im_inbox
+             WHERE bot_id = ? AND status IN ('received', 'queued') AND dispatch_after <= ?
              ORDER BY created_at ASC, rowid ASC
              LIMIT 1`,
           )
-          .get(targetBotId) as ImInboxRow | undefined;
-        if (!next) {
+          .get(targetBotId, now) as (ImInboxRow & { _rowid: number }) | undefined;
+        if (!lead) {
           return null;
         }
-        const now = Date.now();
-        conn
-          .prepare(
+
+        const merged: ImInboxRow[] = [];
+        if (maxMessages > 1 && lead.allow_slash_passthrough === 0 && lead.expires_at > now) {
+          const candidates = conn
+            .prepare(
+              `SELECT * FROM im_inbox
+               WHERE bot_id = ? AND connection_id = ? AND canonical_thread_key = ?
+                 AND status IN ('received', 'queued') AND inbox_id <> ?
+                 AND (created_at > ? OR (created_at = ? AND rowid > ?))
+               ORDER BY created_at ASC, rowid ASC`,
+            )
+            .all(
+              targetBotId,
+              lead.connection_id,
+              lead.canonical_thread_key,
+              lead.inbox_id,
+              lead.created_at,
+              lead.created_at,
+              lead._rowid,
+            ) as ImInboxRow[];
+          let totalChars = (lead.prompt_text ?? '').length;
+          for (const candidate of candidates) {
+            if (
+              candidate.allow_slash_passthrough === 1
+              || candidate.principal_user_id !== lead.principal_user_id
+              || candidate.config_version_at_accept !== lead.config_version_at_accept
+              || candidate.expires_at <= now
+            ) {
+              break;
+            }
+            if (merged.length + 1 >= maxMessages) {
+              break;
+            }
+            const candidateLen = (candidate.prompt_text ?? '').length;
+            const sepLen = candidateLen > 0 && totalChars > 0 ? 1 : 0;
+            if (totalChars + sepLen + candidateLen > maxChars) {
+              break;
+            }
+            totalChars += sepLen + candidateLen;
+            merged.push(candidate);
+          }
+        }
+
+        if (merged.length === 0) {
+          conn
+            .prepare(
+              `UPDATE im_inbox
+               SET status = 'dispatching', attempt_count = attempt_count + 1,
+                   dispatch_after = 0, lease_expires_at = ?, updated_at = ?
+               WHERE inbox_id = ?`,
+            )
+            .run(now + leaseMs, now, lead.inbox_id);
+        } else {
+          const existingKeys: string[] = [];
+          if (lead.merged_source_keys_json) {
+            try {
+              const parsed: unknown = JSON.parse(lead.merged_source_keys_json);
+              if (Array.isArray(parsed)) {
+                for (const item of parsed) {
+                  if (typeof item === 'string' && item) existingKeys.push(item);
+                }
+              }
+            } catch {
+              console.warn('[ImDatabase] Malformed merged_source_keys_json, rebuilding from rows.');
+            }
+          }
+          const sourceKeys = Array.from(new Set([
+            ...(lead.source_message_ts ? [lead.source_message_ts] : []),
+            ...existingKeys,
+            ...merged.flatMap((row) => {
+              const keys: string[] = [];
+              if (row.source_message_ts) keys.push(row.source_message_ts);
+              if (row.merged_source_keys_json) {
+                try {
+                  const parsed: unknown = JSON.parse(row.merged_source_keys_json);
+                  if (Array.isArray(parsed)) {
+                    for (const item of parsed) {
+                      if (typeof item === 'string' && item) keys.push(item);
+                    }
+                  }
+                } catch {
+                  console.warn('[ImDatabase] Malformed child merged_source_keys_json.');
+                }
+              }
+              return keys;
+            }),
+          ]));
+          const combinedPrompt = [lead.prompt_text, ...merged.map((row) => row.prompt_text)]
+            .filter((part): part is string => Boolean(part && part.trim()))
+            .join('\n');
+          conn
+            .prepare(
+              `UPDATE im_inbox
+               SET status = 'dispatching', attempt_count = attempt_count + 1,
+                   dispatch_after = 0, lease_expires_at = ?, prompt_text = ?,
+                   merged_source_keys_json = ?, updated_at = ?
+               WHERE inbox_id = ?`,
+            )
+            .run(
+              now + leaseMs,
+              combinedPrompt,
+              sourceKeys.length > 0 ? JSON.stringify(sourceKeys) : null,
+              now,
+              lead.inbox_id,
+            );
+          const mergeStmt = conn.prepare(
             `UPDATE im_inbox
-             SET status = 'dispatching', attempt_count = attempt_count + 1,
-                 lease_expires_at = ?, updated_at = ?
+             SET status = 'merged', merged_into_inbox_id = ?, dispatch_after = 0,
+                 lease_expires_at = NULL, updated_at = ?
              WHERE inbox_id = ?`,
-          )
-          .run(now + leaseMs, now, next.inbox_id);
+          );
+          for (const child of merged) {
+            mergeStmt.run(lead.inbox_id, now, child.inbox_id);
+          }
+        }
         return conn
           .prepare('SELECT * FROM im_inbox WHERE inbox_id = ?')
-          .get(next.inbox_id) as ImInboxRow;
+          .get(lead.inbox_id) as ImInboxRow;
       });
       return tx(botId);
+    },
+
+    claimNextQueuedInboxForBot(botId: string, leaseMs = 60_000): ImInboxRow | null {
+      return this.claimNextQueuedInboxBatchForBot(botId, { leaseMs, maxMessages: 1 });
     },
 
     requeueInbox(inboxId: string): void {
       ensureOpen()
         .prepare(
           `UPDATE im_inbox
-           SET status = 'queued', lease_expires_at = NULL, updated_at = ?
+           SET status = 'queued', dispatch_after = 0, lease_expires_at = NULL, updated_at = ?
            WHERE inbox_id = ? AND engine_launched = 0`,
         )
         .run(Date.now(), inboxId);
@@ -1129,14 +1395,14 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
 
     markInboxTerminal(
       inboxId: string,
-      status: 'completed' | 'failed' | 'cancelled' | 'needs_reconciliation',
+      status: 'completed' | 'failed' | 'cancelled' | 'superseded' | 'needs_reconciliation',
       errorCode: string | null = null,
       errorMessage: string | null = null,
     ): void {
       ensureOpen()
         .prepare(
           `UPDATE im_inbox
-           SET status = ?, lease_expires_at = NULL, error_code = ?, error_message = ?, updated_at = ?
+           SET status = ?, dispatch_after = 0, lease_expires_at = NULL, error_code = ?, error_message = ?, updated_at = ?
            WHERE inbox_id = ?`,
         )
         .run(status, errorCode, errorMessage, Date.now(), inboxId);
@@ -1600,10 +1866,17 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
 
       const tx = conn.transaction(() => {
         // Drop derived attachment references and private outbound snapshots only after delivery.
+        // Merged child rows keep their original `source_message_ts`, so protect them while their parent is still live.
         conn.prepare(`DELETE FROM im_sdk_state AS s WHERE updated_at <= ? AND (
           (namespace GLOB 'conn:*:wx-in' AND NOT EXISTS (
-            SELECT 1 FROM im_inbox i WHERE 'conn:' || i.connection_id || ':wx-in' = s.namespace
-              AND i.source_message_ts = s.state_key AND i.status NOT IN ('completed','failed','cancelled')))
+            SELECT 1 FROM im_inbox i
+            LEFT JOIN im_inbox p ON p.inbox_id = i.merged_into_inbox_id
+            WHERE 'conn:' || i.connection_id || ':wx-in' = s.namespace
+              AND i.source_message_ts = s.state_key
+              AND (
+                i.status NOT IN ('completed','failed','cancelled','superseded','merged')
+                OR (i.status = 'merged' AND p.inbox_id IS NOT NULL AND p.status NOT IN ('completed','failed','cancelled','superseded','merged'))
+              )))
           OR (namespace GLOB 'conn:*:im-out' AND NOT EXISTS (
             SELECT 1 FROM im_outbox o WHERE o.outbox_id = s.state_key AND o.status NOT IN ('sent','cancelled')))
           OR (namespace GLOB 'conn:*:wx-out' AND NOT EXISTS (
@@ -1613,7 +1886,14 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
           .prepare(
             `UPDATE im_inbox
              SET prompt_text = NULL
-             WHERE status IN ('completed', 'failed', 'cancelled')
+             WHERE (
+               status IN ('completed', 'failed', 'cancelled', 'superseded')
+               OR (status = 'merged' AND NOT EXISTS (
+                 SELECT 1 FROM im_inbox p
+                 WHERE p.inbox_id = im_inbox.merged_into_inbox_id
+                   AND p.status NOT IN ('completed', 'failed', 'cancelled', 'superseded')
+               ))
+             )
                AND prompt_text IS NOT NULL
                AND updated_at <= ?`,
           )
@@ -1640,7 +1920,14 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         const deletedInbox = conn
           .prepare(
             `DELETE FROM im_inbox
-             WHERE status IN ('completed', 'failed', 'cancelled')
+             WHERE (
+               status IN ('completed', 'failed', 'cancelled', 'superseded')
+               OR (status = 'merged' AND NOT EXISTS (
+                 SELECT 1 FROM im_inbox p
+                 WHERE p.inbox_id = im_inbox.merged_into_inbox_id
+                   AND p.status NOT IN ('completed', 'failed', 'cancelled', 'superseded')
+               ))
+             )
                AND updated_at <= ?`,
           )
           .run(metadataCutoff);

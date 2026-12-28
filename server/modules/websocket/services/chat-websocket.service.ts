@@ -21,6 +21,7 @@ import type {
   NormalizedMessage,
   ProviderPermissionDecision,
   ProviderRuntimeWriter,
+  RunOutcomeReason,
   SessionDynamicMcpServer,
   SideQuestion,
   SideQuestionEvent,
@@ -974,6 +975,7 @@ async function dispatchRun(
   error: string | null;
   engineTurnId?: string;
   terminalStatus?: 'completed' | 'failed' | 'interrupted' | 'unknown';
+  endReason?: RunOutcomeReason | null;
 }> {
   const provider = session.provider as LLMProvider;
 
@@ -1454,7 +1456,9 @@ async function dispatchRun(
       );
     } finally {
       const outcomeRecord = readObjectRecord(runtimeOutcome);
-      const runAborted = run.endReason === 'client_abort' || outcomeRecord?.terminalStatus === 'interrupted';
+      const runAborted = run.endReason === 'client_abort'
+        || run.endReason === 'superseded'
+        || outcomeRecord?.terminalStatus === 'interrupted';
       const scheduledCompleted = run.endReason !== 'engine_failed'
         && outcomeRecord?.terminalStatus !== 'unknown'
         && (run.endReason === 'engine_completed' || outcomeRecord?.terminalStatus === 'completed');
@@ -1474,7 +1478,9 @@ async function dispatchRun(
       const hasRemainingWork = dependencies.runtime.hasBackgroundWork(sessionId)
         || (dependencies.runtime.hasSessionWork?.(sessionId) ?? false);
       const result = readObjectRecord(runtimeOutcome);
-      const aborted = run.endReason === 'client_abort' || result?.terminalStatus === 'interrupted';
+      const aborted = run.endReason === 'client_abort'
+        || run.endReason === 'superseded'
+        || result?.terminalStatus === 'interrupted';
       const succeeded = run.endReason === 'engine_completed' && result?.success !== false
         && result?.terminalStatus !== 'failed' && result?.terminalStatus !== 'unknown';
       void leaseToSettle.settle({
@@ -1492,7 +1498,7 @@ async function dispatchRun(
     return { started: false, ...(deferred ? { busy: true } : {}), error: failure ?? 'The engine did not accept the input.' };
   }
   const outcome = readObjectRecord(runtimeOutcome);
-  const terminalStatus = outcome?.terminalStatus;
+  const terminalStatus = run.endReason === 'superseded' ? 'interrupted' : outcome?.terminalStatus;
   if (extraRuntimeOptions.taskContinuation && outcome?.busy === true && !outcome.engineTurnId) {
     return { started: false, busy: true, error: 'The engine is busy; the tool result has not been submitted.' };
   }
@@ -1504,6 +1510,7 @@ async function dispatchRun(
       || terminalStatus === 'interrupted' || terminalStatus === 'unknown'
       ? { terminalStatus }
       : {}),
+    endReason: run.endReason,
   };
 }
 
@@ -1930,6 +1937,7 @@ export async function runDetachedChatTurn(
   error: string | null;
   engineTurnId?: string;
   terminalStatus?: 'completed' | 'failed' | 'interrupted' | 'unknown';
+  endReason?: RunOutcomeReason | null;
 }> {
   const session = sessionsDb.getSessionById(input.sessionId);
   if (!session) {
@@ -2009,9 +2017,10 @@ export async function runDetachedChatTurn(
 }
 
 /**
- * Aborts an active detached chat turn (e.g. triggered by IM `/stop`) through the
- * gateway so `chatRunRegistry` settles with `client_abort` and never terminates
- * an unrelated run started by another channel (such as the Web composer).
+ * Aborts an active detached chat turn (e.g. triggered by IM `/stop` or phase-aware
+ * message replacement) through the gateway so `chatRunRegistry` settles with
+ * `client_abort` (default) or `superseded` and never terminates an unrelated run
+ * started by another channel (such as the Web composer).
  *
  * Consumers: `server/modules/im-channels/` via `server/modules/websocket/index.ts`.
  */
@@ -2019,6 +2028,7 @@ export async function abortDetachedChatTurn(
   input: {
     sessionId: string;
     expectedRunId?: string;
+    reason?: 'client_abort' | 'superseded';
   },
   dependencies: ChatWebSocketDependencies,
 ): Promise<{
@@ -2041,7 +2051,7 @@ export async function abortDetachedChatTurn(
   chatRunRegistry.completeRunIfCurrent(run, {
     exitCode: 0,
     aborted: true,
-    reason: 'client_abort',
+    reason: input.reason ?? 'client_abort',
   });
   return { aborted: true };
 }

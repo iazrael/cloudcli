@@ -33,6 +33,10 @@ export type ImChannelsModuleDependencies = {
   testAuth?: ImAuthTester;
   commandRouterDeps?: ImCommandRouterDependencies;
   previewThrottleMs?: number;
+  plainMessageDebounceMs?: number;
+  plainMessageMaxWaitMs?: number;
+  interruptCooldownMs?: number;
+  maxAutoInterrupts?: number;
   onBeforePersistConversation?: (sessionId: string) => void;
 };
 
@@ -65,6 +69,8 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
     botsRuntime: dependencies.botsRuntime,
     runtime: dependencies.runtime,
     previewThrottleMs: dependencies.previewThrottleMs,
+    interruptCooldownMs: dependencies.interruptCooldownMs,
+    maxAutoInterrupts: dependencies.maxAutoInterrupts,
     onBeforePersistConversation: dependencies.onBeforePersistConversation,
   });
   const conversationRouter = createImConversationRouter({
@@ -74,6 +80,8 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
     botsRuntime: dependencies.botsRuntime,
     runtime: dependencies.runtime,
     dispatcher,
+    plainMessageDebounceMs: dependencies.plainMessageDebounceMs,
+    plainMessageMaxWaitMs: dependencies.plainMessageMaxWaitMs,
   });
 
   connectionManager.setInboundListener(async (event) => {

@@ -3310,6 +3310,8 @@ export type ImInboxStatus =
   | 'queued'
   | 'dispatching'
   | 'running'
+  | 'merged'
+  | 'superseded'
   | 'completed'
   | 'failed'
   | 'cancelled'
@@ -3394,6 +3396,9 @@ export type ImInboxRow = {
   attempt_count: number;
   lease_expires_at: number | null;
   engine_launched: number;
+  dispatch_after: number;
+  merged_into_inbox_id: string | null;
+  merged_source_keys_json: string | null;
   error_code: string | null;
   error_message: string | null;
   expires_at: number;

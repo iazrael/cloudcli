@@ -105,6 +105,7 @@ export async function createWeixinTransport(input: {
     if (batchPath !== ':memory:') chmodSync(batchPath, 0o600);
     const inbox: WeixinBatchInbox = new pkg.WeixinBatchInbox({
       db:storage, accountId, bindingFor,
+      debounceMs: 3000, maxWaitMs: 8000,
       isCommand: text => /^\s*[!/]/u.test(text),
       async receive(batch) {
         const {threadId, id:eventId} = batch;

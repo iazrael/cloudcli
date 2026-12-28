@@ -13,7 +13,7 @@ import type { BotsRuntime } from '@/modules/bots/index.js';
 import { projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
-import type { BotRecord, ImConnectionRow, ImInboundEvent, LLMProvider } from '@/shared/types.js';
+import type { BotRecord, ImConnectionRow, ImInboundEvent, ImInboxRow, LLMProvider } from '@/shared/types.js';
 import { resolveImConnectionModelTarget } from '@/shared/utils.js';
 
 import type { ImCommandRouter } from './im-command-router.service.js';
@@ -22,9 +22,13 @@ import type { ImDatabaseService } from './im-database.service.js';
 import { SLACK_SEGMENT_LIMITS } from './im-dispatcher.service.js';
 import { splitReadableMessage } from './im-message-segments.js';
 
+const DEFAULT_PLAIN_MESSAGE_DEBOUNCE_MS = 3000;
+const DEFAULT_PLAIN_MESSAGE_MAX_WAIT_MS = 8000;
+
 export type ImConversationRouterDispatcherBridge = {
   poke(botId: string): void;
   pokeOutbox(): void;
+  onPlainMessageAccepted(row: ImInboxRow): void;
   handleStopCommand(input: {
     connection: ImConnectionRow;
     canonicalThreadKey: string;
@@ -54,7 +58,13 @@ export function createImConversationRouter(dependencies: {
   botsRuntime: BotsRuntime;
   runtime?: ProviderRuntimeGateway;
   dispatcher: ImConversationRouterDispatcherBridge;
+  /** Debounce window (ms) for plain non-Weixin messages in `im_inbox` (default 3000; 0 disables). */
+  plainMessageDebounceMs?: number;
+  /** Hard cap (ms) from the first message in a plain debounce group (default 8000). */
+  plainMessageMaxWaitMs?: number;
 }) {
+  const plainMessageDebounceMs = dependencies.plainMessageDebounceMs ?? DEFAULT_PLAIN_MESSAGE_DEBOUNCE_MS;
+  const plainMessageMaxWaitMs = dependencies.plainMessageMaxWaitMs ?? DEFAULT_PLAIN_MESSAGE_MAX_WAIT_MS;
   const isStillAuthorized = (
     connectionId: string,
     workspaceId: string,
@@ -539,6 +549,13 @@ export function createImConversationRouter(dependencies: {
         return { accepted: false, reason: 'queue_full' };
       }
 
+      // Commands act as barriers: flush any debounced plain messages queued earlier in this thread.
+      if (allowSlashPassthrough) {
+        dependencies.db.clearPendingDispatchAfter(connection.connection_id, canonicalThreadKey);
+      }
+
+      // WeixinBatchInbox already debounces Weixin traffic at transport ingress.
+      const applyInboxDebounce = !allowSlashPassthrough && event.platform !== 'weixin' && plainMessageDebounceMs > 0;
       const { inserted, row } = dependencies.db.insertInboxIdempotent({
         connectionId: connection.connection_id,
         idempotencyKey,
@@ -555,6 +572,7 @@ export function createImConversationRouter(dependencies: {
         allowSlashPassthrough,
         configVersionAtAccept: connection.config_version,
         expiresAt: Date.now() + connection.inbox_ttl_ms,
+        ...(applyInboxDebounce ? { debounceMs: plainMessageDebounceMs, maxWaitMs: plainMessageMaxWaitMs } : {}),
       });
 
       if (!inserted) {
@@ -562,7 +580,11 @@ export function createImConversationRouter(dependencies: {
       }
 
       reactReceivedBestEffort(connection.connection_id, event);
-      dependencies.dispatcher.poke(bot.botId);
+      if (allowSlashPassthrough) {
+        dependencies.dispatcher.poke(bot.botId);
+      } else {
+        dependencies.dispatcher.onPlainMessageAccepted(row);
+      }
       return { accepted: true, inboxId: row.inbox_id };
     },
   };

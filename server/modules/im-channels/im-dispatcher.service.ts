@@ -51,10 +51,54 @@ const OUTBOX_MAX_ATTEMPTS = 8;
 const OUTBOX_POLL_INTERVAL_MS = 2000;
 const INBOX_SWEEP_INTERVAL_MS = 3000;
 const DEFAULT_PREVIEW_THROTTLE_MS = 1500;
+const DEFAULT_INTERRUPT_COOLDOWN_MS = 1000;
+const DEFAULT_MAX_AUTO_INTERRUPTS = 3;
+const COALESCE_BOUNCE_REASON = 'COALESCE_WITH_NEWER_MESSAGE';
+const WEIXIN_INBOUND_MAX_ATTACHMENTS = 20;
 const WEIXIN_PROGRESS_MIN_CHARS = 20;
 const WEIXIN_PROGRESS_MIN_INTERVAL_MS = 10_000;
 const WEIXIN_PROGRESS_MAX_MESSAGES = 4;
 const RETENTION_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+type ActiveImTurn = {
+  inboxId: string;
+  botId: string;
+  sessionId: string;
+  runId: string | null;
+  principalUserId: number;
+  configVersion: number;
+  engineLaunched: boolean;
+  /** True once the turn enters tool execution, approval, progress emission, or tool outbound delivery. */
+  hasEnteredExecution: boolean;
+  startedAt: number;
+  supersededCount: number;
+  abortInFlight: boolean;
+  queuedNoticeSent: boolean;
+};
+
+function makeConversationKey(connectionId: string, canonicalThreadKey: string): string {
+  return `${connectionId}:${canonicalThreadKey}`;
+}
+
+function collectSourceKeys(row: ImInboxRow): string[] {
+  const keys: string[] = [];
+  if (row.source_message_ts) {
+    keys.push(row.source_message_ts);
+  }
+  if (row.merged_source_keys_json) {
+    try {
+      const parsed: unknown = JSON.parse(row.merged_source_keys_json);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === 'string' && item) keys.push(item);
+        }
+      }
+    } catch {
+      console.warn('[ImDispatcher] Malformed merged_source_keys_json.');
+    }
+  }
+  return Array.from(new Set(keys));
+}
 
 const APPROVAL_SUMMARY_MAX_CHARS = 160;
 const APPROVAL_PRIMARY_KEYS = [
@@ -368,18 +412,63 @@ export function createImDispatcher(dependencies: {
   runtime: ProviderRuntimeGateway;
   /** Throttle interval in ms for best-effort in-flight streaming preview edits (default 1500ms; 0 disables). */
   previewThrottleMs?: number;
+  /** Minimum elapsed ms after engine launch before an automatic phase-aware interrupt may fire (default 1000ms). */
+  interruptCooldownMs?: number;
+  /** Max consecutive automatic interrupts per conversation before falling back to queueing (default 3). */
+  maxAutoInterrupts?: number;
   /** Injectable test hook to simulate crash/conflict while persisting `im_conversations`. */
   onBeforePersistConversation?: (sessionId: string) => void;
 }) {
   const previewThrottleMs = dependencies.previewThrottleMs ?? DEFAULT_PREVIEW_THROTTLE_MS;
+  const interruptCooldownMs = dependencies.interruptCooldownMs ?? DEFAULT_INTERRUPT_COOLDOWN_MS;
+  const maxAutoInterrupts = dependencies.maxAutoInterrupts ?? DEFAULT_MAX_AUTO_INTERRUPTS;
   const activeBotDispatchers = new Set<string>();
+  const activeTurns = new Map<string, ActiveImTurn>();
+  const supersededInboxIds = new Set<string>();
+  const pendingSupersededCounts = new Map<string, number>();
+  const cooldownTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let outboxRunning = false;
   let outboxTimer: ReturnType<typeof setInterval> | null = null;
   let inboxSweepTimer: ReturnType<typeof setInterval> | null = null;
+  let dispatchAfterTimer: ReturnType<typeof setTimeout> | null = null;
   let retentionTimer: ReturnType<typeof setInterval> | null = null;
   let unsubscribeBotReleased: (() => void) | null = null;
   let stopped = false;
   const imMcp = createImMcp();
+
+  const clearCooldownTimer = (convKey: string): void => {
+    const timer = cooldownTimers.get(convKey);
+    if (timer) {
+      clearTimeout(timer);
+      cooldownTimers.delete(convKey);
+    }
+  };
+
+  const scheduleNextDispatchWakeup = (): void => {
+    if (dispatchAfterTimer) {
+      clearTimeout(dispatchAfterTimer);
+      dispatchAfterTimer = null;
+    }
+    if (stopped || !dependencies.db.isHealthy()) {
+      return;
+    }
+    const nextAt = dependencies.db.getNextPendingDispatchAfter();
+    if (nextAt === null) {
+      return;
+    }
+    const delayMs = Math.max(0, nextAt - Date.now());
+    dispatchAfterTimer = setTimeout(() => {
+      dispatchAfterTimer = null;
+      if (stopped || !dependencies.db.isHealthy()) {
+        return;
+      }
+      for (const botId of dependencies.db.listBotIdsWithQueuedInbox()) {
+        poke(botId);
+      }
+      scheduleNextDispatchWakeup();
+    }, delayMs);
+    dispatchAfterTimer.unref?.();
+  };
 
   const verifyExecutionPreconditions = (
     inbox: ImInboxRow,
@@ -673,6 +762,143 @@ export function createImDispatcher(dependencies: {
     void processOutboxOnce();
   };
 
+  const handleIncomingDuringActiveTurn = async (convKey: string, incomingRow: ImInboxRow): Promise<void> => {
+    if (stopped || !dependencies.db.isHealthy() || incomingRow.allow_slash_passthrough === 1) {
+      return;
+    }
+    const activeTurn = activeTurns.get(convKey);
+    if (!activeTurn) {
+      scheduleNextDispatchWakeup();
+      if (incomingRow.dispatch_after <= Date.now()) {
+        poke(incomingRow.bot_id);
+      }
+      return;
+    }
+    if (
+      activeTurn.botId !== incomingRow.bot_id
+      || activeTurn.principalUserId !== incomingRow.principal_user_id
+      || activeTurn.configVersion !== incomingRow.config_version_at_accept
+    ) {
+      return;
+    }
+    if (!activeTurn.engineLaunched) {
+      // `onBeforeEngineLaunch` checks `hasLaterQueuedPlainMessage` in queue order
+      // and bounces the unlaunched turn back to queue only if no barrier intervenes.
+      if (
+        dependencies.db.hasLaterQueuedPlainMessage(
+          incomingRow.connection_id,
+          incomingRow.canonical_thread_key,
+          activeTurn.inboxId,
+          activeTurn.principalUserId,
+          activeTurn.configVersion,
+        )
+      ) {
+        dependencies.db.clearPendingDispatchAfter(incomingRow.connection_id, incomingRow.canonical_thread_key);
+      }
+      return;
+    }
+    if (activeTurn.hasEnteredExecution) {
+      dependencies.db.clearPendingDispatchAfter(incomingRow.connection_id, incomingRow.canonical_thread_key);
+      if (
+        !activeTurn.queuedNoticeSent
+        && isUserAuthorizedForDelivery(
+          incomingRow.connection_id,
+          incomingRow.external_user_id,
+          incomingRow.principal_user_id,
+        ).ok
+      ) {
+        activeTurn.queuedNoticeSent = true;
+        dependencies.db.enqueueOutboxIdempotent({
+          inboxId: incomingRow.inbox_id,
+          connectionId: incomingRow.connection_id,
+          segmentKey: 'queued_supplement_notice',
+          channelId: incomingRow.channel_id,
+          threadTs: incomingRow.reply_thread_ts,
+          externalUserId: incomingRow.external_user_id,
+          principalUserId: incomingRow.principal_user_id,
+          contentMarkdown: '已收到补充，当前操作完成后一起处理。',
+        });
+        pokeOutbox();
+      }
+      return;
+    }
+    // Check queue order from the active turn so a command/user/config barrier stops auto-interrupt.
+    if (
+      !dependencies.db.hasLaterQueuedPlainMessage(
+        incomingRow.connection_id,
+        incomingRow.canonical_thread_key,
+        activeTurn.inboxId,
+        activeTurn.principalUserId,
+        activeTurn.configVersion,
+      )
+    ) {
+      return;
+    }
+    if (activeTurn.abortInFlight) {
+      return;
+    }
+    if (activeTurn.supersededCount >= maxAutoInterrupts) {
+      dependencies.db.clearPendingDispatchAfter(incomingRow.connection_id, incomingRow.canonical_thread_key);
+      return;
+    }
+    if (!activeTurn.runId) {
+      return;
+    }
+    const elapsed = Date.now() - activeTurn.startedAt;
+    if (elapsed < interruptCooldownMs) {
+      if (!cooldownTimers.has(convKey)) {
+        const timer = setTimeout(() => {
+          cooldownTimers.delete(convKey);
+          if (stopped || !dependencies.db.isHealthy()) {
+            return;
+          }
+          const latest = dependencies.db.hasLaterQueuedPlainMessage(
+            incomingRow.connection_id,
+            incomingRow.canonical_thread_key,
+            activeTurn.inboxId,
+            activeTurn.principalUserId,
+            activeTurn.configVersion,
+          );
+          if (latest) {
+            void handleIncomingDuringActiveTurn(convKey, latest);
+          }
+        }, Math.max(0, interruptCooldownMs - elapsed));
+        timer.unref?.();
+        cooldownTimers.set(convKey, timer);
+      }
+      return;
+    }
+
+    activeTurn.abortInFlight = true;
+    supersededInboxIds.add(activeTurn.inboxId);
+    let aborted = false;
+    try {
+      const abortResult = await abortDetachedChatTurn(
+        { sessionId: activeTurn.sessionId, expectedRunId: activeTurn.runId, reason: 'superseded' },
+        { runtime: dependencies.runtime },
+      );
+      aborted = abortResult.aborted;
+    } catch (error) {
+      console.warn('[ImDispatcher] Phase-aware auto-interrupt failed:', error);
+    }
+    if (stopped || !dependencies.db.isHealthy()) {
+      supersededInboxIds.delete(activeTurn.inboxId);
+      return;
+    }
+    if (aborted) {
+      clearCooldownTimer(convKey);
+      // Only carry the auto-interrupt count forward if this supersede wasn't overridden by /stop.
+      if (supersededInboxIds.has(activeTurn.inboxId)) {
+        pendingSupersededCounts.set(convKey, activeTurn.supersededCount + 1);
+      }
+      dependencies.db.clearPendingDispatchAfter(incomingRow.connection_id, incomingRow.canonical_thread_key);
+    } else {
+      supersededInboxIds.delete(activeTurn.inboxId);
+      activeTurn.abortInFlight = false;
+      dependencies.db.clearPendingDispatchAfter(incomingRow.connection_id, incomingRow.canonical_thread_key);
+    }
+  };
+
   const executeSingleInbox = async (botId: string): Promise<boolean> => {
     if (stopped || !dependencies.db.isHealthy()) {
       return false;
@@ -693,14 +919,28 @@ export function createImDispatcher(dependencies: {
 
     let claimed: ImInboxRow | null = null;
     try {
-      claimed = dependencies.db.claimNextQueuedInboxForBot(botId);
+      claimed = dependencies.db.claimNextQueuedInboxBatchForBot(botId);
       if (!claimed) {
         return false;
       }
+      const convKey = makeConversationKey(claimed.connection_id, claimed.canonical_thread_key);
 
       // Serialized best-effort reaction state machine on the user's original message:
       // eyes (queued) -> thinking_face (running) -> closed_lock_with_key (approval) -> ok_hand / x / cleared.
       const supportsReactions = dependencies.db.getConnectionById(claimed.connection_id)?.platform === 'slack';
+      if (supportsReactions) {
+        const mergedChildTs = collectSourceKeys(claimed).filter((key) => key !== claimed!.source_message_ts);
+        for (const childTs of mergedChildTs) {
+          void dependencies.connectionManager
+            .removeReaction(claimed.connection_id, {
+              channelId: claimed.channel_id,
+              threadTs: claimed.reply_thread_ts,
+              messageTs: childTs,
+              emoji: 'eyes',
+            })
+            .catch(() => console.warn('[IM] Could not clear merged Slack reaction.'));
+        }
+      }
       let currentReaction: string | null = supportsReactions && claimed.source_message_ts ? 'eyes' : null;
       let reactionChain: Promise<void> = Promise.resolve();
       const transitionReaction = (nextEmoji: string | null): void => {
@@ -833,6 +1073,22 @@ export function createImDispatcher(dependencies: {
       lease.updateSessionId(sessionId);
       dependencies.db.setInboxSessionId(claimed.inbox_id, sessionId);
 
+      const activeTurn: ActiveImTurn = {
+        inboxId: claimed.inbox_id,
+        botId: claimed.bot_id,
+        sessionId,
+        runId: null,
+        principalUserId: claimed.principal_user_id,
+        configVersion: claimed.config_version_at_accept,
+        engineLaunched: false,
+        hasEnteredExecution: false,
+        startedAt: Date.now(),
+        supersededCount: pendingSupersededCounts.get(convKey) ?? 0,
+        abortInFlight: false,
+        queuedNoticeSent: false,
+      };
+      activeTurns.set(convKey, activeTurn);
+
       const textAccumulator = createImTurnTextAccumulator();
       let observedRunId: string | null = null;
       let sawApprovalTimeout = false;
@@ -875,6 +1131,7 @@ export function createImDispatcher(dependencies: {
         const segmentKey = `progress:${weixinProgressCount}`;
         weixinProgressCount += 1;
         lastWeixinProgressAt = now;
+        activeTurn.hasEnteredExecution = true;
         dependencies.db.enqueueOutboxIdempotent({
           inboxId: claimed!.inbox_id,
           connectionId: connection.connection_id,
@@ -1014,6 +1271,7 @@ export function createImDispatcher(dependencies: {
         }
 
         if (outbound.kind === 'permission_request' && outbound.requestId) {
+          activeTurn.hasEnteredExecution = true;
           textAccumulator.markNonTextBarrier();
           flushWeixinProgress();
           if (
@@ -1050,6 +1308,7 @@ export function createImDispatcher(dependencies: {
         }
 
         if (outbound.kind === 'tool_use' && !outbound.parentToolUseId) {
+          activeTurn.hasEnteredExecution = true;
           textAccumulator.markNonTextBarrier();
           flushWeixinProgress();
         }
@@ -1126,9 +1385,31 @@ export function createImDispatcher(dependencies: {
       };
 
       const weixin = connection.platform === 'weixin';
-      const media = weixin && claimed.source_message_ts
-        ? dependencies.db.sdkStateGet('conn:' + connection.connection_id + ':wx-in', claimed.source_message_ts)
-        : null;
+      const mergedAttachments: unknown[] = [];
+      if (weixin) {
+        for (const sourceKey of collectSourceKeys(claimed)) {
+          const mediaRaw = dependencies.db.sdkStateGet('conn:' + connection.connection_id + ':wx-in', sourceKey);
+          if (!mediaRaw) continue;
+          try {
+            const parsed = JSON.parse(mediaRaw) as { attachments?: unknown[] };
+            if (Array.isArray(parsed.attachments)) {
+              for (const item of parsed.attachments) {
+                if (mergedAttachments.length >= WEIXIN_INBOUND_MAX_ATTACHMENTS) {
+                  console.warn('[ImDispatcher] Inbound attachment batch cap reached; truncating extras.', {
+                    inboxId: claimed.inbox_id,
+                    cap: WEIXIN_INBOUND_MAX_ATTACHMENTS,
+                  });
+                  break;
+                }
+                mergedAttachments.push(item);
+              }
+            }
+          } catch {
+            console.warn('[ImDispatcher] Malformed wx-in media snapshot; skipping.', { sourceKey });
+          }
+          if (mergedAttachments.length >= WEIXIN_INBOUND_MAX_ATTACHMENTS) break;
+        }
+      }
       const inbox = claimed;
       let toolFiles = 0;
       let toolBytes = 0;
@@ -1159,6 +1440,7 @@ export function createImDispatcher(dependencies: {
           if (attachment && (toolFiles >= 8 || toolBytes + size > 32 * 1024 * 1024)) throw new Error('Attachment budget exceeded');
           if (!observedRunId) throw new Error('No active IM run');
           dependencies.db.enqueueToolDelivery(inbox, observedRunId, markdown, attachment && JSON.stringify(attachment));
+          activeTurn.hasEnteredExecution = true;
           toolMessages++;
           if (attachment) { toolFiles++; toolBytes += size; }
           pokeOutbox();
@@ -1176,7 +1458,7 @@ export function createImDispatcher(dependencies: {
               permissionMode: inheritedPermissionMode,
               ...(targetModel.model ? { model: targetModel.model } : {}),
               ...(targetModel.effort ? { effort: targetModel.effort } : {}),
-              ...(media ? { attachments: JSON.parse(media).attachments } : {}),
+              ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
             },
             interruptActiveRun: false,
             botRunSource: 'im',
@@ -1185,17 +1467,45 @@ export function createImDispatcher(dependencies: {
             unattendedApprovalTimeoutMs: connection.approval_timeout_ms,
             onRunCreated: ({ runId }) => {
               observedRunId = runId;
+              activeTurn.runId = runId;
               dependencies.db.setInboxRunId(claimed!.inbox_id, runId);
+              if (claimed!.allow_slash_passthrough === 0) {
+                const newer = dependencies.db.hasLaterQueuedPlainMessage(
+                  claimed!.connection_id,
+                  claimed!.canonical_thread_key,
+                  claimed!.inbox_id,
+                  claimed!.principal_user_id,
+                  claimed!.config_version_at_accept,
+                );
+                if (newer) {
+                  void handleIncomingDuringActiveTurn(convKey, newer);
+                }
+              }
             },
             onBeforeEngineLaunch: () => {
               const recheck = verifyExecutionPreconditions(claimed!);
               if (!recheck.ok) {
                 return { allowed: false, reason: recheck.reason };
               }
+              if (
+                claimed!.allow_slash_passthrough === 0
+                && activeTurn.supersededCount < maxAutoInterrupts
+                && dependencies.db.hasLaterQueuedPlainMessage(
+                  claimed!.connection_id,
+                  claimed!.canonical_thread_key,
+                  claimed!.inbox_id,
+                  claimed!.principal_user_id,
+                  claimed!.config_version_at_accept,
+                )
+              ) {
+                return { allowed: false, reason: COALESCE_BOUNCE_REASON };
+              }
               const marked = dependencies.db.markInboxEngineLaunched(claimed!.inbox_id);
               if (!marked) {
                 return { allowed: false, reason: 'Inbox item is no longer active.' };
               }
+              activeTurn.engineLaunched = true;
+              activeTurn.startedAt = Date.now();
               transitionReaction('thinking_face');
               beginWeixinTyping();
               return { allowed: true };
@@ -1208,6 +1518,10 @@ export function createImDispatcher(dependencies: {
         tools.close();
         turnSettled = true;
         endWeixinTyping();
+        clearCooldownTimer(convKey);
+        if (activeTurns.get(convKey)?.inboxId === claimed.inbox_id) {
+          activeTurns.delete(convKey);
+        }
       }
       if (previewTimer) {
         clearTimeout(previewTimer);
@@ -1226,7 +1540,18 @@ export function createImDispatcher(dependencies: {
         return false;
       }
 
+      if (!turnResult.started && turnResult.error === COALESCE_BOUNCE_REASON) {
+        const refreshed = dependencies.db.getInboxById(claimed.inbox_id);
+        if (refreshed && refreshed.engine_launched === 0) {
+          dependencies.db.requeueInbox(claimed.inbox_id);
+          dependencies.db.clearPendingDispatchAfter(claimed.connection_id, claimed.canonical_thread_key);
+        }
+        return true;
+      }
+
       if (!turnResult.started) {
+        supersededInboxIds.delete(claimed.inbox_id);
+        pendingSupersededCounts.delete(convKey);
         transitionReaction(null);
         dependencies.db.markInboxTerminal(
           claimed.inbox_id,
@@ -1239,7 +1564,35 @@ export function createImDispatcher(dependencies: {
 
       let aggregatedMarkdown = textAccumulator.getAggregatedText();
       const wasAborted = turnResult.terminalStatus === 'interrupted';
+      const wasSuperseded = wasAborted
+        && turnResult.endReason === 'superseded'
+        && supersededInboxIds.delete(claimed.inbox_id);
       const failed = Boolean(turnResult.error) || turnResult.terminalStatus === 'failed';
+
+      if (wasSuperseded) {
+        transitionReaction(null);
+        if (previewMessageTs && connection.platform === 'slack') {
+          await dependencies.connectionManager
+            .editMessage(connection.connection_id, {
+              channelId: claimed.channel_id,
+              threadTs: claimed.reply_thread_ts,
+              messageTs: previewMessageTs,
+              markdown: '_（收到新补充，正在重新思考…）_',
+            })
+            .catch(() => console.warn('[IM] Could not update superseded Slack preview.'));
+        }
+        dependencies.db.markInboxTerminal(
+          claimed.inbox_id,
+          'superseded',
+          'SUPERSEDED_BY_NEW_MESSAGE',
+          'Superseded by a newer plain message in the same conversation.',
+        );
+        dependencies.db.clearPendingDispatchAfter(claimed.connection_id, claimed.canonical_thread_key);
+        return true;
+      }
+
+      supersededInboxIds.delete(claimed.inbox_id);
+      pendingSupersededCounts.delete(convKey);
 
       // Re-verify user authorization before persisting final reply segments (P1-2).
       const finalAuth = isUserAuthorizedForDelivery(
@@ -1311,7 +1664,7 @@ export function createImDispatcher(dependencies: {
       pokeOutbox();
       return true;
     } catch (error) {
-      if (claimed) {
+      if (claimed && !stopped && dependencies.db.isHealthy()) {
         const refreshed = dependencies.db.getInboxById(claimed.inbox_id);
         const msg = error instanceof Error ? error.message : String(error);
         if (refreshed && refreshed.engine_launched === 0) {
@@ -1351,9 +1704,26 @@ export function createImDispatcher(dependencies: {
     void drainBot(botId);
   };
 
+  const onPlainMessageAccepted = (row: ImInboxRow): void => {
+    if (stopped) {
+      return;
+    }
+    const convKey = makeConversationKey(row.connection_id, row.canonical_thread_key);
+    if (activeTurns.has(convKey)) {
+      void handleIncomingDuringActiveTurn(convKey, row);
+      return;
+    }
+    if (row.dispatch_after > Date.now()) {
+      scheduleNextDispatchWakeup();
+      return;
+    }
+    poke(row.bot_id);
+  };
+
   return {
     poke,
     pokeOutbox,
+    onPlainMessageAccepted,
     mcpRouter:imMcp.router,
     drainBot,
     processOutboxOnce,
@@ -1418,6 +1788,17 @@ export function createImDispatcher(dependencies: {
         clearInterval(inboxSweepTimer);
         inboxSweepTimer = null;
       }
+      if (dispatchAfterTimer) {
+        clearTimeout(dispatchAfterTimer);
+        dispatchAfterTimer = null;
+      }
+      for (const timer of cooldownTimers.values()) {
+        clearTimeout(timer);
+      }
+      cooldownTimers.clear();
+      activeTurns.clear();
+      supersededInboxIds.clear();
+      pendingSupersededCounts.clear();
       if (retentionTimer) {
         clearInterval(retentionTimer);
         retentionTimer = null;
@@ -1503,6 +1884,13 @@ export function createImDispatcher(dependencies: {
       replyThreadTs: string | null;
       principalUserId: number;
     }): Promise<string> {
+      const convKey = makeConversationKey(input.connection.connection_id, input.canonicalThreadKey);
+      clearCooldownTimer(convKey);
+      pendingSupersededCounts.delete(convKey);
+      const currentActiveTurn = activeTurns.get(convKey);
+      if (currentActiveTurn) {
+        supersededInboxIds.delete(currentActiveTurn.inboxId);
+      }
       const cancelledQueued = dependencies.db.cancelQueuedInboxForConversation(
         input.connection.connection_id,
         input.canonicalThreadKey,

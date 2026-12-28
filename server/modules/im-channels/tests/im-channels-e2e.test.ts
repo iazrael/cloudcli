@@ -191,6 +191,7 @@ async function withImTestHarness(
     botsRuntime,
     runtime: fakeRuntime,
     installMode: 'npm',
+    plainMessageDebounceMs: 0,
     imDatabasePath: options.diskInbox ? path.join(tempDir,'im.db') : undefined,
     loadWeixin: options.loadWeixin,
     onBeforePersistConversation: options.onBeforePersistConversation,
