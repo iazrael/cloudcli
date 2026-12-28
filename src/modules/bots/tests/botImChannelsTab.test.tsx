@@ -22,6 +22,7 @@ if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) => {
+      if (key === 'composer.effortTier.high') return '高';
       if (opts?.team) return `${key}:${String(opts.team)}`;
       if (opts?.error) return `${key}:${String(opts.error)}`;
       if (opts?.provider) return `${key}:${String(opts.provider)}`;
@@ -509,6 +510,67 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
       });
       expect(screen.getByText('im.crossEngineSwitchHint:Claude')).toBeTruthy();
     });
+  });
+
+  test('formats inherited bot default effort in both existing connection card and new Slack draft', async () => {
+    const botWithEffort: BotSummary = {
+      ...MOCK_BOT,
+      defaultEffort: 'high',
+    };
+    const conn: ImConnectionSummary = {
+      connectionId: 'conn-effort-1',
+      platform: 'slack',
+      displayName: 'SlackDM',
+      externalInstallationId: 'T_EFFORT',
+      workspaceId: 'T_EFFORT',
+      botId: botWithEffort.botId,
+      enabled: true,
+      status: 'connected',
+      lastError: null,
+      credentialRef: 'slack_cred_1',
+      credentialMask: 'bot:xoxb-...1234',
+      groupMode: 'disabled',
+      allowedChannelIds: [],
+      remotePermissionMode: 'default',
+      modelMode: 'bot_default',
+      customProvider: null,
+      customModel: null,
+      customEffort: null,
+      approvalTimeoutMs: 600_000,
+      maxQueueDepth: 5,
+      inboxTtlMs: 900_000,
+      configVersion: 1,
+      createdAt: '2026-12-24T00:00:00Z',
+      updatedAt: '2026-12-24T00:00:00Z',
+    };
+    vi.spyOn(api.imChannels, 'listByBot').mockResolvedValue(
+      jsonResponse({
+        connections: [conn],
+        health: { status: 'ready', autoConnectEnabled: true },
+      }),
+    );
+    vi.spyOn(api.imChannels, 'listBindings').mockResolvedValue(jsonResponse({ bindings: [] }));
+    vi.spyOn(api.imChannels, 'listConversations').mockResolvedValue(jsonResponse({ conversations: [] }));
+    vi.spyOn(api.imChannels, 'listIssues').mockResolvedValue(
+      jsonResponse({ reconciliationItems: [], failedOutboxItems: [] }),
+    );
+
+    render(<BotImChannelsTab bot={botWithEffort} />);
+
+    // Existing connection card renders localized effort label instead of raw lowercase "high"
+    await waitFor(() => {
+      const inheritedSummaries = screen.getAllByText(/· 高$/);
+      expect(inheritedSummaries).toHaveLength(1);
+    });
+    expect(screen.queryByText(/· high$/)).toBeNull();
+
+    // Open the new Slack connection draft form and verify it also formats inherited effort
+    fireEvent.click(screen.getByRole('button', { name: 'im.addConnection' }));
+    await waitFor(() => {
+      const inheritedSummaries = screen.getAllByText(/· 高$/);
+      expect(inheritedSummaries).toHaveLength(2);
+    });
+    expect(screen.queryByText(/· high$/)).toBeNull();
   });
 });
 

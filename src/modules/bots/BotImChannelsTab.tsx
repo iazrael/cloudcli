@@ -24,7 +24,7 @@ import type {
   ImOutboxIssueRecord,
   LLMProvider,
 } from '@/shared/types';
-import { Button, HelpTip, ImPlatformIcon, Input, LLMProviderLogo, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
+import { Button, formatAnyEffortLabel, HelpTip, ImPlatformIcon, Input, LLMProviderLogo, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
 import { cn, findCatalogModelOption } from '@/shared/utils';
 
 const COORDINATOR_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
@@ -53,6 +53,8 @@ type ConnectionDetailsMap = Record<
  */
 export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabProps) {
   const { t } = useTranslation('bots');
+  const { t: tChat } = useTranslation('chat');
+  const inheritedEffortLabel = bot.defaultEffort ? formatAnyEffortLabel(tChat, bot.defaultEffort) : '';
 
   // Persisted IM connections configured for this Bot.
   const [connections, setConnections] = useState<ImConnectionSummary[]>([]);
@@ -711,7 +713,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                 <LLMProviderLogo provider={bot.defaultProvider} className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate font-medium text-foreground/85">
                   {getProviderDisplayName(bot.defaultProvider)} · {botDefaultPresentation.displayLabel}
-                  {bot.defaultEffort ? ` · ${bot.defaultEffort}` : ''}
+                  {inheritedEffortLabel ? ` · ${inheritedEffortLabel}` : ''}
                 </span>
               </div>
             ) : (
@@ -1107,7 +1109,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                       <LLMProviderLogo provider={bot.defaultProvider} className="h-3.5 w-3.5 shrink-0" />
                       <span className="truncate font-medium text-foreground/85">
                         {getProviderDisplayName(bot.defaultProvider)} · {botDefaultPresentation.displayLabel}
-                        {bot.defaultEffort ? ` · ${bot.defaultEffort}` : ''}
+                        {inheritedEffortLabel ? ` · ${inheritedEffortLabel}` : ''}
                       </span>
                     </div>
                   ) : (
