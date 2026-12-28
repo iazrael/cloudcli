@@ -7,7 +7,7 @@ vi.mock('sonner', () => ({ toast: Object.assign(f.toast, { dismiss: vi.fn() }) }
 vi.mock('@/shared/api', () => ({ api: { voice: { ttsStatus: async () => Response.json({ phase: 'ready' }), delivery: f.delivery } } }));
 vi.mock('@/shared/voiceConfig', () => ({ VOICE_CONFIG_SYNC_EVENT: 'voice:sync', readVoiceConfig: () => ({ auto: true, sid: 3 }) }));
 vi.mock('@/shared/utils', () => ({ isNotificationSoundEnabled: () => true, isVoiceCaptureActive: () => false }));
-vi.mock('@/shared/localSpeechPlayer', () => ({ voicePlayer: { unlock: async () => true, stop: vi.fn(), stopIfCurrent: f.stop, playReceipt: f.play, busy: false } }));
+vi.mock('@/shared/localSpeechPlayer', () => ({ voicePlayer: { unlock: async () => true, stop: vi.fn(), stopIfCurrent: f.stop, playReceipt: f.play, busy: false, getSnapshot:()=>({error:null}) } }));
 import VoiceReportReceiver from '@/shared/context/VoiceReportReceiver';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.useRealTimers(); });

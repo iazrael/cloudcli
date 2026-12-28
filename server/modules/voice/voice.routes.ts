@@ -33,7 +33,7 @@ voiceRoutes.post(
       return;
     }
     try {
-      res.json(await localTts.command(String(req.params.action)));
+      res.json(await localTts.command(String(req.params.action), req.body?.modelId));
     } catch (e) {
       const code = e instanceof Error ? e.message : '';
       res
@@ -59,8 +59,8 @@ voiceRoutes.post(
     } catch (e) {
       const error = e instanceof Error ? e.message : '';
       if (!ctl.signal.aborted)
-        res.status(error === 'invalid-input' ? 400 : error === 'busy' ? 429 : 503).json({
-          error: ['invalid-input', 'busy', 'model-not-ready'].includes(error) ? error : 'synthesis-failed',
+        res.status(['invalid-input','unsupported-text'].includes(error) ? 400 : error === 'busy' ? 429 : 503).json({
+          error: ['invalid-input', 'unsupported-text', 'busy', 'model-not-ready'].includes(error) ? error : 'synthesis-failed',
         });
     } finally {
       res.off('close', abort);
@@ -112,8 +112,8 @@ voiceRoutes.post(
         default:
           res.sendStatus(404);
       }
-    } catch {
-      if (!ctl.signal.aborted) res.status(409).json({ error: 'unavailable' });
+    } catch (error) {
+      if (!ctl.signal.aborted) res.status(409).json({ error: error instanceof Error && error.message==='unsupported-text' ? 'unsupported-text' : 'unavailable' });
     } finally {
       res.off('close', close);
     }

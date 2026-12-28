@@ -22,3 +22,14 @@ export function kokoroPronunciation(text: string): string {
         (prefixed ? '版本' : '') + (prefixed ?? plain).split('.').map(versionPart).join('点'),
     );
 }
+
+/** Matcha's actual official lexicon has no Latin entries. Never silently discard English. */
+export function pronunciationFor(text:string,matcha=false,melo=false):string {
+  if (matcha || melo) {
+    const translations:Record<string,string> = {github:'吉特哈布',ci:'西艾',pr:'皮阿尔',api:'诶皮艾',npm:'恩皮艾姆'};
+    text = text.replace(/(?<![a-z0-9_])(github|npm|ci|pr|api)(?![a-z0-9_])/gi,(_,word:string)=>translations[word.toLowerCase()]);
+  }
+  const spoken=kokoroPronunciation(text);
+  if(matcha && /\p{Script=Latin}/u.test(spoken)) throw Error('unsupported-text');
+  return spoken;
+}

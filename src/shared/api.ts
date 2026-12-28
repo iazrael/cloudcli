@@ -1046,7 +1046,7 @@ export const api = {
   voice: {
     delivery: (action: string, data: Record<string, unknown>, signal?: AbortSignal) => post('/api/voice/local-tts/delivery/' + action, data, {signal}),
     ttsStatus: () => get('/api/voice/local-tts/status'),
-    ttsAction: (action: string) => post('/api/voice/local-tts/model/' + encodeURIComponent(action), {}),
+    ttsAction: (action: string, modelId?: string) => post('/api/voice/local-tts/model/' + encodeURIComponent(action), modelId ? {modelId} : {}),
     asrModel: () => get('/api/voice/asr/model'),
     asrModelAction: (action: string, modelId?: string) => post('/api/voice/asr/model/' + action, modelId ? { modelId } : {}),
     asrTicket: (signal?: AbortSignal) => post('/api/voice/stream/ticket', {}, {signal}),

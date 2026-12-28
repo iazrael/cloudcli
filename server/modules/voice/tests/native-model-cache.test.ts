@@ -442,3 +442,13 @@ test('publishes two opt-in pinned INT8 Paraformers after the existing models wit
     assert.equal(m.totalBytes, m.downloadBytes);
   }
 });
+
+test('raw pinned Vocos asset uses the same verified download/cache path without tar extraction', async t=>{
+  const {createHash}=await import('node:crypto');
+  const {cacheName}=await import('../sherpa-asr/model-manifest.js');
+  const root=await sandbox(t), body=Buffer.from('fixed model bytes'), digest=createHash('sha256').update(body).digest('hex');
+  const spec={id:'raw-fixture',label:'raw',revision:'1',source:'https://github.com/test/test/releases/download/model/raw.onnx',archive:{bytes:body.length,digest,raw:true as const},files:[['raw.onnx',body.length,digest]] as const};
+  await installModel(root,false,new AbortController().signal,()=>{},async()=>new Response(body),spec);
+  await verifyModel(path.join(root,cacheName(spec)),spec);
+  assert.deepEqual(await readFile(path.join(root,cacheName(spec),'raw.onnx')),body);
+});

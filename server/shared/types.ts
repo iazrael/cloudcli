@@ -3488,7 +3488,7 @@ export type ModelSpec = {
   revision: string;
   source: string;
   files: readonly (readonly [string, number, string])[];
-  archive?: { bytes: number; digest: string };
+  archive?: { bytes: number; digest: string; raw?: true };
   /** Absent on the existing transducer manifests and the separate punctuation asset. */
   architecture?: 'paraformer';
   /** Language coverage exposed to the host settings; legacy models are bilingual. */

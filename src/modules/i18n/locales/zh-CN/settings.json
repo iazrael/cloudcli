@@ -135,6 +135,8 @@
     "enable": "启用朗读",
     "enableDescription": "在消息上显示朗读按钮。",
     "reportTitle": "语音汇报",
+    "reportMatchaLimit": "该模型以中文为主，支持部分常见开发术语；其他英文将提示不支持。",
+    "reportSingleVoice": "默认音色",
     "reportVoice": "音色",
     "reportFemale": "女声",
     "reportMale": "男声",

@@ -11,92 +11,109 @@ import { installModel, verifyModel } from '../sherpa-asr/model-cache.js';
 import { cacheName } from '../sherpa-asr/model-manifest.js';
 import { installedNativeDirectory } from '../sherpa-asr/worker-host.js';
 
-import { kokoro } from './catalog.js';
+import { kokoro, ttsCatalog, voicesFor, assetsFor, downloadSize, matcha, vocos } from './catalog.js';
+import type { ModelSpec } from '@/shared/types.js';
 
-const sids: readonly number[] = [3, 24, 58, 77];
-/** Isolated, lazy, memory-bounded Kokoro host. Install/remove are owner routes only. */
+/** One active model; verified catalog caches are independent. */
 export class LocalTts {
   private phase: 'missing' | 'ready' | 'downloading' | 'warming' | 'unsupported' | 'error' = 'missing';
   private checked?: Promise<void>;
   private downloading?: AbortController;
+  private pending?: ModelSpec;
+  private active = kokoro;
+  private cached = new Set<string>();
+  private switchError = false;
   private bytes = 0;
+  private transferTotal = 0;
   private child?: ChildProcess;
   private idle?: ReturnType<typeof setTimeout>;
   private busy = false;
   constructor(private readonly root = path.join(getCloudCliDataDir(), 'models', 'sherpa-tts')) {}
-  private directory() {
-    return path.join(this.root, cacheName(kokoro));
+  private directory(spec = this.active) { return path.join(this.root, cacheName(spec)); }
+  private async verify(spec: ModelSpec) {
+    for (const asset of assetsFor(spec)) await verifyModel(path.join(await realpath(this.root), cacheName(asset)), asset);
   }
   private async check() {
-    if (!this.checked)
-      this.checked = (async () => {
+    if (!this.checked) this.checked = (async () => {
+      try { installedNativeDirectory(); } catch { this.phase = 'unsupported'; return; }
+      const saved = await readFile(path.join(this.root,'.active-model'),'utf8').catch(()=>'');
+      this.active = ttsCatalog.find(s=>s.id===saved) ?? kokoro;
+      for (const spec of ttsCatalog) {
         try {
-          installedNativeDirectory();
-        } catch {
-          this.phase = 'unsupported';
-          return;
-        }
-        try {
-          if ((await readFile(path.join(this.directory(), '.tts-ready'), 'utf8')) !== kokoro.archive!.digest)
-            throw Error('not-warmed');
-          await verifyModel(path.join(await realpath(this.root), cacheName(kokoro)), kokoro);
-          this.phase = 'ready';
-        } catch {
-          this.phase = 'missing';
-        }
-      })();
+          if ((await readFile(path.join(this.directory(spec), '.tts-ready'),'utf8')) !== spec.archive!.digest) continue;
+          await this.verify(spec);
+          this.cached.add(spec.id);
+        } catch { /* no ready cache */ }
+      }
+      this.phase = this.cached.has(this.active.id) ? 'ready' : 'missing';
+    })();
     await this.checked;
   }
   async status() {
     await this.check();
-    return { modelId: kokoro.id, phase: this.phase, bytes: this.bytes, total: kokoro.archive!.bytes, sids };
+    const options = ttsCatalog.map(s=>({modelId:s.id,label:s.label,revision:s.revision,source:s.source,
+      cached:this.cached.has(s.id),downloadBytes:downloadSize(s),totalBytes:assetsFor(s).reduce((n,a)=>n+a.files.reduce((m,f)=>m+f[1],0),0),
+      sids:voicesFor(s), importDirectory:path.join(this.root,'import',cacheName(s)),
+      ...(s===matcha?{limitedEnglish:true, extraImportDirectory:path.join(this.root,'import',cacheName(vocos))}:{}),
+    }));
+    const describe = (s:ModelSpec) => options.find(o=>o.modelId===s.id)!;
+    return {...describe(this.active),phase:this.phase,bytes:this.bytes,total:this.pending ? this.transferTotal : downloadSize(this.active),
+      catalog:options,pendingModel:this.pending?describe(this.pending):undefined,switchError:this.switchError,busy:this.busy};
   }
-  async command(action: string) {
+  async command(action: string, modelId?: unknown) {
     await this.check();
-    if (action === 'cancel') {
-      this.downloading?.abort();
-      return this.status();
-    }
+    if (action === 'cancel') { this.downloading?.abort(); return this.status(); }
     if (this.phase === 'unsupported') throw Error('unsupported');
-    if (this.downloading || this.busy) throw Error('busy');
+    if (this.downloading || this.busy || localAsr.hasCaptureWork()) throw Error('busy');
+    const spec = modelId===undefined ? this.active : ttsCatalog.find(s=>s.id===modelId);
+    if (!spec) throw Error('unknown-action');
     if (action === 'remove') {
-      this.stop();
-      await rm(this.directory(), { recursive: true, force: true });
-      this.phase = 'missing';
-      this.bytes = 0;
+      this.busy=true;
+      try {
+        this.stop();
+        for(const asset of assetsFor(spec)){
+          await rm(this.directory(asset), {recursive:true,force:true});
+          await rm(path.join(this.root,'.partial-'+cacheName(asset)+'.tar.bz2'),{force:true});
+        }
+        this.cached.delete(spec.id);
+        if(spec===this.active) {this.phase='missing';this.bytes=0;}
+      } finally {this.busy=false;}
     } else if (action === 'download' || action === 'import') {
-      if (this.phase === 'ready') return this.status();
+      if (spec === this.active && this.phase === 'ready') return this.status();
       const ctl = new AbortController();
-      this.downloading = ctl;
-      this.phase = 'downloading';
-      this.bytes = 0;
-      void installModel(
-        this.root,
-        action === 'import',
-        ctl.signal,
-        (n) => {
-          this.bytes = n;
-        },
-        undefined,
-        kokoro,
-      )
-        .then(async () => {
-          this.phase = 'warming';
-          await this.generate('你好。', 3, ctl.signal, true);
+      this.downloading=ctl;this.pending=spec;this.switchError=false;this.bytes=0;
+      this.phase='downloading';this.stop();
+      const transfer=(asset:ModelSpec)=>action==='import'?asset.files.reduce((n,f)=>n+f[1],0):asset.archive!.bytes;
+      this.transferTotal=assetsFor(spec).reduce((n,a)=>n+transfer(a),0);
+      void (async()=>{
+        try {
+          let offset=0;
+          for(const asset of assetsFor(spec)){
+            ctl.signal.throwIfAborted();
+            try {await verifyModel(path.join(await realpath(this.root),cacheName(asset)),asset);}
+            catch {
+              await installModel(this.root,action==='import',ctl.signal,n=>{this.bytes=offset+Math.min(n,transfer(asset));},undefined,asset);
+            }
+            offset+=transfer(asset);this.bytes=offset;
+          }
+          this.phase='warming';
+          await this.generate('你好。',voicesFor(spec)[0],ctl.signal,true,spec);
           ctl.signal.throwIfAborted();
-          const marker = path.join(this.directory(), '.tts-ready');
-          await writeFile(marker + '.tmp', kokoro.archive!.digest, { mode: 0o600 });
+          const marker=path.join(this.directory(spec),'.tts-ready');
+          await writeFile(marker+'.tmp',spec.archive!.digest,{mode:0o600});
+          await rename(marker+'.tmp',marker);
+          this.cached.add(spec.id);
+          const selected=path.join(this.root,'.active-model');
+          await writeFile(selected+'.tmp',spec.id,{mode:0o600});
           ctl.signal.throwIfAborted();
-          await rename(marker + '.tmp', marker);
-          this.phase = 'ready';
-          this.bytes = kokoro.archive!.bytes;
-        })
-        .catch(() => {
-          this.phase = ctl.signal.aborted ? 'missing' : 'error';
-        })
-        .finally(() => {
-          this.downloading = undefined;
-        });
+          await rename(selected+'.tmp',selected);
+          this.active=spec;this.phase='ready';
+        } catch {
+          this.stop();
+          this.phase=this.cached.has(this.active.id)?'ready':ctl.signal.aborted?'missing':'error';
+          this.switchError=!ctl.signal.aborted;
+        } finally {this.downloading=undefined;this.pending=undefined;}
+      })();
     } else throw Error('unknown-action');
     return this.status();
   }
@@ -105,7 +122,7 @@ export class LocalTts {
     this.child?.kill('SIGKILL');
     this.child = undefined;
   }
-  private worker() {
+  private worker(spec: ModelSpec) {
     if (this.child) return this.child;
     const loader = installedNativeDirectory();
     const source = import.meta.url.endsWith('.ts');
@@ -118,9 +135,9 @@ export class LocalTts {
     if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
     const child = fork(
       fileURLToPath(new URL(source ? './synthesis-worker.ts' : './synthesis-worker.js', import.meta.url)),
-      [this.directory()],
+      [this.directory(spec),spec.id,this.directory(vocos)],
       {
-        cwd: this.directory(),
+        cwd: this.directory(spec),
         env,
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         serialization: 'advanced',
@@ -136,14 +153,15 @@ export class LocalTts {
     return child;
   }
   /** Each HTTP request is one short segment. No queue, retained text or cross-user cache. */
-  synthesize(text: string, sid: number, signal: AbortSignal) {
-    return this.generate(text, sid, signal, false);
+  async synthesize(text: string, sid: number, signal: AbortSignal) {
+    await this.check();
+    return this.generate(text, voicesFor(this.active).length === 1 ? 0 : sid === 0 ? 3 : sid, signal, false);
   }
   preempt() {
     if (this.busy) this.stop();
   }
-  private async generate(text: string, sid: number, signal: AbortSignal, warmup: boolean): Promise<Buffer> {
-    if (!sids.includes(sid) || !text.trim() || Array.from(text).length > 160) throw Error('invalid-input');
+  private async generate(text: string, sid: number, signal: AbortSignal, warmup: boolean, spec = this.active): Promise<Buffer> {
+    if (!voicesFor(spec).includes(sid) || !text.trim() || Array.from(text).length > 160) throw Error('invalid-input');
     await this.check();
     signal.throwIfAborted();
     if (!warmup && this.phase !== 'ready') throw Error('model-not-ready');
@@ -151,7 +169,7 @@ export class LocalTts {
     this.busy = true;
     if (this.idle) clearTimeout(this.idle);
     try {
-      const child = this.worker();
+      const child = this.worker(spec);
       return await new Promise<Buffer>((resolve, reject) => {
         const cleanup = () => {
           clearTimeout(timer);
@@ -171,6 +189,7 @@ export class LocalTts {
           reject(Error('cancelled'));
         };
         const message = (data: unknown) => {
+          if (typeof data==='object' && data && 'error' in data && data.error==='unsupported-text') {cleanup();reject(Error('unsupported-text'));return;}
           if (!Buffer.isBuffer(data) || data.length < 46) {
             fail();
             return;

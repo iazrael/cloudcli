@@ -125,3 +125,12 @@ test('pronunciation for the fixed Kokoro lexicon changes neither lookalike ident
   assert.equal(say('v2.41.0 与 1.02.3'), '版本二点四十一点零 与 一点零二点三');
   assert.equal(say('principle apiClient pnpm 2.41'), 'principle apiClient pnpm 2.41');
 });
+
+test('TTS catalog offers two multi-speaker Kokoro models and honest single-speaker alternatives',async()=>{
+  const {ttsCatalog,voicesFor,downloadSize,matcha}=await import('../sherpa-tts/catalog.js');
+  assert.deepEqual(ttsCatalog.map(voicesFor),[[3,24,58,77],[3,24,58,77],[0],[0]]);
+  assert.equal(downloadSize(matcha),132916686);
+  const {pronunciationFor}=await import('../sherpa-tts/pronunciation.js');
+  assert.doesNotMatch(pronunciationFor('GitHub npm CI PR API 2.41.0',true),/[a-z]/i);
+  assert.throws(()=>pronunciationFor('arbitrary English',true),/unsupported-text/);
+});

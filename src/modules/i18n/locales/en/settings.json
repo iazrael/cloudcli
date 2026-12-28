@@ -135,6 +135,8 @@
     "enable": "Enable read aloud",
     "enableDescription": "Show the speak button on messages.",
     "reportTitle": "Voice report",
+    "reportMatchaLimit": "Chinese and selected development terms only; other English is rejected.",
+    "reportSingleVoice": "Default voice",
     "reportVoice": "Voice",
     "reportFemale": "Female",
     "reportMale": "Male",

@@ -114,7 +114,10 @@ class LocalSpeechPlayer {
       for (const fetchAudio of sources()) {
         this.emit({ state: 'loading', error: null });
         const res = await fetchAudio(ctl.signal);
-        if (!res.ok) throw Error('Read-aloud unavailable (' + res.status + ')');
+        if (!res.ok) {
+          const body=await res.json().catch(()=>null);
+          throw Error(body?.error==='unsupported-text'?'Selected voice model does not support this text. Choose Kokoro for English.':'Read-aloud unavailable (' + res.status + ')');
+        }
         const blob = await res.blob();
         ctl.signal.throwIfAborted();
         if (isVoiceCaptureActive()) return false;

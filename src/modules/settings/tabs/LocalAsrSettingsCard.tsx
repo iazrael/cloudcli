@@ -23,13 +23,14 @@ type AsrModelSelectProps = {
   activeSwitchInProgress: boolean;
   disabled: boolean;
   onChange: (modelId: string) => void;
+  inline?: boolean;
 };
 
 function sizeMiB(bytes: number): string {
   return (bytes / 1048576).toFixed(1);
 }
 
-function AsrModelSelect({
+export function AsrModelSelect({
   id,
   labelId,
   options,
@@ -39,6 +40,7 @@ function AsrModelSelect({
   activeSwitchInProgress,
   disabled,
   onChange,
+  inline=false,
 }: AsrModelSelectProps) {
   const { t } = useTranslation('settings');
   // Controls whether the custom model picker dropdown panel is open.
@@ -154,7 +156,7 @@ function AsrModelSelect({
           role="listbox"
           aria-labelledby={labelId}
           onKeyDown={handleListKeyDown}
-          className="absolute left-0 right-0 top-full z-30 mt-1.5 max-h-64 overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-lg"
+          className={cn(!inline && "absolute left-0 right-0 top-full z-30","mt-1.5 max-h-64 overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-lg")}
         >
           {options.map((option, index) => {
             const isSelected = option.modelId === selected.modelId;
