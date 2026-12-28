@@ -61,6 +61,7 @@ import type {
   SideQuestionSink
 } from '@/shared/types.js';
 import { askClaudeSideQuestion } from '@/modules/providers/list/claude/claude-side-question.provider.js';
+import {voiceReportTraceIndex} from './claude-voice-report-traces.js';
 import {createVoiceReportTool} from './claude-voice-report.js';
 
 export { createBackgroundWorkTracker, extractBackgroundTasks, startsBackgroundWork } from '@/modules/providers/list/claude/claude-background-work.js';
@@ -2156,7 +2157,8 @@ async function runClaudeProcess(
     // the next writer. Keep user-defined servers untouched and do not add allowedTools.
     const reportCallback=options.reportVoiceSummary;
     const reportOwnerWriter=ws;
-    if(typeof reportCallback==='function' && !sdkOptions.mcpServers?.['cloudcli-voice-report']){
+    const ownsVoiceReportTool=typeof reportCallback==='function' && !sdkOptions.mcpServers?.['cloudcli-voice-report'];
+    if(ownsVoiceReportTool){
       sdkOptions.mcpServers={...sdkOptions.mcpServers,'cloudcli-voice-report':createVoiceReportTool(
         (text)=> ws===reportOwnerWriter && !turnCompleteSent && reportCallback(text))};
     }
@@ -2665,6 +2667,7 @@ async function runClaudeProcess(
       }
 
       // Transform and normalize message via adapter
+      if(ownsVoiceReportTool)voiceReportTraceIndex.observeOwnedQuery(message,capturedSessionId||message.session_id||null);
       const transformedMessage = transformMessage(message);
       const sid = capturedSessionId || sessionId || null;
 
