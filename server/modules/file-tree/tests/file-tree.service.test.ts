@@ -681,6 +681,7 @@ test('readTextFile rejects traversal before invoking the filesystem adapter', as
 test('readTextFile reports a directory as a client error, not a 500', async () => {
   const projectRoot = path.resolve('file-tree-test-project');
   const fileSystem = createFakeFileSystem({
+    realpath: async (candidatePath) => candidatePath,
     readTextFile: async () => {
       const error = new Error('EISDIR: illegal operation on a directory, read');
       (error as NodeJS.ErrnoException).code = 'EISDIR';
@@ -711,6 +712,7 @@ test('createEntry performs filesystem mutation only through the injected adapter
     writeTextFile: async (filePath, content) => {
       writtenFiles.push({ filePath, content });
     },
+    realpath: async (candidatePath) => candidatePath,
   });
   const service = createFileTreeService(createDependencies(fileSystem, projectRoot));
 
@@ -943,7 +945,15 @@ test('readExternalTextFile and openExternalFile allow reading inside a linked wo
  * which is the only way to exercise the read-only roots: the whole guarantee
  * rests on `realpath` resolving symlinks before the comparison.
  */
-function createRealFileSystemService(projectRoot: string, workspaceRoot = projectRoot): FileTreeServices {
+function createRealFileSystemService(
+  projectRoot: string,
+  workspaceRoot = projectRoot,
+  options?: {
+    symlinkReadOnlyRoots?: string[];
+    symlinkWritableRoots?: string[];
+    resolveMimeType?: (filePath: string) => string;
+  },
+): FileTreeServices {
   return createFileTreeService({
     fileSystem: {
       access: (candidatePath) => fsPromises.access(candidatePath),
@@ -973,8 +983,10 @@ function createRealFileSystemService(projectRoot: string, workspaceRoot = projec
       validatePath: (candidatePath) => validateWorkspacePath(candidatePath),
       resolveReadOnlyRootPath: (candidatePath) => resolveReadOnlyRootPath(candidatePath),
     },
-    resolveMimeType: () => 'text/plain',
+    resolveMimeType: options?.resolveMimeType ?? (() => 'text/plain'),
     externalReadOnlyRoots: [],
+    symlinkReadOnlyRoots: options?.symlinkReadOnlyRoots,
+    symlinkWritableRoots: options?.symlinkWritableRoots,
     fileSystemConcurrency: 4,
     logger: { error: () => undefined },
     fileIndexer: {
@@ -1321,6 +1333,7 @@ test('statFile reports a project file size without reading contents', async () =
   const projectRoot = path.resolve('file-tree-test-project');
   const statPaths: string[] = [];
   const fileSystem = createFakeFileSystem({
+    realpath: async (candidatePath) => candidatePath,
     stat: async (filePath) => {
       statPaths.push(filePath);
       return createStats(false, 0o100644);
@@ -1380,6 +1393,7 @@ test('statFile rejects traversal before invoking the filesystem adapter', async 
 test('statFile reports a missing file as a 404', async () => {
   const projectRoot = path.resolve('file-tree-test-project');
   const fileSystem = createFakeFileSystem({
+    realpath: async (candidatePath) => candidatePath,
     stat: async () => {
       const error = new Error('ENOENT: no such file or directory, stat');
       (error as NodeJS.ErrnoException).code = 'ENOENT';
@@ -1397,6 +1411,7 @@ test('statFile reports a missing file as a 404', async () => {
 test('statFile reports a directory as a client error', async () => {
   const projectRoot = path.resolve('file-tree-test-project');
   const fileSystem = createFakeFileSystem({
+    realpath: async (candidatePath) => candidatePath,
     stat: async () => createStats(true, 0o040755),
   });
   const service = createFileTreeService(createDependencies(fileSystem, projectRoot));
@@ -1405,4 +1420,185 @@ test('statFile reports a directory as a client error', async () => {
     service.statFile('project-1', 'builds'),
     (error: unknown) => error instanceof AppError && error.statusCode === 400,
   );
+});
+
+test('allowlisted writable symlink root supports browsing, media preview, CRUD, upload, and safe unlink', async () => {
+  const base = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'file-tree-symlink-rw-'));
+  const projectRoot = path.join(base, 'project');
+  const externalRoot = path.join(base, 'external');
+  const linkedTarget = path.join(externalRoot, 'videos');
+  const tempUpload = path.join(base, 'upload-src.txt');
+
+  try {
+    await fsPromises.mkdir(projectRoot, { recursive: true });
+    await fsPromises.mkdir(path.join(linkedTarget, 'sub'), { recursive: true });
+    await fsPromises.writeFile(path.join(linkedTarget, 'hello.txt'), 'v1', 'utf8');
+    await fsPromises.writeFile(path.join(linkedTarget, 'cover.png'), 'PNG', 'utf8');
+    await fsPromises.writeFile(tempUpload, 'uploaded', 'utf8');
+    await fsPromises.symlink(linkedTarget, path.join(projectRoot, 'videos'));
+
+    const service = createRealFileSystemService(projectRoot, projectRoot, {
+      symlinkWritableRoots: [externalRoot],
+      resolveMimeType: (filePath) => (filePath.endsWith('.png') ? 'image/png' : 'text/plain'),
+    });
+
+    const [root, linkedDir] = await service.listDirectories('project-1', ['', 'videos']);
+    assert.ok(root && 'entries' in root);
+    const linkEntry = root.entries.find((entry) => entry.name === 'videos');
+    assert.equal(linkEntry?.type, 'directory');
+    assert.equal(linkEntry?.isSymlink, true);
+    assert.ok(linkedDir && 'entries' in linkedDir);
+    assert.deepEqual(linkedDir.entries.map((entry) => entry.name), ['sub', 'cover.png', 'hello.txt']);
+
+    // Read, media preview, and path existence checks work inside the symlinked dir.
+    const readResult = await service.readTextFile('project-1', 'videos/hello.txt');
+    assert.equal(readResult.content, 'v1');
+    const media = await service.resolveMediaPath({ projectId: 'project-1', path: 'videos/cover.png', external: false });
+    assert.equal(media.path, await fsPromises.realpath(path.join(linkedTarget, 'cover.png')));
+    const existence = await service.checkPathsExist([
+      { id: 'dir', path: 'videos', projectId: 'project-1' },
+      { id: 'file', path: 'videos/hello.txt', projectId: 'project-1' },
+    ]);
+    assert.deepEqual(existence, [
+      { id: 'dir', status: 200, kind: 'directory' },
+      { id: 'file', status: 200, kind: 'file' },
+    ]);
+
+    // Edit, create, upload, rename, and delete inside the symlinked directory.
+    await service.saveTextFile('project-1', 'videos/hello.txt', 'v2');
+    assert.equal(await fsPromises.readFile(path.join(linkedTarget, 'hello.txt'), 'utf8'), 'v2');
+
+    await service.createEntry({ projectId: 'project-1', parentPath: 'videos/sub', type: 'file', name: 'note.md' });
+    assert.equal(await fsPromises.readFile(path.join(linkedTarget, 'sub', 'note.md'), 'utf8'), '');
+
+    const uploaded = await service.storeUploadedFiles({
+      projectId: 'project-1',
+      targetPath: 'videos',
+      relativePaths: ['uploaded.txt'],
+      requestedFileCount: 1,
+      files: [{ originalName: 'uploaded.txt', temporaryPath: tempUpload, size: 8, mimeType: 'text/plain' }],
+    });
+    assert.equal(uploaded.uploadedCount, 1);
+    assert.equal(await fsPromises.readFile(path.join(linkedTarget, 'uploaded.txt'), 'utf8'), 'uploaded');
+
+    await service.renameEntry({ projectId: 'project-1', oldPath: 'videos/uploaded.txt', newName: 'renamed.txt' });
+    await service.deleteEntry({ projectId: 'project-1', targetPath: 'videos/renamed.txt' });
+    await assert.rejects(() => fsPromises.access(path.join(linkedTarget, 'renamed.txt')));
+
+    // Renaming and deleting the symlink itself never touches the real target directory.
+    await service.renameEntry({ projectId: 'project-1', oldPath: 'videos', newName: 'media-link' });
+    const deletedLink = await service.deleteEntry({ projectId: 'project-1', targetPath: 'media-link' });
+    assert.equal(deletedLink.type, 'file');
+    await assert.rejects(() => fsPromises.lstat(path.join(projectRoot, 'media-link')));
+    assert.equal(await fsPromises.readFile(path.join(linkedTarget, 'hello.txt'), 'utf8'), 'v2');
+  } finally {
+    await fsPromises.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('allowlisted read-only symlink root allows browsing and reading but rejects writes and deletes inside it', async () => {
+  const base = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'file-tree-symlink-ro-'));
+  const projectRoot = path.join(base, 'project');
+  const readOnlyRoot = path.join(base, 'readonly');
+  const tempUpload = path.join(base, 'upload.txt');
+
+  try {
+    await fsPromises.mkdir(projectRoot, { recursive: true });
+    await fsPromises.mkdir(readOnlyRoot, { recursive: true });
+    await fsPromises.writeFile(path.join(readOnlyRoot, 'doc.md'), 'read only', 'utf8');
+    await fsPromises.writeFile(tempUpload, 'blocked', 'utf8');
+    await fsPromises.symlink(readOnlyRoot, path.join(projectRoot, 'docs-link'));
+
+    const service = createRealFileSystemService(projectRoot, projectRoot, {
+      symlinkReadOnlyRoots: [readOnlyRoot],
+    });
+
+    const [root, linked] = await service.listDirectories('project-1', ['', 'docs-link']);
+    assert.ok(root && 'entries' in root);
+    assert.equal(root.entries.find((entry) => entry.name === 'docs-link')?.type, 'directory');
+    assert.ok(linked && 'entries' in linked);
+    assert.deepEqual(linked.entries.map((entry) => entry.name), ['doc.md']);
+    assert.equal((await service.readTextFile('project-1', 'docs-link/doc.md')).content, 'read only');
+
+    for (const action of [
+      () => service.saveTextFile('project-1', 'docs-link/doc.md', 'nope'),
+      () => service.createEntry({ projectId: 'project-1', parentPath: 'docs-link', type: 'file', name: 'new.txt' }),
+      () => service.renameEntry({ projectId: 'project-1', oldPath: 'docs-link/doc.md', newName: 'moved.md' }),
+      () => service.deleteEntry({ projectId: 'project-1', targetPath: 'docs-link/doc.md' }),
+    ]) {
+      await assert.rejects(
+        action,
+        (error: unknown) => error instanceof AppError && error.code === 'PATH_OUTSIDE_PROJECT' && error.statusCode === 403,
+      );
+    }
+
+    await assert.rejects(
+      () => service.storeUploadedFiles({
+        projectId: 'project-1',
+        targetPath: 'docs-link',
+        relativePaths: ['upload.txt'],
+        requestedFileCount: 1,
+        files: [{ originalName: 'upload.txt', temporaryPath: tempUpload, size: 7, mimeType: 'text/plain' }],
+      }),
+      (error: unknown) => error instanceof AppError && error.code === 'PATH_OUTSIDE_PROJECT' && error.statusCode === 403,
+    );
+    assert.equal(await fsPromises.readFile(path.join(readOnlyRoot, 'doc.md'), 'utf8'), 'read only');
+  } finally {
+    await fsPromises.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('dangling symlinks and symlinks outside configured roots reject writes and reads', async () => {
+  const base = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'file-tree-symlink-escape-'));
+  const projectRoot = path.join(base, 'project');
+  const outside = path.join(base, 'outside');
+  const allowed = path.join(base, 'allowed');
+
+  try {
+    await fsPromises.mkdir(projectRoot, { recursive: true });
+    await fsPromises.mkdir(outside, { recursive: true });
+    await fsPromises.mkdir(allowed, { recursive: true });
+    await fsPromises.writeFile(path.join(outside, 'secret.txt'), 'secret', 'utf8');
+    await fsPromises.symlink(outside, path.join(projectRoot, 'outside-link'));
+    await fsPromises.symlink(path.join(outside, 'future.txt'), path.join(projectRoot, 'dangling-link'));
+    await fsPromises.symlink(path.join(outside, 'secret.txt', 'child.txt'), path.join(projectRoot, 'enotdir-link'));
+    await fsPromises.symlink(path.join(projectRoot, 'loop-b'), path.join(projectRoot, 'loop-a'));
+    await fsPromises.symlink(path.join(projectRoot, 'loop-a'), path.join(projectRoot, 'loop-b'));
+
+    // Default install with no configured symlink roots must still reject symlink escapes on reads.
+    const defaultService = createRealFileSystemService(projectRoot, projectRoot);
+    for (const action of [
+      () => defaultService.readTextFile('project-1', 'outside-link/secret.txt'),
+      () => defaultService.statFile('project-1', 'outside-link/secret.txt'),
+      () => defaultService.openFile('project-1', 'outside-link/secret.txt'),
+      () => defaultService.resolveMediaPath({ projectId: 'project-1', path: 'outside-link/secret.txt', external: false }),
+      () => defaultService.deleteEntry({ projectId: 'project-1', targetPath: 'outside-link/missing.txt' }),
+      () => defaultService.renameEntry({ projectId: 'project-1', oldPath: 'outside-link/missing.txt', newName: 'x.txt' }),
+    ]) {
+      await assert.rejects(
+        action,
+        (error: unknown) => error instanceof AppError && error.code === 'PATH_OUTSIDE_PROJECT' && error.statusCode === 403,
+      );
+    }
+
+    const service = createRealFileSystemService(projectRoot, projectRoot, {
+      symlinkWritableRoots: [allowed],
+    });
+
+    for (const action of [
+      () => service.readTextFile('project-1', 'outside-link/secret.txt'),
+      () => service.saveTextFile('project-1', 'dangling-link', 'must not write outside'),
+      () => service.saveTextFile('project-1', 'enotdir-link', 'must not write through enotdir link'),
+      () => service.saveTextFile('project-1', 'loop-a', 'must not write through loop'),
+      () => service.readTextFile('project-1', 'loop-a'),
+    ]) {
+      await assert.rejects(
+        action,
+        (error: unknown) => error instanceof AppError && error.code === 'PATH_OUTSIDE_PROJECT' && error.statusCode === 403,
+      );
+    }
+    await assert.rejects(() => fsPromises.access(path.join(outside, 'future.txt')));
+  } finally {
+    await fsPromises.rm(base, { recursive: true, force: true });
+  }
 });

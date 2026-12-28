@@ -28,6 +28,13 @@ test('isForbiddenSystemDirectory blocks critical system directories', () => {
   assert.equal(isForbiddenSystemDirectory('/').forbidden, true);
   assert.equal(isForbiddenSystemDirectory('/etc').forbidden, true);
   assert.equal(isForbiddenSystemDirectory('/etc/passwd').forbidden, true);
+  assert.equal(isForbiddenSystemDirectory('/var/tmp').forbidden, false);
+  assert.equal(isForbiddenSystemDirectory('/var/tmp/sub').forbidden, false);
+  assert.equal(isForbiddenSystemDirectory('/var/tmpfoo').forbidden, true);
+  if (process.platform === 'darwin') {
+    assert.equal(isForbiddenSystemDirectory('/private/etc').forbidden, true);
+    assert.equal(isForbiddenSystemDirectory('/private/var/folders/ab/cd').forbidden, false);
+  }
 
   if (process.platform === 'win32') {
     assert.equal(isForbiddenSystemDirectory('C:\\Windows').forbidden, true);

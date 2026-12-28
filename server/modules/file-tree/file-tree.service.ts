@@ -12,7 +12,7 @@ import type {
   FileTreeServices,
   FileTreeUploadedFile,
 } from '@/shared/types.js';
-import { AppError, errorStatusCode, FORBIDDEN_WORKSPACE_PATHS, normalizeProjectPath, resolvePathUnderRoots } from '@/shared/utils.js';
+import { AppError, errorStatusCode, isForbiddenSystemDirectory, resolvePathUnderRoots } from '@/shared/utils.js';
 
 const HARD_EXCLUDED_DIRECTORY_NAMES = new Set([
   'node_modules', '.git', '.svn', '.hg',
@@ -187,6 +187,85 @@ function validateFilename(name: string): void {
   }
 }
 
+function isPathUnderRealRoots(candidatePath: string, realRoots: string[]): boolean {
+  return realRoots.some((realRoot) => {
+    const normalizedRoot = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
+    return candidatePath === realRoot || candidatePath.startsWith(normalizedRoot);
+  });
+}
+
+async function resolveRealRoots(
+  fileSystem: FileTreeFileSystem,
+  roots: string[],
+  options?: { excludeSystemCritical?: boolean },
+): Promise<string[]> {
+  const resolved = await Promise.all(roots.map(async (rootPath) => {
+    try {
+      const realRoot = await fileSystem.realpath(rootPath);
+      if (options?.excludeSystemCritical && isForbiddenSystemDirectory(realRoot).forbidden) {
+        return null;
+      }
+      return realRoot;
+    } catch {
+      // A root that does not exist simply allows nothing.
+      return null;
+    }
+  }));
+  return resolved.filter((rootPath): rootPath is string => rootPath !== null);
+}
+
+/**
+ * Resolves `targetPath` to its canonical location even when trailing path
+ * segments do not exist yet (new files, new folders, uploads). A dangling
+ * symlink at the target or along its existing prefix is rejected rather than
+ * falling back to its parent directory, preventing writes through a broken
+ * link aimed outside the allowlist.
+ */
+async function resolveRealPathWithAncestors(
+  fileSystem: FileTreeFileSystem,
+  targetPath: string,
+): Promise<string> {
+  let current = path.resolve(targetPath);
+  const missingSegments: string[] = [];
+
+  while (true) {
+    try {
+      const realCurrent = await fileSystem.realpath(current);
+      return missingSegments.length > 0
+        ? path.resolve(realCurrent, ...missingSegments.reverse())
+        : realCurrent;
+    } catch (error) {
+      const code = readErrorCode(error);
+      if (code === 'ELOOP') {
+        throw createFileTreeError('Path is a cyclic symlink', 403, 'PATH_OUTSIDE_PROJECT');
+      }
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        throw error;
+      }
+
+      try {
+        const linkStats = await fileSystem.lstat(current);
+        if (linkStats.isSymbolicLink()) {
+          throw createFileTreeError('Path must be under project root', 403, 'PATH_OUTSIDE_PROJECT');
+        }
+      } catch (lstatError) {
+        if (lstatError instanceof AppError) throw lstatError;
+        const lstatCode = readErrorCode(lstatError);
+        if (lstatCode !== 'ENOENT' && lstatCode !== 'ENOTDIR') {
+          throw lstatError;
+        }
+      }
+
+      const parent = path.dirname(current);
+      if (parent === current) {
+        throw error;
+      }
+      missingSegments.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 function resolvePathInsideProject(projectRoot: string, targetPath: string): string {
   const resolvedPath = path.isAbsolute(targetPath)
     ? path.resolve(targetPath)
@@ -322,6 +401,12 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
     : 1;
   const { acquire, release } = createConcurrencyLimiter(concurrencyLimit);
 
+  const readableSymlinkRoots = [
+    ...(dependencies.symlinkWritableRoots ?? []),
+    ...(dependencies.symlinkReadOnlyRoots ?? []),
+  ];
+  const writableSymlinkRoots = dependencies.symlinkWritableRoots ?? [];
+
   async function resolveProjectRoot(projectId: string): Promise<string> {
     const projectRoot = await dependencies.projects.getProjectPathById(projectId);
     if (!projectRoot) {
@@ -384,17 +469,46 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
     return item;
   }
 
+  async function resolveAllowedRoots(projectRoot: string, extraRoots: string[]): Promise<string[]> {
+    const [realProjectRoots, realExtraRoots] = await Promise.all([
+      resolveRealRoots(fileSystem, [projectRoot]),
+      resolveRealRoots(fileSystem, extraRoots, { excludeSystemCritical: true }),
+    ]);
+    return [...realProjectRoots, ...realExtraRoots];
+  }
+
+  async function resolveWritablePath(projectRoot: string, targetPath: string): Promise<string> {
+    const lexicalPath = resolvePathInsideProject(projectRoot, targetPath);
+    const allowedRoots = await resolveAllowedRoots(projectRoot, writableSymlinkRoots);
+    const realPath = await resolveRealPathWithAncestors(fileSystem, lexicalPath);
+    if (!isPathUnderRealRoots(realPath, allowedRoots)) {
+      throw createFileTreeError('Path must be under project root', 403, 'PATH_OUTSIDE_PROJECT');
+    }
+    return lexicalPath;
+  }
+
+  async function resolveSymlinkEntryPath(projectRoot: string, targetPath: string): Promise<string> {
+    const lexicalPath = resolvePathInsideProject(projectRoot, targetPath);
+    const allowedRoots = await resolveAllowedRoots(projectRoot, writableSymlinkRoots);
+    const realParentPath = await resolveRealPathWithAncestors(fileSystem, path.dirname(lexicalPath));
+    if (!isPathUnderRealRoots(realParentPath, allowedRoots)) {
+      throw createFileTreeError('Path must be under project root', 403, 'PATH_OUTSIDE_PROJECT');
+    }
+    return lexicalPath;
+  }
+
   /**
    * Resolves one requested directory to its path under the project root.
    *
    * The lexical check rejects `..` traversal and foreign absolute paths before
-   * the filesystem is touched; the realpath check then rejects a symlink inside
-   * the project that points out of it. The returned path stays under the
-   * configured project root so node paths match the rest of the File Tree API.
+   * the filesystem is touched; the realpath check then allows the project root
+   * and configured symlink roots while rejecting links that point elsewhere.
+   * The returned path stays under the configured project root so node paths
+   * match the rest of the File Tree API.
    */
   async function resolveListableDirectory(
     projectRoot: string,
-    realProjectRoot: string,
+    allowedReadableRoots: string[],
     requestPath: string,
   ): Promise<string> {
     const rootPath = path.resolve(projectRoot);
@@ -409,11 +523,14 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
     } catch (error) {
       throwDirectoryReadError(error);
     }
-    if (realPath !== realProjectRoot && !realPath.startsWith(realProjectRoot + path.sep)) {
+    if (!isPathUnderRealRoots(realPath, allowedReadableRoots)) {
       throw createFileTreeError('Path must be under project root', 403, 'PATH_OUTSIDE_PROJECT');
     }
-    // Pseudo-filesystems such as /proc are never valid project content.
-    if (FORBIDDEN_WORKSPACE_PATHS.includes(normalizeProjectPath(lexicalPath))) {
+    // Pseudo-filesystems such as /proc and system directories are never valid project content.
+    if (
+      isForbiddenSystemDirectory(lexicalPath).forbidden
+      || isForbiddenSystemDirectory(realPath).forbidden
+    ) {
       throw createFileTreeError('Path is a protected system directory', 403, 'PATH_NOT_ALLOWED');
     }
     return lexicalPath;
@@ -470,6 +587,7 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
     rootPath: string,
     directoryPath: string,
     rules: ReturnType<typeof createIgnoreRules>,
+    allowedReadableRoots: string[],
     showHidden = false,
   ): Promise<{ entries: FileTreeNode[]; truncated: boolean }> {
     const relativeDirectory = path.relative(rootPath, directoryPath).split(path.sep).join('/');
@@ -477,22 +595,26 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
     const layers = showHidden ? [] : await rules.layersFor(relativeDirectory);
     const useFallbackDirectoryNames = showHidden ? false : await rules.usesFallbackDirectoryNames();
 
-    const visibleEntries: FileTreeDirectoryEntry[] = [];
+    const candidateEntries: FileTreeDirectoryEntry[] = [];
     let truncated = false;
     await acquire();
     try {
       for await (const entry of fileSystem.openDirectory(directoryPath)) {
         const entryRelativePath = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
-        if (!isEntryVisible(entryRelativePath, entry.isDirectory(), layers, useFallbackDirectoryNames, showHidden)) {
+        const isSymlinkEntry = !entry.isDirectory() && Boolean(entry.isSymbolicLink?.());
+        // Defer visibility check for symlinks until after the directory handle
+        // closes, since confirming an allowlisted symlinked directory needs
+        // `stat`/`realpath` outside the `acquire()` guard to avoid deadlocks.
+        if (!isSymlinkEntry && !isEntryVisible(entryRelativePath, entry.isDirectory(), layers, useFallbackDirectoryNames, showHidden)) {
           continue;
         }
         // Leaving the loop closes the directory stream, so the rest of a huge
         // directory is never read.
-        if (visibleEntries.length >= MAXIMUM_DIRECTORY_ENTRIES) {
+        if (candidateEntries.length >= MAXIMUM_DIRECTORY_ENTRIES) {
           truncated = true;
           break;
         }
-        visibleEntries.push(entry);
+        candidateEntries.push(entry);
       }
     } catch (error) {
       throwDirectoryReadError(error);
@@ -500,10 +622,36 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       release();
     }
 
-    const described = await Promise.all(visibleEntries.map((entry) => describeEntry(
-      path.join(directoryPath, entry.name),
-      entry.isDirectory() ? 'directory' : 'file',
-    )));
+    const described = await Promise.all(candidateEntries.map(async (entry) => {
+      const entryPath = path.join(directoryPath, entry.name);
+      const entryRelativePath = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
+      let isDirectory = entry.isDirectory();
+
+      if (!isDirectory && entry.isSymbolicLink?.() && allowedReadableRoots.length > 0) {
+        await acquire();
+        try {
+          const targetStats = await fileSystem.stat(entryPath);
+          if (targetStats.isDirectory()) {
+            const realTarget = await fileSystem.realpath(entryPath);
+            if (
+              isPathUnderRealRoots(realTarget, allowedReadableRoots)
+              && !isForbiddenSystemDirectory(realTarget).forbidden
+            ) {
+              isDirectory = true;
+            }
+          }
+        } catch {
+          // Broken, looping, or unreadable symlinks stay listed as plain files.
+        } finally {
+          release();
+        }
+        if (!isEntryVisible(entryRelativePath, isDirectory, layers, useFallbackDirectoryNames, showHidden)) {
+          return null;
+        }
+      }
+
+      return describeEntry(entryPath, isDirectory ? 'directory' : 'file');
+    }));
     const entries = described.filter((item): item is FileTreeNode => item !== null);
     entries.sort((left, right) => {
       if (left.type !== right.type) {
@@ -687,7 +835,24 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       }
     }
 
-    return resolvePathInsideProject(projectRoot, targetPath);
+    const lexicalPath = resolvePathInsideProject(projectRoot, targetPath);
+    try {
+      const realPath = await fileSystem.realpath(lexicalPath);
+      const allowedRoots = await resolveAllowedRoots(projectRoot, readableSymlinkRoots);
+      if (!isPathUnderRealRoots(realPath, allowedRoots)) {
+        throw createFileTreeError('Path must be under project root', 403, 'PATH_OUTSIDE_PROJECT');
+      }
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      const code = readErrorCode(error);
+      if (code === 'ELOOP') {
+        throw createFileTreeError('Path is a cyclic symlink', 403, 'PATH_OUTSIDE_PROJECT');
+      }
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        throw error;
+      }
+    }
+    return lexicalPath;
   }
 
   async function cleanupTemporaryFiles(files: FileTreeUploadedFile[]): Promise<void> {
@@ -916,9 +1081,10 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
         if (!input.projectId) throw createFileTreeError('Project is required', 400, 'PROJECT_REQUIRED');
         const root = await resolveProjectRoot(input.projectId);
         const candidate = await resolveReadablePath(root, input.path);
-        // 媒体票据同时校验 realpath，防止项目内符号链接授权外部文件。
+        // 媒体票据同时校验 realpath，防止项目内符号链接授权外部文件；
+        // 配置的软链白名单根允许项目内软链媒体预览。
         if (candidate.startsWith(path.resolve(root) + path.sep)) {
-          canonical = await resolvePathInsideExternalRoots(fileSystem, [root], candidate);
+          canonical = await resolvePathInsideExternalRoots(fileSystem, [root, ...readableSymlinkRoots], candidate);
         } else {
           canonical = await fileSystem.realpath(candidate);
           await resolveReadablePath(root, canonical);
@@ -997,17 +1163,19 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
           const candidate = resolvedRequested === resolvedProjectRoot
             ? resolvedProjectRoot
             : await resolveReadablePath(projectRoot, requestedPath);
-          // 项目内路径同样核对 realpath，防止项目内符号链接把探测放行到外部文件。
+          // 项目内路径同样核对 realpath，防止项目内符号链接把探测放行到外部文件；
+          // 仅对配置的软链白名单根放行项目内软链。
           const isInsideProject =
             candidate === resolvedProjectRoot ||
             candidate.startsWith(resolvedProjectRoot + path.sep);
+          const allowedProjectRoots = [projectRoot, ...readableSymlinkRoots];
           const canonical = isInsideProject
-            ? await resolvePathInsideExternalRoots(fileSystem, [projectRoot], candidate)
+            ? await resolvePathInsideExternalRoots(fileSystem, allowedProjectRoots, candidate)
             : await fileSystem.realpath(candidate);
           const stats = await fileSystem.stat(canonical);
           if (stats.isDirectory()) {
-            // 目录必须落在当前项目真实根内才可在文件树中展开；项目外或越界目录返回 403。
-            await resolvePathInsideExternalRoots(fileSystem, [projectRoot], canonical);
+            // 目录必须落在当前项目真实根或软链白名单根内才可在文件树中展开。
+            await resolvePathInsideExternalRoots(fileSystem, allowedProjectRoots, canonical);
             return { id, status: 200, kind: 'directory' as const };
           }
           return { id, status: 200, kind: 'file' as const };
@@ -1022,7 +1190,7 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
 
     async saveTextFile(projectId, filePath, content) {
       const projectRoot = await resolveProjectRoot(projectId);
-      const resolvedPath = resolvePathInsideProject(projectRoot, filePath);
+      const resolvedPath = await resolveWritablePath(projectRoot, filePath);
       try {
         await fileSystem.writeTextFile(resolvedPath, content);
       } catch (error) {
@@ -1045,6 +1213,10 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
         throw createFileTreeError(`Project path not found: ${projectRoot}`, 404, 'PROJECT_PATH_NOT_FOUND');
       }
       const rootPath = path.resolve(projectRoot);
+      const allowedReadableRoots = [
+        realProjectRoot,
+        ...await resolveRealRoots(fileSystem, readableSymlinkRoots, { excludeSystemCritical: true }),
+      ];
       const showHidden = options?.showHidden === true;
 
       // Ignore files are shared by every directory of the batch.
@@ -1052,8 +1224,14 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
 
       return Promise.all(paths.map(async (request): Promise<FileTreeDirectoryListing> => {
         try {
-          const directoryPath = await resolveListableDirectory(rootPath, realProjectRoot, request);
-          const { entries, truncated } = await listOneDirectory(rootPath, directoryPath, rules, showHidden);
+          const directoryPath = await resolveListableDirectory(rootPath, allowedReadableRoots, request);
+          const { entries, truncated } = await listOneDirectory(
+            rootPath,
+            directoryPath,
+            rules,
+            allowedReadableRoots,
+            showHidden,
+          );
           return { request, path: directoryPath, entries, truncated };
         } catch (error) {
           if (error instanceof AppError) {
@@ -1102,7 +1280,7 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       const targetPath = input.parentPath
         ? path.join(input.parentPath, input.name)
         : input.name;
-      const resolvedPath = resolvePathInsideProject(projectRoot, targetPath);
+      const resolvedPath = await resolveWritablePath(projectRoot, targetPath);
 
       try {
         await fileSystem.access(resolvedPath);
@@ -1147,18 +1325,25 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
     async renameEntry(input) {
       validateFilename(input.newName);
       const projectRoot = await resolveProjectRoot(input.projectId);
-      const resolvedOldPath = resolvePathInsideProject(projectRoot, input.oldPath);
+      // Verify the parent directory is writable before `lstat` so callers
+      // cannot probe entry existence inside read-only or external symlinks.
+      const lexicalOldPath = await resolveSymlinkEntryPath(projectRoot, input.oldPath);
 
+      let oldStats;
       try {
-        await fileSystem.access(resolvedOldPath);
+        oldStats = await fileSystem.lstat(lexicalOldPath);
       } catch {
         throw createFileTreeError('File or directory not found', 404, 'FILE_TREE_ENTRY_NOT_FOUND');
       }
 
+      const resolvedOldPath = oldStats.isSymbolicLink()
+        ? lexicalOldPath
+        : await resolveWritablePath(projectRoot, input.oldPath);
+
       const resolvedNewPath = path.join(path.dirname(resolvedOldPath), input.newName);
-      resolvePathInsideProject(projectRoot, resolvedNewPath);
+      await resolveSymlinkEntryPath(projectRoot, resolvedNewPath);
       try {
-        await fileSystem.access(resolvedNewPath);
+        await fileSystem.lstat(resolvedNewPath);
         throw createFileTreeError(
           'A file or directory with this name already exists',
           409,
@@ -1190,20 +1375,32 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
 
     async deleteEntry(input) {
       const projectRoot = await resolveProjectRoot(input.projectId);
-      const resolvedPath = resolvePathInsideProject(projectRoot, input.targetPath);
+      const lexicalTarget = resolvePathInsideProject(projectRoot, input.targetPath);
+      if (lexicalTarget === path.resolve(projectRoot)) {
+        throw createFileTreeError('Cannot delete project root directory', 403, 'PROJECT_ROOT_DELETE_FORBIDDEN');
+      }
+
+      // Verify the parent directory is writable before `lstat` so callers
+      // cannot probe entry existence inside read-only or external symlinks.
+      const lexicalPath = await resolveSymlinkEntryPath(projectRoot, input.targetPath);
       let stats;
       try {
-        stats = await fileSystem.stat(resolvedPath);
+        stats = await fileSystem.lstat(lexicalPath);
       } catch {
         throw createFileTreeError('File or directory not found', 404, 'FILE_TREE_ENTRY_NOT_FOUND');
       }
 
-      if (resolvedPath === path.resolve(projectRoot)) {
-        throw createFileTreeError('Cannot delete project root directory', 403, 'PROJECT_ROOT_DELETE_FORBIDDEN');
-      }
+      const isSymlink = stats.isSymbolicLink();
+      const resolvedPath = isSymlink
+        ? lexicalPath
+        : await resolveWritablePath(projectRoot, input.targetPath);
 
       try {
-        if (stats.isDirectory()) {
+        if (isSymlink) {
+          // Always unlink the symlink itself so deleting a linked folder never
+          // deletes the real target directory or its contents.
+          await fileSystem.unlink(resolvedPath);
+        } else if (stats.isDirectory()) {
           await fileSystem.removeDirectory(resolvedPath);
         } else {
           await fileSystem.unlink(resolvedPath);
@@ -1216,7 +1413,7 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
         });
       }
 
-      const entryType = stats.isDirectory() ? 'directory' as const : 'file' as const;
+      const entryType = !isSymlink && stats.isDirectory() ? 'directory' as const : 'file' as const;
       forgetSearchIndex(path.resolve(projectRoot));
       return {
         success: true,
@@ -1237,7 +1434,7 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
           || input.targetPath === '.'
           || input.targetPath === './'
           ? path.resolve(projectRoot)
-          : resolvePathInsideProject(projectRoot, input.targetPath);
+          : await resolveWritablePath(projectRoot, input.targetPath);
 
         try {
           await fileSystem.access(resolvedTargetDirectory);
@@ -1252,7 +1449,7 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
           const destinationPath = path.join(resolvedTargetDirectory, fileName);
 
           try {
-            resolvePathInsideProject(projectRoot, destinationPath);
+            await resolveWritablePath(projectRoot, destinationPath);
           } catch (error) {
             if (error instanceof AppError && error.statusCode === 403) {
               await cleanupTemporaryFiles([file]);

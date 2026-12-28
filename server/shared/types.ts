@@ -1595,6 +1595,20 @@ export type FileTreeServiceDependencies = {
    */
   externalReadOnlyRoots: string[];
   /**
+   * Optional absolute roots whose targets may be browsed and read through
+   * symlinks inside a project without granting write access. Populated by the
+   * composition root from `CLOUDCLI_EXTRA_READ_ROOTS`.
+   */
+  symlinkReadOnlyRoots?: string[];
+  /**
+   * Optional absolute roots whose targets may be browsed, read, edited,
+   * uploaded to, renamed, and deleted through symlinks inside a project.
+   * Populated by the composition root only from explicitly configured
+   * `WORKSPACES_ROOTS` / `WORKSPACES_ROOT` entries (never the default home
+   * directory fallback or system-critical paths).
+   */
+  symlinkWritableRoots?: string[];
+  /**
    * Optional resolver that returns the absolute worktree root directories for
    * a given project root. Used to allow dynamic read-only access to files inside
    * linked Git worktrees without relaxing project write boundaries.

@@ -85,4 +85,44 @@ describe('FileTree lazy rendering', () => {
     await waitFor(() => expect(screen.getByText('Button.tsx')).toBeTruthy());
     expect(fake.calls).toContainEqual(['src', 'src/app']);
   });
+
+  it('shows a symlink indicator on symlinked directories and still expands them', async () => {
+    const baseListDirectories = fake.listDirectories.bind(fake);
+    fake.listDirectories = async (projectId, paths) => {
+      const response = await baseListDirectories(projectId, paths);
+      const data = await response.json() as {
+        directories: Array<Record<string, unknown>>;
+      };
+      data.directories = data.directories.map((listing) => {
+        if (listing.request === '' && Array.isArray(listing.entries)) {
+          return {
+            ...listing,
+            entries: [
+              ...listing.entries,
+              { name: 'projects', path: `${ROOT}/projects`, type: 'directory', isSymlink: true },
+              { name: 'latest.mp4', path: `${ROOT}/latest.mp4`, type: 'file', isSymlink: true },
+            ],
+          };
+        }
+        if (listing.request === `${ROOT}/projects`) {
+          return {
+            request: listing.request,
+            path: `${ROOT}/projects`,
+            entries: [{ name: 'ep01.mp4', path: `${ROOT}/projects/ep01.mp4`, type: 'file' }],
+            truncated: false,
+          };
+        }
+        return listing;
+      });
+      return new Response(JSON.stringify(data));
+    };
+
+    render(<FileTree selectedProject={project} />);
+    await waitFor(() => expect(screen.getByText('projects')).toBeTruthy());
+    expect(screen.getByText('latest.mp4')).toBeTruthy();
+    expect(screen.getAllByLabelText('Symlink')).toHaveLength(2);
+
+    fireEvent.click(screen.getByText('projects'));
+    await waitFor(() => expect(screen.getByText('ep01.mp4')).toBeTruthy());
+  });
 });

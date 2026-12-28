@@ -26,12 +26,11 @@ import type {
   FileTreeWorkspaceGateway,
 } from '@/shared/types.js';
 import {
-  FORBIDDEN_WORKSPACE_PATHS,
   WORKSPACES_ROOT,
   createByteLimitTransform,
   getAvailableWindowsDrives,
   getConfiguredWorkspaceRoots,
-  normalizeProjectPath,
+  isForbiddenSystemDirectory,
   readUploadMaxFileSizeMegabytes,
   resolveReadOnlyRootPath,
   validateWorkspacePath,
@@ -78,21 +77,33 @@ function getExternalTempRoots(): string[] {
  * way (`/var/tmpfoo` must not qualify).
  */
 function resolveWorkspaceReadOnlyRoot(): string | null {
-  const normalizedRoot = normalizeProjectPath(WORKSPACES_ROOT);
-  const isSystemCritical = FORBIDDEN_WORKSPACE_PATHS.some((forbiddenPath) => {
-    const normalizedForbidden = normalizeProjectPath(forbiddenPath);
-    if (normalizedForbidden === '/var'
-      && (normalizedRoot === '/var/tmp' || normalizedRoot.startsWith('/var/tmp/')
-        || normalizedRoot === '/var/folders' || normalizedRoot.startsWith('/var/folders/'))) {
-      return false;
-    }
-    return normalizedRoot === normalizedForbidden || normalizedRoot.startsWith(`${normalizedForbidden}${path.sep}`);
-  });
-  if (isSystemCritical) {
+  if (isForbiddenSystemDirectory(WORKSPACES_ROOT).forbidden) {
     console.error(`WORKSPACES_ROOT "${WORKSPACES_ROOT}" is a system-critical directory; workspace-root file reads stay disabled until it is reconfigured.`);
     return null;
   }
   return WORKSPACES_ROOT;
+}
+
+/**
+ * Explicitly configured workspace roots eligible for read/write traversal
+ * through symlinks inside a project. The default home-directory fallback is
+ * excluded so unconfigured installs keep symlinks confined to each project.
+ */
+function getConfiguredSymlinkWritableRoots(): string[] {
+  const configuredRoots = getConfiguredWorkspaceRoots();
+  if (!configuredRoots) {
+    return [];
+  }
+  return configuredRoots.filter((rootPath) => {
+    if (!path.isAbsolute(rootPath)) {
+      return false;
+    }
+    if (isForbiddenSystemDirectory(rootPath).forbidden) {
+      console.warn(`[file-tree] Excluding system-critical WORKSPACES_ROOTS entry from symlink traversal: ${rootPath}`);
+      return false;
+    }
+    return true;
+  });
 }
 
 /**
@@ -115,8 +126,8 @@ function getConfiguredExtraReadRoots(): string[] {
       console.warn(`[file-tree] Ignoring non-absolute CLOUDCLI_EXTRA_READ_ROOTS entry: ${rootPath}`);
       return false;
     }
-    if (path.parse(rootPath).root === rootPath) {
-      console.warn(`[file-tree] Ignoring filesystem/drive-root CLOUDCLI_EXTRA_READ_ROOTS entry: ${rootPath}`);
+    if (isForbiddenSystemDirectory(rootPath).forbidden) {
+      console.warn(`[file-tree] Ignoring system-critical CLOUDCLI_EXTRA_READ_ROOTS entry: ${rootPath}`);
       return false;
     }
     return true;
@@ -162,6 +173,8 @@ const fileTreeProjects: FileTreeProjectGateway = {
 };
 
 const workspaceReadOnlyRoot = resolveWorkspaceReadOnlyRoot();
+const configuredExtraReadRoots = getConfiguredExtraReadRoots();
+const configuredSymlinkWritableRoots = getConfiguredSymlinkWritableRoots();
 
 /**
  * Workspace-policy boundary used only by File Tree production composition.
@@ -214,10 +227,12 @@ const fileTreeServices = createFileTreeService({
     getGlobalImageAssetsDir(),
     ...getExternalTempRoots(),
     ...getZcodeExternalReadOnlyRoots(),
-    ...getConfiguredExtraReadRoots(),
+    ...configuredExtraReadRoots,
     ...(workspaceReadOnlyRoot ? [workspaceReadOnlyRoot] : []),
     path.join(os.homedir(), 'Downloads'),
   ],
+  symlinkReadOnlyRoots: configuredExtraReadRoots,
+  symlinkWritableRoots: configuredSymlinkWritableRoots,
   resolveWorktreeRoots: (projectRoot) => getProjectWorktreeRoots(projectRoot),
 });
 

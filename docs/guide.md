@@ -110,8 +110,8 @@ Reverse-proxy the main domain to the server port and the preview domain to loopb
 | Variable | Purpose | Default |
 | --- | --- | --- |
 | `HOST` / `SERVER_PORT` | Listen address and port | `0.0.0.0` / `3001` |
-| `WORKSPACES_ROOTS` | Allowed workspace roots (`:` separated; `WORKSPACES_ROOT` supported) | Home directory |
-| `CLOUDCLI_EXTRA_READ_ROOTS` | Additional read-only roots for file links | — |
+| `WORKSPACES_ROOTS` | Allowed workspace roots (`:` separated; `WORKSPACES_ROOT` supported; also allows read/write symlink traversal inside projects) | Home directory |
+| `CLOUDCLI_EXTRA_READ_ROOTS` | Additional read-only roots for file links and read-only symlinked folders | — |
 | `DATABASE_PATH` | SQLite database path (single instance per DB file) | `~/.cloudcli/auth.db` |
 | `CLAUDE_CLI_PATH` / `CODEX_CLI_PATH` | Override engine CLI binary path | Auto / bundled |
 

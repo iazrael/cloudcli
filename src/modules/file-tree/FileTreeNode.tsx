@@ -1,6 +1,6 @@
 import type { DragEvent, ReactNode, RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronRight, Folder, FolderOpen, Loader2, Upload } from 'lucide-react';
+import { ChevronRight, Folder, FolderOpen, Link2, Loader2, Upload } from 'lucide-react';
 
 import { cn } from '@/shared/utils';
 import type { FileTreeNode as FileTreeNodeType, FileTreeViewMode } from '@/shared/types';
@@ -41,6 +41,7 @@ type FileTreeNodeProps = {
 type TreeItemIconProps = {
   item: FileTreeNodeType;
   isOpen: boolean;
+  symlinkLabel: string;
   renderFileIcon: (filename: string) => ReactNode;
 };
 
@@ -51,7 +52,14 @@ function getParentDirectoryPath(itemPath: string) {
   return segments.join('/');
 }
 
-function TreeItemIcon({ item, isOpen, renderFileIcon }: TreeItemIconProps) {
+function TreeItemIcon({ item, isOpen, symlinkLabel, renderFileIcon }: TreeItemIconProps) {
+  const symlinkBadge = item.isSymlink ? (
+    <Link2
+      aria-label={symlinkLabel}
+      className="pointer-events-none absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-background text-muted-foreground"
+    />
+  ) : null;
+
   if (item.type === 'directory') {
     return (
       <span className="flex flex-shrink-0 items-center gap-0.5">
@@ -61,16 +69,24 @@ function TreeItemIcon({ item, isOpen, renderFileIcon }: TreeItemIconProps) {
             isOpen && 'rotate-90',
           )}
         />
-        {isOpen ? (
-          <FolderOpen className="h-4 w-4 flex-shrink-0 text-blue-500" />
-        ) : (
-          <Folder className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
-        )}
+        <span className="relative flex flex-shrink-0 items-center">
+          {isOpen ? (
+            <FolderOpen className="h-4 w-4 flex-shrink-0 text-blue-500" />
+          ) : (
+            <Folder className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
+          )}
+          {symlinkBadge}
+        </span>
       </span>
     );
   }
 
-  return <span className="ml-[18px] flex flex-shrink-0 items-center">{renderFileIcon(item.name)}</span>;
+  return (
+    <span className="relative ml-[18px] flex flex-shrink-0 items-center">
+      {renderFileIcon(item.name)}
+      {symlinkBadge}
+    </span>
+  );
 }
 
 /** Rendered by FileTreeList for each file or directory row, including its context menu and inline rename input. */
@@ -103,6 +119,7 @@ export default function FileTreeNode({
   operationLoading,
 }: FileTreeNodeProps) {
   const { t } = useTranslation();
+  const symlinkLabel = t('fileTree.symlink', 'Symlink');
   const isDirectory = item.type === 'directory';
   const isOpen = isDirectory && expandedDirs.has(item.path);
   // An open folder shows its children, or a row saying why there are none yet.
@@ -137,7 +154,7 @@ export default function FileTreeNode({
         style={{ paddingLeft: `${level * 16 + 4}px` }}
         onClick={(e) => e.stopPropagation()}
       >
-        <TreeItemIcon item={item} isOpen={isOpen} renderFileIcon={renderFileIcon} />
+        <TreeItemIcon item={item} isOpen={isOpen} symlinkLabel={symlinkLabel} renderFileIcon={renderFileIcon} />
         <Input
           ref={renameInputRef}
           type="text"
@@ -191,7 +208,7 @@ export default function FileTreeNode({
       {viewMode === 'detailed' ? (
         <>
           <div className="col-span-5 flex min-w-0 items-center gap-1.5">
-            <TreeItemIcon item={item} isOpen={isOpen} renderFileIcon={renderFileIcon} />
+            <TreeItemIcon item={item} isOpen={isOpen} symlinkLabel={symlinkLabel} renderFileIcon={renderFileIcon} />
             <span className={nameClassName}>{item.name}</span>
           </div>
           <div className="col-span-2 text-sm tabular-nums text-muted-foreground">
@@ -203,7 +220,7 @@ export default function FileTreeNode({
       ) : viewMode === 'compact' ? (
         <>
           <div className="flex min-w-0 items-center gap-1.5">
-            <TreeItemIcon item={item} isOpen={isOpen} renderFileIcon={renderFileIcon} />
+            <TreeItemIcon item={item} isOpen={isOpen} symlinkLabel={symlinkLabel} renderFileIcon={renderFileIcon} />
             <span className={nameClassName}>{item.name}</span>
           </div>
           <div className="ml-2 flex flex-shrink-0 items-center gap-3 text-sm text-muted-foreground">
@@ -217,7 +234,7 @@ export default function FileTreeNode({
         </>
       ) : (
         <>
-          <TreeItemIcon item={item} isOpen={isOpen} renderFileIcon={renderFileIcon} />
+          <TreeItemIcon item={item} isOpen={isOpen} symlinkLabel={symlinkLabel} renderFileIcon={renderFileIcon} />
           <span className={nameClassName}>{item.name}</span>
         </>
       )}

@@ -110,8 +110,8 @@ Bot 会在会话空闲、上下文压缩等时机自动整理记忆，你也可�
 | 环境变量 | 说明 | 默认值 |
 | --- | --- | --- |
 | `HOST` / `SERVER_PORT` | 监听地址与端口 | `0.0.0.0` / `3001` |
-| `WORKSPACES_ROOTS` | 工作区根目录（`:` 分隔，兼容 `WORKSPACES_ROOT`） | 用户主目录 |
-| `CLOUDCLI_EXTRA_READ_ROOTS` | 聊天文件链接的额外只读目录 | — |
+| `WORKSPACES_ROOTS` | 工作区根目录（`:` 分隔，兼容 `WORKSPACES_ROOT`；显式配置后允许项目内软链目录读写） | 用户主目录 |
+| `CLOUDCLI_EXTRA_READ_ROOTS` | 聊天文件链接及项目内软链目录的额外只读目录 | — |
 | `DATABASE_PATH` | SQLite 数据库路径（同一库仅允许单实例） | `~/.cloudcli/auth.db` |
 | `CLAUDE_CLI_PATH` / `CODEX_CLI_PATH` | 指定引擎 CLI 路径 | 自动查找 / 内置 |
 

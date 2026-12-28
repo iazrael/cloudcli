@@ -1076,7 +1076,8 @@ export function isDriveOrFsRoot(candidatePath: string): boolean {
 
 /**
  * Checks whether a path is inside a forbidden system directory.
- * Consumers: validateWorkspacePath to guard system-critical locations.
+ * Consumers: validateWorkspacePath, file-tree module symlink root guards, and
+ * path validation tests.
  */
 export function isForbiddenSystemDirectory(candidatePath: string): { forbidden: boolean; reason?: string } {
   const normalized = normalizeProjectPath(candidatePath);
@@ -1086,28 +1087,37 @@ export function isForbiddenSystemDirectory(candidatePath: string): { forbidden: 
 
   const isWindows = process.platform === 'win32';
   const targetCmp = isWindows ? normalized.toLowerCase() : normalized;
+  const targetsToCheck = process.platform === 'darwin' && targetCmp.startsWith('/private/')
+    ? [targetCmp, targetCmp.slice('/private'.length)]
+    : [targetCmp];
 
-  for (const forbiddenPath of FORBIDDEN_WORKSPACE_PATHS) {
-    const normalizedForbiddenPath = normalizeProjectPath(forbiddenPath);
-    const forbiddenCmp = isWindows ? normalizedForbiddenPath.toLowerCase() : normalizedForbiddenPath;
+  for (const currentTarget of targetsToCheck) {
+    for (const forbiddenPath of FORBIDDEN_WORKSPACE_PATHS) {
+      const normalizedForbiddenPath = normalizeProjectPath(forbiddenPath);
+      const forbiddenCmp = isWindows ? normalizedForbiddenPath.toLowerCase() : normalizedForbiddenPath;
 
-    if (
-      targetCmp === forbiddenCmp
-      || targetCmp.startsWith(`${forbiddenCmp}${path.sep}`)
-      || (isWindows && targetCmp.startsWith(`${forbiddenCmp}/`))
-    ) {
-      // Allow specific user-writable folders under /var.
       if (
-        normalizedForbiddenPath === '/var'
-        && (targetCmp.startsWith('/var/tmp') || targetCmp.startsWith('/var/folders'))
+        currentTarget === forbiddenCmp
+        || currentTarget.startsWith(`${forbiddenCmp}${path.sep}`)
+        || (isWindows && currentTarget.startsWith(`${forbiddenCmp}/`))
       ) {
-        continue;
-      }
+        // Allow specific user-writable folders under /var with separator-anchored matching
+        // so sibling names like /var/tmpfoo stay forbidden.
+        if (
+          normalizedForbiddenPath === '/var'
+          && (
+            currentTarget === '/var/tmp' || currentTarget.startsWith('/var/tmp/')
+            || currentTarget === '/var/folders' || currentTarget.startsWith('/var/folders/')
+          )
+        ) {
+          continue;
+        }
 
-      return {
-        forbidden: true,
-        reason: `Cannot create workspace in system directory: ${forbiddenPath}`,
-      };
+        return {
+          forbidden: true,
+          reason: `Cannot create workspace in system directory: ${forbiddenPath}`,
+        };
+      }
     }
   }
 

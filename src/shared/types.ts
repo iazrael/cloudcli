@@ -1286,6 +1286,8 @@ export type FileTreeNode = {
   childrenError?: string;
   // The server stopped listing this folder at its per-directory entry cap.
   childrenTruncated?: boolean;
+  // Set when the entry itself is a symbolic link on disk.
+  isSymlink?: boolean;
   [key: string]: unknown;
 };
 
