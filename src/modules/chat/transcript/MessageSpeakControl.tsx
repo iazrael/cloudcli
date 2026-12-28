@@ -11,7 +11,7 @@ import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
  * the shared text-to-speech player.
  */
 const MessageSpeakControl = ({ content }: { content: string }) => {
-  const { t } = useTranslation('chat');
+  const { t } = useTranslation(['chat','settings']);
   const available = useVoiceAvailable();
   const { state, toggle, error } = useTts(() => content);
 
@@ -24,7 +24,7 @@ const MessageSpeakControl = ({ content }: { content: string }) => {
     <span className="relative inline-flex">
       {error && (
         <span className="absolute bottom-full left-1/2 z-10 mb-1 max-w-[240px] -translate-x-1/2 whitespace-normal rounded bg-red-600 px-2 py-1 text-center text-xs text-white shadow-lg">
-          {error}
+          {error==='unsupported-text'?t('settings:voiceSettings.reportMatchaLimit'):error}
         </span>
       )}
       <button

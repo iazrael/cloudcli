@@ -108,7 +108,7 @@ export default function VoiceReportReceiver() {
             },
           );
           toast.dismiss(id);
-          if (!played && voicePlayer.getSnapshot(id).error?.includes('does not support this text')) toast.error(t('settings:voiceSettings.reportMatchaLimit'));
+          if (!played && voicePlayer.getSnapshot(id).error==='unsupported-text') toast.error(t('settings:voiceSettings.reportMatchaLimit'));
           if (playingId === id) playingId = '';
           await ack(played ? 'ended' : 'error');
         }
