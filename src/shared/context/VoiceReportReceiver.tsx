@@ -57,6 +57,12 @@ export default function VoiceReportReceiver() {
         client = key;
         // Keep this exact registration alive while the shared audio element is playing.
         // Report audio never overlaps: the host holds at most three short-lived pending receipts.
+        const disconnect = () => {
+          if (loop !== ctl || ctl.signal.aborted) return;
+          // Preserve ctl ownership: finally unregisters the stale key and retries if still eligible.
+          ctl.abort();
+          if (playingId) voicePlayer.stopIfCurrent(playingId);
+        };
         const heartbeat = setInterval(() => {
           if (ctl.signal.aborted || !eligible()) return;
           const touched = interacted;
@@ -64,11 +70,9 @@ export default function VoiceReportReceiver() {
           void api.voice
             .delivery('pulse', { client: key, interacted: touched }, ctl.signal)
             .then((r) => {
-              if (!r.ok && loop === ctl) leave();
+              if (!r.ok) disconnect();
             })
-            .catch(() => {
-              if (loop === ctl) leave();
-            });
+            .catch(disconnect);
         }, 4000);
         ctl.signal.addEventListener('abort', () => clearInterval(heartbeat), { once: true });
         while (eligible() && !ctl.signal.aborted) {
@@ -90,7 +94,7 @@ export default function VoiceReportReceiver() {
             action: {
               label: t('common:execution.stop'),
               onClick: () => {
-                if (playingId === id) leave();
+                if (playingId === id) voicePlayer.stopIfCurrent(id);
               },
             },
           });
