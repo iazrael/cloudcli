@@ -5,9 +5,12 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { installModel, parseMacSystemProxy, verifyModel } from '../sherpa-asr/model-cache.js';
-import { files, modelRevision } from '../sherpa-asr/model-manifest.js';
+import { defaultModel, findModel, files, modelId, modelRevision } from '../sherpa-asr/model-manifest.js';
 import { installedNativeDirectory } from '../sherpa-asr/worker-host.js';
 import { LocalAsrService } from '../sherpa-asr/local-asr.service.js';
+
+// Legacy import/cache layout tests pin the original Zipformer explicitly; the internal default is now X-ASR 480ms.
+const originalSpec = findModel(modelId)!;
 
 async function sandbox(t: { after: (fn: () => Promise<void>) => unknown }) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'cloudcli-voice-')));
@@ -42,11 +45,11 @@ test('missing import cannot replace an existing cache; path cannot substitute a 
   await mkdir(incoming, { recursive: true });
   await symlink(path.join(dest, 'untouched'), path.join(incoming, files[0][0]));
   await assert.rejects(
-    installModel(root, true, new AbortController().signal, () => {}),
+    installModel(root, true, new AbortController().signal, () => {}, undefined, originalSpec),
     /invalid-model/,
   );
   assert.equal(await readFile(path.join(dest, 'untouched'), 'utf8'), 'previous');
-  await assert.rejects(verifyModel(incoming), /invalid-model/);
+  await assert.rejects(verifyModel(incoming, originalSpec), /invalid-model/);
 });
 
 test('offline import refuses redirected directories', async (t) => {
@@ -55,7 +58,7 @@ test('offline import refuses redirected directories', async (t) => {
   await mkdir(path.join(root, 'other'));
   await symlink(path.join(root, 'other'), path.join(root, 'import', modelRevision));
   await assert.rejects(
-    installModel(root, true, new AbortController().signal, () => {}),
+    installModel(root, true, new AbortController().signal, () => {}, undefined, originalSpec),
     /unsafe-cache/,
   );
 });
@@ -68,7 +71,7 @@ test('unsigned redirects never fetch attacker-selected or non-TLS hosts', async 
     return new Response(null, { status: 302, headers: { location: 'http://localhost/untrusted' } });
   };
   await assert.rejects(
-    installModel(root, false, new AbortController().signal, () => {}, mockGet),
+    installModel(root, false, new AbortController().signal, () => {}, mockGet, originalSpec),
     /model-origin/,
   );
   assert.equal(fetches.length, 1);
@@ -79,10 +82,10 @@ test('wrong digest/size leaves no promoted model', async (t) => {
   const root = await sandbox(t);
   const mockGet = async () => new Response(Uint8Array.of(1, 2));
   await assert.rejects(
-    installModel(root, false, new AbortController().signal, () => {}, mockGet),
+    installModel(root, false, new AbortController().signal, () => {}, mockGet, originalSpec),
     /invalid-model/,
   );
-  await assert.rejects(verifyModel(path.join(root, modelRevision)));
+  await assert.rejects(verifyModel(path.join(root, modelRevision), originalSpec));
 });
 
 test('native binary is found beside its owning package even in a non-hoisted install', async (t) => {
@@ -427,7 +430,8 @@ test('publishes two opt-in pinned INT8 Paraformers after the existing models wit
   const root = await sandbox(t);
   const status = await new LocalAsrService(root).status();
   const para = status.catalog.filter(x => x.modelId.includes('paraformer'));
-  assert.equal(status.catalog[0].modelId, status.modelId);
+  assert.equal(status.catalog[0].modelId, modelId);
+  assert.equal(status.modelId, defaultModel.id);
   assert.equal(status.catalog.length, 5);
   assert.deepEqual(para.map(x => x.language), ['zh-en', 'zh-yue-en']);
   assert.equal(new Set(para.map(x => x.importDirectory)).size, 2);

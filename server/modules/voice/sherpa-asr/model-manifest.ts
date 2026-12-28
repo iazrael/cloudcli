@@ -90,8 +90,8 @@ export const punctuationModel: ModelSpec = {
 };
 /** All models are pinned; only this list may be selected by an authenticated owner. */
 export const catalog: readonly ModelSpec[] = [original, x160, x480, bilingual, trilingual];
-/** Internal default; the existing revision-only cache/marker remains valid. */
-export const defaultModel = original;
+/** Internal default; the legacy revision-only cache/marker still resolves via the catalog. */
+export const defaultModel = x480;
 /** Installed file and compressed transfer sizes differ for official release archives. */
 export function modelBytes(spec: ModelSpec) { return spec.files.reduce((sum, entry) => sum + entry[1], 0); }
 /** Stable, collision-free local cache name; original cache must not be moved. */
