@@ -432,7 +432,7 @@ test('publishes two opt-in pinned INT8 Paraformers after the existing models wit
   const para = status.catalog.filter(x => x.modelId.includes('paraformer'));
   assert.equal(status.catalog[0].modelId, modelId);
   assert.equal(status.modelId, defaultModel.id);
-  assert.equal(status.catalog.length, 5);
+  assert.equal(status.catalog.length, 6);
   assert.deepEqual(para.map(x => x.language), ['zh-en', 'zh-yue-en']);
   assert.equal(new Set(para.map(x => x.importDirectory)).size, 2);
   for (const m of para) {

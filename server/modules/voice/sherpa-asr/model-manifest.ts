@@ -49,6 +49,17 @@ const x480: ModelSpec = {
     ...x160.files.slice(1),
   ],
 };
+const x960: ModelSpec = {
+  ...x160,
+  id: 'sherpa-onnx-x-asr-960ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05',
+  label: 'X-ASR 960ms',
+  source: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-x-asr-960ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05.tar.bz2',
+  archive: { bytes: 133895831, digest: '0a92b798bd6801c333c7ce8aebf5ba769bfe7f3f3511699a67837b2288428603' },
+  files: [
+    ['encoder.int8.onnx', 155276576, '017e3cf23097302dbc57ebd72cf4a209cf55c367920669e2d9ce9c0381a96ddd'],
+    ...x160.files.slice(1),
+  ],
+};
 const bilingual: ModelSpec = {
   id: 'sherpa-onnx-streaming-paraformer-bilingual-zh-en',
   label: 'Paraformer INT8 (ZH/EN)',
@@ -89,7 +100,7 @@ export const punctuationModel: ModelSpec = {
   ],
 };
 /** All models are pinned; only this list may be selected by an authenticated owner. */
-export const catalog: readonly ModelSpec[] = [original, x160, x480, bilingual, trilingual];
+export const catalog: readonly ModelSpec[] = [original, x160, x480, x960, bilingual, trilingual];
 /** Internal default; the legacy revision-only cache/marker still resolves via the catalog. */
 export const defaultModel = x480;
 /** Installed file and compressed transfer sizes differ for official release archives. */
