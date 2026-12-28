@@ -59,11 +59,9 @@ voiceRoutes.post(
     } catch (e) {
       const error = e instanceof Error ? e.message : '';
       if (!ctl.signal.aborted)
-        res
-          .status(error === 'invalid-input' ? 400 : error === 'busy' ? 429 : 503)
-          .json({
-            error: ['invalid-input', 'busy', 'model-not-ready'].includes(error) ? error : 'synthesis-failed',
-          });
+        res.status(error === 'invalid-input' ? 400 : error === 'busy' ? 429 : 503).json({
+          error: ['invalid-input', 'busy', 'model-not-ready'].includes(error) ? error : 'synthesis-failed',
+        });
     } finally {
       res.off('close', abort);
     }
@@ -87,6 +85,10 @@ voiceRoutes.post(
       switch (req.params.action) {
         case 'register':
           res.json({ client: reportHub.register(owner) });
+          return;
+        case 'pulse':
+          reportHub.pulse(owner, client, interacted === true);
+          res.sendStatus(204);
           return;
         case 'poll':
           res.json({ offer: await reportHub.poll(owner, client, interacted === true, ctl.signal) });

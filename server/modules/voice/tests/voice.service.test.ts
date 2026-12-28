@@ -32,6 +32,8 @@ test('real run closure, one winner, wrong owner/client denied, no replay or cros
   allowed = false;
   assert.equal(receipt.valid(), false);
   assert.equal(run.report('迟到'), false);
+  hub.leave(1, b);
+  assert.ok(receipt.signal.aborted);
   const run2 = hub.begin(1, () => true)!;
   run2.report('成功。');
   run2.finish('engine_failed');
@@ -67,4 +69,49 @@ test('summary validator rejects long text, credentials, links/path/code', () => 
   ])
     assert.equal(safeSummary(bad), false);
   assert.equal(safeSummary('代码已经修复，CI 检查通过。'), true);
+});
+
+test('receiver that opens mid-run can get a truthful template, not earlier private text', async () => {
+  const hub = new ReportHub();
+  const run = hub.begin(4, () => true);
+  assert.equal(run.report('不采集'), false);
+  const key = hub.register(4),
+    ctl = new AbortController();
+  const offer = hub.poll(4, key, false, ctl.signal);
+  run.finish('engine_completed');
+  const id = (await offer)!;
+  assert.equal(hub.claim(4, key, id).text, '本轮回复已结束。');
+  hub.leave(4, key);
+  ctl.abort();
+});
+
+test('second turn while first WAV is playing keeps its own authorized text; device re-registration cannot recover old offers', async () => {
+  let now = 10;
+  const hub = new ReportHub(() => now),
+    key = hub.register(1),
+    ctl = new AbortController();
+  const firstOffer = hub.poll(1, key, true, ctl.signal),
+    first = hub.begin(1, () => true);
+  first.report('第一轮结束。');
+  first.finish('engine_completed');
+  const id = (await firstOffer)!;
+  hub.claim(1, key, id);
+  hub.ack(1, key, id, 'playing');
+  const second = hub.begin(1, () => true);
+  assert.equal(second.canReport, true);
+  assert.equal(second.report('第二轮完成。'), true);
+  second.finish('engine_completed');
+  now += 8000;
+  hub.pulse(1, key, false);
+  hub.ack(1, key, id, 'ended');
+  const next = (await hub.poll(1, key, false, ctl.signal))!;
+  assert.notEqual(next, id);
+  assert.equal(hub.claim(1, key, next).text, '第二轮完成。');
+  const third = hub.begin(1, () => true);
+  third.finish('engine_completed');
+  hub.leave(1, key);
+  const fresh = hub.register(1);
+  const waiting = hub.poll(1, fresh, false, ctl.signal);
+  ctl.abort();
+  assert.equal(await waiting, null);
 });

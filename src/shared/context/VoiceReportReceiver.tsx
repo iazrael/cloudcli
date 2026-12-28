@@ -14,7 +14,8 @@ export default function VoiceReportReceiver() {
       client = '',
       loop: AbortController | undefined,
       retry: ReturnType<typeof setTimeout> | undefined,
-      autoPlaying = false;
+      autoPlaying = false,
+      lastTouch = 0;
     const eligible = () =>
       !disposed &&
       gesture &&
@@ -48,6 +49,22 @@ export default function VoiceReportReceiver() {
         const key = (await res.json()).client;
         if (ctl.signal.aborted) return;
         client = key;
+        // Keep this exact registration alive while the shared audio element is playing.
+        // Report audio never overlaps: the host holds at most three short-lived pending receipts.
+        const heartbeat = setInterval(() => {
+          if (ctl.signal.aborted || !eligible()) return;
+          const touched = interacted;
+          interacted = false;
+          void api.voice
+            .delivery('pulse', { client: key, interacted: touched }, ctl.signal)
+            .then((r) => {
+              if (!r.ok && loop === ctl) leave();
+            })
+            .catch(() => {
+              if (loop === ctl) leave();
+            });
+        }, 4000);
+        ctl.signal.addEventListener('abort', () => clearInterval(heartbeat), { once: true });
         while (eligible() && !ctl.signal.aborted) {
           const touched = interacted;
           interacted = false;
@@ -83,6 +100,10 @@ export default function VoiceReportReceiver() {
     const activity = async (event: Event) => {
       if (!event.isTrusted) return;
       interacted = true;
+      if (client && Date.now() - lastTouch > 750) {
+        lastTouch = Date.now();
+        void api.voice.delivery('pulse', { client, interacted: true }, loop?.signal).catch(() => {});
+      }
       if (!gesture && readVoiceConfig().auto) gesture = await voicePlayer.unlock();
       void watch();
     };

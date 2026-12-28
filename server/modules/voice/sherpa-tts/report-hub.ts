@@ -2,14 +2,20 @@ import { randomUUID } from 'node:crypto';
 
 import type { RunOutcomeReason } from '@/shared/types.js';
 
-type Client = { owner: number; seen: number; interaction: number; wait?: (offer: string | null) => void };
+type Client = {
+  owner: number;
+  seen: number;
+  interaction: number;
+  active: boolean;
+  wait?: (offer: string | null) => void;
+};
 type Receipt = {
   owner: number;
   client: string;
   allowed: () => boolean;
   text: string;
   deadline: number;
-  state: 'offered' | 'claimed' | 'playing';
+  state: 'queued' | 'offered' | 'claimed' | 'playing';
   abort: AbortController;
 };
 const ttl = 15_000,
@@ -47,7 +53,7 @@ export class ReportHub {
     if (this.clients.size >= 256 || [...this.clients.values()].filter((c) => c.owner === owner).length >= 12)
       throw Error('busy');
     const id = randomUUID();
-    this.clients.set(id, { owner, seen: this.clock(), interaction: this.clock() });
+    this.clients.set(id, { owner, seen: this.clock(), interaction: this.clock(), active: false });
     return id;
   }
   leave(owner: number, key: string) {
@@ -61,14 +67,35 @@ export class ReportHub {
         this.receipts.delete(id);
       }
   }
+  // A playing receiver is still present. A disconnected or hidden page never recovers its old queue.
+  pulse(owner: number, key: string, interacted: boolean) {
+    this.purge();
+    const client = this.clients.get(key);
+    if (!client || client.owner !== owner || !client.active) throw Error('expired');
+    client.seen = this.clock();
+    if (interacted) client.interaction = client.seen;
+  }
   poll(owner: number, key: string, interacted: boolean, signal: AbortSignal) {
     this.purge();
     const c = this.clients.get(key);
     if (!c || c.owner !== owner) throw Error('expired');
     if (signal.aborted) return Promise.resolve(null);
     c.wait?.(null);
+    c.active = true;
     c.seen = this.clock();
     if (interacted) c.interaction = c.seen;
+    for (const [id, r] of this.receipts) {
+      if (r.client === key && r.state === 'queued') {
+        if (!r.allowed()) {
+          r.abort.abort();
+          this.receipts.delete(id);
+          continue;
+        }
+        r.state = 'offered';
+        r.deadline = this.clock() + lease;
+        return Promise.resolve(id);
+      }
+    }
     return new Promise<string | null>((resolve) => {
       const done = (offer: string | null) => {
         clearTimeout(timer);
@@ -85,7 +112,7 @@ export class ReportHub {
   /** Return a capability bound to the host's actual run closure, never to a client-supplied run id. */
   begin(owner: number, allowed: () => boolean) {
     this.purge();
-    const hasListener = [...this.clients.values()].some((c) => c.owner === owner && c.wait);
+    const hasListener = [...this.clients.values()].some((c) => c.owner === owner && c.active);
     const allow = () => {
       try {
         return allowed();
@@ -116,17 +143,20 @@ export class ReportHub {
       this.purge();
       if (outcome === 'client_abort' || outcome === 'superseded' || this.receipts.size >= 64) return;
       const winner = [...this.clients]
-        .filter(([, c]) => c.owner === owner && c.wait)
+        .filter(([, c]) => c.owner === owner && c.active)
         .sort((a, b) => b[1].interaction - a[1].interaction)[0];
       if (!winner || !allow()) return;
+      if ([...this.receipts.values()].filter((r) => r.client === winner[0] && r.state === 'queued').length >= 3)
+        return;
+      const immediate = Boolean(winner[1].wait);
       const id = randomUUID();
       this.receipts.set(id, {
         owner,
         client: winner[0],
         allowed: allow,
         text: outcome === 'engine_completed' ? (text ?? generic) : failed,
-        deadline: this.clock() + lease,
-        state: 'offered',
+        deadline: this.clock() + (immediate ? lease : 30_000),
+        state: immediate ? 'offered' : 'queued',
         abort: new AbortController(),
       });
       winner[1].wait?.(id);

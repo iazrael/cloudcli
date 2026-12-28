@@ -3,8 +3,7 @@ import { useEffect, useState } from 'react';
 import { api } from '@/shared/api';
 import { VOICE_CONFIG_SYNC_EVENT } from '@/shared/voiceConfig';
 
-// Voice UI is gated on the `voiceEnabled` UI preference (toggled in Quick Settings /
-// the Settings modal) and a configured voice backend.
+// Manual playback only requires a ready local model; the automatic-report switch is independent.
 let healthRequest: Promise<boolean> | null = null;
 
 function checkVoiceHealth(): Promise<boolean> {
@@ -23,10 +22,6 @@ function checkVoiceHealth(): Promise<boolean> {
 }
 
 export function useVoiceAvailable(): boolean {
-  // Read through the shared preferences owner. This used to re-parse the
-  // preferences blob and register its own storage + sync listeners, once per
-  // assistant message row.
-
   const [available, setAvailable] = useState(false);
 
   useEffect(() => {
