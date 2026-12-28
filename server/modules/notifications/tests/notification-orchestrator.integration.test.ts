@@ -65,6 +65,65 @@ test('notification payload uses the app session id for a provider session id', a
   });
 });
 
+test('notification payload prefers the current stored session title over a stale snapshot', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-session-renamed', 'claude', '/workspace/demo');
+    sessionsDb.assignProviderSessionId('app-session-renamed', 'claude-native-renamed');
+    sessionsDb.applySessionTitle({
+      sessionId: 'app-session-renamed',
+      name: '新标题',
+      source: 'user',
+      caller: 'user-rename',
+    });
+
+    const fromAppId = buildNotificationPayload({
+      provider: 'claude',
+      sessionId: 'app-session-renamed',
+      kind: 'stop',
+      code: 'run.stopped',
+      meta: { stopReason: 'completed', sessionName: '旧标题' },
+    });
+    assert.equal(fromAppId.title, '新标题');
+    assert.equal(fromAppId.data.sessionName, '新标题');
+
+    const fromProviderId = buildNotificationPayload({
+      provider: 'claude',
+      sessionId: 'claude-native-renamed',
+      kind: 'action_required',
+      code: 'permission.required',
+      meta: { toolName: 'Bash', toolInput: { command: 'ls' }, sessionName: '旧标题' },
+    });
+    assert.equal(fromProviderId.title, '新标题');
+    assert.equal(fromProviderId.data.sessionName, '新标题');
+  });
+});
+
+test('notification payload falls back to event sessionName when no stored title exists', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-session-untitled', 'claude', '/workspace/demo');
+
+    const untitled = buildNotificationPayload({
+      provider: 'claude',
+      sessionId: 'app-session-untitled',
+      kind: 'stop',
+      code: 'run.stopped',
+      meta: { stopReason: 'completed', sessionName: '首条消息摘要' },
+    });
+    assert.equal(untitled.title, '首条消息摘要');
+    assert.equal(untitled.data.sessionName, '首条消息摘要');
+
+    const systemEvent = buildNotificationPayload({
+      provider: 'system',
+      sessionId: null,
+      kind: 'info',
+      code: 'agent.notification',
+      meta: { message: 'hello', sessionName: '系统通知标题' },
+    });
+    assert.equal(systemEvent.title, '系统通知标题');
+    assert.equal(systemEvent.data.sessionName, '系统通知标题');
+  });
+});
+
 test('a failed run persists its final error under the app session id for history readers', async () => {
   await withIsolatedDatabase(() => {
     sessionsDb.createAppSession('app-session-2', 'antigravity', '/workspace/demo');
