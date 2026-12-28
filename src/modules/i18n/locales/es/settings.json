@@ -53,14 +53,13 @@
   "voiceSettings": {
     "title": "Voz",
     "enable": "Activar voz",
-    "backendTitle": "Backend",
-    "backendDescription": "Apunta a OpenAI, Groq o un servidor local (LocalAI, Speaches, Kokoro-FastAPI). Déjalo en blanco para usar el valor por defecto del servidor.",
-    "baseUrl": "URL base",
-    "apiKey": "Clave API",
-    "ttsModel": "Modelo de texto a voz",
-    "voice": "Voz",
-    "format": "Formato de audio",
-    "note": "Una URL base personalizada la llama directamente tu navegador y debe permitir solicitudes CORS. Déjala en blanco para usar el backend configurado en el servidor."
+    "reportTitle": "Voice report",
+    "reportVoice": "Voice",
+    "reportFemale": "Female",
+    "reportMale": "Male",
+    "reportPreview": "Preview",
+    "reportAuto": "Announce after a task",
+    "reportSample": "The task is complete. Please check the result."
   },
   "quickSettings": {
     "title": "Ajustes rápidos",

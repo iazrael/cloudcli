@@ -1,111 +1,70 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createVoiceService } from '../voice.service.js';
-
-const defaults = {
-  baseUrl: 'https://voice.example/v1',
-  apiKey: 'server-key',
-  ttsModel: 'tts-1',
-  ttsVoice: 'alloy',
-};
-
-test('reports whether the server-controlled backend is configured', () => {
-  const service = createVoiceService({
-    defaults: { ...defaults, baseUrl: '' },
-    timeoutMs: 1_000,
-    fetchBackend: async () => {
-      throw new Error('fetch should not run');
-    },
-  });
-
-  assert.deepEqual(service.getHealth(), { configured: false });
+import { ReportHub, safeSummary } from '../sherpa-tts/report-hub.js';
+test('no connected receiver, no summary capability and no synth', () => {
+  const hub = new ReportHub();
+  const run = hub.begin(1, () => true);
+  assert.equal(run.canReport, false);
+  assert.equal(run.report('不采集'), false);
+  run.finish('engine_completed');
 });
-
-test('forwards the explicit TTS format and maps backend authentication failures', async () => {
-  let requestBody = '';
-  const service = createVoiceService({
-    defaults,
-    timeoutMs: 1_000,
-    fetchBackend: async (_url, options) => {
-      requestBody = String(options.body);
-      return new Response('unauthorized', { status: 401 });
-    },
-  });
-
-  const result = await service.synthesizeSpeech({
-    text: 'Read this',
-    overrides: { ttsFormat: 'wav' },
-  });
-
-  assert.deepEqual(JSON.parse(requestBody), {
-    model: 'tts-1',
-    voice: 'alloy',
-    input: 'Read this',
-    response_format: 'wav',
-  });
-  assert.deepEqual(result, {
-    ok: false,
-    status: 502,
-    error: 'Voice backend rejected the request (check the API key).',
-  });
+test('real run closure, one winner, wrong owner/client denied, no replay or cross-run summary', async () => {
+  let t = 1;
+  const hub = new ReportHub(() => t);
+  const a = hub.register(1);
+  t++;
+  const b = hub.register(1);
+  const ctl = new AbortController();
+  const old = hub.poll(1, a, false, ctl.signal),
+    next = hub.poll(1, b, true, ctl.signal);
+  let allowed = true;
+  const run = hub.begin(1, () => allowed)!;
+  assert.equal(run.report('测试通过。'), true);
+  assert.equal(run.report('重复'), false);
+  run.finish('engine_completed');
+  const id = (await next)!;
+  assert.throws(() => hub.claim(2, b, id));
+  assert.throws(() => hub.claim(1, a, id));
+  const receipt = hub.claim(1, b, id);
+  assert.equal(receipt.text, '测试通过。');
+  assert.throws(() => hub.claim(1, b, id));
+  allowed = false;
+  assert.equal(receipt.valid(), false);
+  assert.equal(run.report('迟到'), false);
+  const run2 = hub.begin(1, () => true)!;
+  run2.report('成功。');
+  run2.finish('engine_failed');
+  const id2 = (await old)!;
+  assert.notEqual(id, id2);
+  assert.match(hub.claim(1, a, id2).text, /没能完成/);
+  hub.leave(1, b);
+  assert.ok(receipt.signal.aborted);
+  ctl.abort();
 });
-
-test('blocks link-local metadata destinations before calling the fetch adapter', async () => {
-  let fetchCalls = 0;
-  const service = createVoiceService({
-    defaults: { ...defaults, baseUrl: 'http://169.254.169.254/latest' },
-    timeoutMs: 1_000,
-    fetchBackend: async () => {
-      fetchCalls += 1;
-      return new Response();
-    },
-  });
-
-  const result = await service.synthesizeSpeech({ text: 'hello', overrides: {} });
-
-  assert.deepEqual(result, { ok: false, status: 400, error: 'Invalid voice backend URL.' });
-  assert.equal(fetchCalls, 0);
+test('recording/disconnected, revoked, expired, cancelled or replayed runs cannot auto-speak', async () => {
+  let now = 1;
+  const hub = new ReportHub(() => now),
+    client = hub.register(2);
+  const ctl = new AbortController();
+  const poll = hub.poll(2, client, false, ctl.signal);
+  const run = hub.begin(2, () => true)!;
+  run.finish('client_abort');
+  hub.leave(2, client);
+  assert.equal(await poll, null);
+  now += 16000;
+  assert.throws(() => hub.poll(2, client, false, ctl.signal));
+  assert.equal(hub.begin(2, () => true).canReport, false);
 });
-
-test('manual TTS streams audio but obsolete batch transcription HTTP endpoint is absent', async () => {
-  const { default: express } = await import('express');
-  const { createVoiceRouter } = await import('../voice.routes.js');
-  const app = express();
-  let calls = 0;
-  app.use(express.json());
-  app.use('/api/voice', createVoiceRouter({ voiceService: createVoiceService({
-    defaults,
-    timeoutMs: 1_000,
-    fetchBackend: async (url, options) => {
-      calls++;
-      assert.equal(url, 'https://voice.example/v1/audio/speech');
-      assert.equal(JSON.parse(String(options.body)).input, 'hello');
-      return new Response(Buffer.from([1, 2, 3]), { headers: { 'Content-Type': 'audio/mpeg' } });
-    },
-  }) }));
-  const server = app.listen(0, '127.0.0.1');
-  try {
-    await new Promise<void>((resolve, reject) => {
-      server.once('listening', resolve).once('error', reject);
-    });
-    const address = server.address();
-    assert.ok(address && typeof address !== 'string');
-    const base = `http://127.0.0.1:${address.port}/api/voice`;
-    const old = await fetch(`${base}/transcribe`, { method: 'POST', body: new FormData() });
-    assert.equal(old.status, 404);
-    await old.text();
-    assert.equal(calls, 0);
-    const health = await fetch(`${base}/health`);
-    assert.deepEqual(await health.json(), { configured: true });
-    const tts = await fetch(`${base}/tts`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'hello' }),
-    });
-    assert.equal(tts.headers.get('content-type'), 'audio/mpeg');
-    assert.equal(tts.headers.get('cache-control'), 'no-store');
-    assert.deepEqual([...new Uint8Array(await tts.arrayBuffer())], [1, 2, 3]);
-    assert.equal(calls, 1);
-  } finally {
-    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  }
+test('summary validator rejects long text, credentials, links/path/code', () => {
+  for (const bad of [
+    'a'.repeat(51),
+    '检查 https://example.com',
+    '看 src/foo.ts',
+    '用 `npm` 验证',
+    'key=abc',
+    'demo\nfoo',
+  ])
+    assert.equal(safeSummary(bad), false);
+  assert.equal(safeSummary('代码已经修复，CI 检查通过。'), true);
 });

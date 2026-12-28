@@ -53,14 +53,13 @@
   "voiceSettings": {
     "title": "קול",
     "enable": "הפעלת קול",
-    "backendTitle": "שרת",
-    "backendDescription": "אפשר להפנות ל-OpenAI, ל-Groq או לשרת מקומי (LocalAI, Speaches, Kokoro-FastAPI). אפשר להשאיר ריק כדי להשתמש בברירת המחדל של השרת.",
-    "baseUrl": "כתובת בסיס",
-    "apiKey": "מפתח API",
-    "ttsModel": "מודל טקסט לדיבור",
-    "voice": "קול",
-    "format": "פורמט אודיו",
-    "note": "כתובת בסיס מותאמת אישית נקראת ישירות מהדפדפן וחייבת לאפשר בקשות CORS מהדפדפן. אפשר להשאיר ריק כדי להשתמש בשרת שהוגדר בצד השרת."
+    "reportTitle": "Voice report",
+    "reportVoice": "Voice",
+    "reportFemale": "Female",
+    "reportMale": "Male",
+    "reportPreview": "Preview",
+    "reportAuto": "Announce after a task",
+    "reportSample": "The task is complete. Please check the result."
   },
   "quickSettings": {
     "title": "הגדרות מהירות",

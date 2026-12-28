@@ -359,3 +359,8 @@ Codex 优先按旧段的 JSONL 路径读取，路径缺失时按线程 ID 查找
 - **三级启动契约**：`shell-websocket.service.ts` 区分 `mode: 'interactive' | 'command' | 'agent'`（未携带 `mode` 的旧调用按 `isPlainShell` / `initialCommand` / `provider` 兼容归一化）。`interactive` 直接 spawn 本机可信交互式 Shell（POSIX 校验 `SHELL` 可执行常规文件后按 `/bin/zsh` → `/bin/bash` → `/bin/sh` 回退传 `['-i']`；Windows 探测 `pwsh.exe` 回退 `powershell.exe` 传 `['-NoLogo']`），以 PTY `cwd` 进入项目目录，不走 `-c`/`-Command` 包装、不拼接 `cd`、也不改写 `OPEN_URL:` 输出；`command` 与 `agent` 保留登录每次新建、`auth_url` 提取、Codex CLI 路径解析及 `--resume` 回退链。
 - **服务端派生身份与重连复核**：`websocket-server.service.ts` 将 `AuthenticatedWebSocketRequest` 传入 `handleShellConnection`。无论新建或重连，服务端均先对目录做 `fs.statSync` + `fs.realpathSync` 校验（仅 `command` 模式允许缺失或空 `projectPath` 回退 `process.cwd()`；区分目录缺失 `ENOENT`/`ENOTDIR`/`ELOOP` 与权限异常 `EACCES`/`EPERM` 或临时 I/O 故障——仅在确认底层真实目录也已缺失时回收当前认证主体名下的残留 PTY，若仅历史软链别名被删而真实目录仍存在则仅剔除失效别名；临时文件系统或权限错误保留存活 PTY 并记录日志告警），再按 `principalKey::realCwd::mode`（`command` 附完整命令 SHA-256，`agent` 附 `provider::sessionId`）生成无歧义 PTY 键——同项目切换聊天会话或断网普通重连均复用同一 `interactive` PTY（保持存活子进程 PID 与手动 `cd` 后的内核工作目录，并在重连时按新客户端携带的校验后 `cols/rows` 立即同步 PTY 尺寸），跨用户、跨工作树与跨模式严格隔离。
 - **连接所有权与退出帧**：`input` 与 `resize`（行列钳制 `1..500`）仅放行当前持有 `session.ws === ws` 的活跃连接，阻止已被重连顶替的旧 socket 串写；进程退出时除输出提示行外额外下发结构化 `{ type: 'exit', exitCode, signal }` 帧并移出存活表。
+
+### 本地语音汇报
+语音输入不变。设置 → 语音汇报中下载固定 Kokoro v1.1 FP32；默认不自动播报。模型约 348 MiB，仅管理员可下载；CloudCLI 不向外部 TTS 发送正文或凭据。已安装模型可以试听、按消息朗读，无需启用自动汇报。长文按句切段，可停止；录音开始，播放及本机当前合成让位，不自动恢复。
+交互回合在确认结束、且该回合所属后台任务收尾后才播。限制在当前账号、项目和会话权限下；最近交互、已解锁声音、开启汇报、前台且非录音的一个端领取，过期、断线、无人在线时不补播。传输使用短持有的同源认证请求，领取时才合成本地 WAV。浏览器未获播放许可时可能静默，不能保证设备真的出声。
+Claude 的新 SDK query 可获得本轮私有 MCP 工具，遵循原工具授权，原生工具调用保留审计痕迹，不会变成第二条聊天回复或 IM 消息。复用旧 query 和其他引擎不复用陈旧回调，以准确的短模板降级。失败不会读成功文案；手动取消不播。普通正文、审批、IM 和推送不依赖语音成功。

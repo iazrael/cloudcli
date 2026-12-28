@@ -151,6 +151,7 @@
           "src/shared/chatDrafts.ts",
           "src/shared/syntaxHighlighter.ts",
           "src/shared/spokenSessionNames.ts",
+          "src/shared/localSpeechPlayer.ts",
           "src/shared/providerDisplay.ts"
         ],
         "mode": "file"

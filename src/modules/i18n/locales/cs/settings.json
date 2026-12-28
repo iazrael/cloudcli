@@ -53,14 +53,13 @@
   "voiceSettings": {
     "title": "Hlas",
     "enable": "Zapnout hlas",
-    "backendTitle": "Backend",
-    "backendDescription": "Nasměrujte na OpenAI, Groq nebo lokální server (LocalAI, Speaches, Kokoro-FastAPI). Ponechte prázdné, chcete-li použít výchozí nastavení serveru.",
-    "baseUrl": "Základní URL",
-    "apiKey": "API klíč",
-    "ttsModel": "Model pro převod textu na řeč",
-    "voice": "Hlas",
-    "format": "Formát zvuku",
-    "note": "Vlastní základní URL volá přímo váš prohlížeč, proto musí povolovat CORS požadavky z prohlížeče. Ponechte pole prázdné, chcete-li použít backend nakonfigurovaný na serveru."
+    "reportTitle": "Voice report",
+    "reportVoice": "Voice",
+    "reportFemale": "Female",
+    "reportMale": "Male",
+    "reportPreview": "Preview",
+    "reportAuto": "Announce after a task",
+    "reportSample": "The task is complete. Please check the result."
   },
   "quickSettings": {
     "title": "Rychlé nastavení",

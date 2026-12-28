@@ -1,5 +1,5 @@
-import i18next from 'i18next';
-
+import {voicePlayer} from '@/shared/localSpeechPlayer';
+import {readVoiceConfig} from '@/shared/voiceConfig';
 import type { Project } from '@/shared/types';
 import { readStoredUiPreferences } from '@/shared/uiPreferences';
 import {
@@ -38,19 +38,6 @@ const SPOKEN_NAME_LOCK_HOLD_MS = 2000;
 
 /** Latest a name may start after its event: a paused audio context wakes only at the next click, which can be minutes later. */
 const SPOKEN_NAME_LATE_LIMIT_MS = 2000;
-
-/**
- * The languages of the app that write each non-Latin alphabet, the usual one first; a
- * name in other letters keeps the browser's default voice. Kana is checked before Han,
- * so a Japanese name with kana is read as Japanese.
- */
-const VOICE_LANGUAGES_BY_SCRIPT: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
-  [/\p{Script=Hebrew}/u, ['he']],
-  [/\p{Script=Cyrillic}/u, ['ru']],
-  [/\p{Script=Hangul}/u, ['ko']],
-  [/[\p{Script=Hiragana}\p{Script=Katakana}]/u, ['ja']],
-  [/\p{Script=Han}/u, ['zh', 'ja']],
-];
 
 /** One session notification: which event it is, and the session it belongs to when the event names one. */
 type SessionNotification = {
@@ -133,21 +120,6 @@ const getSpokenSessionName = (sessionId: string): string => {
   return '';
 };
 
-/**
- * The voice language for a name: the UI language when it writes the name's alphabet
- * (Chinese characters with a Japanese UI read as Japanese), else that alphabet's usual
- * language, or '' for Latin letters, which keep the browser's default voice.
- */
-const getVoiceLanguage = (text: string): string => {
-  const languages = VOICE_LANGUAGES_BY_SCRIPT.find(([script]) => script.test(text))?.[1];
-  if (!languages) {
-    return '';
-  }
-
-  const uiLanguage = i18next.language || '';
-  return languages.includes(uiLanguage.split('-')[0]) ? uiLanguage : languages[0];
-};
-
 /** Reports whether a spoken name is wanted now: voice capture is idle, the chime is on, and so is the spoken name. */
 const isSpokenNameWanted = (): boolean =>
   !isVoiceCaptureActive() && isNotificationSoundEnabled() && readStoredUiPreferences().speakSessionNames;
@@ -159,30 +131,8 @@ const isSpokenNameWanted = (): boolean =>
  * whole queue is cancelled, since a switched-off sound applies to every name.
  */
 const queueSpeech = (text: string, isDue: () => boolean, isAllowed: () => boolean): void => {
-  if (!text || typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
-    return;
-  }
-
-  const synthesis = speechSynthesis;
-  window.setTimeout(() => {
-    if (!isDue()) {
-      return;
-    }
-
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = getVoiceLanguage(text);
-    utterance.onstart = () => {
-      if (!isAllowed()) {
-        synthesis.cancel();
-      }
-    };
-    // Chrome refuses speech before the first user interaction through this event, not by throwing.
-    utterance.onerror = (event) => {
-      console.warn('Unable to speak the notification:', event.error);
-    };
-    // The browser queues utterances, so the names of sessions that end together never overlap.
-    synthesis.speak(utterance);
-  }, SPOKEN_NAME_DELAY_MS);
+  if (!text) return;
+  window.setTimeout(() => {if(isDue() && isAllowed() && !voicePlayer.busy) void voicePlayer.read(text);}, SPOKEN_NAME_DELAY_MS);
 };
 
 /** Says a sample name after the chime, whatever the settings; the notification settings use it to preview the voice. */
@@ -243,7 +193,7 @@ export const playSessionNotification = async ({ event, sessionId }: SessionNotif
   }
   const requestedAt = Date.now();
   await (event === 'finished' ? playChatCompletionSound() : playNotificationSound());
-  if (!sessionId) {
+  if (!sessionId || (event === 'finished' && readVoiceConfig().auto)) {
     return;
   }
 

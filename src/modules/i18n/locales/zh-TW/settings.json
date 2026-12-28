@@ -134,14 +134,13 @@
     "description": "與語音輸入獨立。",
     "enable": "啟用朗讀",
     "enableDescription": "在訊息上顯示朗讀按鈕。",
-    "backendTitle": "後端",
-    "backendDescription": "指向 OpenAI、Groq 或本機伺服器（LocalAI、Speaches、Kokoro-FastAPI）。留空以使用伺服器預設值。",
-    "baseUrl": "基礎 URL",
-    "apiKey": "API 金鑰",
-    "ttsModel": "文字轉語音模型",
-    "voice": "語音",
-    "format": "音訊格式",
-    "note": "自訂基礎 URL 由您的瀏覽器直接呼叫，必須允許瀏覽器 CORS 請求。留空以使用伺服器設定的後端。"
+    "reportTitle": "语音汇报",
+    "reportVoice": "音色",
+    "reportFemale": "女声",
+    "reportMale": "男声",
+    "reportPreview": "试听",
+    "reportAuto": "任务结束时播报",
+    "reportSample": "这次任务已结束，可以查看结果。"
   },
   "quickSettings": {
     "title": "快速設定",
@@ -627,10 +626,22 @@
       "loggedInAs": "登入為 {{email}}",
       "authenticatedUser": "已驗證使用者",
       "antigravity": {
-        "stored": {"badge": "本機已登入", "description": "已找到本機登入憑證，尚未通過 ACP 驗證。"},
-        "verified": {"badge": "ACP 已驗證", "description": "最近一次 ACP 工作階段已成功建立。"},
-        "auth_required": {"badge": "需要登入", "description": "ACP 要求重新登入。"},
-        "unknown": {"badge": "未驗證", "description": "當前 ACP 登入狀態未知。"},
+        "stored": {
+          "badge": "本機已登入",
+          "description": "已找到本機登入憑證，尚未通過 ACP 驗證。"
+        },
+        "verified": {
+          "badge": "ACP 已驗證",
+          "description": "最近一次 ACP 工作階段已成功建立。"
+        },
+        "auth_required": {
+          "badge": "需要登入",
+          "description": "ACP 要求重新登入。"
+        },
+        "unknown": {
+          "badge": "未驗證",
+          "description": "當前 ACP 登入狀態未知。"
+        },
         "lastTier": "最近偵測到的方案"
       }
     },

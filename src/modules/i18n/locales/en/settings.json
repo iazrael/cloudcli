@@ -134,14 +134,13 @@
     "description": "Independent of voice input.",
     "enable": "Enable read aloud",
     "enableDescription": "Show the speak button on messages.",
-    "backendTitle": "Backend",
-    "backendDescription": "Point at OpenAI, Groq, or a local server (LocalAI, Speaches, Kokoro-FastAPI). Leave blank to use the server default.",
-    "baseUrl": "Base URL",
-    "apiKey": "API key",
-    "ttsModel": "Text-to-speech model",
-    "voice": "Voice",
-    "format": "Audio format",
-    "note": "A custom base URL is called directly by your browser and must allow browser CORS requests. Leave it blank to use the server-configured backend."
+    "reportTitle": "Voice report",
+    "reportVoice": "Voice",
+    "reportFemale": "Female",
+    "reportMale": "Male",
+    "reportPreview": "Preview",
+    "reportAuto": "Announce after a task",
+    "reportSample": "The task is complete. Please check the result."
   },
   "quickSettings": {
     "title": "Quick Settings",
@@ -682,10 +681,22 @@
       "loggedInAs": "Logged in as {{email}}",
       "authenticatedUser": "authenticated user",
       "antigravity": {
-        "stored": {"badge": "Stored login", "description": "Local login found; ACP not yet verified."},
-        "verified": {"badge": "ACP verified", "description": "A recent ACP session opened successfully."},
-        "auth_required": {"badge": "Login required", "description": "ACP requested sign-in."},
-        "unknown": {"badge": "Unverified", "description": "Current ACP login status is unknown."},
+        "stored": {
+          "badge": "Stored login",
+          "description": "Local login found; ACP not yet verified."
+        },
+        "verified": {
+          "badge": "ACP verified",
+          "description": "A recent ACP session opened successfully."
+        },
+        "auth_required": {
+          "badge": "Login required",
+          "description": "ACP requested sign-in."
+        },
+        "unknown": {
+          "badge": "Unverified",
+          "description": "Current ACP login status is unknown."
+        },
         "lastTier": "Last observed plan"
       }
     },

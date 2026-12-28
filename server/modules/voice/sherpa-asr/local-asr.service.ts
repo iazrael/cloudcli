@@ -63,6 +63,8 @@ export class LocalAsrService {
   private logDiagnostic(scope: string, code: string) {
     console.warn('[local-asr]', scope, code);
   }
+  /** Shared CPU priority probe: synthesis yields to any active microphone. */
+  hasCaptureWork(): boolean { return this.turnHosts.size > 0 || this.hasActiveTurns(); }
   private hasActiveTurns(): boolean {
     if (this.host.active > 0) return true;
     for (const host of this.retiredHosts) {
@@ -531,12 +533,15 @@ export class LocalAsrService {
       this.acting = false;
     }
   }
+  /** Optional appliance-local hook; opening a mic preempts a busy speech worker. */
+  beforeCapture?:()=>void;
   async open(turn: string, sub: Parameters<WorkerHost['open']>[1], error: (code: string) => void) {
     await this.init();
     if (this.stage !== 'ready' || this.job || this.acting) throw new Error('not-ready');
     const host = this.host;
     // Register ownership before awaiting IPC ACK so a cancel arriving during a hot-swap routes to `host`.
     this.turnHosts.set(turn, host);
+    this.beforeCapture?.();
     try {
       await host.open(turn, sub, (code) => {
         if (this.turnHosts.get(turn) === host) this.turnHosts.delete(turn);

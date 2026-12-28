@@ -1739,61 +1739,6 @@ export type FileTreeServices = {
 };
 
 // ---------------------------
-//----------------- VOICE MODULE CONTRACTS ------------
-/**
- * Per-request voice settings parsed from authenticated HTTP headers.
- *
- * The Voice routes create this value from the optional `x-voice-*` headers and
- * pass it to the Voice service. Empty values mean "use the server-configured
- * default"; the backend base URL is intentionally absent because clients must
- * never control the server's outbound destination.
- */
-export type VoiceRequestOverrides = {
-  apiKey?: string;
-  ttsModel?: string;
-  ttsVoice?: string;
-  ttsFormat?: string;
-};
-
-/**
- * Successful speech payload returned by the Voice service.
- *
- * The route copies `contentType` to the client response and pipes `body`
- * without buffering the complete synthesized audio in application memory.
- */
-export type VoiceSpeechPayload = {
-  contentType: string;
-  body: ReadableStream<Uint8Array> | null;
-};
-
-/**
- * Explicit service result used by Voice routes instead of transport-aware
- * exceptions.
- *
- * Services return `ok: false` with the exact client status/message for expected
- * backend, validation, and timeout failures. Routes only translate the result
- * into HTTP output, while unexpected programming errors still reject normally.
- */
-export type VoiceServiceResult<TValue> =
-  | { ok: true; value: TValue }
-  | { ok: false; status: number; error: string };
-
-/**
- * Complete application-service surface consumed by the Voice HTTP router.
- *
- * The composition root supplies a concrete implementation with environment
- * configuration and an injected outbound HTTP adapter. Unit tests use the same
- * contract with handwritten fetch fakes and never patch global state.
- */
-export type VoiceService = {
-  getHealth(): { configured: boolean };
-  synthesizeSpeech(input: {
-    text: string;
-    overrides: VoiceRequestOverrides;
-  }): Promise<VoiceServiceResult<VoiceSpeechPayload>>;
-};
-
-// ---------------------------
 //----------------- CLI MODULE CONTRACTS ------------
 /**
  * Output boundary used by the CLI and Sandbox services.

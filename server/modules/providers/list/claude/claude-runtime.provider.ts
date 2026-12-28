@@ -61,6 +61,7 @@ import type {
   SideQuestionSink
 } from '@/shared/types.js';
 import { askClaudeSideQuestion } from '@/modules/providers/list/claude/claude-side-question.provider.js';
+import {createVoiceReportTool} from './claude-voice-report.js';
 
 export { createBackgroundWorkTracker, extractBackgroundTasks, startsBackgroundWork } from '@/modules/providers/list/claude/claude-background-work.js';
 
@@ -262,6 +263,8 @@ type ActiveClaudeSession = {
 
 /** The per-run options `queryClaudeSDK` accepts. */
 type ClaudeRunOptions = {
+  /** Trusted run-bound callback, not a client option. */
+  reportVoiceSummary?: (text:string)=>boolean;
   /** The app session id; the SDK only ever sees the provider-native one. */
   sessionId?: string;
   /** Session display name carried into notifications and held-turn handovers. */
@@ -2148,6 +2151,15 @@ async function runClaudeProcess(
     // whether — Claude actually took it in; the run loop below drops every
     // other echo, so nothing else changes on screen.
     sdkOptions.extraArgs = { ...(sdkOptions.extraArgs || {}), 'replay-user-messages': null };
+
+    // Register on a fresh query only. A held process never retargets its prior tool to
+    // the next writer. Keep user-defined servers untouched and do not add allowedTools.
+    const reportCallback=options.reportVoiceSummary;
+    const reportOwnerWriter=ws;
+    if(typeof reportCallback==='function' && !sdkOptions.mcpServers?.['cloudcli-voice-report']){
+      sdkOptions.mcpServers={...sdkOptions.mcpServers,'cloudcli-voice-report':createVoiceReportTool(
+        (text)=> ws===reportOwnerWriter && !turnCompleteSent && reportCallback(text))};
+    }
 
     let heldPrompt = createHeldPromptStream(promptMessages, options.onInputAccepted);
     pushPromptMessage = heldPrompt.push;

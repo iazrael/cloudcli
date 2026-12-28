@@ -11,7 +11,7 @@ import {
   storeRefreshedAuthToken,
 } from '@/shared/authToken';
 import { collectStoredOutputAssets, IS_PLATFORM } from '@/shared/utils';
-import { readVoiceConfig, voiceConfigHeaders } from '@/shared/voiceConfig';
+import { readVoiceConfig } from '@/shared/voiceConfig';
 
 export { expireAuthSession, isAuthTokenExpired, TOKEN_EXPIRY_SKEW_MS } from '@/shared/authToken';
 
@@ -1044,12 +1044,14 @@ export const api = {
   },
 
   voice: {
-    health: () => get('/api/voice/health'),
+    delivery: (action: string, data: Record<string, unknown>, signal?: AbortSignal) => post('/api/voice/local-tts/delivery/' + action, data, {signal}),
+    ttsStatus: () => get('/api/voice/local-tts/status'),
+    ttsAction: (action: string) => post('/api/voice/local-tts/model/' + encodeURIComponent(action), {}),
     asrModel: () => get('/api/voice/asr/model'),
     asrModelAction: (action: string, modelId?: string) => post('/api/voice/asr/model/' + action, modelId ? { modelId } : {}),
     asrTicket: (signal?: AbortSignal) => post('/api/voice/stream/ticket', {}, {signal}),
     asrStatus: (clientRequestId: string) => get('/api/voice/stream/status?clientRequestId=' + encodeURIComponent(clientRequestId), { signal: AbortSignal.timeout(3000) }),
-    tts: (text: string, options: ApiRequestOptions = {}) => post('/api/voice/tts', { text }, options),
+    tts: (text: string, sid: number, options: ApiRequestOptions = {}) => post('/api/voice/local-tts/speech', { text, sid }, options),
   },
 
   system: {
@@ -1066,47 +1068,12 @@ export const api = {
 
 //----------------- VOICE SPEECH ------------
 
-/**
- * Builds a URL against the user's own OpenAI-compatible voice endpoint. Private to the
- * voice helpers below, which bypass the CloudCLI proxy when a base URL is configured.
- */
-function voiceDirectUrl(baseUrl: string, path: string): string {
-  return `${baseUrl.replace(/\/$/, '')}${path}`;
-}
+/** Audio settings used by the read-aloud player. */
+export function voiceConfigSignature(): string { return String(readVoiceConfig().sid); }
 
-/**
- * Serializes the active voice configuration so callers can detect a settings change and
- * drop cached synthesized audio.
- */
-export function voiceConfigSignature(): string {
-  return JSON.stringify(readVoiceConfig());
-}
-
-/**
- * Synthesizes speech for the given text, using the user's configured OpenAI-compatible
- * endpoint when one is set and otherwise the CloudCLI voice proxy.
- */
+/** Synthesize one bounded segment using only the authenticated local engine. */
 export function synthesizeVoice(text: string, signal: AbortSignal): Promise<Response> {
-  const config = readVoiceConfig();
-
-  if (config.baseUrl.trim()) {
-    return fetch(voiceDirectUrl(config.baseUrl.trim(), '/audio/speech'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
-      },
-      body: JSON.stringify({
-        model: config.ttsModel || 'tts-1',
-        voice: config.ttsVoice || 'alloy',
-        input: text,
-        ...(config.ttsFormat.trim() ? { response_format: config.ttsFormat.trim() } : {}),
-      }),
-      signal,
-    });
-  }
-
-  return api.voice.tts(text, { headers: voiceConfigHeaders(), signal });
+  return api.voice.tts(text, readVoiceConfig().sid, {signal});
 }
 
 /** Fork: fetches one external (outside-project) file's content for the code editor document. */

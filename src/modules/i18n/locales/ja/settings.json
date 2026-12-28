@@ -791,14 +791,13 @@
   "voiceSettings": {
     "title": "音声",
     "enable": "音声を有効にする",
-    "backendTitle": "バックエンド",
-    "backendDescription": "OpenAI、Groq、またはローカルサーバー（LocalAI、Speaches、Kokoro-FastAPI）を指定します。空欄の場合はサーバーのデフォルトを使います。",
-    "baseUrl": "ベース URL",
-    "apiKey": "API キー",
-    "ttsModel": "音声合成モデル",
-    "voice": "音声",
-    "format": "音声フォーマット",
-    "note": "カスタムのベース URL はブラウザから直接呼び出されるため、ブラウザの CORS リクエストを許可する必要があります。空欄にすると、サーバーで設定されたバックエンドを使います。"
+    "reportTitle": "Voice report",
+    "reportVoice": "Voice",
+    "reportFemale": "Female",
+    "reportMale": "Male",
+    "reportPreview": "Preview",
+    "reportAuto": "Announce after a task",
+    "reportSample": "The task is complete. Please check the result."
   },
   "keepAwake": {
     "title": "エージェントの作業中は CloudCLI のコンピューターをスリープさせない",

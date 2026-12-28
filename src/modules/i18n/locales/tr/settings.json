@@ -53,14 +53,13 @@
   "voiceSettings": {
     "title": "Ses",
     "enable": "Sesi etkinleştir",
-    "backendTitle": "Altyapı",
-    "backendDescription": "OpenAI, Groq veya yerel bir sunucu (LocalAI, Speaches, Kokoro-FastAPI) adresi girin. Sunucu varsayılanını kullanmak için boş bırakın.",
-    "baseUrl": "Temel URL",
-    "apiKey": "API anahtarı",
-    "ttsModel": "Yazıdan konuşmaya modeli",
-    "voice": "Ses",
-    "format": "Ses biçimi",
-    "note": "Özel bir temel URL doğrudan tarayıcınız tarafından çağrılır ve tarayıcı CORS isteklerine izin vermelidir. Sunucuda ayarlı altyapıyı kullanmak için boş bırakın."
+    "reportTitle": "Voice report",
+    "reportVoice": "Voice",
+    "reportFemale": "Female",
+    "reportMale": "Male",
+    "reportPreview": "Preview",
+    "reportAuto": "Announce after a task",
+    "reportSample": "The task is complete. Please check the result."
   },
   "quickSettings": {
     "title": "Hızlı Ayarlar",

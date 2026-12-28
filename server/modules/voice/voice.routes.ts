@@ -1,77 +1,119 @@
-import { Readable } from 'node:stream';
-
 import express from 'express';
 
-import type { VoiceRequestOverrides, VoiceService, VoiceServiceResult } from '@/shared/types.js';
-import { asyncHandler } from '@/shared/utils.js';
+import { isFirstActiveUser } from '@/modules/user/index.js';
+import { asyncHandler, getSecureSameOriginRequestOrigin } from '@/shared/utils.js';
 
-type VoiceRouterDependencies = {
-  voiceService: VoiceService;
-};
+import { reportHub } from './sherpa-tts/report-hub.js';
+import { localTts } from './sherpa-tts/local-tts.js';
 
-function readHeaderValue(value: string | string[] | undefined): string | undefined {
-  const normalizedValue = Array.isArray(value) ? value[0] : value;
-  const trimmedValue = normalizedValue?.trim();
-  return trimmedValue || undefined;
-}
-
-function parseVoiceOverrides(request: express.Request): VoiceRequestOverrides {
-  return {
-    apiKey: readHeaderValue(request.headers['x-voice-api-key']),
-    ttsModel: readHeaderValue(request.headers['x-voice-tts-model']),
-    ttsVoice: readHeaderValue(request.headers['x-voice-tts-voice']),
-    ttsFormat: readHeaderValue(request.headers['x-voice-tts-format']),
-  };
-}
-
-function sendFailure<TValue>(
-  response: express.Response,
-  result: VoiceServiceResult<TValue>,
-): result is Extract<VoiceServiceResult<TValue>, { ok: false }> {
-  if (result.ok) {
-    return false;
+/** Local authenticated speech endpoints. No URL, filesystem path or key is accepted from clients. */
+export const voiceRoutes = express.Router();
+voiceRoutes.get(
+  '/local-tts/status',
+  asyncHandler(async (_req, res) => {
+    res.set('Cache-Control', 'no-store').json(await localTts.status());
+  }),
+);
+voiceRoutes.use('/local-tts', (req, res, next) => {
+  if (!getSecureSameOriginRequestOrigin(req.headers)) {
+    res.status(403).json({ error: 'origin-required' });
+    return;
   }
-
-  response.status(result.status).json({ error: result.error });
-  return true;
-}
-
-/**
- * Creates the transport-only router used by the Voice composition root. It is
- * exported for Voice route tests; other modules consume only the composed
- * router exposed from the Voice barrel.
- */
-export function createVoiceRouter(dependencies: VoiceRouterDependencies): express.Router {
-  const router = express.Router();
-
-  router.get('/health', (_request, response) => {
-    response.json(dependencies.voiceService.getHealth());
-  });
-
-  router.post('/tts', asyncHandler(async (request, response) => {
-    const text = request.body?.text;
-    if (typeof text !== 'string' || !text.trim()) {
-      response.status(400).json({ error: 'text required' });
+  if (!req.is('application/json')) {
+    res.status(415).json({ error: 'json-required' });
+    return;
+  }
+  next();
+});
+voiceRoutes.post(
+  '/local-tts/model/:action',
+  asyncHandler(async (req, res) => {
+    if (!isFirstActiveUser((req as express.Request & { user?: { id?: number | string } }).user?.id)) {
+      res.status(403).json({ error: 'owner-required' });
       return;
     }
-
-    const result = await dependencies.voiceService.synthesizeSpeech({
-      text,
-      overrides: parseVoiceOverrides(request),
-    });
-    if (sendFailure(response, result)) {
+    try {
+      res.json(await localTts.command(String(req.params.action)));
+    } catch (e) {
+      const code = e instanceof Error ? e.message : '';
+      res
+        .status(code === 'unknown-action' ? 400 : 409)
+        .json({ error: code === 'busy' ? 'busy' : 'action-failed' });
+    }
+  }),
+);
+voiceRoutes.post(
+  '/local-tts/speech',
+  asyncHandler(async (req, res) => {
+    const { text, sid } = req.body ?? {};
+    if (typeof text !== 'string' || !Number.isInteger(sid)) {
+      res.status(400).json({ error: 'invalid-input' });
       return;
     }
+    const ctl = new AbortController();
+    const abort = () => ctl.abort();
+    res.once('close', abort);
+    try {
+      const wav = await localTts.synthesize(text, sid, ctl.signal);
+      if (!ctl.signal.aborted) res.set('Cache-Control', 'no-store').type('audio/wav').send(wav);
+    } catch (e) {
+      const error = e instanceof Error ? e.message : '';
+      if (!ctl.signal.aborted)
+        res
+          .status(error === 'invalid-input' ? 400 : error === 'busy' ? 429 : 503)
+          .json({
+            error: ['invalid-input', 'busy', 'model-not-ready'].includes(error) ? error : 'synthesis-failed',
+          });
+    } finally {
+      res.off('close', abort);
+    }
+  }),
+);
 
-    response.setHeader('Content-Type', result.value.contentType);
-    response.setHeader('Cache-Control', 'no-store');
-    if (!result.value.body) {
-      response.end();
+voiceRoutes.post(
+  '/local-tts/delivery/:action',
+  asyncHandler(async (req, res) => {
+    const owner = Number((req as express.Request & { user?: { id?: number | string } }).user?.id);
+    if (!Number.isSafeInteger(owner) || owner < 1) {
+      res.sendStatus(401);
       return;
     }
-
-    Readable.fromWeb(result.value.body).on('error', (error) => response.destroy(error)).pipe(response);
-  }));
-
-  return router;
-}
+    const { client, id, sid, interacted, phase } = req.body ?? {};
+    const ctl = new AbortController();
+    const close = () => ctl.abort();
+    res.once('close', close);
+    res.set('Cache-Control', 'no-store');
+    try {
+      switch (req.params.action) {
+        case 'register':
+          res.json({ client: reportHub.register(owner) });
+          return;
+        case 'poll':
+          res.json({ offer: await reportHub.poll(owner, client, interacted === true, ctl.signal) });
+          return;
+        case 'leave':
+          reportHub.leave(owner, client);
+          res.sendStatus(204);
+          return;
+        case 'ack':
+          reportHub.ack(owner, client, id, phase);
+          res.sendStatus(204);
+          return;
+        case 'claim': {
+          const receipt = reportHub.claim(owner, client, id);
+          const sig = AbortSignal.any([ctl.signal, receipt.signal, AbortSignal.timeout(12000)]);
+          const wav = await localTts.synthesize(receipt.text, sid, sig);
+          if (!receipt.valid() || sig.aborted) throw Error('expired');
+          res.type('audio/wav').send(wav);
+          return;
+        }
+        default:
+          res.sendStatus(404);
+      }
+    } catch {
+      if (!ctl.signal.aborted) res.status(409).json({ error: 'unavailable' });
+    } finally {
+      res.off('close', close);
+    }
+  }),
+);

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 
-import i18next from 'i18next';
+
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import '@/modules/i18n';
 import { playSessionNotification, setProjectsForSpokenNames } from '@/shared/spokenSessionNames';
-import { installFakeLocks, installFakeSpeechSynthesis, installQueuedFakeSpeechSynthesis } from '@/shared/tests/fakeSpeechSynthesis';
+import { installFakeLocks, installFakeSpeechSynthesis } from '@/shared/tests/fakeSpeechSynthesis';
 import type { HeardUtterance } from '@/shared/tests/fakeSpeechSynthesis';
 import type { Project } from '@/shared/types';
 import { readStoredUiPreferences } from '@/shared/uiPreferences';
@@ -103,6 +103,8 @@ const installSleepingAudioContext = (wakesAfterMs: number) => {
 /** A fresh copy of the module, for a second tab or for one that reads a stubbed browser API at load. */
 const loadFreshModule = async () => {
   vi.resetModules();
+  const {voicePlayer}=await import('@/shared/localSpeechPlayer');
+  vi.spyOn(voicePlayer,'read').mockImplementation(async text=>{heard.push({text});return true;});
   const fresh = await import('@/shared/spokenSessionNames');
   fresh.setProjectsForSpokenNames(projects);
   return fresh;
@@ -136,35 +138,6 @@ test('stays silent when Sound is turned off while the name waits for the chime',
   setNotificationSoundEnabled(false);
 
   assert.deepEqual(await spokenAfterChime(), []);
-});
-
-test('does not start a queued name after Sound is turned off', async () => {
-  vi.unstubAllGlobals();
-  const speech = installQueuedFakeSpeechSynthesis();
-  void playSessionNotification({ event: 'finished', sessionId: 'factory' });
-  void playSessionNotification({ event: 'finished', sessionId: 'paper' });
-  await vi.advanceTimersByTimeAsync(400);
-
-  speech.startNext();
-  setNotificationSoundEnabled(false);
-  speech.startNext();
-
-  assert.deepEqual(speech.heard.map((utterance) => utterance.text), ['voxkey, Factory']);
-});
-
-test('keeps a recent name that waits behind one that has grown old', async () => {
-  vi.unstubAllGlobals();
-  const speech = installQueuedFakeSpeechSynthesis();
-  void playSessionNotification({ event: 'finished', sessionId: 'factory' });
-  await vi.advanceTimersByTimeAsync(1500);
-  void playSessionNotification({ event: 'finished', sessionId: 'paper' });
-  await vi.advanceTimersByTimeAsync(700);
-
-  // Factory reaches the front of the browser's queue 2.2 s after its event.
-  speech.startNext();
-  speech.startNext();
-
-  assert.deepEqual(speech.heard.map((utterance) => utterance.text), ['voxkey, Factory', 'olapevolve, Paper']);
 });
 
 test('drops a waiting name when the project list is withdrawn', async () => {
@@ -306,54 +279,6 @@ test('stays silent for a session the sidebar has not loaded, or without a sessio
   void playSessionNotification({ event: 'finished' });
 
   assert.deepEqual(await spokenAfterChime(), []);
-});
-
-test('picks the voice from the alphabet of the name', async () => {
-  void playSessionNotification({ event: 'finished', sessionId: 'hebrew' });
-  void playSessionNotification({ event: 'finished', sessionId: 'paper' });
-  await spokenAfterChime();
-
-  // A name in Latin letters leaves the choice to the browser's default voice.
-  assert.deepEqual(heard.map((utterance) => utterance.lang), ['he', '']);
-});
-
-test('reads Chinese characters in the UI language when that language writes them', async () => {
-  void playSessionNotification({ event: 'finished', sessionId: 'kanji' });
-  await spokenAfterChime();
-  // i18next may wait on timers while it switches, so switch on the real clock.
-  vi.useRealTimers();
-  await i18next.changeLanguage('ja');
-  vi.useFakeTimers();
-  vi.setSystemTime((clock += 60_000));
-  try {
-    void playSessionNotification({ event: 'finished', sessionId: 'kanji' });
-    await spokenAfterChime();
-
-    assert.deepEqual(heard.map((utterance) => utterance.lang), ['zh', 'ja']);
-  } finally {
-    vi.useRealTimers();
-    await i18next.changeLanguage('en');
-  }
-});
-
-test('logs when the browser refuses to speak', async () => {
-  vi.unstubAllGlobals();
-  installFakeSpeechSynthesis({ refuse: true });
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-  void playSessionNotification({ event: 'finished', sessionId: 'factory' });
-  await vi.advanceTimersByTimeAsync(400);
-
-  assert.equal(warn.mock.calls.length, 1);
-  assert.match(String(warn.mock.calls[0]), /not-allowed/);
-});
-
-test('does nothing in a browser without speech synthesis', async () => {
-  vi.stubGlobal('speechSynthesis', undefined);
-
-  // Neither call may throw.
-  await playSessionNotification({ event: 'finished', sessionId: 'factory' });
-  await vi.advanceTimersByTimeAsync(400);
 });
 
 test('suppresses notification chime and spoken session name while microphone capture is active', async () => {
