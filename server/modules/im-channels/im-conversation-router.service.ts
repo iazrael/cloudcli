@@ -19,7 +19,8 @@ import { resolveImConnectionModelTarget } from '@/shared/utils.js';
 import type { ImCommandRouter } from './im-command-router.service.js';
 import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
-import { splitMarkdownSegments } from './im-dispatcher.service.js';
+import { SLACK_SEGMENT_LIMITS } from './im-dispatcher.service.js';
+import { splitReadableMessage } from './im-message-segments.js';
 
 export type ImConversationRouterDispatcherBridge = {
   poke(botId: string): void;
@@ -349,7 +350,7 @@ export function createImConversationRouter(dependencies: {
               return;
             }
             if (outcome.status === 'done' && outcome.answer.trim()) {
-              const chunks = splitMarkdownSegments(outcome.answer.trim());
+              const chunks = splitReadableMessage(outcome.answer.trim(), SLACK_SEGMENT_LIMITS);
               for (const chunk of chunks) {
                 await sendDirectFeedback(chunk);
               }

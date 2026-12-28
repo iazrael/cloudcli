@@ -51,12 +51,27 @@ test('a message may not end on a heading even when other boundaries are missing'
 });
 
 test('heading marks inside fenced code stay plain text', () => {
-  // The line break after “# h” is 1 unit closer to the target than the one
-  // before it, so plain newline ranks win; heading ranks would flip the split.
+  // The split still lands on the newline after “# h” (plain newline ranks beat
+  // everything else inside code), and each message keeps one balanced block.
   const parts = splitReadableMessage('```md\n' + 'a'.repeat(289) + '\n# h\n' + 'b'.repeat(289) + '\n```', limits);
-  assert.deepEqual(parts.map(part => part.length), [299, 293]);
-  assert.ok(parts[0].startsWith('```md\na'));
-  assert.ok(parts[0].endsWith('# h'));
+  assert.deepEqual(parts, [
+    '```md\n' + 'a'.repeat(289) + '\n# h\n```',
+    '```md\n' + 'b'.repeat(289) + '\n```',
+  ]);
+});
+
+test('long fenced code splits into balanced re-fenced messages', () => {
+  const lines = Array.from({ length: 120 }, (_, i) => `const line_${i} = "${'x'.repeat(35)}";`);
+  const parts = splitReadableMessage('```ts\n' + lines.join('\n') + '\n```', { min: 200, target: 1000, max: 3500 });
+  assert.ok(parts.length >= 3);
+  const joined: string[] = [];
+  for (const part of parts) {
+    assert.ok(part.startsWith('```ts\n'));
+    assert.ok(part.endsWith('\n```'));
+    assert.equal((part.match(/```/gu) ?? []).length % 2, 0, 'each message must close its code fence');
+    joined.push(...part.slice('```ts\n'.length, -'\n```'.length).split('\n'));
+  }
+  assert.deepEqual(joined, lines);
 });
 
 test('a heading after an unclosed fence stays code text', () => {

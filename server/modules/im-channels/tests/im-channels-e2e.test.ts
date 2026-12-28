@@ -9,7 +9,7 @@
  * 5. Approval notice, `bot_profile_propose` notice, empty-reply `terminal_notice`, and 429 retry recovery.
  * 6. Crash recovery (`engine_launched=1` -> `needs_reconciliation` without auto-rerun) & orphan session rollback.
  * 7. Bot deactivation & session archive invalidation lifecycle hooks.
- * 8. Markdown fence-safe chunking (`splitMarkdownSegments`).
+ * 8. Credential masking in approval summaries.
  */
 
 import assert from 'node:assert/strict';
@@ -32,7 +32,7 @@ import type { AnyRecord, ImInboundEvent, LLMProvider } from '@/shared/types.js';
 import type {
   ImOutboundSendInput,
   ImOutboundSendResult } from '../im-connection-manager.service.js';
-import { maskCredentialLikeText, splitMarkdownSegments } from '../im-dispatcher.service.js';
+import { maskCredentialLikeText } from '../im-dispatcher.service.js';
 import { createImChannelsModule } from '../index.js';
 import { loadWeixinPackage } from '../im-weixin-transport.service.js';
 
@@ -497,17 +497,6 @@ test('Bot deactivation disables connections, cancels unlaunched inbox, and inval
     assert.equal(conn?.status, 'disabled');
     assert.equal(imModule.db.getInboxById(queued.inboxId!)?.status, 'cancelled');
   });
-});
-
-test('splitMarkdownSegments keeps fenced code blocks balanced across <=3500-char chunks', () => {
-  const longCode = `\`\`\`ts\n${Array.from({ length: 120 }, (_, i) => `const line_${i} = "${'x'.repeat(35)}";`).join('\n')}\n\`\`\``;
-  const chunks = splitMarkdownSegments(longCode, 1000);
-  assert.ok(chunks.length >= 4);
-  for (const chunk of chunks) {
-    assert.ok(chunk.length <= 1050);
-    const fenceCount = (chunk.match(/```/g) ?? []).length;
-    assert.equal(fenceCount % 2, 0, 'each chunk must close its code fence cleanly');
-  }
 });
 
 test('maskCredentialLikeText hides common credential spellings and leaves ordinary commands alone', () => {

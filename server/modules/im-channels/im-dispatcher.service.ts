@@ -34,9 +34,17 @@ import { hasVisibleText, resolveImConnectionModelTarget } from '@/shared/utils.j
 import type { ImCommandRouter } from './im-command-router.service.js';
 import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
+import { splitReadableMessage } from './im-message-segments.js';
 import { createWeixinDelivery } from './im-weixin-media.service.js';
 
 const SLACK_SAFE_CHUNK_CHARS = 3500;
+/**
+ * Reading-friendly segment bounds for Slack replies and `/btw` answers (both IM
+ * platforms): larger than the Weixin phone-bubble limits, far below the old
+ * 3500-char wall. Hard cap stays `SLACK_SAFE_CHUNK_CHARS`.
+ * Consumers: `im-dispatcher.service.ts` and `im-conversation-router.service.ts`.
+ */
+export const SLACK_SEGMENT_LIMITS = { min: 200, target: 1000, max: SLACK_SAFE_CHUNK_CHARS };
 const OUTBOX_MAX_ATTEMPTS = 8;
 const OUTBOX_POLL_INTERVAL_MS = 2000;
 const INBOX_SWEEP_INTERVAL_MS = 3000;
@@ -220,81 +228,6 @@ function formatApprovalInputSummary(input: unknown): string | null {
   return masked.length > APPROVAL_SUMMARY_MAX_CHARS
     ? `${masked.slice(0, APPROVAL_SUMMARY_MAX_CHARS - 1)}…`
     : masked;
-}
-
-/**
- * Splits Markdown into segments of at most `maxChars` characters while preferring
- * newline boundaries and keeping fenced code blocks balanced across chunks.
- * Consumers: `im-dispatcher.service.ts` and unit tests.
- */
-export function splitMarkdownSegments(
-  markdown: string,
-  maxChars = SLACK_SAFE_CHUNK_CHARS,
-): string[] {
-  const trimmed = markdown.trim();
-  if (!trimmed) {
-    return [];
-  }
-  if (trimmed.length <= maxChars) {
-    return [trimmed];
-  }
-
-  const lines = trimmed.split('\n');
-  const chunks: string[] = [];
-  let currentLines: string[] = [];
-  let currentLength = 0;
-  let openFenceHeader: string | null = null;
-
-  const flushChunk = (reopenFence: boolean): void => {
-    if (currentLines.length === 0) {
-      return;
-    }
-    if (reopenFence && openFenceHeader) {
-      currentLines.push('```');
-    }
-    chunks.push(currentLines.join('\n').trimEnd());
-    currentLines = reopenFence && openFenceHeader ? [openFenceHeader] : [];
-    currentLength = currentLines.reduce((sum, line) => sum + line.length + 1, 0);
-  };
-
-  for (const line of lines) {
-    const fenceMatch = /^```([^\s`]*)/.exec(line.trimStart());
-    const reserveClose = openFenceHeader ? 5 : 0;
-
-    if (line.length > maxChars - 20) {
-      flushChunk(Boolean(openFenceHeader));
-      let remaining = line;
-      const sliceLimit = Math.max(200, maxChars - 20);
-      while (remaining.length > sliceLimit) {
-        currentLines.push(remaining.slice(0, sliceLimit));
-        flushChunk(Boolean(openFenceHeader));
-        remaining = remaining.slice(sliceLimit);
-      }
-      if (remaining) {
-        currentLines.push(remaining);
-        currentLength += remaining.length + 1;
-      }
-      continue;
-    }
-
-    if (currentLines.length > 0 && currentLength + line.length + 1 + reserveClose > maxChars) {
-      flushChunk(Boolean(openFenceHeader));
-    }
-
-    currentLines.push(line);
-    currentLength += line.length + 1;
-
-    if (fenceMatch) {
-      if (openFenceHeader) {
-        openFenceHeader = null;
-      } else {
-        openFenceHeader = `\`\`\`${fenceMatch[1] ?? ''}`;
-      }
-    }
-  }
-
-  flushChunk(false);
-  return chunks.filter((chunk) => chunk.length > 0);
 }
 
 function buildPublicSessionUrl(sessionId: string): string | null {
@@ -1225,7 +1158,7 @@ export function createImDispatcher(dependencies: {
       }
       // Atomically commit terminal inbox status + all final outbox segments in one transaction (P2-1).
       const outboxItems = aggregatedMarkdown
-        ? (weixin ? [aggregatedMarkdown] : splitMarkdownSegments(aggregatedMarkdown, SLACK_SAFE_CHUNK_CHARS)).map((chunk, index) => ({
+        ? (weixin ? [aggregatedMarkdown] : splitReadableMessage(aggregatedMarkdown, SLACK_SEGMENT_LIMITS)).map((chunk, index) => ({
             connectionId: connection.connection_id,
             runId: observedRunId,
             segmentKey: hasFiles ? 'final:weixin-files' : `final:${index}`,

@@ -1,6 +1,8 @@
 /**
  * Split a reply for reading on a small screen. Callers choose their own limits
  * and markup renderer. No transport, storage or platform policy lives here.
+ * Without a renderer the markup is kept verbatim and fenced blocks are
+ * re-fenced per piece, so every message renders as one balanced block.
  */
 
 // Markdown headings (ATX or a standalone bold line) are found on the source
@@ -20,7 +22,7 @@ export function splitReadableMessage(
   }
   const result: string[] = [];
   const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-  const split = (source: string, code: boolean) => {
+  const split = (source: string, code: boolean, out: string[] = result) => {
     const rendered = code ? source : renderProse?.(source) || source;
     const units = Array.from(graphemes.segment(rendered), part => part.segment);
     const renderedLines = rendered.split('\n');
@@ -105,7 +107,7 @@ export function splitReadableMessage(
         }
       }
       const piece = units.slice(start, end).join('');
-      if (piece.trim()) result.push(code ? piece.trimEnd() : piece.trim());
+      if (piece.trim()) out.push(code ? piece.trimEnd() : piece.trim());
       start = end;
     }
   };
@@ -117,7 +119,17 @@ export function splitReadableMessage(
   for (const block of body.matchAll(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*$/gm)) {
     split(body.slice(offset, block.index), false);
     const fenced = block[0];
-    split(renderProse ? fenced.slice(fenced.indexOf('\n') + 1, fenced.lastIndexOf('\n')) : fenced, true);
+    if (renderProse) {
+      split(fenced.slice(fenced.indexOf('\n') + 1, fenced.lastIndexOf('\n')), true);
+    } else {
+      // Markup platforms keep fences: reopen the fence in every piece so each
+      // message carries one complete, independently renderable block.
+      const header = fenced.slice(0, fenced.indexOf('\n'));
+      const pieces: string[] = [];
+      split(fenced.slice(fenced.indexOf('\n') + 1, fenced.lastIndexOf('\n')), true, pieces);
+      const marks = fenceOpen.exec(header)?.[1] ?? '```';
+      for (const piece of pieces) result.push(`${header}\n${piece}\n${marks}`);
+    }
     offset = block.index + block[0].length;
   }
   split(body.slice(offset), false);
