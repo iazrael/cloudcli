@@ -29,7 +29,7 @@ export function safeSummary(text: unknown): text is string {
     text.trim() === text &&
     text.length > 0 &&
     Array.from(text).length <= 50 &&
-    !/[\p{Cc}\p{Cf}`<>/@\\=]|\b(?:https?|www|sk-|ghp_|token|password|secret|bearer)\b|[a-z0-9_-]+\.[a-z]{2,}/iu.test(
+    !/[\p{Cc}\p{Cf}`<>/@\\=]|(?:\b(?:https?|www|token|password|secret|bearer)\b|(?:gh[pousr]_|sk-|xox[bpa]-)[a-z0-9_-]+|[a-z0-9_-]{24,}|[0-9]{8,}|(?:密钥|密码|验证码|令牌)[:：])|[a-z0-9_-]+\.[a-z]{2,}/iu.test(
       text,
     )
   );

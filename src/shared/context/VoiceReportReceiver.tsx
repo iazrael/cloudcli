@@ -1,4 +1,6 @@
 import { useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
+import { toast } from 'sonner';
 import { AUTH_ACCOUNT_CHANGED_EVENT } from '@/shared/constants';
 import { api } from '@/shared/api';
 import { voicePlayer } from '@/shared/localSpeechPlayer';
@@ -7,6 +9,7 @@ import { isNotificationSoundEnabled, isVoiceCaptureActive } from '@/shared/utils
 
 /** Mounted only inside the authenticated route. Offers carry opaque ids, not transcripts. */
 export default function VoiceReportReceiver() {
+  const { t } = useTranslation(['settings', 'common']);
   useEffect(() => {
     let disposed = false,
       gesture = false,
@@ -14,7 +17,7 @@ export default function VoiceReportReceiver() {
       client = '',
       loop: AbortController | undefined,
       retry: ReturnType<typeof setTimeout> | undefined,
-      autoPlaying = false,
+      playingId = '',
       lastTouch = 0;
     const eligible = () =>
       !disposed &&
@@ -27,8 +30,11 @@ export default function VoiceReportReceiver() {
       loop?.abort();
       loop = undefined;
       if (retry) clearTimeout(retry);
-      if (autoPlaying) voicePlayer.stop();
-      autoPlaying = false;
+      if (playingId) {
+        voicePlayer.stopIfCurrent(playingId);
+        toast.dismiss(playingId);
+      }
+      playingId = '';
       const old = client;
       client = '';
       if (old) void api.voice.delivery('leave', { client: old }).catch(() => {});
@@ -77,7 +83,17 @@ export default function VoiceReportReceiver() {
             continue;
           }
           const ack = (phase: string) => api.voice.delivery('ack', { client: key, id, phase }).catch(() => {});
-          autoPlaying = true;
+          playingId = id;
+          toast(t('settings:voiceSettings.reportTitle'), {
+            id,
+            duration: Infinity,
+            action: {
+              label: t('common:execution.stop'),
+              onClick: () => {
+                if (playingId === id) leave();
+              },
+            },
+          });
           const played = await voicePlayer.playReceipt(
             id,
             (signal) => api.voice.delivery('claim', { client: key, id, sid: readVoiceConfig().sid }, signal),
@@ -85,7 +101,8 @@ export default function VoiceReportReceiver() {
               void ack('playing');
             },
           );
-          autoPlaying = false;
+          toast.dismiss(id);
+          if (playingId === id) playingId = '';
           await ack(played ? 'ended' : 'error');
         }
       } catch {
@@ -138,6 +155,6 @@ export default function VoiceReportReceiver() {
       ])
         window.removeEventListener(event, update);
     };
-  }, []);
+  }, [t]);
   return null;
 }

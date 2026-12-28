@@ -61,6 +61,9 @@ test('recording/disconnected, revoked, expired, cancelled or replayed runs canno
 test('summary validator rejects long text, credentials, links/path/code', () => {
   for (const bad of [
     'a'.repeat(51),
+    '密钥是 ghp_fakegeneratedtoken1234',
+    '读出 123456789',
+    '验证码：123456',
     '检查 https://example.com',
     '看 src/foo.ts',
     '用 `npm` 验证',

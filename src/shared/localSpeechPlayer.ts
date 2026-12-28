@@ -78,6 +78,9 @@ class LocalSpeechPlayer {
     this.current = '';
     this.emit(IDLE);
   }
+  stopIfCurrent(key: string) {
+    if (this.current === key) this.stop();
+  }
   toggle(text: string) {
     const key = voiceId(text);
     if (this.current === key && this.busy) {
