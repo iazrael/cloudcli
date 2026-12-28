@@ -118,8 +118,10 @@ export function BotFormModal(props: BotFormModalProps) {
   if (!props.isOpen) {
     return null;
   }
+  // Key only by botId so background `updatedAt` refreshes (e.g. working-state sync)
+  // do not unmount an open edit modal and wipe active tabs or unsaved drafts.
   const modalKey = props.bot
-    ? `edit:${props.bot.botId}:${props.bot.updatedAt}`
+    ? `edit:${props.bot.botId}`
     : `new:${props.defaultProjectPath ?? ''}`;
   return <BotFormModalContent key={modalKey} {...props} />;
 }

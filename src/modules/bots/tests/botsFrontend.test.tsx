@@ -541,6 +541,79 @@ describe('BotFormModal', () => {
     const occupiedItem = screen.getByText('cloudcli').closest('[cmdk-item]');
     expect(occupiedItem?.getAttribute('aria-disabled')).toBe('true');
   });
+
+  test('keeps active tab and unsaved draft when bot.updatedAt refreshes for the same botId, and resets for a different botId', async () => {
+    vi.spyOn(api.bots, 'getAutomationSettings').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          settings: {
+            botId: SAMPLE_BOT.botId,
+            schedulerEnabled: true,
+            agendaEnabled: false,
+            quietStart: '22:00',
+            quietEnd: '08:00',
+            maxDailyChecks: 12,
+            dailyRuns: 0,
+            lastCheckAt: null,
+            dreamEnabled: false,
+            dreamWindowStart: '04:00',
+            dreamWindowEnd: '06:00',
+            dreamModelMode: 'follow_consolidation',
+            dreamProvider: null,
+            dreamModel: null,
+            dreamEffort: null,
+            boundJobs: [],
+          },
+        },
+      }),
+    );
+
+    const { rerender } = render(
+      <BotFormModal
+        isOpen
+        bot={SAMPLE_BOT}
+        projects={[SAMPLE_PROJECT]}
+        existingBots={[SAMPLE_BOT]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const nameInput = screen.getByLabelText('Name') as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: '未保存的新名字' } });
+    fireEvent.click(screen.getByRole('tab', { name: 'Automation & Memory' }));
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: 'Automation & Memory' }).getAttribute('aria-selected')).toBe('true');
+    });
+
+    // Background update bumps updatedAt for the same Bot
+    rerender(
+      <BotFormModal
+        isOpen
+        bot={{ ...SAMPLE_BOT, updatedAt: '2026-12-28T09:00:00.000Z' }}
+        projects={[SAMPLE_PROJECT]}
+        existingBots={[SAMPLE_BOT]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('tab', { name: 'Automation & Memory' }).getAttribute('aria-selected')).toBe('true');
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('未保存的新名字');
+
+    // Switching to a different Bot while open still resets the modal
+    rerender(
+      <BotFormModal
+        isOpen
+        bot={{ ...SAMPLE_BOT, botId: 'bot-other-2', name: '另一个 Bot', updatedAt: '2026-12-28T09:01:00.000Z' }}
+        projects={[SAMPLE_PROJECT]}
+        existingBots={[SAMPLE_BOT]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('tab', { name: 'General & Persona' }).getAttribute('aria-selected')).toBe('true');
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('另一个 Bot');
+  });
 });
 
 describe('BotMemoryPanel', () => {
