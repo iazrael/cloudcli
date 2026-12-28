@@ -485,8 +485,15 @@ async function downloadVerifiedWithResume(
 
 // The process reads exactly one fixed member of a fully verified official archive.
 // It never writes to the filesystem, follows archive paths, or runs archive contents.
-async function extractMember(archive: string, spec: ModelSpec, entry: ModelSpec['files'][number], tmp: string, signal: AbortSignal) {
-  const [file, size, digest] = entry;
+async function* readArchiveMember(
+  archive: string,
+  spec: ModelSpec,
+  file: string,
+  tmp: string,
+  signal: AbortSignal,
+): AsyncGenerator<Uint8Array> {
+  // Start tar only when the verified writer starts reading. If it exits
+  // before iteration begins, Node can drain/discard unconsumed stdout.
   signal.throwIfAborted();
   const child = spawn('/usr/bin/tar', ['-xOf', archive, '--', spec.id + '/' + file], {
     cwd: tmp, env: {}, stdio: ['ignore', 'pipe', 'ignore'], signal, killSignal: 'SIGKILL',
@@ -496,12 +503,17 @@ async function extractMember(archive: string, spec: ModelSpec, entry: ModelSpec[
     child.once('close', (code) => resolve(code === 0));
   });
   try {
-    await writeVerified(child.stdout, path.join(tmp, file), size, digest, signal, () => {});
+    yield* child.stdout;
     if (!(await exited)) throw new Error('invalid-model');
   } finally {
     child.kill('SIGKILL');
     await exited;
   }
+}
+
+async function extractMember(archive: string, spec: ModelSpec, entry: ModelSpec['files'][number], tmp: string, signal: AbortSignal) {
+  const [file, size, digest] = entry;
+  await writeVerified(readArchiveMember(archive, spec, file, tmp, signal), path.join(tmp, file), size, digest, signal, () => {});
 }
 
 /** Model administrator: install only fixed catalog entries with independently pinned file hashes. Consumed by `local-asr.service.ts` and `native-model-cache.test.ts`. */

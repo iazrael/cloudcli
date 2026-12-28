@@ -214,6 +214,27 @@ test('interrupted archive download resumes via Range 206 across retry and manual
   );
   assert.deepEqual(await readFile(partPath), body.subarray(0, split2));
 
+  // A fast tar child can finish while the destination file is still opening.
+  // Force that scheduling gap to cover the real subprocess/stream lifecycle.
+  const fsPromises = (await import('node:fs/promises')).default;
+  const { syncBuiltinESMExports } = await import('node:module');
+  const { setTimeout: delay } = await import('node:timers/promises');
+  const originalOpen = fsPromises.open;
+  let delayedOpenCount = 0;
+  const openMock = t.mock.method(fsPromises, 'open', async (...args: Parameters<typeof originalOpen>) => {
+    const handle = await originalOpen(...args);
+    if (typeof args[0] === 'string' && path.basename(args[0]) === 'tokens.txt' && args[1] === 'wx') {
+      delayedOpenCount++;
+      await delay(100);
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    openMock.mock.restore();
+    syncBuiltinESMExports();
+  });
+
   // Second run must pick up from split2 and succeed, then remove the partial file.
   const progress: number[] = [];
   await installModel(
@@ -235,6 +256,7 @@ test('interrupted archive download resumes via Range 206 across retry and manual
     spec,
     { maxRetries: 1, retryDelayMs: 0 },
   );
+  assert.equal(delayedOpenCount, 1);
   assert.deepEqual(seenRanges, [undefined, split1, split2, split2]);
   assert.equal(progress[0], split2);
   assert.equal(progress.at(-1), body.length);

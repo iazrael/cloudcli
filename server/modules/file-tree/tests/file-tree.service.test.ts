@@ -998,9 +998,11 @@ function createRealFileSystemService(
   });
 }
 
+// Real project fixtures must not use system temporary directories: Linux's
+// /tmp is deliberately forbidden for project contents and symlink roots.
 test('listDirectories on a real filesystem refuses a symlink out of the project and never lists it', async () => {
-  const projectRoot = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'file-tree-project-'));
-  const outside = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'file-tree-outside-'));
+  const projectRoot = await fsPromises.mkdtemp(path.join(os.homedir(), 'file-tree-project-'));
+  const outside = await fsPromises.mkdtemp(path.join(os.homedir(), 'file-tree-outside-'));
 
   try {
     await fsPromises.writeFile(path.join(outside, 'secret.txt'), 'secret', 'utf8');
@@ -1423,7 +1425,7 @@ test('statFile reports a directory as a client error', async () => {
 });
 
 test('allowlisted writable symlink root supports browsing, media preview, CRUD, upload, and safe unlink', async () => {
-  const base = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'file-tree-symlink-rw-'));
+  const base = await fsPromises.mkdtemp(path.join(os.homedir(), 'file-tree-symlink-rw-'));
   const projectRoot = path.join(base, 'project');
   const externalRoot = path.join(base, 'external');
   const linkedTarget = path.join(externalRoot, 'videos');
@@ -1497,7 +1499,7 @@ test('allowlisted writable symlink root supports browsing, media preview, CRUD, 
 });
 
 test('allowlisted read-only symlink root allows browsing and reading but rejects writes and deletes inside it', async () => {
-  const base = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'file-tree-symlink-ro-'));
+  const base = await fsPromises.mkdtemp(path.join(os.homedir(), 'file-tree-symlink-ro-'));
   const projectRoot = path.join(base, 'project');
   const readOnlyRoot = path.join(base, 'readonly');
   const tempUpload = path.join(base, 'upload.txt');
@@ -1549,7 +1551,7 @@ test('allowlisted read-only symlink root allows browsing and reading but rejects
 });
 
 test('dangling symlinks and symlinks outside configured roots reject writes and reads', async () => {
-  const base = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'file-tree-symlink-escape-'));
+  const base = await fsPromises.mkdtemp(path.join(os.homedir(), 'file-tree-symlink-escape-'));
   const projectRoot = path.join(base, 'project');
   const outside = path.join(base, 'outside');
   const allowed = path.join(base, 'allowed');
