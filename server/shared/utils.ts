@@ -13,6 +13,7 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 
 import type { CliVersionProbe, PermissionDecisionReceipt } from '@/shared/types.js';
 
+import { BOT_COORDINATOR_PROVIDERS } from '../../shared/protocol/capabilities.js';
 import type { MessageInputForKind, VolatileMessageId } from '../../shared/protocol/messageKinds.js';
 import { VOLATILE_MESSAGE_ID_PREFIX } from '../../shared/protocol/messageKinds.js';
 import { SUBAGENT_TOOL_NAME } from '../../shared/protocol/subagent.js';
@@ -23,6 +24,9 @@ import { getGlobalImageAssetsDir } from './image-attachments.js';
 import type {
   AnyRecord,
   ApiSuccessShape,
+  BotCoordinatorProvider,
+  BotRecord,
+  ImConnectionRow,
   AppErrorOptions,
   MessageKind,
   NormalizedMcpToolResult,
@@ -36,6 +40,49 @@ import type {
   SessionTitleSource,
   SubagentActivity,
   WorkspacePathValidationResult } from './types.js';
+
+//----------------- IM CONNECTION MODEL SELECTION ------------
+const COORDINATOR_PROVIDER_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
+
+/** IM connection validation and persistence trim stored provider IDs and treat unknown engines as unset. */
+export function normalizeOptionalCoordinatorProvider(raw: unknown): BotCoordinatorProvider | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return COORDINATOR_PROVIDER_SET.has(trimmed) ? (trimmed as BotCoordinatorProvider) : null;
+}
+
+/**
+ * Resolves the effective provider, model, and reasoning effort for an IM connection,
+ * falling back cleanly to the parent Bot's defaults when `model_mode !== 'custom'`.
+ * Consumers: `im-conversation-router.service.ts` and `im-dispatcher.service.ts`.
+ */
+export function resolveImConnectionModelTarget(
+  bot: Pick<BotRecord, 'defaultProvider' | 'defaultModel' | 'defaultEffort'>,
+  connection: Pick<ImConnectionRow, 'model_mode' | 'custom_provider' | 'custom_model' | 'custom_effort'>,
+): {
+  provider: BotCoordinatorProvider;
+  model: string | null;
+  effort: string | null;
+  isCustom: boolean;
+} {
+  const customProvider = normalizeOptionalCoordinatorProvider(connection.custom_provider);
+  if (connection.model_mode === 'custom' && customProvider) {
+    return {
+      provider: customProvider,
+      model: connection.custom_model?.trim() || null,
+      effort: connection.custom_effort?.trim() || null,
+      isCustom: true,
+    };
+  }
+  return {
+    provider: bot.defaultProvider,
+    model: bot.defaultModel?.trim() || null,
+    effort: bot.defaultEffort?.trim() || null,
+    isCustom: false,
+  };
+}
+
+// ---------------------------
 
 /**
  * Voice ticket/upgrade and model mutation guard. Browser Origin must exactly

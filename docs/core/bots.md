@@ -1,5 +1,5 @@
 # 工作区 Bot、记忆系统与 IM 通道
-> 基准：56d78425a / 2026-12-27
+> 基准：2de5229e6 / 2026-12-28
 > **核心文档**：本文描述多实例 Bot 控制面、工作区记忆与双向对账、工作台议程与自主复查、后台整理以及 IM 通道。改动 `server/modules/bots/**`、`server/modules/im-channels/**` 或 `src/modules/bots/**` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -89,7 +89,7 @@ IM 在 HTTP 监听前初始化本地库、派发器并恢复任务。监听后�
 
 - **物理隔离与故障降级**：独立 `im.db`（`IM_DATABASE_PATH` 或 `DATABASE_PATH` 同目录）+ 独立 `<imDbPath>.runtime.lock` + `im-credentials.json`（`0600`，支持受白名单前缀 `CLOUDCLI_IM_*`/`SLACK_*` 约束的 `env:` 引用）。损坏或被锁时 Fail-Closed 停用 IM 而不影响主站。
 - **表结构（`im.db`）**：`im_schema_migrations`（当前 schema `v4`）、`im_connections`（含单渠道模型覆盖列 `model_mode` `bot_default|custom` 与 `custom_provider`/`custom_model`/`custom_effort`，不随模型偏好修改递增安全代次 `config_version`，切回 `bot_default` 保留历史 `custom_*` 以便恢复）、`im_identity_bindings`、`im_conversations`、`im_inbox`、`im_outbox`、`im_session_intents`、`im_sdk_state`。
-- **渠道级响应模型与跨引擎轮转（`resolveImConnectionModelTarget`）**：每個 IM 连接（Slack / 微信）可独立选择继承所在 Bot 默认模型或指定 `BOT_COORDINATOR_PROVIDERS` 内的专属引擎、模型与推理强度。派发回合时若活跃会话与目标同引擎则原地复用会话、同步写回 `sessions.{model,effort}`（含切回 `null` 引擎默认时清空旧值）并通过 `runDetachedChatTurn` 的 `options.{model,effort}` 即时生效；若跨引擎切换则自动失效旧 `im_conversations` 槽位、异步触发旧会话 `BotAutoConsolidator` 交接沉淀至 `.bot/episodes/`，再按新引擎创建并绑定新会话。`/status`、`/new`、`/btw`、`/clear` 与命令能力探测均对齐该渠道目标引擎与模型。
+- **渠道级响应模型与跨引擎轮转（`resolveImConnectionModelTarget`）**：每个 IM 连接（Slack / 微信）可独立选择继承所在 Bot 默认模型或指定 `BOT_COORDINATOR_PROVIDERS` 内的专属引擎、模型与推理强度。派发回合时若活跃会话与目标同引擎则原地复用会话、同步写回 `sessions.{model,effort}`（含切回 `null` 引擎默认时清空旧值）并通过 `runDetachedChatTurn` 的 `options.{model,effort}` 即时生效；若跨引擎切换则自动失效旧 `im_conversations` 槽位、异步触发旧会话 `BotAutoConsolidator` 交接沉淀至 `.bot/episodes/`，再按新引擎创建并绑定新会话。`/status`、`/new`、`/btw`、`/clear` 与命令能力探测均使用渠道当前的引擎和模型。派发排队的 `/compact` 或 Skill 前，再检查当前引擎是否支持该命令。不支持时取消该条消息并通知用户，保留原会话映射。
 - **自动连接守卫（`isImAutoConnectEnabled`）**：`CLOUDCLI_DISABLE_IM=1|true` 优先级最高（任意模式强制禁用），`NODE_ENV=test` 与 `CLOUDCLI_SMOKE_DEV=1` 下同样禁用；`installMode === 'git'` 默认不自动连接，需设 `CLOUDCLI_ENABLE_IM=1|true`。
 - **安全与投递语义**：默认拒绝白名单 + 出站二次鉴权；Slack 与微信回合均直接继承所在 Bot 配置的 `permissionMode` 权限档位，触发权限审批时在通知中附带命令/参数摘要：先按固定规则给常见凭据写法打码（规则以 `im-dispatcher.service.ts` 的 `maskCredentialLikeText` 为准），再截断到 160 字；规则认不出写法的敏感值仍会原样出现，不能当作完整的防泄漏手段；先落库再 ACK；控制回复首发、失败入队与重试前复核用户绑定（缺失身份的旧控制回复取消投递）；首次 429 按 `Retry-After` 入队并调度补发；原子保序收发件箱、`im_session_intents` 孤儿会话回收、7/30 天保留期脱敏与重启对账。
 - **命令路由（`im-command-router.service.ts`）**：兼容 `!` / `/` 前缀（含 Slack 绕过斜杠拦截）；L1 控制命令 `help` / `skills` / `status` / `stop` / `new` / `clear`；L2 引擎原生命令白名单 `compact` / `btw`；网页端专用命令直接返回提示；未匹配显式命令即时报错不透传 CLI；运行中 1500ms 流式预览（终态 `edit` 覆盖，删消息则降级新发）。

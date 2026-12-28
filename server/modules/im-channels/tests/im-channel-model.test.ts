@@ -143,7 +143,9 @@ test('two IM channels on one Bot run distinct models, sync same-engine model edi
       },
     }),
     commandRouterDeps: {
-      listProviderSkills: async () => [],
+      listProviderSkills: async (provider) => provider === 'codex'
+        ? [{ name: 'review-only', command: '/review-only' }]
+        : [],
       listCustomCommands: async () => [],
       getProviderCapabilities: () => ({
         supportsCompaction: true,
@@ -258,6 +260,15 @@ test('two IM channels on one Bot run distinct models, sync same-engine model edi
     assert.equal(sessionsDb.getSessionById(firstClaudeSessionId)?.model, 'claude-opus-4-6');
     assert.equal(sessionsDb.getSessionById(firstClaudeSessionId)?.effort, null);
 
+    // Resetting the model must take effect before the next regular message updates the session.
+    imModule.db.updateConnection(connCustom.connection_id, { customModel: null });
+    await sendTo(connCustom.connection_id, 'TB', 'U2', ' /status');
+    const resetStatus = postedByConn.get(connCustom.connection_id)?.at(-1)?.markdown ?? '';
+    await sendTo(connCustom.connection_id, 'TB', 'U2', ' /btw 默认模型');
+    await waitUntil(() => sideQuestionCalls.length === 2);
+    assert.match(resetStatus, /模型：引擎默认/);
+    assert.equal(sideQuestionCalls[1]?.model, null);
+
     // 4) Cross-engine switch (claude -> codex): `/status` & `/btw` reflect pending switch, next prompt rotates session
     imModule.db.updateConnection(connCustom.connection_id, {
       modelMode: 'custom',
@@ -268,7 +279,7 @@ test('two IM channels on one Bot run distinct models, sync same-engine model edi
 
     const btwBeforeRotate = await sendTo(connCustom.connection_id, 'TB', 'U2', ' /btw 切引擎后直接旁问');
     assert.equal(btwBeforeRotate.reason, 'side_question_provider_changed');
-    assert.equal(sideQuestionCalls.length, 1);
+    assert.equal(sideQuestionCalls.length, 2);
 
     await sendTo(connCustom.connection_id, 'TB', 'U2', ' /status');
     const customPosts = postedByConn.get(connCustom.connection_id) ?? [];
@@ -299,6 +310,25 @@ test('two IM channels on one Bot run distinct models, sync same-engine model edi
     assert.equal(newSession?.provider, 'codex');
     assert.equal(newSession?.model, 'gpt-5.4');
     assert.equal(newSession?.effort, 'high');
+
+    await sendTo(connCustom.connection_id, 'TB', 'U2', ' /review-only diff');
+    await waitUntil(() => runtimeCalls.length === 5);
+    assert.equal(runtimeCalls[4]?.provider, 'codex');
+    assert.match(runtimeCalls[4]!.command, /\/review-only diff/);
+
+    // Switch after acceptance but before dispatch of a Codex-only skill.
+    const poke = imModule.dispatcher.poke;
+    imModule.dispatcher.poke = (botId) => {
+      imModule.db.updateConnection(connCustom.connection_id, { modelMode: 'bot_default' });
+      poke(botId);
+    };
+    const queued = await sendTo(connCustom.connection_id, 'TB', 'U2', ' /review-only');
+    assert.ok(queued.inboxId);
+    const readQueued = () => imModule.db.getInboxById(queued.inboxId!);
+    await waitUntil(() => readQueued()?.status === 'cancelled' || runtimeCalls.length > 5);
+    assert.equal(runtimeCalls.length, 5);
+    assert.equal(readQueued()?.error_code, 'COMMAND_UNAVAILABLE');
+    assert.equal(imModule.db.getConversationByKey(connCustom.connection_id, 'dm:TB:D_TB:U2')?.session_id, newSession?.session_id);
   } finally {
     setBotSessionTurnHook(null);
     await imModule.shutdown();

@@ -11,10 +11,11 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { closeConnection, initializeDatabase } from '@/modules/database/index.js';
+import { resolveImConnectionModelTarget } from '@/shared/utils.js';
 
 import { isImAutoConnectEnabled } from '../im-connection-manager.service.js';
 import { createImCredentialsService } from '../im-credentials.service.js';
-import { createImDatabaseService, mapImConnectionRow, resolveImConnectionModelTarget } from '../im-database.service.js';
+import { createImDatabaseService, mapImConnectionRow } from '../im-database.service.js';
 import { SqliteImStateAdapter } from '../im-state-adapter.service.js';
 
 test('in-memory database mode isolates im.db and im-credentials in memory without writing to workspace root', async (t) => {

@@ -29,10 +29,10 @@ import {
 } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
 import type { ImConnectionRow, ImInboxRow, NormalizedMessage } from '@/shared/types.js';
-import { hasVisibleText } from '@/shared/utils.js';
+import { hasVisibleText, resolveImConnectionModelTarget } from '@/shared/utils.js';
 
+import type { ImCommandRouter } from './im-command-router.service.js';
 import type { ImConnectionManager } from './im-connection-manager.service.js';
-import { resolveImConnectionModelTarget } from './im-database.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
 import { createWeixinDelivery } from './im-weixin-media.service.js';
 
@@ -401,6 +401,7 @@ export function createImTurnTextAccumulator() {
  */
 export function createImDispatcher(dependencies: {
   db: ImDatabaseService;
+  commandRouter: ImCommandRouter;
   connectionManager: ImConnectionManager;
   botsRuntime: BotsRuntime;
   runtime: ProviderRuntimeGateway;
@@ -754,30 +755,35 @@ export function createImDispatcher(dependencies: {
           .catch(() => console.warn('[IM] Could not update Slack reaction.'));
       };
 
-      if (claimed.expires_at <= Date.now()) {
+      const cancelWithNotice = (row: ImInboxRow, errorCode: string, errorMessage: string, contentMarkdown: string) => {
         transitionReaction(null);
         dependencies.db.completeInboxWithOutbox({
-          inboxId: claimed.inbox_id,
+          inboxId: row.inbox_id,
           status: 'cancelled',
-          errorCode: 'INBOX_EXPIRED',
-          errorMessage: 'Queued message expired before execution.',
+          errorCode,
+          errorMessage,
           outboxItems: isUserAuthorizedForDelivery(
-            claimed.connection_id,
-            claimed.external_user_id,
-            claimed.principal_user_id,
+            row.connection_id,
+            row.external_user_id,
+            row.principal_user_id,
           ).ok
             ? [{
-                connectionId: claimed.connection_id,
+                connectionId: row.connection_id,
                 segmentKey: 'terminal_notice',
-                channelId: claimed.channel_id,
-                threadTs: claimed.reply_thread_ts,
-                externalUserId: claimed.external_user_id,
-                principalUserId: claimed.principal_user_id,
-                contentMarkdown: '这条消息在排队期间已超时未执行，请重新发送。',
+                channelId: row.channel_id,
+                threadTs: row.reply_thread_ts,
+                externalUserId: row.external_user_id,
+                principalUserId: row.principal_user_id,
+                contentMarkdown,
               }]
             : [],
         });
         pokeOutbox();
+      };
+
+      if (claimed.expires_at <= Date.now()) {
+        cancelWithNotice(claimed, 'INBOX_EXPIRED', 'Queued message expired before execution.',
+          '这条消息在排队期间已超时未执行，请重新发送。');
         return true;
       }
 
@@ -789,6 +795,21 @@ export function createImDispatcher(dependencies: {
       }
       const { connection, bot: verifiedBot } = precheck;
       const targetModel = resolveImConnectionModelTarget(verifiedBot, connection);
+
+      // The provider may have changed since acceptance. Check the canonical command
+      // before rotating the session, without expanding unrelated Markdown commands.
+      if (claimed.allow_slash_passthrough === 1) {
+        const command = claimed.prompt_text?.split(/\s/, 1)[0];
+        const available = command === '/compact'
+          ? dependencies.commandRouter.getCapabilities(targetModel.provider).supportsCompaction
+          : (await dependencies.commandRouter.listSkills(targetModel.provider, verifiedBot.projectPath))
+              .some((skill) => '/' + skill.command.replace(/^\//, '') === command);
+        if (!available) {
+          cancelWithNotice(claimed, 'COMMAND_UNAVAILABLE', 'Queued command unavailable on the current provider.',
+            `当前引擎（${targetModel.provider}）不支持这条排队命令，未执行。请发送 \`/skills\` 查看可用命令。`);
+          return true;
+        }
+      }
 
       let sessionId: string;
       try {

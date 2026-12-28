@@ -236,7 +236,7 @@ test('per-connection model endpoints validate custom provider, preserve configVe
       teamName: 'Model Team',
       botUserId: 'U_BOT',
     }),
-    async ({ baseUrl, botId, db }) => {
+    async ({ baseUrl, botId, db, credentialsFilePath }) => {
       // 1) Reject custom mode without a provider
       const invalidCreate = await fetch(`${baseUrl}/api/im-channels/bots/${encodeURIComponent(botId)}/connections`, {
         method: 'POST',
@@ -284,6 +284,18 @@ test('per-connection model endpoints validate custom provider, preserve configVe
       assert.equal(created.customModel, 'claude-sonnet-4-6');
       assert.equal(created.customEffort, 'high');
       assert.equal(created.configVersion, 1);
+
+      const before = await fsp.readFile(credentialsFilePath);
+      const invalidPatch = await fetch(
+        `${baseUrl}/api/im-channels/connections/${encodeURIComponent(created.connectionId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ customProvider: null, botToken: 'test-bot', appToken: 'test-app' }),
+        },
+      );
+      assert.equal(invalidPatch.status, 400);
+      assert.ok(before.equals(await fsp.readFile(credentialsFilePath)), 'Rejected update changed credentials');
 
       // 3) Toggle back to bot_default without bumping configVersion or losing stored custom_* fields
       const revertRes = await fetch(

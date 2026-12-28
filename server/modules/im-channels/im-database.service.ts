@@ -25,7 +25,6 @@ import {
 } from '@/modules/database/index.js';
 import type {
   BotCoordinatorProvider,
-  BotRecord,
   ImConnectionModelMode,
   ImConnectionRow,
   ImConnectionStatus,
@@ -41,8 +40,7 @@ import type {
   ImPlatform,
   ImRemotePermissionMode,
 } from '@/shared/types.js';
-
-import { BOT_COORDINATOR_PROVIDERS } from '../../../shared/protocol/capabilities.js';
+import { normalizeOptionalCoordinatorProvider } from '@/shared/utils.js';
 
 type ImIdentityBindingRow = {
   binding_id: string;
@@ -253,47 +251,8 @@ function parseAllowedChannelIds(raw: string): string[] {
   return [];
 }
 
-const COORDINATOR_PROVIDER_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
-
 function normalizeImModelMode(raw: unknown): ImConnectionModelMode {
   return raw === 'custom' ? 'custom' : 'bot_default';
-}
-
-function normalizeOptionalCoordinatorProvider(raw: unknown): BotCoordinatorProvider | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  return COORDINATOR_PROVIDER_SET.has(trimmed) ? (trimmed as BotCoordinatorProvider) : null;
-}
-
-/**
- * Resolves the effective provider, model, and reasoning effort for an IM connection,
- * falling back cleanly to the parent Bot's defaults when `model_mode !== 'custom'`.
- * Consumers: `im-conversation-router.service.ts` and `im-dispatcher.service.ts`.
- */
-export function resolveImConnectionModelTarget(
-  bot: Pick<BotRecord, 'defaultProvider' | 'defaultModel' | 'defaultEffort'>,
-  connection: Pick<ImConnectionRow, 'model_mode' | 'custom_provider' | 'custom_model' | 'custom_effort'>,
-): {
-  provider: BotCoordinatorProvider;
-  model: string | null;
-  effort: string | null;
-  isCustom: boolean;
-} {
-  const customProvider = normalizeOptionalCoordinatorProvider(connection.custom_provider);
-  if (normalizeImModelMode(connection.model_mode) === 'custom' && customProvider) {
-    return {
-      provider: customProvider,
-      model: connection.custom_model?.trim() || null,
-      effort: connection.custom_effort?.trim() || null,
-      isCustom: true,
-    };
-  }
-  return {
-    provider: bot.defaultProvider,
-    model: bot.defaultModel?.trim() || null,
-    effort: bot.defaultEffort?.trim() || null,
-    isCustom: false,
-  };
 }
 
 /** Converts a raw `im_connections` SQLite row into the safe public summary. */

@@ -14,10 +14,10 @@ import { projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
 import type { BotRecord, ImConnectionRow, ImInboundEvent, LLMProvider } from '@/shared/types.js';
+import { resolveImConnectionModelTarget } from '@/shared/utils.js';
 
 import type { ImCommandRouter } from './im-command-router.service.js';
 import type { ImConnectionManager } from './im-connection-manager.service.js';
-import { resolveImConnectionModelTarget } from './im-database.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
 import { splitMarkdownSegments } from './im-dispatcher.service.js';
 
@@ -341,7 +341,7 @@ export function createImConversationRouter(dependencies: {
                 providerSessionId: targetProviderSessionId,
                 projectPath: bot.projectPath,
                 question: routed.question,
-                model: targetModel.model ?? matchingActiveSession.model ?? null,
+                model: targetModel.model,
                 signal: AbortSignal.timeout(90_000),
               },
               { delta: () => {} },
@@ -392,7 +392,7 @@ export function createImConversationRouter(dependencies: {
             : validBoundSession
               ? `${validBoundSession.custom_name || validBoundSession.session_id}（引擎已切换为 ${targetModel.provider}，下一条消息将开启新会话）`
               : '尚未建立（发送消息将自动创建）';
-          const effectiveModelLabel = targetModel.model || matchingActiveSession?.model || '引擎默认';
+          const effectiveModelLabel = targetModel.model || '引擎默认';
           const effortSuffix = targetModel.effort ? ` · 推理：${targetModel.effort}` : '';
           const sourceLabel = targetModel.isCustom ? '渠道专属' : '跟随 Bot 默认';
           const text = [

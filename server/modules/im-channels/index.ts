@@ -57,6 +57,7 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
   });
   const commandRouter = createImCommandRouter(dependencies.commandRouterDeps);
   const dispatcher = createImDispatcher({
+    commandRouter,
     db,
     connectionManager,
     botsRuntime: dependencies.botsRuntime,

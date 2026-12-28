@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { botsService } from '@/modules/bots/index.js';
 import type { BotsRuntime } from '@/modules/bots/index.js';
 import { sessionsDb, userDb } from '@/modules/database/index.js';
-import { AppError, IS_PLATFORM } from '@/shared/utils.js';
-import type { BotCoordinatorProvider, ImConnectionModelMode, ImConversationRecord, LLMProvider } from '@/shared/types.js';
+import { AppError, IS_PLATFORM, normalizeOptionalCoordinatorProvider } from '@/shared/utils.js';
+import type { ImConnectionModelMode, ImConversationRecord, LLMProvider } from '@/shared/types.js';
 
 import { BOT_COORDINATOR_PROVIDERS } from '../../../shared/protocol/capabilities.js';
 
@@ -12,14 +12,6 @@ import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImCredentialsService } from './im-credentials.service.js';
 import { mapImConversationRow } from './im-database.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
-
-const COORDINATOR_PROVIDER_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
-
-function readOptionalCoordinatorProvider(raw: unknown): BotCoordinatorProvider | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  return COORDINATOR_PROVIDER_SET.has(trimmed) ? (trimmed as BotCoordinatorProvider) : null;
-}
 
 /** Input contract parsed by im-channels.routes before service dispatch. */
 export const createConnectionSchema = z.object({
@@ -261,6 +253,19 @@ export function createImConnectionService(dependencies: {
         || payload.workspaceId || payload.externalInstallationId)) {
         throw new AppError('微信身份和凭证只能通过本人扫码绑定。', { code: 'IM_WEIXIN_VERIFIED_IDENTITY_REQUIRED', statusCode: 400 });
       }
+
+      const nextModelMode: ImConnectionModelMode = payload.modelMode
+        ?? (existing.model_mode === 'custom' ? 'custom' : 'bot_default');
+      const nextCustomProvider = payload.customProvider !== undefined
+        ? payload.customProvider
+        : normalizeOptionalCoordinatorProvider(existing.custom_provider);
+      if (nextModelMode === 'custom' && !nextCustomProvider) {
+        throw new AppError('Channel custom model requires a valid provider.', {
+          code: 'INVALID_IM_MODEL_CONFIG',
+          statusCode: 400,
+        });
+      }
+
       let credentialRef = existing.credential_ref;
       let credentialMask = existing.credential_mask;
       let credentialsUpdated = false;
@@ -283,18 +288,6 @@ export function createImConnectionService(dependencies: {
         credentialRef = saved.credentialRef;
         credentialMask = saved.credentialMask;
         credentialsUpdated = true;
-      }
-
-      const nextModelMode: ImConnectionModelMode = payload.modelMode
-        ?? (existing.model_mode === 'custom' ? 'custom' : 'bot_default');
-      const nextCustomProvider = payload.customProvider !== undefined
-        ? payload.customProvider
-        : readOptionalCoordinatorProvider(existing.custom_provider);
-      if (nextModelMode === 'custom' && !nextCustomProvider) {
-        throw new AppError('Channel custom model requires a valid provider.', {
-          code: 'INVALID_IM_MODEL_CONFIG',
-          statusCode: 400,
-        });
       }
 
       // Model preference edits deliberately do NOT bump `config_version`: `config_version`
