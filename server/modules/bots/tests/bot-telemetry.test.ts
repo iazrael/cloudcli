@@ -28,14 +28,14 @@ import { botsService } from '../bots.service.js';
 async function withTelemetryEnv(run: (ctx: { projectPath: string; tempDir: string }) => Promise<void> | void) {
   const prevDb = process.env.DATABASE_PATH;
   const prevEmb = process.env.CLOUDCLI_BOT_EMBEDDING_URL;
-  const prevHttp = process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL;
+  const previousQmd = process.env.CLOUDCLI_BOT_QMD_URL;
   const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-telemetry-'));
   const projectPath = path.join(tempDir, 'ws');
   closeConnection();
   resetBotTelemetryForTests();
   process.env.DATABASE_PATH = path.join(tempDir, 'auth.db');
   delete process.env.CLOUDCLI_BOT_EMBEDDING_URL;
-  delete process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL;
+  delete process.env.CLOUDCLI_BOT_QMD_URL;
   await initializeDatabase();
   projectsDb.createProjectPath(projectPath, 'Telemetry WS');
   try {
@@ -47,8 +47,8 @@ async function withTelemetryEnv(run: (ctx: { projectPath: string; tempDir: strin
     else process.env.DATABASE_PATH = prevDb;
     if (prevEmb === undefined) delete process.env.CLOUDCLI_BOT_EMBEDDING_URL;
     else process.env.CLOUDCLI_BOT_EMBEDDING_URL = prevEmb;
-    if (prevHttp === undefined) delete process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL;
-    else process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL = prevHttp;
+    if (previousQmd === undefined) delete process.env.CLOUDCLI_BOT_QMD_URL;
+    else process.env.CLOUDCLI_BOT_QMD_URL = previousQmd;
     await rm(tempDir, { recursive: true, force: true });
   }
 }
@@ -116,10 +116,10 @@ test('recordBotMetric micro-batches counts/durations, computes rates, scopes by 
     assert.equal(metrics.retrieval.embedding.queryDegradedRate, 0.5);
     assert.equal(metrics.retrieval.embedding.queryAvgMs, 200);
     assert.equal(metrics.retrieval.embedding.queryMaxMs, 300);
-    assert.equal(metrics.retrieval.externalMemory.http.count, 2);
-    assert.equal(metrics.retrieval.externalMemory.http.degradedRate, 0.5);
-    assert.equal(metrics.retrieval.externalMemory.http.avgMs, 360);
-    assert.equal(metrics.retrieval.externalMemory.http.maxMs, 600);
+    assert.equal(metrics.retrieval.externalMemory.recall.count, 2);
+    assert.equal(metrics.retrieval.externalMemory.recall.degradedRate, 0.5);
+    assert.equal(metrics.retrieval.externalMemory.recall.avgMs, 360);
+    assert.equal(metrics.retrieval.externalMemory.recall.maxMs, 600);
 
     // Scoped query excludes global embedding rows.
     const scoped = getBotMetrics({ days: 7, botId: bot.botId, nowMs });

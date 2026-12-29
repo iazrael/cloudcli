@@ -2783,11 +2783,13 @@ export type BotActivityListResponse = {
   summary: BotActivitySummary;
 };
 
-/** Secret-masked read-only view of the external HTTP memory bridge (`/api/bots/settings/external-memory`). */
+/** Secret-masked read-only view of the QMD provider (`/api/bots/settings/external-memory`). */
 export type BotExternalMemoryStatusView = {
-  httpBridge: {
+  qmd: {
     configured: boolean;
     url: string | null;
+    collections: string[];
+    searchMode: 'lex' | 'hybrid' | 'deep';
     timeoutMs: number;
     hasApiKey: boolean;
   };
@@ -2796,7 +2798,7 @@ export type BotExternalMemoryStatusView = {
 /** Connectivity probe result returned by `POST /api/bots/settings/external-memory/test`. */
 export type TestBotExternalMemoryResult = {
   ok: boolean;
-  provider: 'http' | 'none';
+  provider: 'qmd' | 'none';
   latencyMs: number;
   hitsCount?: number;
   error?: string;
@@ -3169,8 +3171,8 @@ export type BotMetricsResponse = {
       batchDegradedCount: number;
     };
     externalMemory: {
-      httpBridgeConfigured: boolean;
-      http: {
+      configured: boolean;
+      recall: {
         count: number;
         degradedCount: number;
         degradedRate: number | null;

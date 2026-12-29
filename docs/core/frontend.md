@@ -255,6 +255,8 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 微信私聊在 Bot 的 IM 设置中单独授权。仅安装所有者可以查看本次二维码，扫码后确认连接；关闭、取消或过期均不会自动绑定。支持本人文字和语音私聊及 `/`、`!` 斜杠指令，不支持修改消息或表情回应。
 
+全局 Bots 设置的「检索与知识库」显示 [QMD 直连状态](./bots.md#外部知识库)，连接测试调用服务端探测。诊断卡汇总外部召回耗时与降级率。
+
 ## 内置终端前端生命周期与移动端交互（`src/modules/shell/` · `standalone-shell`）
 
 - 工作区 `Shell` 标签页固定以 `mode="interactive"` 启动项目/工作树目录的普通交互式终端（组件入口经 `src/shared/utils.ts` 的 `resolveShellLaunchMode` 一次性完成旧参数归一化），与聊天 `selectedSession` 解耦；首次访问后在当前项目内以 `block / hidden` 容器保活 xterm 实例与 `/shell` 连接（隐藏态跳过 `FitAddon.fit()` 与 `resize` 上报，切回激活时同步尺寸，且仅在 `resize` 帧成功发出后更新已发送尺寸记录），同项目切换聊天会话不断连、不清屏，切换项目/工作树按路径 `key` 隔离；`ProviderLoginModal` 走 `mode="command"`。

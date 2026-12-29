@@ -22,11 +22,15 @@ import { botsService } from '../bots.service.js';
 import {
   chunkMarkdownDocument,
   createEnvEmbeddingProvider,
-  createExternalHttpMemoryProvider,
   createWorkspaceMarkdownIndex,
   getBotKnowledgeDirPath,
   getBotWorkspaceIndexDbPath,
 } from '../markdown-hybrid-index.service.js';
+import {
+  createEnvQmdExternalMemoryProvider,
+  createQmdExternalMemoryProvider,
+  sanitizeQmdQueryText,
+} from '../qmd-external-memory.provider.js';
 
 type HybridTestEnv = {
   tempDir: string;
@@ -43,9 +47,12 @@ async function withIsolatedHybridEnv(
     'CLOUDCLI_BOT_EMBEDDING_API_KEY',
     'CLOUDCLI_BOT_EMBEDDING_TIMEOUT_MS',
     'CLOUDCLI_BOT_EMBEDDING_MIN_COSINE',
-    'CLOUDCLI_BOT_EXTERNAL_MEMORY_URL',
-    'CLOUDCLI_BOT_EXTERNAL_MEMORY_API_KEY',
-    'CLOUDCLI_BOT_EXTERNAL_MEMORY_TIMEOUT_MS',
+    'CLOUDCLI_BOT_QMD_URL',
+    'CLOUDCLI_BOT_QMD_API_KEY',
+    'CLOUDCLI_BOT_QMD_COLLECTIONS',
+    'CLOUDCLI_BOT_QMD_SEARCH_MODE',
+    'CLOUDCLI_BOT_QMD_TIMEOUT_MS',
+    'CLOUDCLI_BOT_QMD_SCORE_DISCOUNT',
   ] as const;
   const previousEmbeddingEnv = new Map<string, string | undefined>();
   for (const key of embeddingEnvKeys) {
@@ -1423,7 +1430,7 @@ test('Schema v3 + P0/P1 integration: local MEMORY.md CAS precedes embedding HTTP
   });
 });
 
-test('P2 external memory decoupling: forwards invalidate & supersede invalidations to external providers, tolerates HTTP 404/501 on /invalidate, filters stale external recall hits via local tombstones, and honors AbortSignal', async () => {
+test('P2 external memory decoupling: forwards invalidate & supersede invalidations to external providers, filters stale external recall hits via local tombstones, and honors AbortSignal', async () => {
   await withIsolatedHybridEnv(async ({ projectPath }) => {
     const botId = 'bot-p2-external-decouple';
     const invalidatedTargets: string[] = [];
@@ -1466,27 +1473,10 @@ test('P2 external memory decoupling: forwards invalidate & supersede invalidatio
       },
     } as BotExternalMemoryProvider;
 
-    // Also verify HTTP adapter ignores 404/501 on `/invalidate` cleanly.
-    const httpCalls: string[] = [];
-    const minimalHttpBridge = createExternalHttpMemoryProvider({
-      id: 'minimal-mem0-http',
-      baseUrl: 'http://127.0.0.1:19999',
-      fetchImpl: (async (url) => {
-        httpCalls.push(String(url));
-        if (String(url).endsWith('/invalidate')) {
-          return new Response('Not Implemented', { status: 501 });
-        }
-        return new Response(JSON.stringify({ hits: [] }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }) as typeof fetch,
-    });
-
     const manager = createBotMemoryManager({
       workspaceIndex: createWorkspaceMarkdownIndex({ embeddingProvider: null }),
       resolveBotMeta: (id) => (id === botId ? { projectPath, name: '外部解耦 Bot', status: 'active' } : null),
-      externalProviders: [fullExternal, minimalHttpBridge],
+      externalProviders: [fullExternal],
     });
 
     try {
@@ -1511,7 +1501,6 @@ test('P2 external memory decoupling: forwards invalidate & supersede invalidatio
         invalidatedTargets.includes(r1.record.recordId),
         'superseding a record must notify external provider invalidate() for the old recordId',
       );
-      assert.ok(httpCalls.some((u) => u.endsWith('/invalidate')));
 
       // Simulate external provider missing an explicit delete while offline -> local tombstone MUST block zombie hit!
       simulateOfflineMissedDelete = true;
@@ -1540,27 +1529,9 @@ test('P2 external memory decoupling: forwards invalidate & supersede invalidatio
   });
 });
 
-test('createExternalHttpMemoryProvider tolerates HTTP 404/501 on /retain for read-only bridges, and BotMemoryManager external recall sub-timeout preserves local hits when external provider is slow', async () => {
+test('BotMemoryManager external recall sub-timeout preserves local hits when an external provider is slow', async () => {
   await withIsolatedHybridEnv(async ({ projectPath }) => {
-    const botId = 'bot-readonly-and-subtimeout';
-    const retainStatuses = [404, 501];
-    let statusIdx = 0;
-
-    const readOnlyBridge = createExternalHttpMemoryProvider({
-      id: 'readonly-http-bridge',
-      baseUrl: 'http://127.0.0.1:19998',
-      fetchImpl: (async (url) => {
-        if (String(url).endsWith('/retain')) {
-          const code = retainStatuses[statusIdx++] ?? 501;
-          return new Response('Read-only bridge', { status: code });
-        }
-        return new Response(JSON.stringify({ hits: [] }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }) as typeof fetch,
-    });
-
+    const botId = 'bot-external-subtimeout';
     let slowExternalAborted = false;
     const slowExternal: BotExternalMemoryProvider = {
       id: 'slow-qmd',
@@ -1587,45 +1558,11 @@ test('createExternalHttpMemoryProvider tolerates HTTP 404/501 on /retain for rea
     const manager = createBotMemoryManager({
       workspaceIndex: createWorkspaceMarkdownIndex({ embeddingProvider: null }),
       resolveBotMeta: (id) => (id === botId ? { projectPath, name: '子超时 Bot', status: 'active' } : null),
-      externalProviders: [readOnlyBridge, slowExternal],
+      externalProviders: [slowExternal],
       externalRecallTimeoutMs: 200,
     });
 
     try {
-      // Both 404 and 501 on /retain must resolve cleanly without failing local retain.
-      await readOnlyBridge.retain!({
-        botId,
-        projectPath,
-        record: {
-          opId: 'op-ro-404',
-          recordId: 'rec-ro-404',
-          botId,
-          op: 'upsert',
-          tier: 'semantic',
-          category: 'experience',
-          content: 'test 404',
-          importance: 4,
-          tags: [],
-          recordedAtMs: Date.now(),
-        },
-      });
-      await readOnlyBridge.retain!({
-        botId,
-        projectPath,
-        record: {
-          opId: 'op-ro-501',
-          recordId: 'rec-ro-501',
-          botId,
-          op: 'upsert',
-          tier: 'semantic',
-          category: 'experience',
-          content: 'test 501',
-          importance: 4,
-          tags: [],
-          recordedAtMs: Date.now(),
-        },
-      });
-
       await manager.retain({
         botId,
         tier: 'semantic',
@@ -1665,52 +1602,46 @@ test('createExternalHttpMemoryProvider tolerates HTTP 404/501 on /retain for rea
   });
 });
 
-test('BotMemoryManager honors per-provider recallTimeoutMs so CLOUDCLI_BOT_EXTERNAL_MEMORY_TIMEOUT_MS is not truncated by the 600ms default', async () => {
+test('BotMemoryManager honors per-provider recallTimeoutMs independently', async () => {
   await withIsolatedHybridEnv(async ({ projectPath }) => {
     const botId = 'bot-per-provider-timeout';
 
-    let fastBridgeAborted = false;
-    const fastTimeoutBridge = createExternalHttpMemoryProvider({
-      id: 'fast-timeout-bridge',
-      baseUrl: 'http://127.0.0.1:19996',
-      timeoutMs: 180,
-      fetchImpl: ((_url, init) => new Promise((_resolve, reject) => {
-        init?.signal?.addEventListener('abort', () => {
-          fastBridgeAborted = true;
-          reject(new Error('fast bridge aborted'));
+    let fastProviderAborted = false;
+    const fastProvider: BotExternalMemoryProvider = {
+      id: 'fast-timeout-provider',
+      recallTimeoutMs: 180,
+      recall: (_input, signal) => new Promise((resolve) => {
+        signal?.addEventListener('abort', () => {
+          fastProviderAborted = true;
+          resolve([]);
         }, { once: true });
-      })) as typeof fetch,
-    });
+      }),
+    };
 
-    const slowerHttpBridge = createExternalHttpMemoryProvider({
-      id: 'custom-http-bridge',
-      baseUrl: 'http://127.0.0.1:19997',
-      timeoutMs: 900,
-      fetchImpl: ((_url, init) => new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          resolve(new Response(JSON.stringify({
-            hits: [{
-              recordId: 'ext:custom-http-bridge:hit-1',
-              tier: 'semantic',
-              category: 'decision',
-              content: 'HTTP_BRIDGE_SURVIVOR_400MS: 显式配置的外部 HTTP 桥超时必须被尊重',
-              importance: 4,
-              score: 0.84,
-              recordedAtMs: Date.now(),
-            }],
-          }), { status: 200, headers: { 'content-type': 'application/json' } }));
-        }, 320);
-        init?.signal?.addEventListener('abort', () => {
+    const slowProvider: BotExternalMemoryProvider = {
+      id: 'slow-provider',
+      recallTimeoutMs: 900,
+      recall: (_input, signal) => new Promise((resolve) => {
+        const timer = setTimeout(() => resolve([{
+          recordId: 'ext:slow-provider:hit-1',
+          tier: 'semantic',
+          category: 'decision',
+          content: 'SLOW_PROVIDER_HIT',
+          importance: 4,
+          score: 0.84,
+          recordedAtMs: Date.now(),
+        }]), 320);
+        signal?.addEventListener('abort', () => {
           clearTimeout(timer);
-          reject(new Error('http bridge aborted'));
+          resolve([]);
         }, { once: true });
-      })) as typeof fetch,
-    });
+      }),
+    };
 
     const manager = createBotMemoryManager({
       workspaceIndex: createWorkspaceMarkdownIndex({ embeddingProvider: null }),
       resolveBotMeta: (id) => (id === botId ? { projectPath, name: '独立超时 Bot', status: 'active' } : null),
-      externalProviders: [fastTimeoutBridge, slowerHttpBridge],
+      externalProviders: [fastProvider, slowProvider],
     });
 
     try {
@@ -1718,20 +1649,20 @@ test('BotMemoryManager honors per-provider recallTimeoutMs so CLOUDCLI_BOT_EXTER
         botId,
         tier: 'semantic',
         category: 'decision',
-        content: 'LOCAL_COMPANION_FACT: 本地事实与慢速 HTTP 桥结果共存',
+        content: 'LOCAL_COMPANION_FACT: 本地事实与慢速外部知识库结果共存',
         importance: 5,
       });
 
       const hits = await manager.recall({
         botId,
-        query: '外部 HTTP 桥超时 本地事实',
+        query: '外部知识库超时 本地事实',
         limit: 5,
       });
 
-      assert.equal(fastBridgeAborted, true, '180ms external provider must time out independently');
+      assert.equal(fastProviderAborted, true, '180ms external provider must time out independently');
       assert.ok(
-        hits.some((h) => h.content.includes('HTTP_BRIDGE_SURVIVOR_400MS')),
-        '900ms HTTP bridge taking 320ms must NOT be aborted by the 180ms provider timeout',
+        hits.some((h) => h.content.includes('SLOW_PROVIDER_HIT')),
+        '900ms external provider taking 320ms must NOT be aborted by the 180ms provider timeout',
       );
       assert.ok(
         hits.some((h) => h.content.includes('LOCAL_COMPANION_FACT')),
@@ -1743,74 +1674,557 @@ test('BotMemoryManager honors per-provider recallTimeoutMs so CLOUDCLI_BOT_EXTER
   });
 });
 
-test('createExternalHttpMemoryProvider.readDocument posts to /read, supports { doc } wrapper, degrades 404/501 to null, and throws on 500', async () => {
-  const capturedBodies: Array<Record<string, unknown>> = [];
-  let nextStatus = 200;
-  let nextBody: unknown = {
-    uri: 'qmd://kb/guide.md',
-    title: 'Guide',
-    content: 'Line 1\nLine 2',
-    fromLine: 10,
-    returnedLines: 2,
-    truncated: true,
-  };
+test('QmdExternalMemoryProvider: maps qmd /query hits with stable recordId, score discount/cap, truncation, self-loop filtering, episodic short-circuit, read-only guarantee, and local tombstone suppression', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
+    const botId = 'bot-qmd-adapter';
+    const capturedRequests: Array<{ url: string; method: string; auth: string | null; body: Record<string, unknown> }> = [];
+    let snippetVariant = '使用 `launchd` 单飞锁运行 `qmd update && qmd embed`，避免 Mac mini 16GB 统一内存峰值抖动。\n```bash\nqmd update\n```\n' + '补充说明。'.repeat(60);
 
-  const bridge = createExternalHttpMemoryProvider({
-    id: 'test-http-read-bridge',
-    baseUrl: 'http://127.0.0.1:19995/',
-    apiKey: 'bridge-key',
-    fetchImpl: (async (url, init) => {
-      assert.equal(String(url), 'http://127.0.0.1:19995/read');
-      const headers = init?.headers as Record<string, string> | undefined;
-      assert.equal(headers?.authorization, 'Bearer bridge-key');
-      capturedBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
-      if (nextStatus !== 200) {
-        return new Response('error', { status: nextStatus });
-      }
-      return new Response(JSON.stringify(nextBody), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
+    const qmdProvider = createQmdExternalMemoryProvider({
+      baseUrl: 'http://127.0.0.1:8181/',
+      collections: ['ingest-kb', 'shared-runbooks', 'shared-specs'],
+      searchMode: 'hybrid',
+      timeoutMs: 600,
+      scoreDiscount: 0.95, // Deliberately high to verify hard cap at 0.88.
+      apiKey: 'qmd-local-secret',
+      fetchImpl: (async (url, init) => {
+        const headers = new Headers(init?.headers);
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        capturedRequests.push({
+          url: String(url),
+          method: init?.method ?? 'GET',
+          auth: headers.get('authorization'),
+          body,
+        });
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                file: 'qmd://ingest-kb/notes/qmd-memory-budget.md',
+                title: 'QMD 内存预算策略',
+                snippet: snippetVariant,
+                score: 1.0,
+                mtimeMs: 1_766_400_000_000,
+              },
+              {
+                file: 'qmd://shared-specs/arch/api-error.md',
+                title: 'QMD 内存预算与错误码规范',
+                snippet: '所有接口错误统一封装为 AppError 并返回结构化 error.code。',
+                score: 0.8,
+                mtimeMs: 1_766_300_000_000,
+              },
+              {
+                // Self-loop hit pointing inside current projectPath -> MUST be dropped.
+                file: 'qmd://ingest-kb/self-loop.md',
+                absPath: path.join(projectPath, 'MEMORY.md'),
+                title: '本仓自环命中',
+                snippet: 'SELF_LOOP_SHOULD_NOT_APPEAR',
+                score: 0.99,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+
+    assert.equal(qmdProvider.id, 'qmd');
+    assert.equal(qmdProvider.retain, undefined, 'QMD provider must be strictly read-only (no retain)');
+    assert.equal(qmdProvider.invalidate, undefined, 'QMD provider must be strictly read-only (no invalidate)');
+
+    // Episodic-only recall must short-circuit without firing any HTTP request.
+    const episodicHits = await qmdProvider.recall({
+      botId,
+      projectPath,
+      query: 'QMD 内存预算',
+      tiers: ['episodic'],
+      limit: 5,
+      nowMs: 1_766_500_000_000,
+    });
+    assert.deepEqual(episodicHits, []);
+    assert.equal(capturedRequests.length, 0);
+
+    // Semantic / unfiltered recall queries POST /query with lex+vec, rerank=false, and collection whitelist.
+    const firstHits = await qmdProvider.recall({
+      botId,
+      projectPath,
+      query: 'QMD 内存预算',
+      limit: 5,
+      nowMs: 1_766_500_000_000,
+    });
+    assert.equal(capturedRequests.length, 1);
+    assert.equal(capturedRequests[0]?.url, 'http://127.0.0.1:8181/query');
+    assert.equal(capturedRequests[0]?.method, 'POST');
+    assert.equal(capturedRequests[0]?.auth, 'Bearer qmd-local-secret');
+    assert.deepEqual(capturedRequests[0]?.body.searches, [
+      { type: 'lex', query: 'QMD 内存预算' },
+      { type: 'vec', query: 'QMD 内存预算' },
+    ]);
+    assert.equal(capturedRequests[0]?.body.rerank, false);
+    assert.deepEqual(capturedRequests[0]?.body.collections, ['ingest-kb', 'shared-runbooks', 'shared-specs']);
+
+    // Self-loop hit dropped -> 2 hits remain.
+    assert.equal(firstHits.length, 2);
+    const primaryHit = firstHits[0]!;
+    assert.match(primaryHit.recordId, /^qmd:ingest-kb:notes\/qmd-memory-budget\.md#[0-9a-f]{8}$/);
+    assert.equal(primaryHit.tier, 'semantic');
+    assert.equal(primaryHit.category, 'experience');
+    assert.equal(primaryHit.importance, 3);
+    assert.equal(primaryHit.score, 0.88, 'discounted score must be capped at 0.88');
+    assert.equal(primaryHit.evidenceNote, 'qmd://ingest-kb/notes/qmd-memory-budget.md');
+    assert.equal(primaryHit.recordedAtMs, 1_766_400_000_000);
+    assert.ok(primaryHit.content.startsWith('[QMD 内存预算策略] '));
+    assert.ok(!primaryHit.content.includes('```'), 'fenced code blocks must be stripped');
+    assert.ok(primaryHit.content.length <= 220, `content must be <= 220 chars, got ${primaryHit.content.length}`);
+
+    const specHit = firstHits[1]!;
+    assert.equal(specHit.category, 'decision', 'shared-specs collection maps to decision category');
+    assert.equal(specHit.score, 0.76);
+
+    // Minor body edit with same path & title keeps identical recordId for session dedup stability.
+    snippetVariant = '微调正文：使用 launchd 单飞锁增量建索。';
+    const secondHits = await qmdProvider.recall({
+      botId,
+      projectPath,
+      query: 'QMD 内存预算',
+      limit: 5,
+      nowMs: 1_766_500_000_000,
+    });
+    assert.equal(secondHits[0]?.recordId, primaryHit.recordId);
+
+    // Manager integration: retain + invalidate never send HTTP writes to QMD, and local tombstone blocks invalidated qmd hit.
+    const manager = createBotMemoryManager({
+      workspaceIndex: createWorkspaceMarkdownIndex({ embeddingProvider: null }),
+      resolveBotMeta: (id) => (id === botId ? { projectPath, name: 'QMD Bot', status: 'active' } : null),
+      externalProviders: [qmdProvider],
+    });
+    try {
+      const requestCountBeforeWrites = capturedRequests.length;
+      await manager.retain({
+        botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: 'LOCAL_QMD_COMPANION: 本仓强制要求单飞锁保护本地索引',
+        importance: 5,
       });
+      await manager.invalidate({
+        botId,
+        targetRecordId: primaryHit.recordId,
+      });
+      assert.equal(
+        capturedRequests.length,
+        requestCountBeforeWrites,
+        'read-only QMD provider must not receive any HTTP requests on retain/invalidate',
+      );
+
+      const recalled = await manager.recall({
+        botId,
+        query: 'QMD 内存预算',
+        limit: 5,
+      });
+      assert.equal(
+        recalled.some((h) => h.recordId === primaryHit.recordId),
+        false,
+        'invalidated qmd recordId must be filtered by local tombstones',
+      );
+      assert.equal(
+        recalled.some((h) => h.recordId === specHit.recordId),
+        true,
+        'non-invalidated qmd hit must remain visible',
+      );
+    } finally {
+      manager.close();
+    }
+
+    // Unknown response shape fails open cleanly.
+    const unknownShapeProvider = createQmdExternalMemoryProvider({
+      baseUrl: 'http://127.0.0.1:8181',
+      fetchImpl: (async () => new Response(JSON.stringify({ unexpected: true }), { status: 200 })) as typeof fetch,
+    });
+    const unknownHits = await unknownShapeProvider.recall({
+      botId,
+      projectPath,
+      query: 'unknown shape',
+      limit: 3,
+      nowMs: Date.now(),
+    });
+    assert.deepEqual(unknownHits, []);
+
+    // Env factory returns null when unset and constructs provider when CLOUDCLI_BOT_QMD_URL is configured.
+    assert.equal(createEnvQmdExternalMemoryProvider(), null);
+    process.env.CLOUDCLI_BOT_QMD_URL = 'http://127.0.0.1:8181';
+    process.env.CLOUDCLI_BOT_QMD_COLLECTIONS = 'ingest-kb, shared-runbooks';
+    process.env.CLOUDCLI_BOT_QMD_SEARCH_MODE = 'lex';
+    process.env.CLOUDCLI_BOT_QMD_TIMEOUT_MS = '550';
+    process.env.CLOUDCLI_BOT_QMD_SCORE_DISCOUNT = '0.8';
+    const envQmd = createEnvQmdExternalMemoryProvider();
+    assert.ok(envQmd);
+    assert.equal(envQmd.id, 'qmd');
+  });
+});
+
+test('QmdExternalMemoryProvider qmd 2.9+ protocol hardening: sanitizes multiline/quote/flag queries, decomposes Chinese sentences into multi-lex searches, strips line numbers/diff hunks/frontmatter, decodes URI paths, reads metadata.type, and dampens low-coverage lex rank-1 noise', async () => {
+  assert.equal(
+    sanitizeQmdQueryText('git branch -d "feat\n--force"  测试'),
+    'git branch d feat force 测试',
+  );
+
+  const capturedBodies: Array<Record<string, unknown>> = [];
+  const lexProvider = createQmdExternalMemoryProvider({
+    baseUrl: 'http://127.0.0.1:8181',
+    collections: ['nexus-kb'],
+    searchMode: 'lex',
+    fetchImpl: (async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      capturedBodies.push(body);
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              docid: '#c9e676',
+              file: 'qmd://nexus-kb/summaries/2026-11-11T0747%2B0800_agent-memory.md',
+              title: 'Agent 记忆系统架构',
+              score: 1.0,
+              line: 21,
+              metadata: { type: 'decision' },
+              snippet: [
+                '21: @@ -20,4 @@ (19 before, 36 after)',
+                '22: ---',
+                '23: id: "wiki-concepts-AgentMemorySystem"',
+                '24: title: "Agent 记忆系统架构"',
+                '25: ## 定义',
+                '26: Agent 通过四层分层记忆与工作区账本实现跨会话延续。',
+              ].join('\n'),
+            },
+            {
+              docid: '#999999',
+              file: 'qmd://nexus-kb/log.md',
+              title: '知识库变更日志',
+              score: 1.0,
+              line: 2,
+              snippet: '2: @@ -1,4 @@ (0 before, 10 after)\n3: - [摄入] 新增一条无关记录',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
     }) as typeof fetch,
   });
 
-  const doc = await bridge.readDocument!({
-    uri: 'qmd://kb/guide.md',
-    projectPath: '/tmp/ws',
-    fromLine: 10,
-    maxLines: 2,
-    maxChars: 500,
-  });
-  assert.deepEqual(capturedBodies[0], {
-    uri: 'qmd://kb/guide.md',
-    projectPath: '/tmp/ws',
-    fromLine: 10,
-    maxLines: 2,
-    maxChars: 500,
-  });
-  assert.deepEqual(doc, {
-    uri: 'qmd://kb/guide.md',
-    title: 'Guide',
-    content: 'Line 1\nLine 2',
-    fromLine: 10,
-    returnedLines: 2,
-    truncated: true,
+  // 1. Natural Chinese sentence with newline/quote/flag -> sanitized & decomposed into 2..4 lex queries.
+  const hits = await lexProvider.recall({
+    botId: 'bot-qmd-hardening',
+    projectPath: null,
+    query: '帮我排查一下 "Agent\n记忆系统架构设计" -v',
+    limit: 5,
+    nowMs: 1_766_500_000_000,
   });
 
-  nextBody = { doc: { content: 'Wrapped line', fromLine: 1, returnedLines: 1, truncated: false } };
-  const wrapped = await bridge.readDocument!({ uri: 'ext://doc/1', projectPath: null });
-  assert.equal(wrapped?.uri, 'ext://doc/1');
-  assert.equal(wrapped?.content, 'Wrapped line');
+  assert.equal(capturedBodies.length, 1);
+  const searches = capturedBodies[0]?.searches as Array<{ type: string; query: string }>;
+  assert.ok(Array.isArray(searches) && searches.length >= 2 && searches.length <= 4);
+  for (const s of searches) {
+    assert.equal(s.type, 'lex');
+    assert.doesNotMatch(s.query, /[\r\n"]/);
+    assert.doesNotMatch(s.query, /(^|\s)-/);
+  }
 
-  nextStatus = 404;
-  assert.equal(await bridge.readDocument!({ uri: 'qmd://kb/missing.md', projectPath: null }), null);
-
-  nextStatus = 501;
-  assert.equal(await bridge.readDocument!({ uri: 'qmd://kb/unsupported.md', projectPath: null }), null);
-
-  nextStatus = 500;
-  await assert.rejects(
-    () => bridge.readDocument!({ uri: 'qmd://kb/boom.md', projectPath: null }),
-    /HTTP 500/,
+  assert.equal(hits.length, 2);
+  const matched = hits[0]!;
+  assert.equal(matched.category, 'decision', 'metadata.type=decision maps to decision');
+  assert.equal(
+    matched.evidenceNote,
+    'qmd://nexus-kb/summaries/2026-11-11T0747+0800_agent-memory.md',
+    'percent-encoded qmd:// path must be decoded cleanly',
   );
+  assert.doesNotMatch(matched.content, /@@\s+-\d+/);
+  assert.doesNotMatch(matched.content, /\b21:|25:|26:/);
+  assert.doesNotMatch(matched.content, /wiki-concepts-AgentMemorySystem/);
+  assert.match(matched.content, /^\[Agent 记忆系统架构\] 定义 Agent 通过四层分层记忆与工作区账本实现跨会话延续。$/);
+  assert.ok(matched.score >= 0.5, `relevant hit should stay >= 0.50 for auto-recall, got ${matched.score}`);
+
+  const irrelevant = hits[1]!;
+  assert.ok(
+    irrelevant.score < 0.5,
+    `zero-coverage lex rank-1 noise must be dampened below 0.50, got ${irrelevant.score}`,
+  );
+
+  // 2. Degenerate single-character query ("的") must stay below 0.50 auto-recall threshold.
+  const degenerateHits = await lexProvider.recall({
+    botId: 'bot-qmd-hardening',
+    projectPath: null,
+    query: '的',
+    limit: 3,
+    nowMs: 1_766_500_000_000,
+  });
+  for (const hit of degenerateHits) {
+    assert.ok(hit.score <= 0.35, `degenerate query hit should be capped <= 0.35, got ${hit.score}`);
+  }
+
+  // 3. Hybrid mode (rerank: false) dampens zero-overlap vec-only KNN chitchat hits below 0.50
+  //    while preserving frontmatter type/tags fallback clues when snippet only contains YAML header.
+  const hybridProvider = createQmdExternalMemoryProvider({
+    baseUrl: 'http://127.0.0.1:8181',
+    collections: ['nexus-kb'],
+    searchMode: 'hybrid',
+    fetchImpl: (async () => new Response(
+      JSON.stringify({
+        results: [
+          {
+            file: 'qmd://nexus-kb/concepts/ProgressiveTokenDisclosure.md',
+            title: '渐进式 Token 披露',
+            score: 1.0,
+            line: 1,
+            snippet: [
+              '1: @@ -1,3 @@ (0 before, 37 after)',
+              '2: ---',
+              '3: id: "wiki-concepts-ProgressiveTokenDisclosure"',
+              '4: title: "渐进式 Token 披露"',
+              '5: type: "concept"',
+              '6: tags: ["token", "context"]',
+            ].join('\n'),
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )) as typeof fetch,
+  });
+
+  const unrelatedHybridHits = await hybridProvider.recall({
+    botId: 'bot-qmd-hardening',
+    projectPath: null,
+    query: '今天晚上吃红烧肉还是清蒸鲈鱼比较好',
+    limit: 3,
+    nowMs: 1_766_500_000_000,
+  });
+  assert.equal(unrelatedHybridHits.length, 1);
+  assert.ok(
+    unrelatedHybridHits[0]!.score < 0.5,
+    `zero-overlap hybrid vec-only hit must stay < 0.50 for auto-recall safety, got ${unrelatedHybridHits[0]!.score}`,
+  );
+  assert.equal(
+    unrelatedHybridHits[0]!.content,
+    '[渐进式 Token 披露] (concept · tags: token, context)',
+  );
+});
+
+test('QmdExternalMemoryProvider backfills lead prose via /mcp get when /query snippet lands inside YAML frontmatter, caches it, and fails open on error', async () => {
+  let mcpGetCalls = 0;
+  const provider = createQmdExternalMemoryProvider({
+    baseUrl: 'http://127.0.0.1:8181',
+    collections: ['nexus-kb'],
+    searchMode: 'hybrid',
+    timeoutMs: 600,
+    fetchImpl: (async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/query')) {
+        return new Response(JSON.stringify({
+          results: [
+            {
+              file: 'qmd://nexus-kb/concepts/AgentMemorySystem.md',
+              title: 'Agent 记忆系统架构',
+              score: 1.0,
+              snippet: '8: @@ -7,4 @@ (6 before, 55 after)\n9: derived_from:\n10:   - "raw/articles/openclaw-vs-hermes.md"\n11: tags:\n12:   - "agent"',
+            },
+            {
+              file: 'qmd://nexus-kb/concepts/BrokenDoc.md',
+              title: '损坏条目',
+              score: 0.7,
+              snippet: '1: ---\n2: type: "concept"\n3: ---',
+            },
+          ],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.endsWith('/mcp')) {
+        mcpGetCalls += 1;
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          params?: { arguments?: { file?: string } };
+        };
+        const file = body.params?.arguments?.file ?? '';
+        if (file === 'qmd://nexus-kb/concepts/AgentMemorySystem.md') {
+          const md = [
+            '<!-- Context: Nexus KB wiki -->',
+            '',
+            '---',
+            'id: "wiki-concepts-AgentMemorySystem"',
+            'title: "Agent 记忆系统架构"',
+            'type: "concept"',
+            '---',
+            '',
+            '# Agent 记忆系统架构',
+            '',
+            '## 定义',
+            '两种代表性架构：OpenClaw 的插件槽位式 vs Hermes 的三层可编排式。',
+            '',
+            '## 详细对比',
+            'OpenClaw 将记忆抽象为可替换插件，支持 lossless-claw DAG 压缩与 SQLite 持久化存储。',
+            'Hermes 采用内置静态快照、外部 MemoryProvider 与技能自进化三层可编排架构。',
+          ].join('\n');
+          return new Response(
+            `event: message\ndata: ${JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              result: {
+                content: [{ type: 'resource', resource: { uri: file, text: md } }],
+              },
+            })}\n\n`,
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          );
+        }
+        // Second doc fails to fetch -> must fail-open to frontmatter clue fallback.
+        return new Response('Upstream error', { status: 500 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch,
+  });
+
+  try {
+    const hits1 = await provider.recall({
+      botId: 'bot-1',
+      projectPath: '/tmp/other-workspace',
+      query: 'OpenClaw 和 Hermes 记忆系统差异',
+      limit: 5,
+      nowMs: Date.now(),
+    });
+    assert.equal(hits1.length, 2);
+    assert.equal(mcpGetCalls, 2);
+    assert.match(hits1[0]!.content, /OpenClaw 的插件槽位式 vs Hermes 的三层可编排式/);
+    assert.ok(hits1[0]!.score >= 0.65, `backfilled prose should restore high coverage score, got ${hits1[0]!.score}`);
+    assert.equal(hits1[1]!.content, '[损坏条目] (concept)');
+
+    // Second recall hits lead-body cache for AgentMemorySystem.md (only BrokenDoc retries).
+    const hits2 = await provider.recall({
+      botId: 'bot-1',
+      projectPath: '/tmp/other-workspace',
+      query: 'OpenClaw 和 Hermes 记忆系统差异',
+      limit: 5,
+      nowMs: Date.now(),
+    });
+    assert.equal(mcpGetCalls, 3, 'cached lead body must not trigger a duplicate /mcp get');
+    assert.match(hits2[0]!.content, /OpenClaw 的插件槽位式/);
+
+    // Explicit readDocument enforces allowlist, traversal/encoding checks, and line-aligned maxChars truncation.
+    const doc = await provider.readDocument?.({
+      uri: 'qmd://nexus-kb/concepts/AgentMemorySystem.md',
+      projectPath: '/tmp/other-workspace',
+      fromLine: 1,
+      maxLines: 50,
+      maxChars: 1000,
+    });
+    assert.ok(doc);
+    assert.equal(doc.uri, 'qmd://nexus-kb/concepts/AgentMemorySystem.md');
+    assert.equal(doc.truncated, false);
+    assert.match(doc.content, /OpenClaw 的插件槽位式/);
+
+    const truncatedDoc = await provider.readDocument?.({
+      uri: 'qmd://nexus-kb/concepts/AgentMemorySystem.md',
+      projectPath: '/tmp/other-workspace',
+      fromLine: 1,
+      maxLines: 50,
+      maxChars: 200,
+    });
+    assert.ok(truncatedDoc);
+    assert.equal(truncatedDoc.truncated, true);
+    assert.ok(truncatedDoc.content.length <= 200);
+    assert.equal(truncatedDoc.returnedLines, truncatedDoc.content.split('\n').length);
+    assert.ok(truncatedDoc.returnedLines < doc.returnedLines);
+
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'file:///etc/passwd', projectPath: null }),
+      /Only qmd:\/\//,
+    );
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'qmd://nexus-kb/../../secret.md', projectPath: null }),
+      /Path traversal/,
+    );
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'qmd://nexus-kb/%2e%2e/secret.md', projectPath: null }),
+      /Path traversal/,
+    );
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'qmd://nexus-kb/%252e%252e/secret.md', projectPath: null }),
+      /Path traversal/,
+    );
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'qmd://nexus-kb/doc%00.md', projectPath: null }),
+      /Path traversal|Invalid/,
+    );
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'qmd://nexus%5ckb/doc.md', projectPath: null }),
+      /Invalid collection/,
+    );
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'qmd://nexus-kb/%ZZ.md', projectPath: null }),
+      /Malformed percent-encoding/,
+    );
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'qmd://other-kb/doc.md', projectPath: null }),
+      /allowlist/,
+    );
+  } finally {
+    provider.close?.();
+  }
+});
+
+test('QMD filters unexpected collections before backfill and reserves time for local hits', async () => {
+  let reads = 0;
+  const provider = createQmdExternalMemoryProvider({
+    baseUrl: 'http://localhost',
+    collections: ['allowed'],
+    timeoutMs: 1500,
+    fetchImpl: async (url) => {
+      if (!String(url).endsWith('/query')) {
+        reads++;
+        return new Response(null, { status: 404 });
+      }
+      return Response.json([
+        { file: 'qmd://allowed/test.md', title: 'test', snippet: 'test body', score: 1 },
+        { file: 'qmd://other/test.md', title: 'other', snippet: '---\ntype: concept\n---', score: 1 },
+      ]);
+    },
+  });
+  const hits = await provider.recall({ botId: 'test', projectPath: null, query: 'test', limit: 5, nowMs: Date.now() });
+  assert.equal(reads, 0);
+  assert.deepEqual(hits.map(hit => hit.evidenceNote), ['qmd://allowed/test.md']);
+  assert.equal(provider.recallTimeoutMs, 1000);
+});
+
+test('slow QMD backfill preserves complete hits and metadata before the outer deadline', async () => {
+  const provider = createQmdExternalMemoryProvider({
+    baseUrl: 'http://localhost',
+    timeoutMs: 300,
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith('/query')) {
+        return Response.json([
+          { file: 'qmd://kb/test.md', title: 'test', snippet: 'test body', score: 1 },
+          { file: 'qmd://kb/slow.md', title: 'slow', snippet: '1: ---\n2: type: "concept"\n3: ---', score: 1 },
+        ]);
+      }
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
+    },
+  });
+  const outer = new AbortController();
+  const timer = setTimeout(() => outer.abort(), 300);
+  try {
+    const hits = await provider.recall({ botId: 'test', projectPath: null, query: 'test', limit: 5, nowMs: Date.now() }, outer.signal);
+    assert.equal(outer.signal.aborted, false);
+    assert.equal(hits.length, 2);
+    assert.ok(hits.some(hit => hit.content === '[slow] (concept)'));
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test('QMD caps automatic recall without shortening explicit document reads', async (t) => {
+  const timeout = t.mock.method(AbortSignal, 'timeout');
+  const provider = createQmdExternalMemoryProvider({
+    baseUrl: 'http://localhost',
+    timeoutMs: 5000,
+    fetchImpl: async () => new Response(null, { status: 404 }),
+  });
+  assert.equal(provider.recallTimeoutMs, 1000);
+  await provider.readDocument!({ uri: 'qmd://kb/test.md', projectPath: null });
+  assert.equal(timeout.mock.calls[0]?.arguments[0], 5000);
 });

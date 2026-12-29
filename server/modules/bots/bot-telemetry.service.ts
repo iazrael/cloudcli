@@ -185,7 +185,7 @@ export function getBotMetrics(options: {
   botId?: string;
   nowMs?: number;
   embedding?: { enabled: boolean; model: string | null };
-  httpBridgeConfigured?: boolean;
+  externalMemoryConfigured?: boolean;
 } = {}): BotMetricsResponse {
   const windowDays: BotMetricsWindowDays = options.days ?? 30;
   const nowMs = options.nowMs ?? Date.now();
@@ -257,17 +257,18 @@ export function getBotMetrics(options: {
     ? Math.max(max('embedding.query') ?? 0, max('embedding.query_degraded') ?? 0)
     : null;
 
-  const extHttp = c('external_memory.http.recall');
-  const extHttpDegraded = c('external_memory.http.degraded');
-  const extHttpTotal = extHttp + extHttpDegraded;
-  const extHttpSum = sum('external_memory.http.recall') + sum('external_memory.http.degraded');
-  const extHttpMax = extHttpTotal > 0
+  // Keep stored metric keys so existing daily aggregates remain readable.
+  const externalRecall = c('external_memory.http.recall');
+  const externalRecallDegraded = c('external_memory.http.degraded');
+  const externalRecallTotal = externalRecall + externalRecallDegraded;
+  const externalRecallSum = sum('external_memory.http.recall') + sum('external_memory.http.degraded');
+  const externalRecallMax = externalRecallTotal > 0
     ? Math.max(max('external_memory.http.recall') ?? 0, max('external_memory.http.degraded') ?? 0)
     : null;
 
   const embeddingEnabled = Boolean(options.embedding?.enabled);
   const embeddingModel = options.embedding?.model?.trim() || null;
-  const httpBridgeConfigured = Boolean(options.httpBridgeConfigured);
+  const externalMemoryConfigured = Boolean(options.externalMemoryConfigured);
 
   return {
     windowDays,
@@ -375,13 +376,13 @@ export function getBotMetrics(options: {
         batchDegradedCount: embBatchDegraded,
       },
       externalMemory: {
-        httpBridgeConfigured,
-        http: {
-          count: extHttpTotal,
-          degradedCount: extHttpDegraded,
-          degradedRate: ratio(extHttpDegraded, extHttpTotal),
-          avgMs: avgDuration(extHttpSum, extHttpTotal),
-          maxMs: extHttpMax,
+        configured: externalMemoryConfigured,
+        recall: {
+          count: externalRecallTotal,
+          degradedCount: externalRecallDegraded,
+          degradedRate: ratio(externalRecallDegraded, externalRecallTotal),
+          avgMs: avgDuration(externalRecallSum, externalRecallTotal),
+          maxMs: externalRecallMax,
         },
       },
     },

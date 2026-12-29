@@ -48,9 +48,11 @@ describe('BotMemorySettingsTab', () => {
         success: true,
         data: {
           status: {
-            httpBridge: {
+            qmd: {
               configured: false,
               url: null,
+              collections: [],
+              searchMode: 'lex',
               timeoutMs: 8000,
               hasApiKey: false,
             },
@@ -404,9 +406,11 @@ describe('BotMemorySettingsTab', () => {
         success: true,
         data: {
           status: {
-            httpBridge: {
+            qmd: {
               configured: true,
-              url: 'http://127.0.0.1:8182',
+              url: 'http://127.0.0.1:8181',
+              collections: ['nexus-kb'],
+              searchMode: 'hybrid',
               timeoutMs: 600,
               hasApiKey: true,
             },
@@ -420,7 +424,7 @@ describe('BotMemorySettingsTab', () => {
         data: {
           result: {
             ok: true,
-            provider: 'http',
+            provider: 'qmd',
             latencyMs: 24,
             hitsCount: 3,
           },
@@ -434,7 +438,7 @@ describe('BotMemorySettingsTab', () => {
     expect(tablist.getAttribute('aria-label')).not.toBe('tabs.bots');
     fireEvent.click(screen.getByRole('tab', { name: /botsSubTabs\.retrieval/i }));
 
-    expect(await screen.findByText('http://127.0.0.1:8182')).toBeTruthy();
+    expect(await screen.findByText('http://127.0.0.1:8181')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /botExternalMemory\.testButton/i }));
     await waitFor(() => {

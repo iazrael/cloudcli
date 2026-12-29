@@ -25,7 +25,7 @@
 | `sessions.{bot_id, bot_l0_snapshot}` | 会话绑定与冻结的静态交互指引快照 |
 | `scheduled_jobs.bot_id` / `scheduled_job_runs.launched_at` | Bot 定时任务归属与启动许可盖戳 |
 | `app_config`（`bot_memory_embedding_settings` / `bot_consolidation_settings`） | 全局 Embedding 检索与后台日常整理/标题引擎配置 |
-| `bot_telemetry_daily` | 纯本地日聚合功能遥测（梦境、议程复查、召回、撤销、Embedding 与外部 HTTP 桥，90 天滚动清理，零外传） |
+| `bot_telemetry_daily` | 纯本地日聚合功能遥测（梦境、议程复查、召回、撤销、Embedding 与外部知识库，90 天滚动清理，零外传） |
 
 ### 工作区文件（`<projectPath>/.bot/`）
 
@@ -68,12 +68,12 @@
 - 启用 Embedding 后，账本与 Markdown 切片双路共用内部 `rankRowsByVectorCosine` 与 `fuseFtsAndVectorRrf` 辅助函数做余弦过滤与 RRF 融合；单次 `recall()` 只算一次 query 向量。
 - 探测失败单次快速降级 FTS5；嵌入按 32 条切批串行发送。设置页「Bots → 检索与知识库」（`/api/bots/settings/embedding*`）热生效并覆盖环境变量；`clearApiKey` 阻止同源回退 env Key。
 
-### 外部知识库 HTTP 桥
+### 外部知识库
 
-- 主仓只保留通用 `createExternalHttpMemoryProvider`（`CLOUDCLI_BOT_EXTERNAL_MEMORY_{URL,API_KEY,TIMEOUT_MS}`），契约：`POST /recall`、可选 `POST /read`（`404`/`501` 降级 `null`）、可选 `POST /retain` 与 `POST /invalidate`（`404`/`501` 忽略）。
-- 原内置 QMD 适配器已剥离为零耦合独立工具 `scripts/qmd-memory-bridge/`（暴露 `/health`、`/recall`、`/read`）。若启动时检测到旧变量 `CLOUDCLI_BOT_QMD_URL`，仅打印一次性废弃迁移警告。
-- 外部召回采用独立子超时（默认 `600ms`，可由 `provider.recallTimeoutMs` 覆盖），超时或故障仅降级外部结果为 `[]`，不影响本地命中；外部结果带 `external-ref` 与来源标注。
-- `GET /api/bots/settings/external-memory` 返回脱敏后的 HTTP 桥状态，`POST /api/bots/settings/external-memory/test` 执行实时 `/recall` 探测。
+- Bot 通过 `BotExternalMemoryProvider` 召回外部记忆和读取原文。未配置 provider 时，外部召回返回空列表，外部原文读取返回 `null`。
+- `CLOUDCLI_BOT_QMD_URL` 启用内置只读 QMD provider，例如 `http://127.0.0.1:8181`。provider 直接调用 QMD 的 `POST /query` 检索和 `POST /mcp` 的 `get` 读取 `qmd://` 文档。`CLOUDCLI_BOT_QMD_{COLLECTIONS,SEARCH_MODE,TIMEOUT_MS,SCORE_DISCOUNT,API_KEY}` 可配置集合、检索模式、超时、分数折扣和上游凭据。
+- 外部召回采用独立子超时（默认 `600ms`，可由 `provider.recallTimeoutMs` 覆盖）。超时或故障时保留本地命中。外部结果带 `external-ref` 和来源标注。
+- `GET /api/bots/settings/external-memory` 返回脱敏的 QMD 配置，`POST /api/bots/settings/external-memory/test` 执行实时检索探测。
 
 ## 会话上下文
 
@@ -151,4 +151,4 @@
 
 - **共享契约与缓存**：类型与常量收口于 `src/shared/types.ts` 与 `src/shared/constants.ts`，API 收口于 `src/shared/api.ts`（`api.bots.*`、`api.imChannels.*`）；`useBotsList` 提供按 `projectPath + includeArchived` 键控的 SWR 缓存，账号变更/失效时清空。
 - **侧栏与聊天工作台**：`SidebarBotsList` 展示工作区卡片与 `agendaUnread` 徽章；`BotSessionBar` 提供身份、权限上限、归档/恢复/删除与配置入口；`BotMemoryPanel` 为三标签停靠面板（窄屏抽屉）：「工作台」（只读议程与自主复查开关）、「长期记忆」（梦境卡与提案审阅、专题与冷归档查阅、搜索筛选、来源徽章、按 `opId` 撤销与重建索引）、「动态」（7 天 token/费用汇总与筛选时间线）。`MessageComponent` 与 `BotReplyAvatarHeader` 展示 `botContextBadge` 与回合级查阅徽章。
-- **配置弹窗与全局设置**：`BotFormModal` 编辑态含「基本与人设 / 自动化与记忆 / IM 连接」三标签（`BotAutomationTab` 配梦境与自主复查，`BotImChannelsTab` 与 `WeixinLoginCard` 配 Slack/微信，见 [im-channels.md](./im-channels.md)）；`BotDeleteConfirmDialog` 区分默认保留 `.bot/` 与勾选删除；全局「Bots」设置页（`BotMemorySettingsTab`）拆为「后台模型」与「检索与知识库」双子 Tab，后者含 Embedding 与单一 HTTP 桥状态探测卡（`BotExternalMemorySection`）。
+- **配置弹窗与全局设置**：`BotFormModal` 编辑态含「基本与人设 / 自动化与记忆 / IM 连接」三标签（`BotAutomationTab` 配梦境与自主复查，`BotImChannelsTab` 与 `WeixinLoginCard` 配 Slack/微信，见 [im-channels.md](./im-channels.md)）；`BotDeleteConfirmDialog` 区分默认保留 `.bot/` 与勾选删除；全局「Bots」设置页（`BotMemorySettingsTab`）拆为「后台模型」与「检索与知识库」双子 Tab，后者含 Embedding 与 QMD 状态探测卡（`BotExternalMemorySection`）。

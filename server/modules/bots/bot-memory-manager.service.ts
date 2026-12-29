@@ -38,11 +38,13 @@ import {
 } from './bot-workspace.store.js';
 import { recordBotMetric } from './bot-telemetry.service.js';
 import {
-  createEnvExternalMemoryProvider,
   createWorkspaceMarkdownIndex,
   getBotKnowledgeDirPath,
-  readEnvExternalHttpMemoryConfig,
 } from './markdown-hybrid-index.service.js';
+import {
+  createEnvQmdExternalMemoryProvider,
+  readEnvQmdExternalMemoryConfig,
+} from './qmd-external-memory.provider.js';
 
 function resolveUndoTelemetryKey(sourceType: BotMemorySourceType | undefined) {
   if (sourceType === 'auto_consolidator') return 'memory.undo.auto_consolidator' as const;
@@ -53,7 +55,6 @@ function resolveUndoTelemetryKey(sourceType: BotMemorySourceType | undefined) {
 
 // Neutral default external recall sub-budget (< 1200ms interactive auto-recall cap).
 const DEFAULT_EXTERNAL_RECALL_TIMEOUT_MS = 600;
-let warnedDeprecatedQmdUrl = false;
 
 const MAX_MEMORY_CONTENT_CHARS = 4096;
 const MAX_MEMORY_TAGS = 16;
@@ -706,16 +707,9 @@ export function createBotMemoryManager(options: {
     externalProviders.set(provider.id, provider);
   }
   if (options.externalProviders === undefined) {
-    if (!warnedDeprecatedQmdUrl && process.env.CLOUDCLI_BOT_QMD_URL?.trim()) {
-      warnedDeprecatedQmdUrl = true;
-      console.warn(
-        '[BotMemoryManager] CLOUDCLI_BOT_QMD_URL is deprecated and no longer loaded built-in. '
-        + 'Run the standalone bridge in scripts/qmd-memory-bridge/ and configure CLOUDCLI_BOT_EXTERNAL_MEMORY_URL instead.',
-      );
-    }
-    const envExternal = createEnvExternalMemoryProvider();
-    if (envExternal) {
-      externalProviders.set(envExternal.id, envExternal);
+    const qmdProvider = createEnvQmdExternalMemoryProvider();
+    if (qmdProvider) {
+      externalProviders.set(qmdProvider.id, qmdProvider);
     }
   }
   const explicitExternalRecallTimeoutMs = options.externalRecallTimeoutMs !== undefined
@@ -2696,12 +2690,6 @@ export function createBotMemoryManager(options: {
         (provider): provider is BotExternalMemoryProvider & Required<Pick<BotExternalMemoryProvider, 'readDocument'>> =>
           typeof provider.readDocument === 'function',
       );
-      if (readableProviders.length === 0) {
-        throw new AppError('No external read-only knowledge base is configured.', {
-          code: 'EXTERNAL_MEMORY_UNAVAILABLE',
-          statusCode: 404,
-        });
-      }
       for (const provider of readableProviders) {
         const doc = await provider.readDocument(
           {
@@ -2856,33 +2844,34 @@ function sanitizeExternalUrlForDisplay(rawUrl: string | null): string | null {
 }
 
 /**
- * Returns a secret-masked read-only overview of the generic HTTP external memory bridge
- * configured via `CLOUDCLI_BOT_EXTERNAL_MEMORY_*`.
+ * Returns a secret-masked read-only overview of the QMD provider configured via `CLOUDCLI_BOT_QMD_*`.
  * Consumed by `bots.routes.ts` and tests.
  */
 export function getBotExternalMemoryStatus(): BotExternalMemoryStatusView {
-  const httpCfg = readEnvExternalHttpMemoryConfig();
+  const qmdConfig = readEnvQmdExternalMemoryConfig();
 
   return {
-    httpBridge: {
-      configured: Boolean(httpCfg.baseUrl),
-      url: sanitizeExternalUrlForDisplay(httpCfg.baseUrl),
-      timeoutMs: httpCfg.timeoutMs,
-      hasApiKey: httpCfg.hasApiKey,
+    qmd: {
+      configured: Boolean(qmdConfig.baseUrl),
+      url: sanitizeExternalUrlForDisplay(qmdConfig.baseUrl),
+      collections: qmdConfig.collections,
+      searchMode: qmdConfig.searchMode,
+      timeoutMs: qmdConfig.timeoutMs,
+      hasApiKey: qmdConfig.hasApiKey,
     },
   };
 }
 
 /**
- * Runs a lightweight live connectivity probe against the configured generic HTTP memory bridge.
+ * Runs a lightweight live connectivity probe against the configured QMD provider.
  * Consumed by `bots.routes.ts` and tests.
  */
 export async function testBotExternalMemoryConnection(): Promise<TestBotExternalMemoryResult> {
   const startedAt = Date.now();
-  const httpProvider = createEnvExternalMemoryProvider();
-  if (httpProvider) {
+  const qmdProvider = createEnvQmdExternalMemoryProvider({ throwOnError: true });
+  if (qmdProvider) {
     try {
-      const hits = await httpProvider.recall({
+      const hits = await qmdProvider.recall({
         botId: '__health_probe__',
         projectPath: process.cwd(),
         query: 'health check',
@@ -2892,19 +2881,19 @@ export async function testBotExternalMemoryConnection(): Promise<TestBotExternal
       });
       return {
         ok: true,
-        provider: 'http',
+        provider: 'qmd',
         latencyMs: Math.max(0, Date.now() - startedAt),
         hitsCount: hits.length,
       };
     } catch (error) {
       return {
         ok: false,
-        provider: 'http',
+        provider: 'qmd',
         latencyMs: Math.max(0, Date.now() - startedAt),
         error: error instanceof Error ? error.message : String(error),
       };
     } finally {
-      httpProvider.close?.();
+      qmdProvider.close?.();
     }
   }
 
@@ -2912,6 +2901,6 @@ export async function testBotExternalMemoryConnection(): Promise<TestBotExternal
     ok: false,
     provider: 'none',
     latencyMs: 0,
-    error: '未配置外部知识库 HTTP 桥（CLOUDCLI_BOT_EXTERNAL_MEMORY_URL 为空）。',
+    error: '未配置 QMD（CLOUDCLI_BOT_QMD_URL 为空）。',
   };
 }

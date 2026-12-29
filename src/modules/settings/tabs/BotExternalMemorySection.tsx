@@ -11,12 +11,12 @@ import { Button, HelpTip } from '@/shared/ui';
 
 /**
  * Rendered inside `BotMemorySettingsTab`'s "Retrieval & Knowledge" sub-tab to surface
- * secret-masked generic HTTP external knowledge base bridge status and run connectivity probes.
+ * secret-masked QMD status and run connectivity probes.
  */
 export function BotExternalMemorySection() {
   const { t } = useTranslation('settings');
 
-  // Read-only external HTTP memory bridge status fetched from `/api/bots/settings/external-memory`.
+  // Read-only QMD status fetched from `/api/bots/settings/external-memory`.
   const [status, setStatus] = useState<BotExternalMemoryStatusView | null>(null);
   // Tracks initial fetch state while reading server external memory configuration.
   const [isLoading, setIsLoading] = useState(true);
@@ -77,7 +77,7 @@ export function BotExternalMemorySection() {
     }
   };
 
-  const isConfigured = Boolean(status?.httpBridge.configured);
+  const isConfigured = Boolean(status?.qmd.configured);
 
   return (
     <section className="rounded-xl border border-border/75 bg-card">
@@ -131,7 +131,7 @@ export function BotExternalMemorySection() {
             <div className="space-y-2 rounded-lg border border-border/70 bg-muted/15 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-foreground">
-                  {t('botExternalMemory.httpBridgeTitle')}
+                  {t('botExternalMemory.qmdTitle')}
                 </span>
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
@@ -151,26 +151,32 @@ export function BotExternalMemorySection() {
                 </span>
               </div>
 
-              {status?.httpBridge.configured ? (
+              {status?.qmd.configured ? (
                 <div className="space-y-1.5 text-muted-foreground">
                   <div className="truncate font-mono text-[11px] text-foreground">
-                    {status.httpBridge.url}
+                    {status.qmd.url}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <span>
-                      {t('botExternalMemory.timeoutLabel', { ms: status.httpBridge.timeoutMs })}
+                      {t('botExternalMemory.searchModeLabel', { mode: status.qmd.searchMode })}
                     </span>
-                    {status.httpBridge.hasApiKey && (
+                    <span>
+                      {t('botExternalMemory.timeoutLabel', { ms: status.qmd.timeoutMs })}
+                    </span>
+                    {status.qmd.hasApiKey && (
                       <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] text-foreground">
                         <KeyRound className="h-2.5 w-2.5" />
                         {t('botExternalMemory.apiKeyConfigured')}
                       </span>
                     )}
                   </div>
+                  {status.qmd.collections.length > 0 && (
+                    <div>{t('botExternalMemory.collectionsLabel', { collections: status.qmd.collections.join(', ') })}</div>
+                  )}
                 </div>
               ) : (
                 <p className="text-[11px] text-muted-foreground">
-                  {t('botExternalMemory.httpBridgeHint')}
+                  {t('botExternalMemory.qmdHint')}
                 </p>
               )}
             </div>

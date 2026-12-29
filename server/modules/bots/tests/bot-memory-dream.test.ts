@@ -168,9 +168,13 @@ test('warm context loads concise MEMORY.md in full, switches oversized MEMORY.md
       defaultProvider: 'codex',
       soulPrompt: '你是主动型个人助理。',
     });
-    const memoryManager = createBotMemoryManager();
+    const memoryManager = createBotMemoryManager({ externalProviders: [] });
 
     try {
+      assert.equal(await memoryManager.readExternalDocument({
+        botId: bot.botId,
+        uri: 'qmd://nexus-kb/notes/example.md',
+      }), null);
       await memoryManager.retain({
         botId: bot.botId,
         tier: 'semantic',
@@ -739,8 +743,8 @@ test('bots REST routes expose /:botId/automation, /:botId/activity, /:botId/memo
       // External memory status endpoint
       const extRes = await fetch(`${baseUrl}/settings/external-memory`);
       assert.equal(extRes.status, 200);
-      const extJson = (await extRes.json()) as { data: { status: { httpBridge: { configured: boolean } } } };
-      assert.equal(typeof extJson.data.status.httpBridge.configured, 'boolean');
+      const extJson = (await extRes.json()) as { data: { status: { qmd: { configured: boolean } } } };
+      assert.equal(typeof extJson.data.status.qmd.configured, 'boolean');
 
       // Per-Bot automation GET / PUT
       const autoGet = await fetch(`${baseUrl}/${bot.botId}/automation`);
@@ -1155,14 +1159,14 @@ test('Dream backup rotation preserves unrelated directories and refuses linked p
   });
 });
 
-test('Review hardening: HTTP bridge probe fails on HTTP 500, strips credentialed URLs, scheduler-off allows dream edits, and running jobs map to running status', async () => {
+test('Review hardening: QMD probe fails on HTTP 500, strips credentialed URLs, scheduler-off allows dream edits, and running jobs map to running status', async () => {
   await withIsolatedDreamEnv(async ({ projectPath, tempDir }) => {
     const bot = botsService.createBot({ projectPath, name: 'HardeningBot', defaultProvider: 'codex' });
     const user = userDb.getUserByUsername('dream-tester');
     assert.ok(user);
 
-    // 1) HTTP bridge status strips embedded URL credentials/query params.
-    const prevHttpUrl = process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL;
+    // 1) QMD status strips embedded URL credentials/query params.
+    const previousQmdUrl = process.env.CLOUDCLI_BOT_QMD_URL;
     const server = http.createServer((_req, res) => {
       res.statusCode = 500;
       res.end('boom');
@@ -1171,24 +1175,28 @@ test('Review hardening: HTTP bridge probe fails on HTTP 500, strips credentialed
     const addr = server.address();
     assert.ok(addr && typeof addr === 'object');
     try {
-      process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL = `http://secretUser:secretPass@127.0.0.1:${addr.port}/api?token=raw`;
+      process.env.CLOUDCLI_BOT_QMD_URL = `http://secretUser:secretPass@127.0.0.1:${addr.port}/api?token=raw`;
 
       const status = getBotExternalMemoryStatus();
-      assert.equal(status.httpBridge.configured, true);
-      assert.equal(status.httpBridge.url, `http://127.0.0.1:${addr.port}/api`);
-      assert.equal(status.httpBridge.url?.includes('secretPass'), false);
-      assert.equal(status.httpBridge.url?.includes('token='), false);
+      assert.equal(status.qmd.configured, true);
+      assert.equal(status.qmd.url, `http://127.0.0.1:${addr.port}/api`);
+      assert.equal(status.qmd.url?.includes('secretPass'), false);
+      assert.equal(status.qmd.url?.includes('token='), false);
 
-      // Probe MUST fail (not fail-open ok:true) when the bridge returns HTTP 500.
-      process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL = `http://127.0.0.1:${addr.port}`;
+      const credentialedProbe = await testBotExternalMemoryConnection();
+      assert.equal(credentialedProbe.ok, false);
+      assert.equal(credentialedProbe.error, 'QMD /query failed.');
+
+      // Probe MUST fail (not fail-open ok:true) when QMD returns HTTP 500.
+      process.env.CLOUDCLI_BOT_QMD_URL = `http://127.0.0.1:${addr.port}`;
       const probe = await testBotExternalMemoryConnection();
       assert.equal(probe.ok, false);
-      assert.equal(probe.provider, 'http');
+      assert.equal(probe.provider, 'qmd');
       assert.match(probe.error ?? '', /500/);
     } finally {
       server.close();
-      if (prevHttpUrl === undefined) delete process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL;
-      else process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL = prevHttpUrl;
+      if (previousQmdUrl === undefined) delete process.env.CLOUDCLI_BOT_QMD_URL;
+      else process.env.CLOUDCLI_BOT_QMD_URL = previousQmdUrl;
     }
 
     // 2) Scheduler-disabled guard allows editing dream/quiet hours on an already-enabled Bot,

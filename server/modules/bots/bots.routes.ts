@@ -481,9 +481,9 @@ export function createBotsRouter(options: {
       } catch (error) {
         console.warn('[BotsRoutes] Failed to read embedding settings for metrics:', error instanceof Error ? error.message : String(error));
       }
-      let httpBridgeConfigured = false;
+      let externalMemoryConfigured = false;
       try {
-        httpBridgeConfigured = Boolean(getBotExternalMemoryStatus().httpBridge.configured);
+        externalMemoryConfigured = Boolean(getBotExternalMemoryStatus().qmd.configured);
       } catch (error) {
         console.warn('[BotsRoutes] Failed to read external memory status for metrics:', error instanceof Error ? error.message : String(error));
       }
@@ -491,7 +491,7 @@ export function createBotsRouter(options: {
         days,
         botId: parsed.data.botId,
         embedding,
-        httpBridgeConfigured,
+        externalMemoryConfigured,
       });
       res.json(createApiSuccessResponse({ metrics }));
     }),
