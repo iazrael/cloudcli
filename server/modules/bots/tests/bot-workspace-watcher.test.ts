@@ -20,6 +20,7 @@ import { botsService } from '../bots.service.js';
 async function waitForCondition(
   predicate: () => boolean,
   timeoutMs = 3_000,
+  description = 'Condition',
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -28,7 +29,7 @@ async function waitForCondition(
     }
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  assert.fail(`Condition not met within ${timeoutMs}ms`);
+  assert.fail(`${description} not met within ${timeoutMs}ms`);
 }
 
 test('BotWorkspaceWatcher emits debounced change notifications on AGENTS.md/MEMORY.md edits, ignores read-only .bot/STATE.md, and auto-attaches when .bot appears later', async (t) => {
@@ -99,23 +100,39 @@ test('BotWorkspaceWatcher closes its handles when watched directories are delete
     trackClose(botDir);
 
     await rm(botDir, { recursive: true, force: true });
-    await waitForCondition(() => closedPaths.includes(botDir));
+    await waitForCondition(
+      () => closedPaths.includes(botDir),
+      3_000,
+      '.bot watcher close after .bot directory deletion',
+    );
 
     // The root watcher is still alive and picks the recreated `.bot/` up by itself.
     mkdirSync(botDir);
-    await waitForCondition(() => attached(botDir).length === 2);
+    await waitForCondition(
+      () => attached(botDir).length === 2,
+      3_000,
+      '.bot watcher re-attachment after .bot directory recreation',
+    );
     trackClose(botDir);
     trackClose(workspaceDir);
 
     closedPaths.length = 0;
     await rm(workspaceDir, { recursive: true, force: true });
-    await waitForCondition(() => closedPaths.includes(workspaceDir) && closedPaths.includes(botDir));
+    await waitForCondition(
+      () => closedPaths.includes(workspaceDir) && closedPaths.includes(botDir),
+      3_000,
+      'workspace and .bot watcher close after workspace directory deletion',
+    );
 
     mkdirSync(botDir, { recursive: true });
     watcher.watchBot('bot-gone', workspaceDir);
     events.length = 0;
     writeFileSync(getBotAgentsFilePath(workspaceDir), '# Persona restored\n', 'utf8');
-    await waitForCondition(() => events.includes('workspace_file:.bot/AGENTS.md'));
+    await waitForCondition(
+      () => events.includes('workspace_file:.bot/AGENTS.md'),
+      3_000,
+      'AGENTS.md change notification after workspace directory recreation',
+    );
   } finally {
     watcher.close();
     await rm(tempDir, { recursive: true, force: true });
