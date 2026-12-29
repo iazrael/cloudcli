@@ -2086,6 +2086,16 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
             maxDailyChecks: 8,
             dailyRuns: 2,
             lastCheckAt: null,
+            agendaModelMode: 'bot_default',
+            agendaProvider: null,
+            agendaModel: null,
+            agendaEffort: null,
+            resolvedAgendaEngine: {
+              provider: 'claude',
+              model: 'claude-sonnet-4-6',
+              effort: null,
+              source: 'bot_default',
+            },
             dreamEnabled: true,
             dreamWindowStart: '03:00',
             dreamWindowEnd: '05:00',
@@ -2093,6 +2103,12 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
             dreamProvider: null,
             dreamModel: null,
             dreamEffort: null,
+            resolvedDreamEngine: {
+              provider: 'claude',
+              model: 'claude-sonnet-4-6',
+              effort: null,
+              source: 'bot_default',
+            },
             boundJobs: [],
           },
         },
@@ -2117,7 +2133,10 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Enable scheduled dreaming for this Bot' }));
     fireEvent.change(screen.getByLabelText('Window start'), { target: { value: '03:00' } });
     fireEvent.change(screen.getByLabelText('Window end'), { target: { value: '05:00' } });
-    fireEvent.click(screen.getByRole('button', { name: "Follow this Bot's engine" }));
+    const followBotButtons = screen.getAllByRole('button', { name: 'Follow this Bot' });
+    expect(followBotButtons).toHaveLength(2);
+    fireEvent.click(followBotButtons[0]!);
+    fireEvent.click(followBotButtons[1]!);
     fireEvent.change(screen.getByLabelText('Daily check cap'), { target: { value: '8' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Save Automation Settings' }));
@@ -2125,6 +2144,7 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
       expect(updateAutomationSpy).toHaveBeenCalledWith(
         SAMPLE_BOT.botId,
         expect.objectContaining({
+          agendaModelMode: 'bot_default',
           dreamEnabled: true,
           dreamWindowStart: '03:00',
           dreamWindowEnd: '05:00',

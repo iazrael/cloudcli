@@ -36,9 +36,11 @@ import { broadcastBotsChanged, chatRunRegistry, runDetachedChatTurn } from '@/mo
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
 import type {
   BotActivityUsage,
+  BotAgendaModelMode,
   BotAutomationSettingsView,
   BotCoordinatorProvider,
   BotDreamModelMode,
+  BotResolvedBackgroundEngine,
   BotWorkingState,
   LLMProvider,
   NormalizedMessage,
@@ -52,6 +54,7 @@ import {
 import { BOT_COORDINATOR_PROVIDERS } from '../../../shared/protocol/capabilities.js';
 
 import { appendBotActivity } from './bot-activity.store.js';
+import { resolveBotBackgroundEngine } from './bot-consolidation-settings.service.js';
 import { checkLongTermMemoryHygiene } from './bot-memory-gate.js';
 import { recordBotMetric } from './bot-telemetry.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
@@ -210,6 +213,10 @@ type AgendaSettingsRow = {
   dream_provider: string | null;
   dream_model: string | null;
   dream_effort: string | null;
+  agenda_model_mode: string;
+  agenda_provider: string | null;
+  agenda_model: string | null;
+  agenda_effort: string | null;
   updated_at: number;
 };
 
@@ -266,6 +273,11 @@ const VALID_DREAM_MODEL_MODES: ReadonlySet<string> = new Set([
   'bot_default',
   'custom',
 ]);
+const VALID_AGENDA_MODEL_MODES: ReadonlySet<string> = new Set([
+  'follow_global',
+  'bot_default',
+  'custom',
+]);
 const VALID_COORDINATOR_PROVIDERS: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
 
 /**
@@ -279,6 +291,10 @@ export const botAutomationSettingsUpdateSchema = z
     quietStart: z.string().trim().min(1).max(16).optional(),
     quietEnd: z.string().trim().min(1).max(16).optional(),
     maxDailyChecks: z.number().int().min(1).max(48).optional(),
+    agendaModelMode: z.enum(['follow_global', 'bot_default', 'custom']).optional(),
+    agendaProvider: z.enum(BOT_COORDINATOR_PROVIDERS).nullable().optional(),
+    agendaModel: z.string().trim().max(200).nullable().optional(),
+    agendaEffort: z.string().trim().max(64).nullable().optional(),
     dreamEnabled: z.boolean().optional(),
     dreamWindowStart: z.string().trim().min(1).max(16).optional(),
     dreamWindowEnd: z.string().trim().min(1).max(16).optional(),
@@ -916,6 +932,13 @@ function resolveDreamModelMode(raw: string | null | undefined): BotDreamModelMod
   return 'follow_consolidation';
 }
 
+function resolveAgendaModelMode(raw: string | null | undefined): BotAgendaModelMode {
+  if (raw && VALID_AGENDA_MODEL_MODES.has(raw)) {
+    return raw as BotAgendaModelMode;
+  }
+  return 'follow_global';
+}
+
 function resolveOptionalProvider(raw: string | null | undefined): BotCoordinatorProvider | null {
   if (raw && VALID_COORDINATOR_PROVIDERS.has(raw)) {
     return raw as BotCoordinatorProvider;
@@ -934,6 +957,13 @@ type BotDreamAutomationFields = {
   dreamEffort: string | null;
 };
 
+type BotAgendaModelFields = {
+  agendaModelMode: BotAgendaModelMode;
+  agendaProvider: BotCoordinatorProvider | null;
+  agendaModel: string | null;
+  agendaEffort: string | null;
+};
+
 function mapRowToDreamAutomationFields(row: AgendaSettingsRow | undefined): BotDreamAutomationFields {
   const dreamModelMode = resolveDreamModelMode(row?.dream_model_mode);
   return {
@@ -945,6 +975,16 @@ function mapRowToDreamAutomationFields(row: AgendaSettingsRow | undefined): BotD
     dreamProvider: dreamModelMode === 'custom' ? resolveOptionalProvider(row?.dream_provider) : null,
     dreamModel: dreamModelMode === 'custom' ? (row?.dream_model?.trim() || null) : null,
     dreamEffort: dreamModelMode === 'custom' ? (row?.dream_effort?.trim() || null) : null,
+  };
+}
+
+function mapRowToAgendaModelFields(row: AgendaSettingsRow | undefined): BotAgendaModelFields {
+  const agendaModelMode = resolveAgendaModelMode(row?.agenda_model_mode);
+  return {
+    agendaModelMode,
+    agendaProvider: agendaModelMode === 'custom' ? resolveOptionalProvider(row?.agenda_provider) : null,
+    agendaModel: agendaModelMode === 'custom' ? (row?.agenda_model?.trim() || null) : null,
+    agendaEffort: agendaModelMode === 'custom' ? (row?.agenda_effort?.trim() || null) : null,
   };
 }
 
@@ -963,6 +1003,32 @@ export function getBotAutomationSettings(
   const now = options.now ?? Date.now();
   const settings = ensureSettingsRow(botId, options.userId);
   const dreamFields = mapRowToDreamAutomationFields(settings);
+  const agendaModelFields = mapRowToAgendaModelFields(settings);
+  const botDefaults = {
+    defaultProvider: (resolveOptionalProvider(bot.default_provider) ?? 'claude') as BotCoordinatorProvider,
+    defaultModel: bot.default_model ?? null,
+    defaultEffort: bot.default_effort ?? null,
+  };
+  const resolvedAgendaEngine = resolveBotBackgroundEngine({
+    bot: botDefaults,
+    taskKind: 'agenda_check',
+    perBot: {
+      mode: agendaModelFields.agendaModelMode,
+      provider: agendaModelFields.agendaProvider,
+      model: agendaModelFields.agendaModel,
+      effort: agendaModelFields.agendaEffort,
+    },
+  });
+  const resolvedDreamEngine = resolveBotBackgroundEngine({
+    bot: botDefaults,
+    taskKind: 'dream',
+    perBot: {
+      mode: dreamFields.dreamModelMode,
+      provider: dreamFields.dreamProvider,
+      model: dreamFields.dreamModel,
+      effort: dreamFields.dreamEffort,
+    },
+  });
   const todayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: dreamFields.timezone }).format(new Date(now));
   const dailyRunsToday = settings.daily_day === todayKey ? settings.daily_runs : 0;
   const boundJobs = scheduledJobsDb.listByBotId(botId).map((job) => ({
@@ -985,6 +1051,11 @@ export function getBotAutomationSettings(
     maxDailyChecks: Math.max(1, Math.min(48, settings.max_daily_checks || MAX_DAILY_AGENDA_CHECKS)),
     dailyRuns: dailyRunsToday,
     lastCheckAt: settings.last_check_at,
+    agendaModelMode: agendaModelFields.agendaModelMode,
+    agendaProvider: agendaModelFields.agendaProvider,
+    agendaModel: agendaModelFields.agendaModel,
+    agendaEffort: agendaModelFields.agendaEffort,
+    resolvedAgendaEngine,
     dreamEnabled: dreamFields.dreamEnabled,
     dreamWindowStart: dreamFields.dreamWindowStart,
     dreamWindowEnd: dreamFields.dreamWindowEnd,
@@ -992,6 +1063,7 @@ export function getBotAutomationSettings(
     dreamProvider: dreamFields.dreamProvider,
     dreamModel: dreamFields.dreamModel,
     dreamEffort: dreamFields.dreamEffort,
+    resolvedDreamEngine,
     boundJobs,
   };
 }
@@ -1086,6 +1158,29 @@ export function updateBotAutomationSettings(
     });
   }
 
+  const nextAgendaModelMode: BotAgendaModelMode = parsed.agendaModelMode
+    ?? resolveAgendaModelMode(existing.agenda_model_mode);
+  let nextAgendaProvider: string | null = null;
+  let nextAgendaModel: string | null = null;
+  let nextAgendaEffort: string | null = null;
+
+  if (nextAgendaModelMode === 'custom') {
+    const candidateProvider = parsed.agendaProvider !== undefined
+      ? parsed.agendaProvider
+      : resolveOptionalProvider(existing.agenda_provider);
+    if (!candidateProvider) {
+      throw new AppError('自定义工作台复查模型时必须选择有效的引擎。', {
+        code: 'INVALID_BOT_AUTOMATION_SETTINGS',
+        statusCode: 400,
+      });
+    }
+    nextAgendaProvider = candidateProvider;
+    const rawModel = parsed.agendaModel !== undefined ? parsed.agendaModel : existing.agenda_model;
+    nextAgendaModel = rawModel?.trim() || null;
+    const rawEffort = parsed.agendaEffort !== undefined ? parsed.agendaEffort : existing.agenda_effort;
+    nextAgendaEffort = rawEffort?.trim() || null;
+  }
+
   const nextDreamModelMode: BotDreamModelMode = parsed.dreamModelMode
     ?? resolveDreamModelMode(existing.dream_model_mode);
   let nextDreamProvider: string | null = null;
@@ -1114,6 +1209,7 @@ export function updateBotAutomationSettings(
       `UPDATE bot_agenda_settings
        SET enabled = ?, timezone = ?, notify_user_id = ?,
            quiet_start = ?, quiet_end = ?, max_daily_checks = ?,
+           agenda_model_mode = ?, agenda_provider = ?, agenda_model = ?, agenda_effort = ?,
            dream_enabled = ?, dream_window_start = ?, dream_window_end = ?,
            dream_model_mode = ?, dream_provider = ?, dream_model = ?, dream_effort = ?,
            updated_at = ?
@@ -1126,6 +1222,10 @@ export function updateBotAutomationSettings(
       quietStart,
       quietEnd,
       maxDailyChecks,
+      nextAgendaModelMode,
+      nextAgendaProvider,
+      nextAgendaModel,
+      nextAgendaEffort,
       nextDreamEnabled ? 1 : 0,
       dreamWindowStart,
       dreamWindowEnd,
@@ -1734,8 +1834,13 @@ function resolveOrRotateCheckSession(
   botId: string,
   settings: AgendaSettingsRow,
   now: number,
-  createCheckSession: (botId: string, previousSessionId: string | null) => { sessionId: string; provider: LLMProvider },
+  createCheckSession: (
+    botId: string,
+    previousSessionId: string | null,
+    targetEngine?: BotResolvedBackgroundEngine,
+  ) => { sessionId: string; provider: LLMProvider },
   onCheckSessionRotated?: (previousSessionId: string, newSessionId: string) => void,
+  targetEngine?: BotResolvedBackgroundEngine,
 ): string | null {
   const existingId = settings.check_session_id;
   if (existingId) {
@@ -1747,10 +1852,22 @@ function resolveOrRotateCheckSession(
       const createdAtMs = Date.parse(row.created_at);
       const expired = Number.isFinite(createdAtMs)
         && now - createdAtMs >= CHECK_SESSION_ROTATE_DAYS * DAY_MS;
-      if (!expired) {
+      const providerChanged = Boolean(targetEngine && row.provider !== targetEngine.provider);
+      if (!expired && !providerChanged) {
+        // Keep reused check session's model/effort in sync when settings changed on the same provider.
+        if (targetEngine) {
+          const desiredModel = targetEngine.model ?? null;
+          const desiredEffort = targetEngine.effort ?? null;
+          if ((row.model ?? null) !== desiredModel) {
+            sessionsDb.setSessionModel(existingId, desiredModel);
+          }
+          if ((row.effort ?? null) !== desiredEffort) {
+            sessionsDb.setSessionEffort(existingId, desiredEffort);
+          }
+        }
         return existingId;
       }
-      const rotated = createCheckSession(botId, existingId);
+      const rotated = createCheckSession(botId, existingId, targetEngine);
       try {
         sessionsDb.updateSessionIsArchived(existingId, true);
       } catch (error) {
@@ -1769,7 +1886,7 @@ function resolveOrRotateCheckSession(
     }
   }
 
-  const created = createCheckSession(botId, null);
+  const created = createCheckSession(botId, null, targetEngine);
   getConnection()
     .prepare('UPDATE bot_agenda_settings SET check_session_id = ? WHERE bot_id = ?')
     .run(created.sessionId, botId);
@@ -1888,7 +2005,11 @@ async function deliverPendingAgendaNotices(
 export async function pollAgendaChecks(options: {
   registry: BotRunRegistry;
   isBotAllowed: (botId: string) => boolean;
-  createCheckSession: (botId: string, previousSessionId: string | null) => { sessionId: string; provider: LLMProvider };
+  createCheckSession: (
+    botId: string,
+    previousSessionId: string | null,
+    targetEngine?: BotResolvedBackgroundEngine,
+  ) => { sessionId: string; provider: LLMProvider };
   preemptConsolidation?: (botId: string) => void;
   onCheckSessionRotated?: (previousSessionId: string, newSessionId: string) => void;
   abortSessionRun?: (provider: LLMProvider, sessionId: string) => Promise<boolean>;
@@ -2070,6 +2191,25 @@ export async function pollAgendaChecks(options: {
             return;
           }
 
+          const botRowForEngine = botsDb.getById(botId);
+          const agendaModelFields = mapRowToAgendaModelFields(settings);
+          const targetAgendaEngine: BotResolvedBackgroundEngine | undefined = botRowForEngine
+            ? resolveBotBackgroundEngine({
+                bot: {
+                  defaultProvider: (resolveOptionalProvider(botRowForEngine.default_provider) ?? 'claude') as BotCoordinatorProvider,
+                  defaultModel: botRowForEngine.default_model ?? null,
+                  defaultEffort: botRowForEngine.default_effort ?? null,
+                },
+                taskKind: 'agenda_check',
+                perBot: {
+                  mode: agendaModelFields.agendaModelMode,
+                  provider: agendaModelFields.agendaProvider,
+                  model: agendaModelFields.agendaModel,
+                  effort: agendaModelFields.agendaEffort,
+                },
+              })
+            : undefined;
+
           let resolvedSessionId: string | null;
           try {
             resolvedSessionId = resolveOrRotateCheckSession(
@@ -2078,6 +2218,7 @@ export async function pollAgendaChecks(options: {
               now,
               options.createCheckSession,
               options.onCheckSessionRotated,
+              targetAgendaEngine,
             );
           } catch (error) {
             // Creation precedes the normal lease. Avoid retrying on every dispatcher tick.
@@ -2300,6 +2441,13 @@ export async function pollAgendaChecks(options: {
           if (checkedBot) {
             const latestSettings = ensureSettingsRow(botId);
             const latestRuns = latestSettings.daily_day === todayKey ? latestSettings.daily_runs : 0;
+            const checkSessionRow = sessionId ? sessionsDb.getSessionById(sessionId) : null;
+            const actualProvider = checkSessionRow?.provider ?? targetAgendaEngine?.provider ?? checkedBot.default_provider;
+            const actualModel = checkSessionRow
+              ? (checkSessionRow.model ?? null)
+              : targetAgendaEngine
+                ? targetAgendaEngine.model
+                : checkedBot.default_model;
             appendBotActivity(checkedBot.project_path, {
               botId,
               type: 'agenda_check',
@@ -2307,8 +2455,8 @@ export async function pollAgendaChecks(options: {
               trigger: 'scheduled',
               atMs: Date.now(),
               durationMs: Math.max(0, Date.now() - turnStartedAtMs),
-              provider: checkedBot.default_provider,
-              model: checkedBot.default_model,
+              provider: actualProvider,
+              model: actualModel,
               summary: preemptedByDisable
                 ? '自主复查已关闭，已中止进行中的复查回合'
                 : turnFailed

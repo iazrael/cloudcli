@@ -59,7 +59,10 @@ import {
 
 import { appendBotActivity } from './bot-activity.store.js';
 import { getBotDreamAutomationConfig } from './bot-agenda.service.js';
-import { getBotConsolidationSettingsView } from './bot-consolidation-settings.service.js';
+import {
+  getBotConsolidationSettingsView,
+  resolveBotBackgroundEngine,
+} from './bot-consolidation-settings.service.js';
 import {
   listMemoryCandidates,
   removeMemoryCandidates,
@@ -375,7 +378,6 @@ export function resolveDreamEffort(
   }
   return trimmed;
 }
-
 function extractJsonObjectText(rawText: string): string {
   const trimmed = rawText.trim();
   // Slice only the outer braces. The caller parses once and validates the plan.
@@ -1229,24 +1231,18 @@ export function createBotMemoryDreamService(
       const { systemPrompt, userPrompt, readOnlySlugs } = buildDreamPrompts(bundle);
       const dreamConfig = getBotDreamConfig(botId);
       const consolidationSettings = getConsolidationSettings();
-      let provider: BotCoordinatorProvider = bot.defaultProvider;
-      let model: string | null = bot.defaultModel;
-      let rawEffort: string | null = bot.defaultEffort;
-
-      let respectExplicitHigh = false;
-      if (dreamConfig.dreamModelMode === 'custom' && dreamConfig.dreamProvider) {
-        provider = dreamConfig.dreamProvider;
-        model = dreamConfig.dreamModel;
-        rawEffort = dreamConfig.dreamEffort;
-        respectExplicitHigh = true;
-      } else if (dreamConfig.dreamModelMode === 'follow_consolidation') {
-        if (consolidationSettings.mode === 'custom' && consolidationSettings.provider) {
-          provider = consolidationSettings.provider;
-          model = consolidationSettings.model;
-          rawEffort = consolidationSettings.effort;
-        }
-      }
-      const effort = resolveDreamEffort(provider, rawEffort, { respectExplicitHigh });
+      const resolved = resolveBotBackgroundEngine({
+        bot,
+        taskKind: 'dream',
+        perBot: {
+          mode: dreamConfig.dreamModelMode,
+          provider: dreamConfig.dreamProvider,
+          model: dreamConfig.dreamModel,
+          effort: dreamConfig.dreamEffort,
+        },
+        globalSettings: consolidationSettings,
+      });
+      const { provider, model, effort } = resolved;
       const effectiveTimeoutMs = options.timeoutMs !== undefined
         ? timeoutMs
         : (effort && HIGH_DREAM_EFFORT_TIERS.has(effort.toLowerCase()) ? HIGH_EFFORT_DREAM_TIMEOUT_MS : timeoutMs);

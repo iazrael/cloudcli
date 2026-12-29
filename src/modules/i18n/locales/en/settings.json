@@ -263,24 +263,49 @@
     "hotReloadNote": "Changes take effect immediately without restarting CloudCLI. Switching models automatically backfills embeddings on the next recall."
   },
   "botConsolidation": {
-    "sectionTitle": "Automatic Memory Consolidation Engine",
-    "sectionDescription": "Choose a dedicated local engine and model for background memory distillation across all Bots, or follow each Bot's own configured engine by default.",
-    "customModeLabel": "Use fixed consolidation engine",
-    "customModeDescription": "When enabled, all Bots run background memory consolidation on the engine, model, and effort selected below instead of each Bot's foreground engine.",
-    "loading": "Loading memory consolidation settings...",
-    "loadError": "Failed to load memory consolidation settings.",
-    "statusCustom": "Using fixed global engine",
+    "sectionTitle": "Default Background Engine",
+    "sectionDescription": "Choose the default engine and model for Bot background tasks (incremental memory consolidation, dreaming, autonomous workbench checks, and title generation), or follow each Bot's own foreground engine.",
+    "customModeLabel": "Use fixed default background engine",
+    "customModeDescription": "When enabled, all Bot background tasks default to the engine, model, and effort selected below instead of each Bot's foreground engine.",
+    "loading": "Loading background engine settings...",
+    "loadError": "Failed to load background engine settings.",
+    "statusCustom": "Using fixed global default engine",
     "statusBotDefault": "Following each Bot's own engine",
-    "modelLabel": "Engine & Model",
+    "modelLabel": "Default Background Engine & Model",
     "modelPlaceholder": "Use provider default model",
     "effortLabel": "Reasoning effort",
-    "effortAutoHint": "Choosing Default lets background consolidation use a lightweight effort tier automatically.",
-    "saveButton": "Save Consolidation Settings",
-    "saveSuccess": "Memory consolidation engine settings saved and applied immediately.",
-    "saveError": "Failed to save memory consolidation settings.",
-    "resetButton": "Reset to Bot Defaults",
-    "resetSuccess": "Reset to follow each Bot's own engine.",
-    "resetError": "Failed to reset memory consolidation settings.",
+    "effortAutoHint": "Choosing Default lets each background task pick a lightweight effort tier automatically.",
+    "overridesTitle": "Per-behavior Overrides",
+    "overridesDescription": "Optionally assign a different engine or model to specific background behaviors; unset items inherit the default above.",
+    "overridesCustomizedBadge": "{{count}} customized",
+    "overridesAllDefaultBadge": "All follow default",
+    "overrideModeFollowDefault": "Follow default",
+    "overrideModeBotDefault": "Follow each Bot",
+    "overrideModeCustom": "Dedicated",
+    "tasks": {
+      "consolidation": {
+        "title": "Incremental Consolidation",
+        "desc": "Distill episodes and durable facts when sessions go idle or rotate"
+      },
+      "dream": {
+        "title": "Memory Dreaming",
+        "desc": "Deep-merge long-term memory, split topic notes, and clean stale handoffs"
+      },
+      "agenda_check": {
+        "title": "Autonomous Workbench Checks",
+        "desc": "Periodically inspect due agenda items in read-only mode and alert when needed"
+      },
+      "title_generation": {
+        "title": "Session Title Generation",
+        "desc": "Automatically generate concise titles for new Bot sessions"
+      }
+    },
+    "saveButton": "Save Background Settings",
+    "saveSuccess": "Background engine settings saved and applied immediately.",
+    "saveError": "Failed to save background engine settings.",
+    "resetButton": "Reset All to Bot Defaults",
+    "resetSuccess": "Reset all background tasks to follow each Bot's own engine.",
+    "resetError": "Failed to reset background engine settings.",
     "hotReloadNote": "Changes take effect immediately without restarting CloudCLI."
   },
   "botsSubTabs": {

@@ -3020,16 +3020,63 @@ export type BotEmbeddingSettingsView = {
 };
 
 /**
- * Mode controlling which engine runs background Bot memory consolidation:
+ * Mode controlling which engine runs background Bot tasks by default:
  * - `'bot_default'`: follow each Bot's own configured Coordinator provider/model.
- * - `'custom'`: always use the globally configured consolidation provider/model/effort.
+ * - `'custom'`: always use the globally configured background provider/model/effort.
  */
 export type BotConsolidationEngineMode = 'bot_default' | 'custom';
 
 /**
- * Effective Bot background memory consolidation engine settings returned by
+ * Distinct background LLM task kinds governed by the global Bot background engine settings.
+ * Shared across `bot-consolidation-settings.service.ts`, `bot-agent-extractor.service.ts`,
+ * `bot-memory-dream.service.ts`, `bot-agenda.service.ts`, `bot-title-generator.service.ts`,
+ * and `bots.routes.ts`.
+ */
+export type BotBackgroundTaskKind = 'consolidation' | 'dream' | 'agenda_check' | 'title_generation';
+
+/**
+ * Per-task override mode inside global Bot background engine settings:
+ * - `'follow_default'`: inherit the top-level global background engine setting.
+ * - `'bot_default'`: always follow each Bot's own foreground engine/model.
+ * - `'custom'`: use a task-specific provider/model/effort override.
+ */
+export type BotBackgroundTaskOverrideMode = 'follow_default' | 'bot_default' | 'custom';
+
+/** Global per-task engine override stored inside `bot_consolidation_settings.overrides`. */
+export type BotBackgroundTaskOverride = {
+  mode: BotBackgroundTaskOverrideMode;
+  provider: BotCoordinatorProvider | null;
+  model: string | null;
+  effort: string | null;
+};
+
+/** Full map of global per-task overrides for all Bot background LLM task kinds. */
+export type BotBackgroundTaskOverrides = Record<BotBackgroundTaskKind, BotBackgroundTaskOverride>;
+
+/** Partial input shape accepted for `overrides` in `UpdateBotConsolidationSettingsInput`. */
+export type BotBackgroundTaskOverrideInput = {
+  mode: BotBackgroundTaskOverrideMode;
+  provider?: BotCoordinatorProvider | null;
+  model?: string | null;
+  effort?: string | null;
+};
+
+/**
+ * Effective resolved engine/model/effort for a Bot background task, together with which
+ * configuration tier produced the resolution.
+ */
+export type BotResolvedBackgroundEngine = {
+  provider: BotCoordinatorProvider;
+  model: string | null;
+  effort: string | null;
+  source: 'bot_custom' | 'global_override' | 'global_default' | 'bot_default';
+};
+
+/**
+ * Effective global Bot background engine settings returned by
  * `GET /api/bots/settings/consolidation` and `PUT/DELETE` mutations.
  * Shared across `bot-consolidation-settings.service.ts`, `bot-agent-extractor.service.ts`,
+ * `bot-memory-dream.service.ts`, `bot-agenda.service.ts`, `bot-title-generator.service.ts`,
  * `bots.routes.ts`, and backend tests.
  */
 export type BotConsolidationSettingsView = {
@@ -3037,6 +3084,7 @@ export type BotConsolidationSettingsView = {
   provider: BotCoordinatorProvider | null;
   model: string | null;
   effort: string | null;
+  overrides: BotBackgroundTaskOverrides;
 };
 
 /**
@@ -3048,17 +3096,26 @@ export type UpdateBotConsolidationSettingsInput = {
   provider?: BotCoordinatorProvider | null;
   model?: string | null;
   effort?: string | null;
+  overrides?: Partial<Record<BotBackgroundTaskKind, BotBackgroundTaskOverrideInput>>;
 };
 
 //----------------- BOT MEMORY DREAMING, AUTOMATION & ACTIVITY ------------
 
 /**
  * Model resolution strategy for per-Bot memory dreaming:
- * - `'follow_consolidation'`: reuse the global background consolidation engine (or Bot default).
+ * - `'follow_consolidation'`: reuse the global background engine (task override or global default).
  * - `'bot_default'`: always use this Bot's own foreground engine/model.
  * - `'custom'`: use a Bot-specific provider/model/effort configured for dreaming.
  */
 export type BotDreamModelMode = 'follow_consolidation' | 'bot_default' | 'custom';
+
+/**
+ * Model resolution strategy for per-Bot autonomous workbench agenda checks:
+ * - `'follow_global'`: reuse the global background engine (task override or global default).
+ * - `'bot_default'`: always use this Bot's own foreground engine/model.
+ * - `'custom'`: use a Bot-specific provider/model/effort configured for agenda checks.
+ */
+export type BotAgendaModelMode = 'follow_global' | 'bot_default' | 'custom';
 
 /**
  * Lightweight summary of a scheduled job bound to a Bot, surfaced inside the Bot
@@ -3090,6 +3147,11 @@ export type BotAutomationSettingsView = {
   maxDailyChecks: number;
   dailyRuns: number;
   lastCheckAt: number | null;
+  agendaModelMode: BotAgendaModelMode;
+  agendaProvider: BotCoordinatorProvider | null;
+  agendaModel: string | null;
+  agendaEffort: string | null;
+  resolvedAgendaEngine: BotResolvedBackgroundEngine;
   dreamEnabled: boolean;
   dreamWindowStart: string;
   dreamWindowEnd: string;
@@ -3097,6 +3159,7 @@ export type BotAutomationSettingsView = {
   dreamProvider: BotCoordinatorProvider | null;
   dreamModel: string | null;
   dreamEffort: string | null;
+  resolvedDreamEngine: BotResolvedBackgroundEngine;
   boundJobs: BotBoundScheduledJobSummary[];
 };
 

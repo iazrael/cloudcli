@@ -2237,11 +2237,19 @@ test('invalid consolidation settings warn without printing the stored payload', 
 
 test('bot consolidation settings service persists custom engine override, validates provider, and resets to bot_default', async () => {
   await withIsolatedConsolidatorEnv(async () => {
+    const defaultOverrides = {
+      consolidation: { mode: 'follow_default', provider: null, model: null, effort: null },
+      dream: { mode: 'follow_default', provider: null, model: null, effort: null },
+      agenda_check: { mode: 'follow_default', provider: null, model: null, effort: null },
+      title_generation: { mode: 'follow_default', provider: null, model: null, effort: null },
+    };
+
     assert.deepEqual(getBotConsolidationSettingsView(), {
       mode: 'bot_default',
       provider: null,
       model: null,
       effort: null,
+      overrides: defaultOverrides,
     });
 
     assert.throws(
@@ -2260,6 +2268,7 @@ test('bot consolidation settings service persists custom engine override, valida
       provider: 'codex',
       model: 'gpt-5.4-mini',
       effort: 'medium',
+      overrides: defaultOverrides,
     });
     assert.deepEqual(getBotConsolidationSettingsView(), saved);
 
@@ -2269,6 +2278,7 @@ test('bot consolidation settings service persists custom engine override, valida
       provider: null,
       model: null,
       effort: null,
+      overrides: defaultOverrides,
     });
     assert.deepEqual(getBotConsolidationSettingsView(), reset);
   });
@@ -2297,6 +2307,12 @@ test('createAgentConsolidationExtractor honors custom global engine override and
         provider: 'codex',
         model: 'gpt-5.4-mini',
         effort: 'medium',
+        overrides: {
+          consolidation: { mode: 'follow_default', provider: null, model: null, effort: null },
+          dream: { mode: 'follow_default', provider: null, model: null, effort: null },
+          agenda_check: { mode: 'follow_default', provider: null, model: null, effort: null },
+          title_generation: { mode: 'follow_default', provider: null, model: null, effort: null },
+        },
       }),
       runPrompt: async (req) => {
         capturedRequests.push({

@@ -48,11 +48,19 @@ test('resolveBotTitleTargetEngine reuses custom consolidation engine/model and a
     defaultEffort: 'xhigh',
   });
 
+  const emptyOverrides = {
+    consolidation: { mode: 'follow_default' as const, provider: null, model: null, effort: null },
+    dream: { mode: 'follow_default' as const, provider: null, model: null, effort: null },
+    agenda_check: { mode: 'follow_default' as const, provider: null, model: null, effort: null },
+    title_generation: { mode: 'follow_default' as const, provider: null, model: null, effort: null },
+  };
+
   const customTarget = resolveBotTitleTargetEngine(bot, {
     mode: 'custom',
     provider: 'claude',
     model: 'claude-haiku-4-5',
     effort: 'high',
+    overrides: emptyOverrides,
   });
   assert.deepEqual(customTarget, {
     provider: 'claude',
@@ -65,6 +73,7 @@ test('resolveBotTitleTargetEngine reuses custom consolidation engine/model and a
     provider: null,
     model: null,
     effort: null,
+    overrides: emptyOverrides,
   });
   assert.deepEqual(defaultTarget, {
     provider: 'antigravity',
@@ -93,6 +102,12 @@ test('generateBotSessionTitle parses JSON title, strips envelopes/quotes, reject
         provider: 'codex',
         model: 'gpt-5.4-mini',
         effort: 'medium',
+        overrides: {
+          consolidation: { mode: 'follow_default', provider: null, model: null, effort: null },
+          dream: { mode: 'follow_default', provider: null, model: null, effort: null },
+          agenda_check: { mode: 'follow_default', provider: null, model: null, effort: null },
+          title_generation: { mode: 'follow_default', provider: null, model: null, effort: null },
+        },
       }),
       runPrompt: async (req) => {
         capturedRequests.push(req);
@@ -117,7 +132,18 @@ test('generateBotSessionTitle parses JSON title, strips envelopes/quotes, reject
   const polluted = await generateBotSessionTitle(
     { bot, userPrompt: '排查登录问题' },
     {
-      getConsolidationSettings: () => ({ mode: 'bot_default', provider: null, model: null, effort: null }),
+      getConsolidationSettings: () => ({
+        mode: 'bot_default',
+        provider: null,
+        model: null,
+        effort: null,
+        overrides: {
+          consolidation: { mode: 'follow_default', provider: null, model: null, effort: null },
+          dream: { mode: 'follow_default', provider: null, model: null, effort: null },
+          agenda_check: { mode: 'follow_default', provider: null, model: null, effort: null },
+          title_generation: { mode: 'follow_default', provider: null, model: null, effort: null },
+        },
+      }),
       runPrompt: async (req) => ({
         text: '{"title": "CloudCLI Bot Context 问候"}',
         provider: req.provider,
@@ -131,7 +157,18 @@ test('generateBotSessionTitle parses JSON title, strips envelopes/quotes, reject
   const failed = await generateBotSessionTitle(
     { bot, userPrompt: '排查登录问题' },
     {
-      getConsolidationSettings: () => ({ mode: 'bot_default', provider: null, model: null, effort: null }),
+      getConsolidationSettings: () => ({
+        mode: 'bot_default',
+        provider: null,
+        model: null,
+        effort: null,
+        overrides: {
+          consolidation: { mode: 'follow_default', provider: null, model: null, effort: null },
+          dream: { mode: 'follow_default', provider: null, model: null, effort: null },
+          agenda_check: { mode: 'follow_default', provider: null, model: null, effort: null },
+          title_generation: { mode: 'follow_default', provider: null, model: null, effort: null },
+        },
+      }),
       runPrompt: async () => {
         throw new Error('ephemeral timeout');
       },
@@ -160,7 +197,18 @@ test('createBotTitleGenerator updates unlocked Bot sessions asynchronously, resp
 
     const applied: Array<{ sessionId: string; title: string }> = [];
     const generator = createBotTitleGenerator({
-      getConsolidationSettings: () => ({ mode: 'bot_default', provider: null, model: null, effort: null }),
+      getConsolidationSettings: () => ({
+        mode: 'bot_default',
+        provider: null,
+        model: null,
+        effort: null,
+        overrides: {
+          consolidation: { mode: 'follow_default', provider: null, model: null, effort: null },
+          dream: { mode: 'follow_default', provider: null, model: null, effort: null },
+          agenda_check: { mode: 'follow_default', provider: null, model: null, effort: null },
+          title_generation: { mode: 'follow_default', provider: null, model: null, effort: null },
+        },
+      }),
       runPrompt: async (req) => {
         if (req.userPrompt.includes('失败测试')) {
           throw new Error('provider unavailable');
@@ -221,7 +269,18 @@ test('createBotTitleGenerator updates unlocked Bot sessions asynchronously, resp
 test('invalid structured titles preserve the local fallback', async () => {
   for (const text of ['{"title":""}', '{"title":42}', '{"error":"busy"}', '{"title":']) {
     const title = await generateBotSessionTitle({ bot: makeBot(), userPrompt: '保留首句' }, {
-      getConsolidationSettings: () => ({ mode: 'bot_default', provider: null, model: null, effort: null }),
+      getConsolidationSettings: () => ({
+        mode: 'bot_default',
+        provider: null,
+        model: null,
+        effort: null,
+        overrides: {
+          consolidation: { mode: 'follow_default', provider: null, model: null, effort: null },
+          dream: { mode: 'follow_default', provider: null, model: null, effort: null },
+          agenda_check: { mode: 'follow_default', provider: null, model: null, effort: null },
+          title_generation: { mode: 'follow_default', provider: null, model: null, effort: null },
+        },
+      }),
       runPrompt: async ({ provider }) => ({ text, provider, mode: 'codex-auxiliary-worker' }),
     });
     assert.equal(title, null, text);

@@ -263,25 +263,50 @@
     "hotReloadNote": "保存后无需重启 CloudCLI 即刻生效；切换模型后，现有 Bot 记忆会在下次检索时自动补算向量。"
   },
   "botConsolidation": {
-    "sectionTitle": "自动记忆整理引擎",
-    "sectionDescription": "指定后台自动提炼中期记录、工作台状态与长期记忆所用的本地引擎和模型；默认跟随各 Bot 自身配置的引擎。",
-    "customModeLabel": "使用固定整理引擎",
-    "customModeDescription": "开启后，所有 Bot 的后台记忆整理统一走下方指定的引擎、模型与推理强度；关闭则跟随各 Bot 自身配置。",
-    "loading": "加载记忆整理引擎配置中…",
-    "loadError": "加载记忆整理引擎配置失败。",
-    "statusCustom": "当前已固定整理引擎",
+    "sectionTitle": "默认后台引擎",
+    "sectionDescription": "指定所有 Bot 后台任务（增量记忆整理、梦境整理、工作台自主复查、会话标题生成）默认使用的引擎和模型；关闭则跟随各 Bot 自身配置的引擎。",
+    "customModeLabel": "使用固定默认后台引擎",
+    "customModeDescription": "开启后，所有 Bot 的后台任务默认统一走下方指定的引擎、模型与推理强度；关闭则跟随各 Bot 自身配置。",
+    "loading": "加载后台引擎配置中…",
+    "loadError": "加载后台引擎配置失败。",
+    "statusCustom": "当前已固定默认后台引擎",
     "statusBotDefault": "当前跟随各 Bot 自身引擎",
-    "modelLabel": "整理引擎与模型",
+    "modelLabel": "默认后台引擎与模型",
     "modelPlaceholder": "使用引擎默认模型",
     "effortLabel": "推理强度",
-    "effortAutoHint": "选择「默认」时后台自动使用轻量推理档位以控制耗时与成本。",
-    "saveButton": "保存整理配置",
-    "saveSuccess": "记忆整理引擎配置已保存并立即生效。",
-    "saveError": "保存记忆整理引擎配置失败。",
-    "resetButton": "恢复跟随 Bot 默认",
-    "resetSuccess": "已恢复为跟随各 Bot 自身引擎。",
+    "effortAutoHint": "选择「默认」时后台按任务自动使用轻量推理档位以控制耗时与成本。",
+    "overridesTitle": "按行为单独指定",
+    "overridesDescription": "为具体后台行为单独指定引擎与模型；未指定时自动跟随上方默认后台引擎。",
+    "overridesCustomizedBadge": "已自定义 {{count}} 项",
+    "overridesAllDefaultBadge": "全部跟随默认",
+    "overrideModeFollowDefault": "跟随默认",
+    "overrideModeBotDefault": "跟随各 Bot",
+    "overrideModeCustom": "单独指定",
+    "tasks": {
+      "consolidation": {
+        "title": "增量记忆整理",
+        "desc": "对话空闲或轮换后自动提炼中期记录与长期事实"
+      },
+      "dream": {
+        "title": "梦境整理",
+        "desc": "空闲时段深度合并记忆、拆分专题笔记并清理旧交接"
+      },
+      "agenda_check": {
+        "title": "工作台自主复查",
+        "desc": "按周期只读巡检待办议程并在需要时提醒"
+      },
+      "title_generation": {
+        "title": "会话标题生成",
+        "desc": "首轮消息后自动生成简洁的 Bot 会话标题"
+      }
+    },
+    "saveButton": "保存后台引擎配置",
+    "saveSuccess": "后台引擎配置已保存并立即生效。",
+    "saveError": "保存后台引擎配置失败。",
+    "resetButton": "恢复全部跟随 Bot 默认",
+    "resetSuccess": "已恢复全部后台任务跟随各 Bot 自身引擎。",
     "resetError": "恢复默认配置失败。",
-    "hotReloadNote": "保存后无需重启 CloudCLI，下一次后台记忆整理即刻生效。"
+    "hotReloadNote": "保存后无需重启 CloudCLI，下一次后台任务即刻生效。"
   },
   "botsSubTabs": {
     "models": "后台模型",

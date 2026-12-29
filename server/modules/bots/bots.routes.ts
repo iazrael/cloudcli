@@ -155,11 +155,24 @@ const fetchEmbeddingModelsBodySchema = z.object({
   timeoutMs: z.number().finite().min(1_000).max(60_000).optional(),
 }).strict();
 
+const backgroundTaskOverrideBodySchema = z.object({
+  mode: z.enum(['follow_default', 'bot_default', 'custom']),
+  provider: z.enum(BOT_COORDINATOR_PROVIDERS).nullable().optional(),
+  model: z.string().trim().max(200).nullable().optional(),
+  effort: z.string().trim().max(64).nullable().optional(),
+}).strict();
+
 const updateConsolidationSettingsBodySchema = z.object({
   mode: z.enum(['bot_default', 'custom']),
   provider: z.enum(BOT_COORDINATOR_PROVIDERS).nullable().optional(),
   model: z.string().trim().max(200).nullable().optional(),
   effort: z.string().trim().max(64).nullable().optional(),
+  overrides: z.object({
+    consolidation: backgroundTaskOverrideBodySchema.optional(),
+    dream: backgroundTaskOverrideBodySchema.optional(),
+    agenda_check: backgroundTaskOverrideBodySchema.optional(),
+    title_generation: backgroundTaskOverrideBodySchema.optional(),
+  }).strict().optional(),
 }).strict();
 
 function parseBody<T>(schema: z.ZodType<T>, rawBody: unknown): T {
@@ -427,6 +440,7 @@ export function createBotsRouter(options: {
         provider: (body.provider ?? null) as BotCoordinatorProvider | null,
         model: body.model ?? null,
         effort: body.effort ?? null,
+        ...(body.overrides ? { overrides: body.overrides } : {}),
       });
       res.json(createApiSuccessResponse({ settings }));
     }),

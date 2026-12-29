@@ -650,6 +650,10 @@ CREATE TABLE IF NOT EXISTS bot_agenda_settings (
   dream_provider TEXT,
   dream_model TEXT,
   dream_effort TEXT,
+  agenda_model_mode TEXT NOT NULL DEFAULT 'follow_global',
+  agenda_provider TEXT,
+  agenda_model TEXT,
+  agenda_effort TEXT,
   updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS bot_agenda_items (

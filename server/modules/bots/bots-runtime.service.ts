@@ -810,15 +810,21 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 },
                 abortSessionRun: dependencies.abortSessionRun,
                 runtime,
-                createCheckSession: (botId, previousSessionId) => {
+                createCheckSession: (botId, previousSessionId, targetEngine) => {
                     const currentBot = botsService.getBotById(botId);
                     const prev = previousSessionId ? sessionsDb.getSessionById(previousSessionId) : null;
-                    const provider = currentBot?.defaultProvider ?? 'claude';
+                    const provider = targetEngine?.provider ?? currentBot?.defaultProvider ?? 'claude';
+                    const model = targetEngine
+                        ? targetEngine.model
+                        : (prev?.model ?? currentBot?.defaultModel ?? null);
+                    const effort = targetEngine
+                        ? targetEngine.effort
+                        : (prev?.effort ?? currentBot?.defaultEffort ?? null);
                     return createVerifiedBotSession({
                         botId,
                         provider,
-                        model: prev?.model ?? currentBot?.defaultModel ?? null,
-                        effort: prev?.effort ?? currentBot?.defaultEffort ?? null,
+                        model,
+                        effort,
                         permissionMode: resolveAgendaCheckPermissionMode(provider),
                         sessionName: `${currentBot?.name ?? 'Bot'} · 自动复查`,
                     });

@@ -10,11 +10,14 @@ import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog'
 import { PROVIDER_FALLBACK_CATALOG } from '@/shared/providerCatalogFallback';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import type {
+  BotAgendaModelMode,
   BotAutomationSettingsView,
   BotCoordinatorProvider,
   BotDreamModelMode,
+  BotResolvedBackgroundEngine,
   BotSummary,
-  LLMProvider } from '@/shared/types';
+  LLMProvider,
+} from '@/shared/types';
 import { Button, HelpTip, LLMProviderLogo, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
 import { cn, findCatalogModelOption } from '@/shared/utils';
 
@@ -53,8 +56,16 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
   const [dreamModel, setDreamModel] = useState('');
   // Draft custom dreaming reasoning effort when `dreamModelMode === 'custom'`.
   const [dreamEffort, setDreamEffort] = useState('');
-  // Controls visibility of `UnifiedModelPicker` for selecting a custom dreaming model.
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  // Draft model selection strategy for this Bot's autonomous workbench checks.
+  const [agendaModelMode, setAgendaModelMode] = useState<BotAgendaModelMode>('follow_global');
+  // Draft custom agenda check engine provider when `agendaModelMode === 'custom'`.
+  const [agendaProvider, setAgendaProvider] = useState<BotCoordinatorProvider>(bot.defaultProvider);
+  // Draft custom agenda check model id when `agendaModelMode === 'custom'`.
+  const [agendaModel, setAgendaModel] = useState('');
+  // Draft custom agenda check reasoning effort when `agendaModelMode === 'custom'`.
+  const [agendaEffort, setAgendaEffort] = useState('');
+  // Identifies whether `UnifiedModelPicker` is selecting a dreaming or agenda-check custom model.
+  const [pickerTarget, setPickerTarget] = useState<'dream' | 'agenda' | null>(null);
 
   // Draft toggle for autonomous workbench agenda checks.
   const [agendaEnabled, setAgendaEnabled] = useState(false);
@@ -71,17 +82,19 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const isCustomDreamModel = dreamModelMode === 'custom';
+  const isCustomAgendaModel = agendaModelMode === 'custom';
+  const needsModelCatalog = isCustomDreamModel || isCustomAgendaModel;
   const { catalog: modelCatalog, loading: modelsLoading } = useProviderModelCatalog(
     BOT_COORDINATOR_PROVIDERS,
-    isCustomDreamModel,
+    needsModelCatalog,
   );
   const { providerAuthStatus, refreshProviderAuthStatuses } = useProviderAuthStatus();
 
   useEffect(() => {
-    if (isCustomDreamModel) {
+    if (needsModelCatalog) {
       void refreshProviderAuthStatuses([...BOT_COORDINATOR_PROVIDERS]);
     }
-  }, [isCustomDreamModel, refreshProviderAuthStatuses]);
+  }, [needsModelCatalog, refreshProviderAuthStatuses]);
 
   const applyView = useCallback((view: BotAutomationSettingsView) => {
     setServerView(view);
@@ -96,6 +109,10 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
     setQuietStart(view.quietStart);
     setQuietEnd(view.quietEnd);
     setMaxDailyChecksDraft(String(view.maxDailyChecks));
+    setAgendaModelMode(view.agendaModelMode);
+    setAgendaProvider(view.agendaProvider ?? bot.defaultProvider);
+    setAgendaModel(view.agendaModel ?? '');
+    setAgendaEffort(view.agendaEffort ?? '');
   }, [bot.defaultProvider]);
 
   useEffect(() => {
@@ -130,22 +147,67 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
     };
   }, [applyView, bot.botId, loadNonce, t]);
 
-  const providerCatalogEntry = modelCatalog[dreamProvider];
-  const effectiveModelId = dreamModel.trim()
-    || providerCatalogEntry?.DEFAULT
-    || PROVIDER_FALLBACK_CATALOG[dreamProvider]?.defaultModel
-    || '';
-
-  const activeModelOption = useMemo(
-    () => findCatalogModelOption(providerCatalogEntry?.OPTIONS ?? [], effectiveModelId),
-    [effectiveModelId, providerCatalogEntry?.OPTIONS],
+  const resolveModelDisplay = useCallback(
+    (targetProvider: BotCoordinatorProvider, targetModel: string) => {
+      const entry = modelCatalog[targetProvider];
+      const effectiveId = targetModel.trim()
+        || entry?.DEFAULT
+        || PROVIDER_FALLBACK_CATALOG[targetProvider]?.defaultModel
+        || '';
+      const option = findCatalogModelOption(entry?.OPTIONS ?? [], effectiveId);
+      return {
+        effectiveId,
+        option,
+        label: option?.label || effectiveId || t('automation.modelPlaceholder'),
+      };
+    },
+    [modelCatalog, t],
   );
 
-  const displayModelLabel = activeModelOption?.label
-    || effectiveModelId
-    || t('automation.modelPlaceholder');
+  const dreamModelDisplay = useMemo(
+    () => resolveModelDisplay(dreamProvider, dreamModel),
+    [dreamModel, dreamProvider, resolveModelDisplay],
+  );
+
+  const agendaModelDisplay = useMemo(
+    () => resolveModelDisplay(agendaProvider, agendaModel),
+    [agendaModel, agendaProvider, resolveModelDisplay],
+  );
+
+  const formatResolvedEngine = useCallback(
+    (resolved: BotResolvedBackgroundEngine | undefined) => {
+      if (!resolved) {
+        return null;
+      }
+      const parts = [getProviderDisplayName(resolved.provider)];
+      if (resolved.model) {
+        parts.push(resolved.model);
+      }
+      if (resolved.effort) {
+        parts.push(resolved.effort);
+      }
+      return parts.join(' · ');
+    },
+    [],
+  );
 
   const handleModelSelect = useCallback((nextProvider: LLMProvider, nextModel: string) => {
+    if (pickerTarget === 'agenda') {
+      const resolved = COORDINATOR_SET.has(nextProvider)
+        ? (nextProvider as BotCoordinatorProvider)
+        : agendaProvider;
+      setAgendaProvider(resolved);
+      setAgendaModel(nextModel);
+
+      const nextOption = findCatalogModelOption(modelCatalog[resolved]?.OPTIONS ?? [], nextModel);
+      const nextEffortValues = new Set((nextOption?.effort?.values ?? []).map((entry) => entry.value));
+      if (agendaEffort && !nextEffortValues.has(agendaEffort)) {
+        setAgendaEffort('');
+      }
+      setNotice(null);
+      return;
+    }
+
     const resolved = COORDINATOR_SET.has(nextProvider)
       ? (nextProvider as BotCoordinatorProvider)
       : dreamProvider;
@@ -158,7 +220,7 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
       setDreamEffort('');
     }
     setNotice(null);
-  }, [dreamEffort, dreamProvider, modelCatalog]);
+  }, [agendaEffort, agendaProvider, dreamEffort, dreamProvider, modelCatalog, pickerTarget]);
 
   const handleSave = async () => {
     if (isReadOnly || saving) {
@@ -186,6 +248,10 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
         quietStart,
         quietEnd,
         maxDailyChecks,
+        agendaModelMode,
+        agendaProvider: isCustomAgendaModel ? agendaProvider : null,
+        agendaModel: isCustomAgendaModel ? (agendaModel.trim() || null) : null,
+        agendaEffort: isCustomAgendaModel ? (agendaEffort.trim() || null) : null,
         dreamEnabled,
         dreamWindowStart,
         dreamWindowEnd,
@@ -392,12 +458,20 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                   })}
                 </div>
 
+                {!isCustomDreamModel && dreamModelMode === serverView.dreamModelMode && formatResolvedEngine(serverView.resolvedDreamEngine) && (
+                  <p className="truncate text-[11px] text-muted-foreground">
+                    {t('automation.effectiveModelHint', {
+                      engine: formatResolvedEngine(serverView.resolvedDreamEngine),
+                    })}
+                  </p>
+                )}
+
                 {isCustomDreamModel && (
                   <div className="space-y-2 pt-1">
                     <button
                       type="button"
                       disabled={isReadOnly || saving}
-                      onClick={() => setModelPickerOpen(true)}
+                      onClick={() => setPickerTarget('dream')}
                       aria-label={t('automation.dreamCustomModelPickerLabel')}
                       className="flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-input bg-background px-2.5 py-1.5 text-left transition-colors hover:border-border hover:bg-accent/40 disabled:opacity-60"
                     >
@@ -408,17 +482,17 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                         <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                           {getProviderDisplayName(dreamProvider)}
                         </span>
-                        <span className="truncate font-medium text-foreground">{displayModelLabel}</span>
+                        <span className="truncate font-medium text-foreground">{dreamModelDisplay.label}</span>
                       </div>
                       <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
                     </button>
 
                     <ReasoningEffortControl
-                      key={`${dreamProvider}:${effectiveModelId}`}
+                      key={`dream:${dreamProvider}:${dreamModelDisplay.effectiveId}`}
                       variant="compact"
                       value={dreamEffort || DEFAULT_EFFORT_VALUE}
-                      options={activeModelOption?.effort?.values ?? []}
-                      modelDefaultEffort={activeModelOption?.effort?.default}
+                      options={dreamModelDisplay.option?.effort?.values ?? []}
+                      modelDefaultEffort={dreamModelDisplay.option?.effort?.default}
                       onChange={(nextEffort) => {
                         setDreamEffort(nextEffort === DEFAULT_EFFORT_VALUE ? '' : nextEffort);
                         setNotice(null);
@@ -562,6 +636,91 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                   className="box-border h-8 w-16 shrink-0 rounded-lg border border-border bg-background px-2 text-center text-xs font-medium tabular-nums text-foreground outline-none [appearance:textfield] focus:border-primary disabled:opacity-60 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 />
               </div>
+
+              {/* Per-Bot Agenda Check Model selector: 3-column segmented control */}
+              <div className="space-y-2 border-t border-border/50 pt-3">
+                <span className="block text-[11px] font-medium text-muted-foreground">
+                  {t('automation.agendaModelModeLabel')}
+                </span>
+                <div className="grid grid-cols-3 gap-1 rounded-lg border border-border/75 bg-muted/40 p-1">
+                  {(
+                    [
+                      { value: 'follow_global', label: t('automation.dreamModelFollowGlobal') },
+                      { value: 'bot_default', label: t('automation.dreamModelFollowBot') },
+                      { value: 'custom', label: t('automation.dreamModelCustom') },
+                    ] as const
+                  ).map((option) => {
+                    const selected = agendaModelMode === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        disabled={isReadOnly || saving}
+                        aria-pressed={selected}
+                        title={option.label}
+                        onClick={() => {
+                          setAgendaModelMode(option.value);
+                          setNotice(null);
+                        }}
+                        className={cn(
+                          'min-w-0 truncate rounded-md px-1.5 py-1.5 text-center text-[11px] font-medium transition-colors disabled:opacity-60 sm:px-2 sm:text-xs',
+                          selected
+                            ? 'bg-background text-primary shadow-xs ring-1 ring-border/70'
+                            : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {!isCustomAgendaModel && agendaModelMode === serverView.agendaModelMode && formatResolvedEngine(serverView.resolvedAgendaEngine) && (
+                  <p className="truncate text-[11px] text-muted-foreground">
+                    {t('automation.effectiveModelHint', {
+                      engine: formatResolvedEngine(serverView.resolvedAgendaEngine),
+                    })}
+                  </p>
+                )}
+
+                {isCustomAgendaModel && (
+                  <div className="space-y-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={isReadOnly || saving}
+                      onClick={() => setPickerTarget('agenda')}
+                      aria-label={t('automation.agendaCustomModelPickerLabel')}
+                      className="flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-input bg-background px-2.5 py-1.5 text-left transition-colors hover:border-border hover:bg-accent/40 disabled:opacity-60"
+                    >
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border/60 bg-muted/40">
+                        <LLMProviderLogo provider={agendaProvider} className="h-3.5 w-3.5" />
+                      </span>
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-xs">
+                        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          {getProviderDisplayName(agendaProvider)}
+                        </span>
+                        <span className="truncate font-medium text-foreground">{agendaModelDisplay.label}</span>
+                      </div>
+                      <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    </button>
+
+                    <ReasoningEffortControl
+                      key={`agenda:${agendaProvider}:${agendaModelDisplay.effectiveId}`}
+                      variant="compact"
+                      value={agendaEffort || DEFAULT_EFFORT_VALUE}
+                      options={agendaModelDisplay.option?.effort?.values ?? []}
+                      modelDefaultEffort={agendaModelDisplay.option?.effort?.default}
+                      onChange={(nextEffort) => {
+                        setAgendaEffort(nextEffort === DEFAULT_EFFORT_VALUE ? '' : nextEffort);
+                        setNotice(null);
+                      }}
+                      label={t('automation.dreamEffortLabel')}
+                      disabled={isReadOnly || saving}
+                      className="pt-1"
+                    />
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </section>
@@ -653,16 +812,24 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
 
       <UnifiedModelPicker
         wrapperClassName="z-[10000]"
-        open={modelPickerOpen}
-        onOpenChange={setModelPickerOpen}
-        provider={dreamProvider}
-        model={effectiveModelId}
+        open={pickerTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPickerTarget(null);
+          }
+        }}
+        provider={pickerTarget === 'agenda' ? agendaProvider : dreamProvider}
+        model={pickerTarget === 'agenda' ? agendaModelDisplay.effectiveId : dreamModelDisplay.effectiveId}
         providerModelCatalog={modelCatalog}
         allowedProviders={BOT_COORDINATOR_PROVIDERS}
         providerAuthStatus={providerAuthStatus}
         loading={modelsLoading}
         onSelect={handleModelSelect}
-        dialogTitle={t('automation.dreamCustomModelPickerLabel')}
+        dialogTitle={
+          pickerTarget === 'agenda'
+            ? t('automation.agendaCustomModelPickerLabel')
+            : t('automation.dreamCustomModelPickerLabel')
+        }
       />
     </div>
   );

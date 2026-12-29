@@ -28,7 +28,10 @@ import type {
 } from '@/shared/types.js';
 
 import { appendBotActivity } from './bot-activity.store.js';
-import { getBotConsolidationSettingsView } from './bot-consolidation-settings.service.js';
+import {
+  getBotConsolidationSettingsView,
+  resolveBotBackgroundEngine,
+} from './bot-consolidation-settings.service.js';
 
 const DEFAULT_TITLE_TIMEOUT_MS = 15_000;
 const MAX_PROMPT_INPUT_CHARS = 600;
@@ -70,14 +73,13 @@ type BotTitlePromptRunner = (
 type BotTitleTargetEngine = {
   provider: BotCoordinatorProvider;
   model: string | null;
-  effort: 'low';
+  effort: string | null;
 };
 
 /**
- * Resolves which provider/model generates a Bot session title:
- * - follows `bot_consolidation_settings` when `mode === 'custom'`;
- * - otherwise falls back to the Bot's own `defaultProvider` / `defaultModel`;
- * - always forces reasoning effort to `'low'` for low latency and token cost.
+ * Resolves which provider/model/effort generates a Bot session title via the unified
+ * global background engine resolver (`overrides.title_generation` -> global default ->
+ * Bot foreground engine, defaulting effort to `'low'`).
  *
  * Consumed by `generateBotSessionTitle` and unit tests.
  */
@@ -85,17 +87,19 @@ export function resolveBotTitleTargetEngine(
   bot: Pick<BotRecord, 'defaultProvider' | 'defaultModel'>,
   consolidationSettings: BotConsolidationSettingsView = getBotConsolidationSettingsView(),
 ): BotTitleTargetEngine {
-  if (consolidationSettings.mode === 'custom' && consolidationSettings.provider) {
-    return {
-      provider: consolidationSettings.provider,
-      model: consolidationSettings.model?.trim() || null,
-      effort: FORCED_TITLE_EFFORT,
-    };
-  }
+  const resolved = resolveBotBackgroundEngine({
+    bot: {
+      defaultProvider: bot.defaultProvider,
+      defaultModel: bot.defaultModel,
+      defaultEffort: null,
+    },
+    taskKind: 'title_generation',
+    globalSettings: consolidationSettings,
+  });
   return {
-    provider: bot.defaultProvider,
-    model: bot.defaultModel?.trim() || null,
-    effort: FORCED_TITLE_EFFORT,
+    provider: resolved.provider,
+    model: resolved.model,
+    effort: resolved.effort ?? FORCED_TITLE_EFFORT,
   };
 }
 

@@ -2680,15 +2680,41 @@ export type BotEmbeddingSettingsView = {
   envConfigured: boolean;
 };
 
-/** Mode selecting whether background Bot memory consolidation follows each Bot or uses a fixed engine. */
+/** Mode selecting whether background Bot tasks follow each Bot or use a fixed global engine. */
 export type BotConsolidationEngineMode = 'bot_default' | 'custom';
 
-/** Global Bot memory consolidation engine settings returned by `/api/bots/settings/consolidation`. */
+/** Distinct background LLM task kinds configurable under global Bot background settings. */
+export type BotBackgroundTaskKind = 'consolidation' | 'dream' | 'agenda_check' | 'title_generation';
+
+/** Mode selecting whether one global background task inherits the default, follows each Bot, or uses a custom engine. */
+export type BotBackgroundTaskOverrideMode = 'follow_default' | 'bot_default' | 'custom';
+
+/** Global per-task background engine override returned by `/api/bots/settings/consolidation`. */
+export type BotBackgroundTaskOverride = {
+  mode: BotBackgroundTaskOverrideMode;
+  provider: BotCoordinatorProvider | null;
+  model: string | null;
+  effort: string | null;
+};
+
+/** Map of global per-task overrides for all Bot background LLM task kinds. */
+export type BotBackgroundTaskOverrides = Record<BotBackgroundTaskKind, BotBackgroundTaskOverride>;
+
+/** Resolved effective engine/model/effort for a Bot background task, plus which tier produced it. */
+export type BotResolvedBackgroundEngine = {
+  provider: BotCoordinatorProvider;
+  model: string | null;
+  effort: string | null;
+  source: 'bot_custom' | 'global_override' | 'global_default' | 'bot_default';
+};
+
+/** Global Bot background engine settings returned by `/api/bots/settings/consolidation`. */
 export type BotConsolidationSettingsView = {
   mode: BotConsolidationEngineMode;
   provider: BotCoordinatorProvider | null;
   model: string | null;
   effort: string | null;
+  overrides: BotBackgroundTaskOverrides;
 };
 
 /** Payload accepted by `PUT /api/bots/settings/consolidation`. */
@@ -2697,12 +2723,21 @@ export type UpdateBotConsolidationSettingsPayload = {
   provider?: BotCoordinatorProvider | null;
   model?: string | null;
   effort?: string | null;
+  overrides?: Partial<Record<BotBackgroundTaskKind, {
+    mode: BotBackgroundTaskOverrideMode;
+    provider?: BotCoordinatorProvider | null;
+    model?: string | null;
+    effort?: string | null;
+  }>>;
 };
 
 //----------------- BOT MEMORY DREAMING, AUTOMATION & ACTIVITY ------------
 
 /** Per-Bot dreaming model selection mode. */
 export type BotDreamModelMode = 'follow_consolidation' | 'bot_default' | 'custom';
+
+/** Per-Bot autonomous workbench check model selection mode. */
+export type BotAgendaModelMode = 'follow_global' | 'bot_default' | 'custom';
 
 /** Lightweight summary of a scheduled job bound to a Bot. */
 export type BotBoundScheduledJobSummary = {
@@ -2726,6 +2761,11 @@ export type BotAutomationSettingsView = {
   maxDailyChecks: number;
   dailyRuns: number;
   lastCheckAt: number | null;
+  agendaModelMode: BotAgendaModelMode;
+  agendaProvider: BotCoordinatorProvider | null;
+  agendaModel: string | null;
+  agendaEffort: string | null;
+  resolvedAgendaEngine: BotResolvedBackgroundEngine;
   dreamEnabled: boolean;
   dreamWindowStart: string;
   dreamWindowEnd: string;
@@ -2733,6 +2773,7 @@ export type BotAutomationSettingsView = {
   dreamProvider: BotCoordinatorProvider | null;
   dreamModel: string | null;
   dreamEffort: string | null;
+  resolvedDreamEngine: BotResolvedBackgroundEngine;
   boundJobs: BotBoundScheduledJobSummary[];
 };
 
@@ -2743,6 +2784,10 @@ export type UpdateBotAutomationSettingsPayload = {
   quietStart?: string;
   quietEnd?: string;
   maxDailyChecks?: number;
+  agendaModelMode?: BotAgendaModelMode;
+  agendaProvider?: BotCoordinatorProvider | null;
+  agendaModel?: string | null;
+  agendaEffort?: string | null;
   dreamEnabled?: boolean;
   dreamWindowStart?: string;
   dreamWindowEnd?: string;

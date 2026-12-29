@@ -21,10 +21,10 @@
 | --- | --- |
 | `bots` | Bot 元数据（`bot_id`、`project_path`、`slug`、`name`、`default_provider`/`model`/`effort`、`permission_mode`、`soul_prompt`、`working_state_json`、`status`） |
 | `bot_profile_proposals` | 人设提案记录（`proposal_id`、来源会话、人设哈希、`applied_at`、`notified`）；带 `proposalId` 更新时同事务落库，重复确认不重写，缺记录显示 `unknown` |
-| `bot_agenda_settings` / `bot_agenda_items` / `bot_agenda_events` | 工作台议程、自主复查（免打扰、每日上限）与单 Bot 定时梦境配置；项目归档或 Bot 失活时触发器停用巡检与梦境并释放租约、取消待发重试 |
+| `bot_agenda_settings` / `bot_agenda_items` / `bot_agenda_events` | 工作台议程、自主复查（免打扰、每日上限、`agenda_model_mode`/自定义模型）与单 Bot 定时梦境配置；项目归档或 Bot 失活时触发器停用巡检与梦境并释放租约、取消待发重试 |
 | `sessions.{bot_id, bot_l0_snapshot}` | 会话绑定与冻结的静态交互指引快照 |
 | `scheduled_jobs.bot_id` / `scheduled_job_runs.launched_at` | Bot 定时任务归属与启动许可盖戳 |
-| `app_config`（`bot_memory_embedding_settings` / `bot_consolidation_settings`） | 全局 Embedding 检索与后台日常整理/标题引擎配置 |
+| `app_config`（`bot_memory_embedding_settings` / `bot_consolidation_settings`） | 全局 Embedding 检索与默认后台引擎配置（含按行为 `overrides`：`consolidation` / `dream` / `agenda_check` / `title_generation`） |
 | `bot_telemetry_daily` | 纯本地日聚合功能遥测（梦境、议程复查、召回、撤销、Embedding 与外部知识库，90 天滚动清理，零外传） |
 
 ### 工作区文件（`<projectPath>/.bot/`）
@@ -116,16 +116,16 @@
 
 ### 议程与自主复查
 
-- 自主复查默认关闭，可在工作台顶栏或 Bot 配置页按 Bot 开关并配置免打扰时段（默认 `22:00–08:00`）与每日上限（默认 `12`，范围 `1–48`）。
+- 自主复查默认关闭，可在工作台顶栏或 Bot 配置页按 Bot 开关并配置免打扰时段（默认 `22:00–08:00`）、每日上限（默认 `12`，范围 `1–48`）与复查模型（`agenda_model_mode`：`follow_global` / `bot_default` / `custom`，默认 `follow_global`）。
 - `resolve` 支持 `completed`、`dropped` 与 `dismissed`（误建/串任务清理，不留记忆）；`dropped` 不再无条件写长期记忆，而是通过工作台上下文自动注入近 14 天已否决待办防复发，仅在显式提供且通过卫生校验的 `decisionFact` 时才写入长期决策记忆。
-- 到期项合并至专用复用会话（7 天轮转），经 `runDetachedChatTurn` 降权为真只读（`plan` 或 Codex `read-only` 沙盒）并启用 `autoDenyPermissionRequests: true`。
+- 到期项合并至专用复用会话（7 天轮转；切 `provider` 时立即归档轮换，同 `provider` 改 `model`/`effort` 时同步更新复用会话），经 `runDetachedChatTurn` 降权为真只读（`plan` 或 Codex `read-only` 沙盒）并启用 `autoDenyPermissionRequests: true`。
 - 提示词将议程 JSON 隔离于随机 `nonce` 的 `<agenda_items_data>` 边界内；运行中关闭开关会主动 `abortSessionRun`，不计失败次数并记 `preempted`。
 - 支持忙时退让、5/15/60 分钟退避熔断与免打扰通知重试，结论与配额触顶记入 `.bot/activity.jsonl`。
 
 ### 自动标题（`BotTitleGenerator`）
 
 - 交互首轮同步以剥离信封后的首句写入回落标题（`source='content'`）。
-- 后台复用 `bot_consolidation_settings` 整理模型且强制 `effort=low` 经 `runEphemeralAgentPrompt` 生成短标题并写入 `source='ai'`；高优先级保护规则防止被 `engine`/`content` 覆盖。
+- 后台经 `resolveBotBackgroundEngine` 统一解析（优先全局 `overrides.title_generation`，其次全局默认后台引擎，最后回落 Bot 主引擎；继承共享默认时 `effort` 保持 `low`），调用 `runEphemeralAgentPrompt` 生成短标题并写入 `source='ai'`；高优先级保护规则防止被 `engine`/`content` 覆盖。
 
 ### 增量整理（`BotAutoConsolidator`）
 

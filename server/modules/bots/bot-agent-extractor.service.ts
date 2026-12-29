@@ -37,7 +37,10 @@ import type {
 } from '@/shared/types.js';
 import { isBotConsolidationCompactionNoise } from '@/shared/utils.js';
 
-import { getBotConsolidationSettingsView } from './bot-consolidation-settings.service.js';
+import {
+  getBotConsolidationSettingsView,
+  resolveBotBackgroundEngine,
+} from './bot-consolidation-settings.service.js';
 import { stripLeadingMemoryDiaryDate } from './bot-memory-manager.service.js';
 import { botWorkspaceStore } from './bot-workspace.store.js';
 
@@ -651,12 +654,14 @@ export function createAgentConsolidationExtractor(
 
     const { systemPrompt, userPrompt, allowedRecordIds } = buildAgentConsolidationPrompts(context);
     const consolidationSettings = getSettings();
-    const useCustomEngine = consolidationSettings.mode === 'custom' && consolidationSettings.provider !== null;
-    const targetProvider = useCustomEngine ? consolidationSettings.provider! : context.bot.defaultProvider;
-    const targetModel = useCustomEngine ? consolidationSettings.model : context.bot.defaultModel;
-    const targetEffort = useCustomEngine
-      ? (consolidationSettings.effort ?? resolveConsolidationEffort(targetProvider, null))
-      : resolveConsolidationEffort(context.bot.defaultProvider, context.bot.defaultEffort);
+    const resolved = resolveBotBackgroundEngine({
+      bot: context.bot,
+      taskKind: 'consolidation',
+      globalSettings: consolidationSettings,
+    });
+    const targetProvider = resolved.provider;
+    const targetModel = resolved.model;
+    const targetEffort = resolved.effort;
     // Only reuse the active conversation's resident process when the consolidation engine
     // matches the Bot's foreground provider.
     const sourceSessionId = targetProvider === context.bot.defaultProvider ? context.sessionId : undefined;

@@ -1098,6 +1098,10 @@ export const runMigrations = (db: Database) => {
     addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'dream_provider', 'TEXT');
     addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'dream_model', 'TEXT');
     addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'dream_effort', 'TEXT');
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'agenda_model_mode', "TEXT NOT NULL DEFAULT 'follow_global'");
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'agenda_provider', 'TEXT');
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'agenda_model', 'TEXT');
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'agenda_effort', 'TEXT');
     db.exec(`
       DROP TRIGGER IF EXISTS suspend_project_agenda;
       DROP TRIGGER IF EXISTS suspend_bot_agenda;
