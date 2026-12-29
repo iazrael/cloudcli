@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -241,6 +242,24 @@ test('post-create checks native copy separately from simulated platform decision
   fs.copyFileSync(path.join(mainDir, 'package-lock.json'), path.join(wtDir, 'package-lock.json'));
   fs.writeFileSync(path.join(mainDir, 'node_modules', 'marker.txt'), 'main');
 
+  // Probe the same volume independently: default copy failure on an APFS-capable
+  // host is a regression, while a filesystem that rejects cloning must fall back.
+  let canClone = false;
+  if (process.platform === 'darwin') {
+    const source = path.join(base, 'probe-source');
+    const dest = path.join(base, 'probe-dest');
+    fs.mkdirSync(source);
+    fs.writeFileSync(path.join(source, 'marker'), 'probe');
+    const probe = spawnSync('cp', ['-Rc', source, dest], { encoding: 'utf8' });
+    assert.ifError(probe.error);
+    assert.equal(probe.signal, null);
+    canClone = probe.status === 0;
+    if (canClone) {
+      assert.equal(fs.readFileSync(path.join(dest, 'marker'), 'utf8'), 'probe');
+    }
+    t.diagnostic('native copy capability: ' + canClone);
+  }
+
   let ciCalls = 0;
   let setupCalls = 0;
   const result = syncWorktreeDeps({
@@ -253,14 +272,14 @@ test('post-create checks native copy separately from simulated platform decision
     log: () => {},
   });
   t.diagnostic('native ' + process.platform + ': ' + result.strategy);
-  if (process.platform === 'darwin' && result.strategy === 'apfs-clone') {
+  assert.equal(result.strategy, canClone ? 'apfs-clone' : 'npm-ci');
+  if (canClone) {
     assert.equal(ciCalls, 0);
     assert.equal(setupCalls, 1);
     fs.writeFileSync(path.join(wtDir, 'node_modules', 'marker.txt'), 'edited');
     assert.equal(fs.readFileSync(path.join(mainDir, 'node_modules', 'marker.txt'), 'utf8'), 'main');
   } else {
-    // A Darwin host may use a non-APFS fixture volume; failed copy must fall back.
-    assert.equal(result.strategy, 'npm-ci');
+    // A Darwin host may use a volume that rejects cloning; must fall back.
     assert.equal(ciCalls, 1);
     assert.equal(setupCalls, 0);
   }
