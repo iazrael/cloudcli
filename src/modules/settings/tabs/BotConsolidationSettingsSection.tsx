@@ -581,24 +581,9 @@ export function BotConsolidationSettingsSection() {
             )}
           </div>
 
-          {/* Footer actions */}
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/20 px-4 py-2.5">
-            <div className="min-w-0 flex-1">
-              {notice && (
-                <p
-                  role={notice.kind === 'error' ? 'alert' : 'status'}
-                  className={cn(
-                    'truncate text-xs',
-                    notice.kind === 'error'
-                      ? 'text-destructive'
-                      : 'text-emerald-700 dark:text-emerald-300',
-                  )}
-                >
-                  {notice.text}
-                </p>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
+          {/* Footer actions + save/reset notice */}
+          <div className="space-y-2.5 bg-muted/20 px-4 py-3">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               {hasSavedCustomSettings && (
                 <Button
                   type="button"
@@ -623,6 +608,19 @@ export function BotConsolidationSettingsSection() {
                 {t('botConsolidation.saveButton')}
               </Button>
             </div>
+            {notice && (
+              <p
+                role={notice.kind === 'error' ? 'alert' : 'status'}
+                className={cn(
+                  'text-xs',
+                  notice.kind === 'error'
+                    ? 'text-destructive'
+                    : 'text-emerald-700 dark:text-emerald-300',
+                )}
+              >
+                {notice.text}
+              </p>
+            )}
           </div>
         </div>
       )}

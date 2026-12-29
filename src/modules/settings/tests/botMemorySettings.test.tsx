@@ -382,6 +382,77 @@ describe('BotMemorySettingsTab', () => {
     });
   });
 
+  it('renders consolidation save/error notice on its own non-truncated row below wrapping action buttons', async () => {
+    vi.spyOn(api.bots, 'getEmbeddingSettings').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          settings: {
+            enabled: false,
+            endpointUrl: '',
+            model: '',
+            timeoutMs: 8000,
+            minVectorCosine: 0.3,
+            hasApiKey: false,
+            apiKeyPreview: null,
+            source: 'none',
+            envConfigured: false,
+          },
+        },
+      }),
+    );
+
+    vi.spyOn(api.bots, 'getConsolidationSettings').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          settings: {
+            mode: 'custom',
+            provider: 'zcode',
+            model: 'glm-5.3-flash',
+            effort: 'low',
+          },
+        },
+      }),
+    );
+
+    vi.spyOn(api.bots, 'updateConsolidationSettings')
+      .mockResolvedValueOnce(
+        jsonResponse({
+          success: true,
+          data: {
+            settings: {
+              mode: 'custom',
+              provider: 'zcode',
+              model: 'glm-5.3-flash',
+              effort: 'low',
+            },
+          },
+        }),
+      )
+      .mockRejectedValueOnce(new Error('save boom'));
+
+    render(<BotMemorySettingsTab />);
+
+    const saveBtn = await screen.findByRole('button', { name: /botConsolidation\.saveButton/i });
+    const resetBtn = await screen.findByRole('button', { name: /botConsolidation\.resetButton/i });
+    const actionsRow = saveBtn.parentElement;
+    expect(actionsRow?.contains(resetBtn)).toBe(true);
+    expect(actionsRow?.className).toContain('flex-wrap');
+
+    fireEvent.click(saveBtn);
+    const saveNotice = await screen.findByRole('status');
+    expect(saveNotice.textContent).toContain('botConsolidation.saveSuccess');
+    expect(saveNotice.className).not.toContain('truncate');
+    expect(actionsRow?.contains(saveNotice)).toBe(false);
+    expect(saveNotice.parentElement?.contains(actionsRow ?? null)).toBe(true);
+
+    fireEvent.click(saveBtn);
+    const errorNotice = await screen.findByRole('alert');
+    expect(errorNotice.textContent).toContain('save boom');
+    expect(errorNotice.className).not.toContain('truncate');
+  });
+
   it('displays external knowledge base status and runs live connectivity probe in Retrieval sub-tab', async () => {
     vi.spyOn(api.bots, 'getEmbeddingSettings').mockResolvedValue(
       jsonResponse({
