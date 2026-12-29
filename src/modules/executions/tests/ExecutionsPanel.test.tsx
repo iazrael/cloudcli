@@ -31,15 +31,17 @@ vi.mock('@/shared/api', () => ({
   } },
 }));
 
-it('renders the effort short label in the provider · model chip when dispatched with effort', async () => {
+it('renders the provider logo and effort short label in the model chip when dispatched with effort', async () => {
   vi.spyOn(api.executions, 'list').mockResolvedValueOnce(Response.json({ tasks: [
     { taskId: 'eff', state: 'running', provider: 'zcode', model: 'GLM-5.3-Flash', effort: 'medium', promptPreview: 'with effort' },
     { taskId: 'plain', state: 'running', provider: 'zcode', model: 'GLM-5.3-Flash', promptPreview: 'no effort' },
   ] }));
   render(<ExecutionsPanel projectPath="/repo" />);
-  expect(await screen.findByText('zcode · GLM-5.3-Flash · Med')).toBeTruthy();
-  // Dispatched without effort: the chip stays provider · model only.
-  expect(screen.getByText('zcode · GLM-5.3-Flash')).toBeTruthy();
+  expect(await screen.findByText('GLM-5.3-Flash · Med')).toBeTruthy();
+  // Dispatched without effort: the chip stays model only, paired with the provider icon.
+  expect(screen.getByText('GLM-5.3-Flash')).toBeTruthy();
+  expect(screen.getAllByRole('img', { name: 'ZCode' })).toHaveLength(2);
+  expect(screen.queryByText(/zcode\s*·/i)).toBeNull();
 });
 
 it('drops the stop-confirmation copy and flags unverified finished tasks with a warning color', async () => {

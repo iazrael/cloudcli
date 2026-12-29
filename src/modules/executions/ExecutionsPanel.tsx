@@ -4,7 +4,7 @@ import { GitBranch, GitMerge, X, RefreshCw, Square, Trash2 } from 'lucide-react'
 
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
 import { api } from '@/shared/api';
-import { formatAnyEffortLabel, useConfirmDialog } from '@/shared/ui';
+import { formatAnyEffortLabel, LLMProviderLogo, useConfirmDialog } from '@/shared/ui';
 import { formatWorkspaceProjectLabel } from '@/shared/utils';
 import type { ExecutionTaskView, Project } from '@/shared/types';
 
@@ -341,8 +341,12 @@ export function ExecutionTaskPanel({
                     )}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase" title={task.model}>
-                          {task.provider} · {task.model}{task.effort ? ` · ${formatAnyEffortLabel(tChat, task.effort)}` : ''}
+                        <span
+                          className="inline-flex items-center gap-1.5 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase"
+                          title={`${task.provider} · ${task.model}`}
+                        >
+                          <LLMProviderLogo provider={task.provider} className="h-3.5 w-3.5 shrink-0" />
+                          <span>{task.model}{task.effort ? ` · ${formatAnyEffortLabel(tChat, task.effort)}` : ''}</span>
                         </span>
                         {/* stopConfirmed is an internal safety gate, not copy: only signal it visually when a
                             finished task was never verified (server restarted mid-run, orphan process risk). */}
