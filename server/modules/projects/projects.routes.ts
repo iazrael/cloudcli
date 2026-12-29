@@ -183,7 +183,7 @@ router.post(
 
 /**
  * - `force` not set / false: archive project in DB only (`isArchived` = 1; hidden from active list).
- * - `force=true`: remove DB row, delete session rows for that path, remove all `*.jsonl` under the Claude project dir.
+ * - `force=true`: reject projects containing retired provider history; otherwise remove the project, its session rows, and provider storage.
  */
 router.delete(
   '/:projectId',

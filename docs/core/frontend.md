@@ -11,6 +11,8 @@ Bot 列表和会话栏通过 Bot 摘要读取议程未读提醒数（`agendaUnre
 
 聊天和定时任务的多行输入框共用 `src/shared/utils.ts` 中的 `resizeComposerTextarea`，按行高、内边距和最大高度计算尺寸，保留滚动位置。聊天输入框紧凑态高度上限为移动端 3 行（`5.5rem`）/ 桌面端 6 行（`10rem`），iOS 虚拟键盘态不超过 `5.5rem`，超过 2 行时显示全屏编辑按钮。
 
+旧 Cursor 历史列表使用通用归档图标，不再包含专属品牌图标；桌面环境菜单仅保留 VS Code 编辑器入口。
+
 ## Antigravity 聊天与账户
 
 聊天框打开会话和回合结束时加载该会话的模型目录。切换前可从新聊天目录读取目标模型的独立档位，切换后以当前会话公布的档位为准。会话独有的选项不写入新聊天偏好。思考文字复用可折叠的 Reasoning 组件和展示开关。设置页分别展示本地凭据、最近一次握手验证、需要登录和未知状态。数据来源见 [Provider 架构](providers.md#antigravity-原生模型和账户)。
@@ -31,7 +33,7 @@ React 18 + TypeScript + Vite 7（`vite.config.js`，别名 `@` → `src/`，`@sh
 | --- | --- | --- |
 | `WebSocketContext` | `src/shared/context/WebSocketContext.tsx` | WS 单例；帧同步分发给订阅者，**帧不进 React state**；帧类型 `ServerEvent` 定义在 `src/shared/types.ts`，此处只 re-export |
 | `AuthContext` | `src/modules/auth/context/AuthContext.tsx` | token、登录态 |
-| `ThemeContext` / `UiPreferencesContext` | `src/shared/context/` | 主题与 UI 偏好（`userSettings.ts` 统一读写：服务端 `auth.db` 是 source of truth，localStorage 只做首屏镜像；主题、语言、六家引擎权限、代码编辑器设置、`uiPreferences` 开关包、聊天消息字体偏好 `chatFontFamily`、内置终端字号 `terminalFontSize` 都归它） |
+| `ThemeContext` / `UiPreferencesContext` | `src/shared/context/` | 主题与 UI 偏好（`userSettings.ts` 统一读写：服务端 `auth.db` 是 source of truth，localStorage 只做首屏镜像；主题、语言、在役引擎权限、代码编辑器设置、`uiPreferences` 开关包、聊天消息字体偏好 `chatFontFamily`、内置终端字号 `terminalFontSize` 都归它） |
 | `SessionProtectionContext` | `src/shared/context/SessionProtectionContext.tsx` | 会话保护 / PWA 冷启动恢复 |
 | `ProjectsStateContext` | `src/modules/project-workspace/context/ProjectsStateContext.tsx` | 项目/会话列表（消费 `session_upserted` 等侧边栏 WS 帧） |
 | `PermissionContext` | `src/modules/chat/context/PermissionContext.tsx` | 聊天权限批准 |

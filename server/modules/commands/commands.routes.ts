@@ -3,6 +3,8 @@ import path from "path";
 
 import express from "express";
 
+import { ACTIVE_LLM_PROVIDERS, isRetiredProvider, PROVIDER_RETIRED_MESSAGE } from "@/shared/index.js";
+
 import { createCommandsService } from "./commands.service.js";
 import type { CommandsService } from "./commands.service.js";
 
@@ -10,6 +12,7 @@ type CommandsRouterDependencies = {
   fileSystem: typeof import('node:fs/promises');
   homeDirectory(): string;
   commandsService?: CommandsService;
+  getSessionProvider?: (sessionId: string) => string | undefined;
   appRoot: string;
   models: typeof import('../providers/index.js').providerModelsService;
   tokenUsage?: typeof import('../providers/index.js').providerTokenUsageService;
@@ -54,11 +57,8 @@ const providerTokenUsageService = dependencies.tokenUsage;
 const process = dependencies.runtime;
 const router = express.Router();
 
-const MODEL_PROVIDERS = ["claude", "cursor", "codex", "opencode", "zcode", "antigravity"];
-
 const MODEL_PROVIDER_LABELS = {
   claude: "Claude",
-  cursor: "Cursor",
   codex: "Codex",
   opencode: "OpenCode",
   zcode: "ZCode",
@@ -71,7 +71,7 @@ const readModelProvider = (value) => {
   }
 
   const normalized = value.trim().toLowerCase();
-  return MODEL_PROVIDERS.includes(normalized) ? normalized : "claude";
+  return ACTIVE_LLM_PROVIDERS.includes(normalized) ? normalized : "claude";
 };
 
 /**
@@ -538,6 +538,12 @@ router.post("/execute", async (req, res) => {
       return res.status(400).json({
         error: "Command name is required",
       });
+    }
+
+    const requestedProvider = typeof context?.provider === "string" ? context.provider.trim().toLowerCase() : context?.provider;
+    const sessionId = typeof context?.sessionId === "string" ? context.sessionId.trim() : "";
+    if (isRetiredProvider(requestedProvider) || (sessionId && isRetiredProvider(dependencies.getSessionProvider?.(sessionId)))) {
+      return res.status(410).json({ code: "PROVIDER_RETIRED", error: PROVIDER_RETIRED_MESSAGE });
     }
 
     // Handle built-in commands

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 
+import { sessionsDb } from '@/modules/database/index.js';
 import { providerModelsService, providerTokenUsageService } from '@/modules/providers/index.js';
 import { findApplicationRoot, getModuleDirectory } from '@/shared/utils.js';
 
@@ -20,6 +21,7 @@ export const commandsRoutes = createCommandsRouter({
   commandsService,
   appRoot: findApplicationRoot(getModuleDirectory(import.meta.url)),
   models: providerModelsService,
+  getSessionProvider: id => sessionsDb.getSessionById(id)?.provider,
   tokenUsage: providerTokenUsageService,
   runtime: {
     uptime: process.uptime,

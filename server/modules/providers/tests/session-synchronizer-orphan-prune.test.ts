@@ -77,9 +77,14 @@ test('pruneOrphanedSessions removes deleted Antigravity per-session brain trees 
           sessionsDb.createSession(liveDbOnlyId, 'antigravity', projectPath, 'Live DB Session', undefined, undefined, liveDbOnlyTranscriptPath);
           sessionsDb.createSession(liveTranscriptId, 'antigravity', projectPath, 'Live Transcript Session', undefined, undefined, liveTranscriptPath);
 
+          // No file remains, but the old app row must survive a fresh discovery pass.
+          sessionsDb.createSession('old-cursor', 'cursor', projectPath, 'Keep this title', undefined, undefined, path.join(tempRoot, 'cursor', 'gone.jsonl'));
+          const priorRow = sessionsDb.getSessionById('old-cursor');
+          assert.equal(priorRow?.provider, 'cursor');
           const result = await sessionSynchronizerService.synchronizeSessions();
           assert.equal(result.failures.length, 0);
           assert.equal(result.prunedOrphans, 1);
+          assert.deepEqual(sessionsDb.getSessionById('old-cursor'), priorRow);
           assert.equal(sessionsDb.getSessionById(orphanId), null, 'deleted Antigravity session should be pruned');
           assert.ok(sessionsDb.getSessionById(liveDbOnlyId), 'session with durable conversation DB must be kept');
           assert.ok(sessionsDb.getSessionById(liveTranscriptId), 'session with transcript file must be kept');

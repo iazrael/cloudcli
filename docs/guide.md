@@ -103,7 +103,8 @@ Reverse-proxy the main domain to the server port and the preview domain to loopb
 - **Claude Code**: install `claude` and sign in, or set an API key / `CLAUDE_CODE_OAUTH_TOKEN`.
 - **ZCode**: works with the ZCode desktop app or standalone CLI.
 - **Antigravity / OpenCode**: install and sign in with `agy` or `opencode` v2 on the host machine.
-- **Cursor**: standalone interactive chat only (install and sign in with the `cursor-agent` / `cursor` CLI); does not support multi-agent orchestration or workspace Bots.
+
+**Upgrading from a version with Cursor Agent?** Existing indexed sessions open read-only; their native transcripts must still be on disk. New chats and resuming via Cursor Agent are unavailable. Select another engine for a new conversation; CloudCLI does not convert old sessions. The desktop Cursor editor integration has also been removed. The regular Shell and VS Code integration remain available.
 
 <details>
 <summary>Model picker, permissions, and single-engine chat screenshots</summary>

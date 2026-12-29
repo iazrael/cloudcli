@@ -1,3 +1,4 @@
+import { assertProviderNotRetired } from '@/shared/index.js';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -228,6 +229,7 @@ function parseWorkingStateJson(raw: string): BotWorkingState {
 }
 
 function validateCoordinatorProvider(provider: string | undefined): BotCoordinatorProvider {
+  assertProviderNotRetired(provider);
   const candidate = (provider ?? 'zcode') as BotCoordinatorProvider;
   if (!COORDINATOR_PROVIDERS.has(candidate)) {
     throw new AppError(`Unsupported Bot coordinator provider: ${String(provider)}`, {
@@ -673,9 +675,11 @@ export const botsService = {
       });
     }
 
+    assertProviderNotRetired(bot.defaultProvider);
     if (options.reuseLatest !== false) {
       const existing = sessionsDb.getSessionsByBotId(bot.botId, { includeArchived: false })[0];
       if (existing) {
+        assertProviderNotRetired(existing.provider);
         return {
           sessionId: existing.session_id,
           provider: existing.provider as BotCoordinatorProvider,

@@ -108,7 +108,6 @@ function createDependencies(
       ...runtimeOverrides,
     },
     queryClaude,
-    queryCursor: unexpected as RunFunction,
     queryCodex: unexpected as RunFunction,
     queryOpenCode: unexpected as RunFunction,
     queryZCode: unexpected as RunFunction,

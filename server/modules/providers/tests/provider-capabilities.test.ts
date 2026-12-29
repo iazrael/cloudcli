@@ -76,33 +76,6 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
       supportsEnvVarIndirection: false,
     },
   },
-  cursor: {
-    permissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
-    defaultPermissionMode: 'default',
-    supportsImages: true,
-    supportsFiles: true,
-    supportsAbort: true,
-    supportsSteering: false,
-    supportsContextClearing: false,
-    supportsSideQuestions: false,
-    supportsPermissionRequests: false,
-    supportsTokenUsage: false,
-    supportsQuota: false,
-    supportsQuotaReset: false,
-    supportsEffort: false,
-    // Runtime levels; a custom model may only declare from this list.
-    effortLevels: [],
-    supportsMessageEditing: false,
-    supportsSessionForking: false,
-    supportsCompaction: false,
-    supportsNativeScheduling: false,
-    mcp: {
-      scopes: ['user', 'project'],
-      transports: ['stdio', 'http'],
-      supportsWorkingDirectory: true,
-      supportsEnvVarIndirection: false,
-    },
-  },
   codex: {
     permissionModes: ['default', 'acceptEdits', 'bypassPermissions'],
     defaultPermissionMode: 'default',
@@ -267,14 +240,12 @@ test('the catalog covers exactly the registered providers with valid mode tables
 
 test('the catalog fallback default matches each static provider models definition DEFAULT', async () => {
   const { CLAUDE_PREDEFINED_MODELS } = await import('../list/claude/claude-models.provider.js');
-  const { CURSOR_PREDEFINED_MODELS } = await import('../list/cursor/cursor-models.provider.js');
   const { OPENCODE_PREDEFINED_MODELS } = await import('../list/opencode/opencode-models.provider.js');
   const { ZCODE_BUILTIN_MODELS } = await import('../list/zcode/zcode-models.provider.js');
   const { ANTIGRAVITY_BUILTIN_MODELS } = await import('../list/antigravity/antigravity-models.provider.js');
 
   const defaults = {
     claude: CLAUDE_PREDEFINED_MODELS.DEFAULT,
-    cursor: CURSOR_PREDEFINED_MODELS.DEFAULT,
     opencode: OPENCODE_PREDEFINED_MODELS.DEFAULT,
     zcode: ZCODE_BUILTIN_MODELS.DEFAULT,
     antigravity: ANTIGRAVITY_BUILTIN_MODELS.DEFAULT,

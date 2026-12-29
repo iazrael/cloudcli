@@ -107,7 +107,7 @@ test('token usage falls back to the app session id when no native id is recorded
 
 test('providers without a getTokenUsage facet answer with an explicit unsupported result', async () => {
   const service = createProviderTokenUsageService({
-    getSessionById: () => createSessionRow({ provider: 'cursor' }),
+    getSessionById: () => createSessionRow({ provider: 'opencode' }),
     resolveProvider: () => stubProvider(),
   });
 
@@ -116,7 +116,17 @@ test('providers without a getTokenUsage facet answer with an explicit unsupporte
   assert.equal(result.unsupported, true);
   assert.equal(result.used, 0);
   assert.equal(result.total, 0);
-  assert.match(result.message ?? '', /cursor/);
+  assert.match(result.message ?? '', /opencode/);
+});
+
+test('retired session usage is explicitly unavailable without a runtime lookup', async () => {
+  const service = createProviderTokenUsageService({
+    getSessionById: () => createSessionRow({ provider: 'cursor' }),
+    resolveProvider: () => assert.fail('retired session must not resolve any engine'),
+  });
+  const report = await service.getSessionTokenUsage('app-session');
+  assert.equal(report.unsupported, true);
+  assert.match(report.message ?? '', /cursor/);
 });
 
 test('token usage reports SESSION_NOT_FOUND for an unknown app session id', async () => {
@@ -187,7 +197,7 @@ test('quota reset dispatches to the auth facet and rejects providers without the
   assert.deepEqual(seenInputs, [{ resetType: 'all' }]);
 
   await assert.rejects(
-    () => service.consumeProviderQuotaReset('cursor', { resetType: 'all' }),
+    () => service.consumeProviderQuotaReset('opencode', { resetType: 'all' }),
     (error: unknown) => {
       assert.ok(error instanceof AppError);
       assert.equal((error as AppError).statusCode, 400);

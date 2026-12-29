@@ -92,6 +92,9 @@ test('managed bridge resolves a session caller with the same eligibility as the 
       defaultUserId: () => userId,
     }), null);
 
+    // A persisted retired session is historical, not an eligible coordinator.
+    sessionsDb.createAppSession('legacy-cursor', 'cursor', repoDir, 'Legacy');
+    assert.equal(bridgeCaller({ sessionHeader: 'legacy-cursor', userId }), null);
     // Archived or unknown sessions resolve to nothing.
     sessionsDb.archiveSessionsByIds([coordId]);
     assert.equal(bridgeCaller({ sessionHeader: coordId, userId }), null);

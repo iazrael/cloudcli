@@ -16,6 +16,7 @@
  * Consumers: `bots-runtime.service.ts`, `bots.routes.ts`, and backend tests.
  */
 
+import { assertProviderNotRetired, isRetiredProvider } from '@/shared/index.js';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { z } from 'zod';
@@ -1104,6 +1105,7 @@ export function createBotMemoryDreamService(
         statusCode: 404,
       });
     }
+    assertProviderNotRetired(bot.defaultProvider);
     const project = projectsDb.getProjectPath(bot.projectPath);
     if (!project || project.isArchived || isProjectForceDeleting(bot.projectPath)) {
       throw new AppError('Bot workspace project is archived or unavailable.', {
@@ -1243,6 +1245,7 @@ export function createBotMemoryDreamService(
         globalSettings: consolidationSettings,
       });
       const { provider, model, effort } = resolved;
+      assertProviderNotRetired(provider);
       const effectiveTimeoutMs = options.timeoutMs !== undefined
         ? timeoutMs
         : (effort && HIGH_DREAM_EFFORT_TIERS.has(effort.toLowerCase()) ? HIGH_EFFORT_DREAM_TIMEOUT_MS : timeoutMs);
@@ -1827,10 +1830,17 @@ export function createBotMemoryDreamService(
         // causes subsequent Bots to launch outside their configured window or idle threshold.
         const botNowDate = now();
         const botNowMs = botNowDate.getTime();
-        if (bot.status !== 'active' || runRegistry.isBotRunning(bot.botId) || inFlightByBot.has(bot.botId)) {
+        if (isRetiredProvider(bot.defaultProvider) || bot.status !== 'active' || runRegistry.isBotRunning(bot.botId) || inFlightByBot.has(bot.botId)) {
           continue;
         }
-        const dreamConfig = getBotDreamConfig(bot.botId);
+        let dreamConfig: ReturnType<typeof getBotDreamConfig>;
+        try {
+          dreamConfig = getBotDreamConfig(bot.botId);
+        } catch (error) {
+          // A legacy override blocks only its own Bot, not the rest of this poll pass.
+          if (error instanceof AppError && error.code === 'PROVIDER_RETIRED') continue;
+          throw error;
+        }
         if (!dreamConfig.dreamEnabled) {
           continue;
         }

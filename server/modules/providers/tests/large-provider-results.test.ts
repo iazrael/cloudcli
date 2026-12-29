@@ -27,7 +27,7 @@ const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwM
  * ZCODE_STORAGE_DIR into every process it hosts, which would silently point
  * path-reading tests at the real database instead of the isolated home.
  */
-const STORAGE_DIR_OVERRIDES = ['ZCODE_STORAGE_DIR', 'CLOUDCLI_ANTIGRAVITY_DATA_DIR'] as const;
+const STORAGE_DIR_OVERRIDES = ['ZCODE_STORAGE_DIR', 'CLOUDCLI_ANTIGRAVITY_DATA_DIR', 'CLOUDCLI_CURSOR_DATA_DIR', 'CLOUDCLI_DATA_DIR'] as const;
 
 async function withAssetStore(run: (home: string) => void | Promise<void>): Promise<void> {
   const home = await mkdtemp(path.join(os.tmpdir(), 'provider-media-'));

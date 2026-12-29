@@ -1077,6 +1077,16 @@ export const sessionsDb = {
     return normalizeSessionRow(row) ?? null;
   },
 
+  /** The shell accepts both app-facing and historical native session IDs. */
+  hasRetiredSessionIdentity(sessionId: string): boolean {
+    return Boolean(getConnection().prepare(
+      `SELECT 1 FROM sessions WHERE provider = 'cursor' AND (session_id = ? OR provider_session_id = ?)
+       UNION ALL
+       SELECT 1 FROM superseded_provider_sessions WHERE provider = 'cursor' AND provider_session_id = ?
+       LIMIT 1`
+    ).get(sessionId, sessionId, sessionId));
+  },
+
   /**
    * Resolves one session row through the provider-native id.
    *

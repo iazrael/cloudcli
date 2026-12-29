@@ -46,10 +46,10 @@ test('a switch made in this tab reaches the panel', () => {
   const { result } = renderHook(() => useSelectedProvider());
 
   act(() => {
-    writeSelectedProvider('cursor');
+    writeSelectedProvider('zcode');
   });
 
-  assert.equal(result.current, 'cursor');
+  assert.equal(result.current, 'zcode');
 });
 
 test('a switch made elsewhere reaches the panel', () => {

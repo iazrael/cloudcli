@@ -376,7 +376,7 @@
     "apiDocsLink": "API-Dokumentation",
     "documentation": {
       "title": "Externe API-Dokumentation",
-      "description": "Erfahre, wie du die externe API nutzen kannst, um Claude/Cursor-Sitzungen aus deinen Anwendungen heraus zu starten.",
+      "description": "Erfahre, wie du die externe API nutzen kannst, um Claude-Sitzungen aus deinen Anwendungen heraus zu starten.",
       "viewLink": "API-Dokumentation anzeigen →"
     },
     "loading": "Lädt...",
@@ -397,9 +397,6 @@
     "account": {
       "claude": {
         "description": "Anthropic Claude KI-Assistent"
-      },
-      "cursor": {
-        "description": "Cursor KI-gestützter Code-Editor"
       },
       "codex": {
         "description": "OpenAI Codex KI-Assistent"
@@ -452,8 +449,7 @@
     "title": "Berechtigungseinstellungen",
     "skipPermissions": {
       "label": "Berechtigungsaufforderungen überspringen (mit Vorsicht verwenden)",
-      "claudeDescription": "Entspricht dem Flag --dangerously-skip-permissions",
-      "cursorDescription": "Entspricht dem Flag -f in der Cursor CLI"
+      "claudeDescription": "Entspricht dem Flag --dangerously-skip-permissions"
     },
     "allowedTools": {
       "title": "Erlaubte Werkzeuge",
@@ -487,32 +483,12 @@
       "loadFailed": "Die Regeln aus den Claude-Einstellungsdateien konnten nicht geladen werden.",
       "projectNote": "Die eigene .claude/settings.json und .claude/settings.local.json eines Projekts gelten zusätzlich für Chats in diesem Projekt. Erlaubnisregeln aus .claude/settings.json ignoriert die Claude CLI, bis du dem Ordner vertraust: Starte Claude Code dort einmal interaktiv und bestätige den Vertrauensdialog."
     },
-    "allowedCommands": {
-      "title": "Erlaubte Shell-Befehle",
-      "description": "Shell-Befehle, die automatisch ohne Aufforderung erlaubt werden",
-      "placeholder": "z. B. \"Shell(ls)\" oder \"Shell(git status)\"",
-      "quickAdd": "Häufige Befehle schnell hinzufügen:",
-      "empty": "Keine erlaubten Befehle konfiguriert"
-    },
-    "blockedCommands": {
-      "title": "Gesperrte Shell-Befehle",
-      "description": "Shell-Befehle, die automatisch gesperrt werden",
-      "placeholder": "z. B. \"Shell(rm -rf)\" oder \"Shell(sudo)\"",
-      "empty": "Keine gesperrten Befehle konfiguriert"
-    },
     "toolExamples": {
       "title": "Werkzeugmuster-Beispiele:",
       "bashGitLog": "- Alle git log-Befehle erlauben",
       "bashGitDiff": "- Alle git diff-Befehle erlauben",
       "write": "- Alle Write-Werkzeugnutzungen erlauben",
       "bashRm": "- Alle rm-Befehle sperren (gefährlich)"
-    },
-    "shellExamples": {
-      "title": "Shell-Befehl-Beispiele:",
-      "ls": "- ls-Befehl erlauben",
-      "gitStatus": "- git status erlauben",
-      "npmInstall": "- npm install erlauben",
-      "rmRf": "- Rekursives Löschen sperren"
     },
     "codex": {
       "permissionMode": "Berechtigungsmodus",
@@ -545,7 +521,6 @@
     "title": "MCP-Server",
     "description": {
       "claude": "Model Context Protocol-Server stellen Claude zusätzliche Werkzeuge und Datenquellen zur Verfügung",
-      "cursor": "Model Context Protocol-Server stellen Cursor zusätzliche Werkzeuge und Datenquellen zur Verfügung",
       "codex": "Model Context Protocol-Server stellen Codex zusätzliche Werkzeuge und Datenquellen zur Verfügung"
     },
     "addButton": "MCP-Server hinzufügen",

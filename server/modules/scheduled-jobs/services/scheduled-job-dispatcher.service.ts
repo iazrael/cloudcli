@@ -1,3 +1,4 @@
+import { isRetiredProvider, PROVIDER_RETIRED_MESSAGE } from '@/shared/index.js';
 import { botsDb, projectsDb, scheduledJobsDb, sessionsDb } from '@/modules/database/index.js';
 import type { ScheduledJobRow } from '@/modules/database/index.js';
 import { isProjectForceDeleting } from '@/modules/projects/index.js';
@@ -178,6 +179,9 @@ function verifyScheduledRunAuthorized(
     };
   }
 
+  if (isRetiredProvider(latestJob.provider)) {
+    return { allowed: false, alreadySettled: false, reason: `PROVIDER_RETIRED: ${PROVIDER_RETIRED_MESSAGE}` };
+  }
   if (isProjectForceDeleting(latestJob.project_path)) {
     return {
       allowed: false,

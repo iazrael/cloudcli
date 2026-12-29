@@ -13,8 +13,7 @@ import path from 'node:path';
 /**
  * Resolves the Cursor data root (`~/.cursor` by default).
  *
- * Consumers: `cursor-session-synchronizer.provider.ts` and
- * `cursor-sessions.provider.ts`.
+ * Consumed only by the read-only historical transcript reader.
  */
 export function getCursorDataDir(): string {
   const override = process.env.CLOUDCLI_CURSOR_DATA_DIR?.trim();

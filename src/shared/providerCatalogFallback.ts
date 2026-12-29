@@ -24,10 +24,6 @@ export const PROVIDER_FALLBACK_CATALOG = {
     defaultModel: 'default',
     permissionModes: ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'],
   },
-  cursor: {
-    defaultModel: 'auto',
-    permissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
-  },
   codex: {
     defaultModel: 'gpt-6.1-sol',
     permissionModes: ['default', 'acceptEdits', 'bypassPermissions'],

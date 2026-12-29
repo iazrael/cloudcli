@@ -4,7 +4,7 @@
  * Single gate deciding whether a workspace path discovered inside engine
  * storage may become a CloudCLI project. Every session synchronizer — the
  * SQLite skeleton (antigravity, zcode, opencode) and the file-scanning
- * indexers (claude, codex, cursor) — asks this before calling
+ * indexers (claude, codex) — asks this before calling
  * `sessionsDb.createSession`, so one rule covers all engines instead of each
  * indexer growing its own filter.
  *

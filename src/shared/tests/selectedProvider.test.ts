@@ -44,7 +44,7 @@ test('a write publishes a same-tab change, which the storage event does not', ()
     changes += 1;
   });
 
-  writeSelectedProvider('cursor');
+  writeSelectedProvider('opencode');
 
   unsubscribe();
   assert.equal(changes, 1);
@@ -65,4 +65,14 @@ test('a change to an unrelated preference does not read as a provider switch', (
   unsubscribe();
 
   assert.equal(observed, 'codex');
+});
+
+test('an upgrade preserves a retired selection without selecting Claude or rewriting it', () => {
+  localStorage.setItem('selected-provider', 'cursor');
+  assert.equal(readSelectedProvider(), 'cursor');
+  writeUserPreference('selectedProvider', 'cursor');
+  assert.equal(readSelectedProvider(), 'cursor');
+  writeSelectedProvider('codex');
+  writeSelectedProvider('cursor'); // stale notification navigation, not an explicit active choice
+  assert.equal(readSelectedProvider(), 'codex');
 });

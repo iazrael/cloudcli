@@ -1,5 +1,6 @@
 import express, { type Request, type Response } from 'express';
 
+import { ACTIVE_LLM_PROVIDERS } from '@/shared/index.js';
 import { sideQuestionsService } from '@/modules/providers/services/side-questions.service.js';
 import { providerAuthService } from '@/modules/providers/services/provider-auth.service.js';
 import { claudeSettingsPermissionsService } from '@/modules/providers/services/claude-settings-permissions.service.js';
@@ -29,7 +30,7 @@ import type {
   UpsertProviderMcpServerInput,
 } from '@/shared/types.js';
 import { providerCliService } from '@/modules/providers/services/provider-cli.service.js';
-import { AppError, asyncHandler, createApiSuccessResponse, SIDE_QUESTION_ID_PATTERN } from '@/shared/utils.js';
+import { AppError, assertProviderNotRetired, asyncHandler, createApiSuccessResponse, SIDE_QUESTION_ID_PATTERN } from '@/shared/utils.js';
 
 const router = express.Router();
 
@@ -335,16 +336,9 @@ const parseProviderSkillCreatePayload = (payload: unknown): ProviderSkillCreateI
 
 const parseProvider = (value: unknown): LLMProvider => {
   const normalized = normalizeProviderParam(value);
-  if (
-    normalized === 'claude'
-    || normalized === 'codex'
-    || normalized === 'cursor'
-    || normalized === 'opencode'
-    || normalized === 'zcode'
-    || normalized === 'antigravity'
-  ) {
-    return normalized;
-  }
+  assertProviderNotRetired(normalized);
+  const provider = ACTIVE_LLM_PROVIDERS.find(id => id === normalized);
+  if (provider) return provider;
 
   throw new AppError(`Unsupported provider "${normalized}".`, {
     code: 'UNSUPPORTED_PROVIDER',

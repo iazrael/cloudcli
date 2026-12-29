@@ -6,11 +6,13 @@
 
 相关文档：[overview.md](./overview.md)（全景）· [chat.md](./chat.md)（运行时事件怎么流向前端）
 
-## 现状：六家引擎
+## 可运行引擎与只读历史
 
-`claude | codex | cursor | opencode | zcode | antigravity`，联合类型定义在 `shared/protocol/chatEvents.ts` 的 `LLMProvider`（前后端共用同一份，见下文「线上契约」；支持会话级动态 MCP 的 Bot 协调与单 IM 渠道专属引擎子集收口于 `shared/protocol/capabilities.ts` 的 `BOT_COORDINATOR_PROVIDERS`，服务端共享契约见 `server/shared/types.ts` 的 `BotRecord`、`ImConnectionRow` / `ImConnectionSummary` 与 `ImInboundEvent` / `ImInboxRow`）。注册表 `server/modules/providers/provider.registry.ts` 用 `Record<LLMProvider, IProvider>` 硬编码六家实例——漏一家直接编译报错。
+五个可运行引擎：`claude | codex | opencode | zcode | antigravity`。`shared/protocol/chatEvents.ts` 区分持久化身份 `LLMProvider`（仍包含 `cursor`）与 `ActiveLLMProvider`。注册表 `server/modules/providers/provider.registry.ts` 以 `Record<ActiveLLMProvider, IProvider>` 组装五家实例。模型、能力、设置和启动发现遍历活跃注册表，不由历史记录推断。Bot/IM 的协调引擎约束见 `shared/protocol/capabilities.ts` 的 `BOT_COORDINATOR_PROVIDERS`。
 
-每家一个目录：`server/modules/providers/list/<name>/`，由 `<name>.provider.ts` 组装各切面。claude / cursor 的 runtime 是遗留 `.js` 适配器；opencode、codex、zcode / antigravity 是 TS（含协议客户端、运行生命周期等更多切面文件）。
+**Cursor Agent 不再是可运行引擎。** 原有会话由应用记录的 provider 和 native ID 决定归属；`resolveHistoryReader('cursor')` 只暴露读取，不注册 runtime、模型、认证、CLI 更新或索引器。HTTP 的旧消息地址和分页不变；原生库缺失或损坏返回 `422 CURSOR_HISTORY_UNAVAILABLE`，不是“成功，零条消息”。旧客户端指定 Cursor 执行或修改引擎配置时，返回 `410 PROVIDER_RETIRED`，不改投其他引擎。去掉的是 Agent 支持，不删除用户的 SQLite/原始文件，不迁移历史、任务或配置。只有真正绑定原生 ID 的会话才读取对应转录；从未启动的草稿重启后仍为空历史。含退役历史的项目可软归档并恢复；不允许永久删除，以免连带删除只读原件。桌面端 Cursor 编辑器入口一并移除，历史列表使用通用归档图标、保留原引擎名称。普通项目 Shell 及 VS Code 入口不变。
+
+每个可运行引擎由 `server/modules/providers/list/<name>/<name>.provider.ts` 组装各切面；Claude 保留 JavaScript runtime 适配器，其他四家使用 TypeScript。
 
 ## Codex CLI 来源
 
@@ -175,7 +177,7 @@ flowchart LR
   G -->|没有| I[释放输入流]
 ```
 
-## 子 agent 卡片：六家引擎的共同约定
+## 子 agent 卡片：可运行引擎的共同约定
 
 一条 `tool_use` 只有工具名等于 `Agent` 时才是子 agent 卡片，前端只认这一个名字（常量 `SUBAGENT_TOOL_NAME`，定义在 `shared/protocol/subagent.ts`，前后端 import 同一份）。`Task` 只指任务清单类工具（`TaskCreate`、`TaskUpdate`、`manage_task`）。各家引擎派 agent 的原生形态不同，适配器在边界把它翻成两样东西，前端零引擎分支：
 
@@ -191,7 +193,6 @@ flowchart LR
 | Codex | `SubAgentActivity` 或 `CollabAgentToolCall` 派发回执 | 活动记录生成 `Agent` 行；派发回执按接收者线程关联原卡片；同一 agent 的开始与结束靠线程 id 配对 | agent 自己线程的 `turn/completed` 按回合状态结算（`completed` / `failed` 带错误原因 / `interrupted` 读作 `stopped`），父线程的 `completed` / `interrupted` 活动也结算；被父线程再次叫醒的 agent 由它线程的 `turn/started` 回到原卡片继续 `running`；短连接的 app-server 随每一轮结束被杀，轮次结束时仍登记的 agent 一律结算为 `stopped`；历史与实时同口径：`completed` 活动在案就读作 `completed`（它的 FINAL_ANSWER 可能缺失或是读不出的加密消息），否则 `interrupted` 活动和 `turn_aborted` 都读作 `stopped`，父线程没有结束记录的 agent 只有登记簿里还有它才算 `running`，否则按它自己 rollout 末轮的结局读（`task_complete` 带 `error` 为 `failed`、不带为 `completed`，`turn_aborted` 为 `stopped`），末轮没有结局读作 `stopped` |
 | OpenCode | `subagent` 工具，输入 `{agent, description, prompt, sessionID?}`，结果 metadata 带子会话 id | 实时翻译器和历史读取共用 `opencode-subagent.ts`：名字翻成 `Agent`，`agent` 翻成 `subagent_type`；历史有子会话 id 时读子会话的 `session_message` 作子时间线 | 前台调用看工具自身的状态（`completed` / `error`）；运行结束时翻译器对没等到结果的调用补 `stopped`；历史里停在 `pending` / `running` 的调用，只有所属会话还没进入 idle 才算运行中，否则读作 `stopped`。`background: true` 的调用立即以 `completed` 返回、metadata 仍是 `running`，这只表示已启动：结果看引擎在 agent 结束时写进父会话的合成通知（`completed` / `cancelled`→`stopped` / 其余→`failed`），还没有通知时运行时登记簿里有它就是 `running`，否则是 `stopped`（见下文 OpenCode 的后台工作） |
 | Antigravity | `invoke_subagent`，一次调用派 N 个 agent | 一次调用拆成 N 条 `Agent` 行，`toolId` 为 `<调用 id>:<conversation_id>`，每个 agent 一张卡，卡头的描述取提示词首行（不是角色名，否则会显示 "角色 / 角色"）；实时取 `step_type: "subagent"` 的 DONE 步骤，历史取规划条目里的角色与提示词、再从下一步的回执文本取 `conversationId`；子时间线读 agent 自己的 transcript | agy 在所有 agent 汇报完之后才给出 `result`。实时在 `result` 到达时、历史在读取时，用同一个判定 `judgeAntigravityAgent`：父会话里有该 agent 的汇报（`sender=<conversationId>`）即 `completed`；否则读 agent 自己的 transcript 的最后一条有效行：`ERROR_MESSAGE` 为 `failed`，不再请求工具的规划回复为 `completed`，其余（工具未返回、没有 transcript）为 `stopped`。进程退出或中止时一律 `stopped`。回执步骤还没写入时，历史采用运行时登记簿里同一次调用的 conversationId 和 `running` 状态，刷新前后是同一批卡 |
-| Cursor | 本机没有 Cursor 转录，不能确认有派 agent 的工具 | 未接入；若转录里出现派 agent 的工具，按上面的方式翻成 `Agent` 行 | — |
 
 `agent` part 在 OpenCode 里是用户在提示框里 @ 某个 agent 的标记（提示文本已含这段 @ 文字），不是派发，所以不画成卡片。
 
@@ -261,7 +262,7 @@ Bot 的外部知识库使用 `server/shared/types.ts` 中的 `BotExternalMemoryP
 都在 `server/modules/providers/shared/`：
 
 - `engine-path/cli-engine-path.ts`：引擎二进制定位工厂——env 覆盖 → PATH → 平台安装路径，带 TTL 正/负缓存。配套 `installation/cli-installation-probe.ts` 探测原语。zcode / antigravity 有各自薄封装（`list/zcode/zcode-engine-path.ts` 等；ZCode 支持桌面 App 与 `~/.zcode/runtime/current/agent/zcode.cjs` 独立 CLI，`isNodeExecutableFile` 拒绝非 node shebang 的 shell wrapper，协议基线 `EXPECTED_ZCODE_VERSION = '0.18.4'`）。
-- `sessions/sqlite-session-synchronizer.provider.ts`：`SqliteSessionSynchronizer<Row>` 模板方法基类——watch 过滤、高水位增量、只读短连接、pending-app-session 绑定、工作树认亲。zcode / antigravity / opencode 共用；claude / codex 解析 JSONL，cursor 读 store.db，各自实现。
+- `sessions/sqlite-session-synchronizer.provider.ts`：`SqliteSessionSynchronizer<Row>` 模板方法基类——watch 过滤、高水位增量、只读短连接、pending-app-session 绑定、工作树认亲。zcode / antigravity / opencode 共用；claude / codex 解析 JSONL，各自实现。
 - `sessions/workspace-admission.ts`：会话入库前的工作区准入闸门，见下节。
 - `sessions/session-worktree-placement.ts`：会话目录的工作树认亲改判，见下节。
 - `sessions/session-project-path-canonicalization.ts`：引擎记录的目录与注册项目为同一目录的两种写法（软链还原）时，会话归并到已注册项目的存储写法，见下节。
@@ -300,7 +301,7 @@ opencode 的对话不走一次性子进程，而是连一个 cloudcli 自养的�
 
 ## 会话索引准入：哪些工作区能变成项目
 
-引擎各自记录会话的工作目录，同步器据此建项目行。判定统一走 `shared/sessions/workspace-admission.ts` 的 `admitsWorkspacePath`——六家引擎的同步器（SQLite 骨架一处 + claude / codex / cursor 各一处）都必须调用它，**新引擎接入时这是第 2 步的一部分**。三条拒绝规则：
+引擎各自记录会话的工作目录，同步器据此建项目行。判定统一走 `shared/sessions/workspace-admission.ts` 的 `admitsWorkspacePath`——五家在役引擎的同步器（SQLite 骨架一处 + claude / codex 各一处）都必须调用它，**新引擎接入时这是第 2 步的一部分**。三条拒绝规则：
 
 1. **包管理器与运行时内部**：路径含 `node_modules` 或 pnpm 的 `.pnpm` 段（`server/shared/utils.ts` 的 `isInfrastructureWorkspacePath`）。
 2. **已消失且从未登记过的目录**：引擎在事后被系统回收的目录里跑过一次，就会长期把该目录记为工作区，这类行每次重扫都会复活成同一批空项目。
@@ -314,7 +315,7 @@ opencode 的对话不走一次性子进程，而是连一个 cloudcli 自养的�
 
 项目以目录路径为键，git 仓库归属对它不可见。引擎会把进行中的会话改绑到自己建的工作树（opencode v2 的工作树功能：引擎中途把会话记录里的目录改写为工作树路径；zcode 走同一通道，引擎侧尚无此功能），纯目录键控的索引随之把会话记成一个以工作树目录命名的新项目——对用户表现为会话"跳槽"成了独立项目。
 
-`shared/sessions/session-worktree-placement.ts` 的 `applySessionWorktreePlacement` 在六个同步器入库前统一改判（与 `admitsWorkspacePath` 同一套约定，新引擎接入同样必接）：目录是某个**已注册且在役**项目主仓的关联工作树时，会话挂回主仓项目，工作树路径与分支记入 `sessions.worktree_path`/`worktree_branch`，工作区头部副标题以「项目 · 分支」标注。两条例外保持现状：工作树目录已有正式命名的项目行（工作树面板「打开为项目」写入「仓 · 分支」格式）时会话留在该独立项目；主仓未注册或已归档时不动。git 归属查询在 worktrees 模块（`resolveWorktreeHome`，`git worktree list --porcelain`，按目录 30 秒正负缓存；软链路径与 git 还原路径不一致时不认亲，安全降级为现状）。解析器经 `server/index.ts` 组装根注入 placement——placement 静态引 worktrees barrel 会经 projects→providers 的既有依赖闭合模块初始化环。
+`shared/sessions/session-worktree-placement.ts` 的 `applySessionWorktreePlacement` 在在役引擎的同步器入库前统一改判（与 `admitsWorkspacePath` 同一套约定，新引擎接入同样必接）：目录是某个**已注册且在役**项目主仓的关联工作树时，会话挂回主仓项目，工作树路径与分支记入 `sessions.worktree_path`/`worktree_branch`，工作区头部副标题以「项目 · 分支」标注。两条例外保持现状：工作树目录已有正式命名的项目行（工作树面板「打开为项目」写入「仓 · 分支」格式）时会话留在该独立项目；主仓未注册或已归档时不动。git 归属查询在 worktrees 模块（`resolveWorktreeHome`，`git worktree list --porcelain`，按目录 30 秒正负缓存；软链路径与 git 还原路径不一致时不认亲，安全降级为现状）。解析器经 `server/index.ts` 组装根注入 placement——placement 静态引 worktrees barrel 会经 projects→providers 的既有依赖闭合模块初始化环。
 
 会话搬离后空掉的项目行由落库层收尾：`sessions.db.ts` 的孤儿归档只处理「自定义名等于目录名（即自动注册的默认名）且零活跃会话」的行，正式命名的项目永不自动归档，归档可逆。
 
@@ -322,13 +323,13 @@ opencode 的对话不走一次性子进程，而是连一个 cloudcli 自养的�
 
 项目以路径字符串为键，而引擎可能把同一目录记成另一种写法：claude CLI ≥ 2.1.327 启动时解析软链，把用户经 `/Users/azrael/workspaces/X` 打开的项目录成物理路径 `/Volumes/.../X`，纯字符串键控随之出现同名双项目（实证 2026-11-18 DuskBastion：41+2 会话 vs 2 会话），且之后每个项目都会随新版 CLI 裂一份。
 
-`shared/sessions/session-project-path-canonicalization.ts` 的 `canonicalizeSessionProjectPath` 在六个同步器解析出会话目录后、准入判断前统一改判（与前两条同一套约定，新引擎接入同样必接）：目录的 realpath 等于某个**非归档**注册项目的 realpath 时，会话按该项目的存储写法入库；等价者不止一个（双胞胎状态）时会话数多的胜出，重扫因此向重的一侧排空，清空后的影子行走既有孤儿归档。归并只做**精确等价**（realpath 相同），不做前缀包含——子目录会话与工作树会话各归各的策略管，这里不改变任何合法的"不同目录各建项目"行为。全新目录、解析不出 realpath 的路径、无等价注册项目：一律按引擎上报写法原样入库，项目形成行为与从前一致。realpath 失败与常规路径（realpath 等于自身且无歧义时也要查注册表——项目可能注册在任一写法下）都走注册表扫描，项目表很小，单次代价是一个 SELECT 加每行一次 realpath。
+`shared/sessions/session-project-path-canonicalization.ts` 的 `canonicalizeSessionProjectPath` 在在役引擎的同步器解析出会话目录后、准入判断前统一改判（与前两条同一套约定，新引擎接入同样必接）：目录的 realpath 等于某个**非归档**注册项目的 realpath 时，会话按该项目的存储写法入库；等价者不止一个（双胞胎状态）时会话数多的胜出，重扫因此向重的一侧排空，清空后的影子行走既有孤儿归档。归并只做**精确等价**（realpath 相同），不做前缀包含——子目录会话与工作树会话各归各的策略管，这里不改变任何合法的"不同目录各建项目"行为。全新目录、解析不出 realpath 的路径、无等价注册项目：一律按引擎上报写法原样入库，项目形成行为与从前一致。realpath 失败与常规路径（realpath 等于自身且无歧义时也要查注册表——项目可能注册在任一写法下）都走注册表扫描，项目表很小，单次代价是一个 SELECT 加每行一次 realpath。
 
 ## 会话标题：跟随引擎命名与改名锁
 
 API 和推送都通过 `summary` 传递会话名。同步器负责识别候选标题的来源，写入时由 `sessionsDb.applySessionTitle` 按[会话标题写入规则](overview.md#会话标题写入)重新判断。应用内手动改名及手填的 fork 标题保留 `name_locked=1`。首句和自动拼出的 fork 标题不会因此锁定。不能只按 `name_locked` 判断能否覆盖本地 AI 标题。Bot 首轮信封在提取标题前剥离，`isBotContextPollutedTitle` 过滤误用信封元数据的候选标题。
 
-codex 每次给会话改名都向 `session_index.jsonl` 追加一条新记录，读取必须取「每个 id 的最后一条」；zcode 的标题列初始存的是用户原话（`title_source='first_input'`），只有 `generated` 与引擎侧改名 `custom` 才算引擎命名，老库没有该列时一律按内容派生处理；其生成标题会更新 `time_title_updated`，行时间戳要并入该列，否则增量游标会漏掉「只改了标题、消息活动没动」的行（并入后仅改标题也会把会话顶上最近列表，属预期）。cursor 是唯一没有引擎标题的一家，维持首条消息派生命名的现状。zcode 引擎的标题调用在 turn 0 拿会话级模型选择发起，而 `session/create` 若不带模型，会话级选择会落到引擎默认（`cloudcli-provider-config.json` 物化的旧 cli-config provider）——主回合带 per-turn 选择不受影响，标题调用却会对一个认证已失效的 provider 失败或被 runtime headers 延迟门无限推迟，标题永远停在原话。`zcode-runtime.provider.ts` 因此新建（含替代重建）会话时把本次解析出的 `modelSelection` 作为 `model` 随 create 下发（引擎建会话即 setModel），解析不出时省略该字段、不阻塞建会话；resume 侧的既有修复与之收敛到同一会话级选择。
+codex 每次给会话改名都向 `session_index.jsonl` 追加一条新记录，读取必须取「每个 id 的最后一条」；zcode 的标题列初始存的是用户原话（`title_source='first_input'`），只有 `generated` 与引擎侧改名 `custom` 才算引擎命名，老库没有该列时一律按内容派生处理；其生成标题会更新 `time_title_updated`，行时间戳要并入该列，否则增量游标会漏掉「只改了标题、消息活动没动」的行（并入后仅改标题也会把会话顶上最近列表，属预期）。zcode 引擎的标题调用在 turn 0 拿会话级模型选择发起，而 `session/create` 若不带模型，会话级选择会落到引擎默认（`cloudcli-provider-config.json` 物化的旧 cli-config provider）——主回合带 per-turn 选择不受影响，标题调用却会对一个认证已失效的 provider 失败或被 runtime headers 延迟门无限推迟，标题永远停在原话。`zcode-runtime.provider.ts` 因此新建（含替代重建）会话时把本次解析出的 `modelSelection` 作为 `model` 随 create 下发（引擎建会话即 setModel），解析不出时省略该字段、不阻塞建会话；resume 侧的既有修复与之收敛到同一会话级选择。
 
 claude 的 `ai-title` 由引擎在 SDK 模式下自己生成，但每个进程只试一次：只看本进程收到的第一条消息，斜杠命令跳过；进程是续接（`resume`）起来的、读进的记录里已有对话，就直接不试。CloudCLI 每轮基本都是续接新进程，所以首条消息是 `/archify ...` 这类命令、或首轮那一次生成失败的会话，以后永远拿不到标题，侧边栏只能停在 `last-prompt`。`claude-runtime.provider.ts` 因此在每轮的 `system/init` 上调 SDK 的 `generateSessionTitle(本轮提示词, { persist: true })`：引擎已有标题（`custom-title` 或 `ai-title`）就原样返回、不调模型；否则生成并写进 transcript，由同步器按上面的规则落库。引擎拒绝拿斜杠命令起名，所以本轮是 `/archify 生成一下 core 的整体架构图` 这种带参数的命令时，只把参数部分交给引擎；不带参数的命令（`/compact`）不请求。判断是不是命令照引擎自己的规则：去掉开头空白后以 `/` 开头，且后面的名字出现在本进程 `system/init` 的 `slash_commands` 清单里；`/tmp 里面的日志`、绝对路径这类不在清单里的原样交给引擎。进程没报清单时一律原样交，由引擎判断。首轮新会话里引擎自己的那次生成和这次调用共用同一个请求，不会生成两次。同一进程同时只挂一个请求，拿到标题后不再请求；进程在标题回来前退出会把请求断掉，下一轮再试。代价：续接时引擎拿本轮这一句起名，如果这一句只是「继续」这类短话，标题就会很空泛，且之后不再改。
 
@@ -340,7 +341,7 @@ opencode 的自动命名由引擎自己做，CloudCLI 只负责不挡路。引�
 | --- | --- | --- |
 | claude | `~/.claude` | `projects/**/*.jsonl`；`projects/` 作为聊天引用文件的只读根暴露给 file-tree，凭据与设置所在的上层目录不暴露 |
 | codex | `~/.codex` | `sessions/**/*.jsonl` |
-| cursor | `~/.cursor`（`CLOUDCLI_CURSOR_DATA_DIR` 可覆盖） | `projects/**/*.jsonl` 用于索引；历史正文只读打开 `chats/<项目路径 MD5>/<provider_session_id>/store.db`。HTTP 接口里的会话 ID、返回消息的归属仍是应用 `session_id`，不能用它代替原生目录名 |
+| cursor | `~/.cursor`（`CLOUDCLI_CURSOR_DATA_DIR` 可覆盖） | 仅限已索引的历史，不再自动发现或同步。正文只读打开 `chats/<项目路径 MD5>/<provider_session_id>/store.db`。HTTP 接口里的会话 ID、返回消息的归属仍是应用 `session_id`，不能用它代替原生目录名 |
 | opencode | `~/.local/share/opencode` | `opencode.db`（共享 SQLite，`jsonl_path` 存 null） |
 | zcode | `~/.zcode`（`zcode-data-root.ts`） | 引擎自有会话存储 |
 | antigravity | `~/.gemini/antigravity-cli`（`antigravity-data-root.ts`） | `~/.gemini/cloudcli-acp` 为已停用的托管目录（2026-11-22 前的 ACP 会话，只读保留；设 `CLOUDCLI_ANTIGRAVITY_DATA_DIR` 时随覆盖根移到 `<覆盖根>/cloudcli-acp`，与模块其余位置一致）；其与旧版 `~/.gemini/antigravity/brain` 的 brain 目录均供文件树只读访问 |
@@ -465,14 +466,14 @@ claude 的窗口与 reset 列表由 `/api/oauth/usage?cedar_ember=1` 直连一�
 
 **MCP 配置格式的能力同样由切面声明**：`IProviderMcp.capabilities` 给出可用 scope、transport、
 是否支持工作目录、是否支持环境变量间接（`env_vars` / `bearer_token_env_var` / `env_http_headers`，
-目前只有 codex 有；普通 `env` 与 HTTP `headers` 六家都写，不需要开关）。
+目前只有 codex 有；普通 `env` 与 HTTP `headers` 五家都写，不需要开关）。
 矩阵原样透出，服务器表单据此渲染。
 
 前端为首屏与请求失败保留一份镜像 `src/shared/mcpCapabilitiesFallback.ts`，
 由 `provider-catalog-parity.test.ts` 跨树钉住——这正是它此前缺的：
 旧的三张散表没有守卫，Cursor 明明会写 `cwd`，表里却写着不支持，工作目录字段因此对 Cursor 用户一直不可见。
 
-**受管 MCP（CloudCLI 自带的桥）**：`providerMcpService.addMcpServerToAllProviders` 遍历 live registry 向六家写入同一条 stdio/HTTP 条目，逐 provider 收集结果、单家失败不阻塞；`envFor(provider)` 可按引擎追加 env。四个受管 MCP：`cloudcli-browser`（浏览器自动化，见 browser-use 模块）、`cloudcli-scheduled-tasks`（定时任务，`envFor` 注入 `CLOUDCLI_SCHEDULED_JOBS_PROVIDER`，让桥知道自己来自哪个引擎）、`cloudcli-execution`（编排，见下文「本机执行 MCP」）和会话级动态注入的 `cloudcli-bot`（Bot 记忆与提案）。前三个由 Settings 全局开关驱动注册/注销并在启动时幂等对账；权限回调中，`server/shared/utils.ts` 的 `isAutoApprovedManagedMcpTool` 在 Claude / ZCode / Antigravity 自动放行 `cloudcli-bot`、`cloudcli-execution`、`cloudcli-scheduled-tasks`，不含 `cloudcli-browser`。ZCode 对每次询问还会广播一条 `permission.requested` 会话事件：`zcode-live-event-normalizer.ts` 的 `ZCodeLiveEventNormalizer` 用同一判断命中的事件直接丢弃，因为请求侧放行后不发卡，CloudCLI 也不映射引擎配对的 `permission.resolved` 事件，事件若转成卡就永远收不掉。启动对账只在打包安装（`installMode === 'npm'`）时执行；从 git 源码目录启动的开发服默认跳过，免得覆盖与生产实例共用的全局引擎配置（`CLOUDCLI_SYNC_MANAGED_MCP=true|1` 强制执行，`false|0` 强制跳过）。桥的 stdio 侧入口是 `scheduled-jobs-mcp.ts`，与浏览器桥共用 `server/shared/mcp-stdio.ts`。三座桥 spawn 命令里的 node 可执行路径统一经 `server/shared/utils.ts` 的 `resolveStableNodeExecPath` 解析：Homebrew Cellar / Volta 这类随版本变化的 node 路径改写为稳定入口路径（如 `/opt/homebrew/bin/node`），node 升级删掉旧版本目录后桥仍能拉起（见 [引擎 · OpenCode 与通用能力（存档汇总）](../archive/引擎-OpenCode与通用能力_2026-12-25.md)）。
+**受管 MCP（CloudCLI 自带的桥）**：`providerMcpService.addMcpServerToAllProviders` 遍历 live registry 向五家在役引擎写入同一条 stdio/HTTP 条目，逐 provider 收集结果、单家失败不阻塞；`envFor(provider)` 可按引擎追加 env。四个受管 MCP：`cloudcli-browser`（浏览器自动化，见 browser-use 模块）、`cloudcli-scheduled-tasks`（定时任务，`envFor` 注入 `CLOUDCLI_SCHEDULED_JOBS_PROVIDER`，让桥知道自己来自哪个引擎）、`cloudcli-execution`（编排，见下文「本机执行 MCP」）和会话级动态注入的 `cloudcli-bot`（Bot 记忆与提案）。前三个由 Settings 全局开关驱动注册/注销并在启动时幂等对账；权限回调中，`server/shared/utils.ts` 的 `isAutoApprovedManagedMcpTool` 在 Claude / ZCode / Antigravity 自动放行 `cloudcli-bot`、`cloudcli-execution`、`cloudcli-scheduled-tasks`，不含 `cloudcli-browser`。ZCode 对每次询问还会广播一条 `permission.requested` 会话事件：`zcode-live-event-normalizer.ts` 的 `ZCodeLiveEventNormalizer` 用同一判断命中的事件直接丢弃，因为请求侧放行后不发卡，CloudCLI 也不映射引擎配对的 `permission.resolved` 事件，事件若转成卡就永远收不掉。启动对账只在打包安装（`installMode === 'npm'`）时执行；从 git 源码目录启动的开发服默认跳过，免得覆盖与生产实例共用的全局引擎配置（`CLOUDCLI_SYNC_MANAGED_MCP=true|1` 强制执行，`false|0` 强制跳过）。桥的 stdio 侧入口是 `scheduled-jobs-mcp.ts`，与浏览器桥共用 `server/shared/mcp-stdio.ts`。三座桥 spawn 命令里的 node 可执行路径统一经 `server/shared/utils.ts` 的 `resolveStableNodeExecPath` 解析：Homebrew Cellar / Volta 这类随版本变化的 node 路径改写为稳定入口路径（如 `/opt/homebrew/bin/node`），node 升级删掉旧版本目录后桥仍能拉起（见 [引擎 · OpenCode 与通用能力（存档汇总）](../archive/引擎-OpenCode与通用能力_2026-12-25.md)）。
 
 **会话压缩（`/compact`）是静态能力 `supportsCompaction`**：前端只在为真时往斜杠菜单里加 `/compact`，
 它和技能一样作为消息文本发给引擎，不走 cloudcli 内置命令。各家怎么压缩的差异收在运行时里：
@@ -480,7 +481,7 @@ claude、zcode、antigravity 的引擎自己从提示词里认出 `/compact`，�
 codex 和 opencode 的引擎只认专门的调用，运行时用 `readCompactCommand` 认出命令后改调
 `thread/compact/start`（codex，应答不带回合 id，常驻会话先把这一轮标成已领取，下一个宣布的回合就是压缩）
 和 `POST /api/session/:id/compact`（opencode，压缩失败时执行照样报成功，失败只能从 `session.compaction.failed` 显示）。
-这两家不接受附加说明，`/compact <说明>` 直接报错，不把说明丢掉。cursor 不支持。
+这两家不接受附加说明，`/compact <说明>` 直接报错，不把说明丢掉。
 zcode 不需要另发 `session/compact`：引擎的这个方法内部也是 `submitPrompt("/compact")`，落盘结果与 ZCode app 手动压缩一致。
 antigravity 已移除 `-p` print 运行时，统一经常驻 `agy acp` 会话透传 `/compact`。
 
@@ -532,7 +533,7 @@ antigravity 已移除 `-p` print 运行时，统一经常驻 `agy acp` 会话透
 **`NormalizedMessage` 没有索引签名**，`createNormalizedMessage` 的入参也没有。
 引擎适配器写入一个未在协议里声明的字段会直接编译失败——需要新字段就先在协议里声明，并说明哪个 kind 会带它。
 
-类型只管得到编译器看得见的地方，而 claude / cursor 的 runtime 是 `checkJs: false` 的 `.js`。
+类型只管得到编译器看得见的地方，而 claude 的 runtime 是 `checkJs: false` 的 `.js`。
 因此出站还有一道**运行时闸门** `server/shared/normalized-message-contract.ts`，
 由 `ChatSessionWriter.send` 调用：
 
@@ -588,7 +589,7 @@ id 必须字节相同。** 这条有两道闸门守着：
 
 - 编译期：`shared/protocol/messageKinds.ts` 里 `generateMessageId()` 返回带品牌的
   `VolatileMessageId`，无法赋给转录行的 `id`（类型为 `DeterministicRowId`），写错的那一行直接编译不过。
-- 运行期：两个 `.js` 运行时和若干从 `any` 读出的历史路径编译器看不到，由
+- 运行期：JavaScript 运行时和若干从 `any` 读出的历史路径编译器看不到，由
   `enforceNormalizedMessageContract` 兜底——转录行带 `vol_` 前缀的 id 会被点名记录（消息照发，
   丢一条真回复比重复一条更糟）。
 
@@ -600,7 +601,7 @@ id 必须字节相同。** 这条有两道闸门守着：
 | codex | ThreadItem 的 `id`（`msg_…`/`rs_…`/`exec-<uuid>`/`call_…`），一项多行时后缀 `_<n>` / `_result`；引擎记了原因的失败回合，错误行取 `turn_id` 加后缀 `_error` | 两路读的是同一个 ThreadItem：app-server 实时推 `item/started`+`item/completed`，rollout 把同一项写进 `event_msg`→`item_completed`，id 逐字相同。失败回合的原因两路各报一次（实时 `error` 通知与 `turn/completed`，落盘 `task_complete`），报的是同一个回合，回合 id 同值，所以错误行两路同名 |
 | antigravity | `msg_<sessionId>_<toolId>`（工具行）、`msg_<sessionId>_<step_index>`（正文行） | 工具调用在两路的 step 号相差一步，由 `buildAntigravityToolId` 归一后再派生行 id |
 | zcode | `(message_id, part_id)`；推理段取开启该段事件的 `${id}_reasoning` | 引擎事件自带 id，段内后续 delta 沿用开段 id。实时流不发正文行 id（只有 delta），故 assistant 正文改由 `providerRowKey: zcode-message:<message_id>` 对账，两路同源 |
-| cursor | 未盘点 | 本 fork 不投入，只保证可编译、测试通过 |
+| cursor（只读） | 无实时行 | 仅展示原生旧会话，没有实时写入或重连执行 |
 | opencode | `${消息id}_text_${n}` / `${消息id}_reasoning_${n}`（每类型在消息内从 0 计数）、工具调用 id | SSE 事件的 `ordinal` 与落盘 `content` 块按同一规则编号（v2.0.31 的计数器每条消息每类型归零，从引擎二进制源码核实），历史读侧按同规则重编号；`session.text.ended` 带全文，翻译器据此发正式正文行，流式占位行被就地顶替。工具行 id 两路仍不同，靠原生 call id（`toolId`）配对 |
 
 **失败回合的原因只写在关回合的那条记录上。** codex 为一次失败的回合写

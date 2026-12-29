@@ -6,7 +6,7 @@ import { sessionsService } from '@/modules/providers/services/sessions.service.j
 import { resolveClaudeCodeExecutablePath } from '@/shared/claude-cli-path.js';
 import type { IProvider } from '@/shared/interfaces.js';
 import type { CliVersionProbe, LLMProvider } from '@/shared/types.js';
-import { AppError, IS_PLATFORM, stripAnsiSequences } from '@/shared/utils.js';
+import { AppError, assertProviderNotRetired, IS_PLATFORM, stripAnsiSequences } from '@/shared/utils.js';
 
 /** How long the registry's answer is reused before it is asked again. */
 const LATEST_VERSION_TTL_MS = 60 * 60 * 1000;
@@ -54,12 +54,6 @@ const CLI_UPDATERS: Partial<Record<LLMProvider, CliUpdater>> = {
     resolveCommand: () => resolveClaudeCodeExecutablePath(process.env.CLAUDE_CLI_PATH),
     args: ['update'],
     npmPackage: '@anthropic-ai/claude-code',
-  },
-  cursor: {
-    // cursor-agent is distributed by Cursor's installer only, so there is no registry to compare with.
-    resolveCommand: () => 'cursor-agent',
-    args: ['update'],
-    npmPackage: null,
   },
   opencode: {
     resolveCommand: () => 'opencode',
@@ -187,10 +181,10 @@ function noUpdaterReason(provider: LLMProvider): string {
 }
 
 function getProviderLabel(provider: LLMProvider): string {
-  const labels: Record<LLMProvider, string> = {
+  assertProviderNotRetired(provider);
+  const labels: Record<Exclude<LLMProvider, 'cursor'>, string> = {
     claude: 'Claude Code',
     codex: 'Codex',
-    cursor: 'Cursor CLI',
     zcode: 'ZCode',
     antigravity: 'Antigravity',
     opencode: 'OpenCode',
@@ -410,7 +404,7 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
       // While an updater runs, the version from just before it is reported
       // instead of probed. `--version` runs synchronously and holds up every
       // other request for the CLI's start-up time (about a second for OpenCode
-      // and cursor-agent), a page that follows the run asks every few seconds,
+      // and similar tools), a page that follows the run asks every few seconds,
       // and the updater may be replacing that binary right then.
       const running = updatesInProgress.get(provider.id);
       let { installed, version: installedVersion } = running?.before ?? provider.auth.checkInstalled?.() ?? { installed: false, exitCode: null, version: null };

@@ -396,3 +396,15 @@ test('untitled conversations show distinct short session IDs', async () => {
   await waitFor(() => assert.match(container.textContent ?? '', /abcdefgh…/));
   assert.match(container.textContent ?? '', /xyz/);
 });
+
+test('an upgraded Cursor job keeps its configuration and history without offering resume, edit or run', async () => {
+  const retired: ScheduledJob = { ...NEW_JOB, provider: 'cursor', enabled: true };
+  vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([retired]));
+  const { getByRole, queryByRole } = render(<ScheduledJobsPanel projectPath="/workspace/a" />);
+  await waitFor(() => assert.match(getByRole('listitem').textContent ?? '', /Panel New Job/));
+  assert.match(getByRole('listitem').textContent ?? '', /cursor.*reasoner/i);
+  assert.equal((getByRole('button', { name: /job.runNow|run now/i }) as HTMLButtonElement).disabled, true);
+  assert.equal((getByRole('button', { name: /job.edit|^edit$/i }) as HTMLButtonElement).disabled, true);
+  assert.equal(queryByRole('button', { name: /job.pause|job.resume/i }), null);
+  assert.ok(getByRole('button', { name: /job.history|^history$/i }));
+});

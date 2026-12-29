@@ -119,6 +119,18 @@ test('global background engine settings persist overrides, remain backward compa
   });
 });
 
+test('retired background providers never fall back to Bot defaults', async () => {
+  await withTempDb(async () => {
+    const retired = { mode: 'custom', provider: 'cursor' };
+    for (const settings of [retired, { mode: 'bot_default', overrides: { dream: retired } }]) {
+      appConfigDb.set('bot_consolidation_settings', JSON.stringify(settings));
+      assert.throws(() => getBotConsolidationSettingsView(), { code: 'PROVIDER_RETIRED' });
+      resetBotConsolidationSettings();
+      assert.equal(getBotConsolidationSettingsView().mode, 'bot_default');
+    }
+  });
+});
+
 test('resolveBotBackgroundEngine enforces precedence and effort capping rules', () => {
   const bot = {
     defaultProvider: 'claude' as const,

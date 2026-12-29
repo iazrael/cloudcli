@@ -159,7 +159,7 @@ test('createBot enforces 1 workspace <-> 1 Bot, defaults to zcode + acceptEdits,
         projectPath: thirdProjectPath,
         slug: 'bad-provider',
         name: 'Bad',
-        defaultProvider: 'cursor' as never,
+        defaultProvider: 'unknown-coordinator' as never,
       }),
       (error: unknown) => (error as { code?: string }).code === 'UNSUPPORTED_BOT_PROVIDER',
     );
@@ -1107,5 +1107,21 @@ test('P2-1: deleting a Bot with cleanWorkspaceMeta=true reports workspaceMetaCle
     } finally {
       memoryManager.close();
     }
+  });
+});
+
+test('retired provider Bot creation and resuming a bound historical session fail without reassigning it', async () => {
+  await withIsolatedBotEnv(async ({ projectPath }) => {
+    const retired = { code: 'PROVIDER_RETIRED', statusCode: 410 };
+    // Exercise the public request boundary with an obsolete client payload.
+    const oldRequest = JSON.parse('{"name":"Legacy","defaultProvider":"cursor"}');
+    assert.throws(() => botsService.createBot({ projectPath, ...oldRequest }), retired);
+    const bot = botsService.createBot({ projectPath, name: 'Supported' });
+    sessionsDb.createAppSession('old-cursor', 'cursor', projectPath, 'A legacy session');
+    sessionsDb.setSessionBotId('old-cursor', bot.botId);
+    await assert.rejects(botsService.openOrCreateBotSession(bot.botId), retired);
+    assert.equal(sessionsDb.getSessionById('old-cursor')?.bot_id, bot.botId);
+    assert.equal(sessionsDb.getSessionById('old-cursor')?.provider, 'cursor');
+    assert.equal(sessionsDb.getSessionsByBotId(bot.botId).length, 1);
   });
 });

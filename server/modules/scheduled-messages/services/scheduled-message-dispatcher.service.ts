@@ -1,3 +1,4 @@
+import { isRetiredProvider } from '@/shared/index.js';
 import { createHash } from 'node:crypto';
 
 import { scheduledMessagesDb, sessionDraftsDb, sessionsDb } from '@/modules/database/index.js';
@@ -186,10 +187,10 @@ export async function dispatchQueuedMessages(runtime: ProviderRuntimeGateway): P
     if (scheduledSessionsInFlight.has(candidate.sessionId)) {
       return;
     }
-    if (isSessionBusy(candidate.sessionId, runtime)) {
+    const provider = sessionsDb.getSessionById(candidate.sessionId)?.provider;
+    if (isRetiredProvider(provider) || isSessionBusy(candidate.sessionId, runtime)) {
       return;
     }
-    const provider = sessionsDb.getSessionById(candidate.sessionId)?.provider;
     const claimOnAcceptance = Boolean(provider && runtime.supportsInputAcceptance?.(provider as LLMProvider));
     if (!claimOnAcceptance && !sessionDraftsDb.claimQueuedMessage(candidate)) return;
     queuedSessionsInFlight.add(candidate.sessionId);

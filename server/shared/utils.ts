@@ -13,6 +13,7 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 
 import type { CliVersionProbe, PermissionDecisionReceipt } from '@/shared/types.js';
 
+import { isRetiredProvider } from '../../shared/protocol/chatEvents.js';
 import { BOT_COORDINATOR_PROVIDERS } from '../../shared/protocol/capabilities.js';
 import type { MessageInputForKind, VolatileMessageId } from '../../shared/protocol/messageKinds.js';
 import { VOLATILE_MESSAGE_ID_PREFIX } from '../../shared/protocol/messageKinds.js';
@@ -782,6 +783,19 @@ export class AppError extends Error {
     this.code = options.code ?? 'INTERNAL_ERROR';
     this.statusCode = options.statusCode ?? 500;
     this.details = options.details;
+  }
+}
+
+/** Stable user-facing message shared by HTTP, websocket and terminal gateways. */
+export const PROVIDER_RETIRED_MESSAGE = 'Cursor Agent has been retired. Existing conversations are read-only.';
+
+/** Rejects execution/management of historical identities before any state change or engine lookup. */
+export function assertProviderNotRetired<T>(value: T): asserts value is Exclude<T, 'cursor'> {
+  if (isRetiredProvider(value)) {
+    throw new AppError(PROVIDER_RETIRED_MESSAGE, {
+      code: 'PROVIDER_RETIRED',
+      statusCode: 410,
+    });
   }
 }
 
@@ -2990,7 +3004,7 @@ export function isClaudeNonTurnMessageRow(row: AnyRecord): boolean {
 //----------------- CLI PROMPT ARGUMENT UTILITIES ------------
 /**
  * Makes a prompt safe to pass as one CLI argument to `.cmd`-shimmed tools on
- * Windows (cursor-agent and opencode installed via npm-style shims).
+ * Windows (for example, opencode installed via npm-style shims).
  *
  * cmd.exe cannot carry newlines inside an argument: everything after the
  * first newline is silently dropped before the target CLI ever sees it, which
@@ -2998,7 +3012,7 @@ export function isClaudeNonTurnMessageRow(row: AnyRecord): boolean {
  * Collapsing newline runs to single spaces loses formatting but never loses
  * content, so runtimes should call this on win32 right before spawning.
  *
- * Used by the cursor and opencode spawn runtimes.
+ * Used by the OpenCode spawn runtime.
  */
 export function flattenPromptForWindowsShell(prompt: string): string {
   if (process.platform !== 'win32' || typeof prompt !== 'string') {
@@ -3151,8 +3165,7 @@ export function stripTrailingCommas(content: string): string {
  * Pulls the version number out of what a CLI prints for `--version`.
  *
  * Each provider CLI wraps it differently: `2.1.295 (Claude Code)`,
- * `codex-cli 0.156.1`, a bare `1.18.25` from OpenCode, and the date-based
- * `2026.07.20-8cc9c0b` from cursor-agent. This returns the first
+ * `codex-cli 0.156.1`, or a bare `1.18.25` from OpenCode. This returns the first
  * `major.minor.patch` token with any `-prerelease` or `+build` suffix, or null
  * when the text has none.
  */

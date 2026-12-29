@@ -9,6 +9,8 @@
 
 ## 发送侧：一次 turn 的旅程（服务端）
 
+已退役的 Cursor 会话只走历史读取。服务端用数据库中的会话归属校验发送和续聊；即使请求改写为其他引擎，也不启动新回合。WebSocket 发送返回 `PROVIDER_RETIRED`，不显示“已发送”或回退到 Claude。终端按 app ID、当前或已替换的 native ID 区分旧会话；普通项目 Shell 不受影响。历史分页与缺失转录的语义见 [Provider 架构](./providers.md#可运行引擎与只读历史)。
+
 | 步骤 | 位置 |
 | --- | --- |
 | 会话先创建（REST） | `POST /api/providers/sessions` → `sessionsService.createAppSession` → `sessionsDb`；app session id 是服务端生成的 `randomUUID`，URL/帧/store 全用它 |

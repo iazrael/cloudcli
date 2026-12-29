@@ -455,3 +455,18 @@ test('one broken broadcast socket cannot prevent provider submission or other pa
     assert.deepEqual(sessionDraftsDb.getDrafts(userId), []);
   });
 });
+
+test('retired provider queued drafts are not claimed or retried after restart', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const id = 'retired-queued-cursor';
+    sessionsDb.createAppSession(id, 'cursor', '/synthetic', 'Historical owner');
+    sessionDraftsDb.saveDraft(userId, id, { text: '', queuedMessage: { content: 'keep me' } });
+    closeConnection();
+    await initializeDatabase();
+    const original = sessionDraftsDb.getDrafts(userId);
+    const runs: RunCall[] = [];
+    assert.equal(await dispatchQueuedMessages(createRuntime(runs)), 0);
+    assert.deepEqual(sessionDraftsDb.getDrafts(userId), original);
+    assert.deepEqual(runs, []);
+  });
+});

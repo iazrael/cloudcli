@@ -6,6 +6,7 @@
  * Consumers: `server/modules/im-channels/index.ts` and module tests.
  */
 
+import { isRetiredProvider } from '@/shared/index.js';
 import { randomUUID } from 'node:crypto';
 
 import { botsService, resolveImPermissionCeiling } from '@/modules/bots/index.js';
@@ -295,6 +296,13 @@ export function createImConversationRouter(dependencies: {
           : null;
         return { existingConv, validBoundSession, matchingActiveSession };
       };
+      // Do not reinterpret a stored custom Cursor target as the default coordinator, or
+      // rotate an old Cursor-owned conversation to another provider on the next DM.
+      if (isRetiredProvider(connection.model_mode === 'custom' ? connection.custom_provider : bot.defaultProvider)
+        || isRetiredProvider(readConversationSessionState().validBoundSession?.provider)) {
+        await sendDirectFeedback('Cursor Agent 已退役，这段对话只能查看，消息未执行。');
+        return { accepted: false, reason: 'PROVIDER_RETIRED' };
+      }
       const flushConversationDebounceBarrier = (): void => {
         if (dependencies.db.sealConversationCoalesceBarrier(connection.connection_id, canonicalThreadKey) > 0) {
           dependencies.dispatcher.poke(bot.botId);

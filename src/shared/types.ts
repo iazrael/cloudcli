@@ -12,6 +12,7 @@ import type { NavigateFunction } from 'react-router-dom';
 import type { BotCoordinatorProvider, McpScope, McpTransport } from '@shared/protocol/capabilities';
 import type { LoadingProgressEvent as LoadingProgress } from '@shared/protocol/frames';
 import type {
+  ActiveLLMProvider,
   LLMProvider,
   MemoryCitation,
   MessageKind,
@@ -72,6 +73,7 @@ export type {
   CompactionInfo,
   GatewayEventKind,
   LiveTaskStatus,
+  ActiveLLMProvider,
   LLMProvider,
   MemoryCitation,
   MessageKind,
@@ -1490,7 +1492,7 @@ export type CommitGraphRow = {
 //----------------- MCP SERVERS ------------
 
 /** The LLM provider whose MCP server configuration is being read or written; use it to key provider-specific MCP capabilities such as supported scopes and transports. */
-export type McpProvider = LLMProvider;
+export type McpProvider = ActiveLLMProvider;
 
 
 
@@ -1679,7 +1681,7 @@ export type ProviderAuthStatus = {
 };
 
 /** The authentication state of every CLI provider at once, keyed by LLMProvider, so onboarding and settings can render each provider's connected, loading and error state from one object returned by useProviderAuthStatus. */
-export type ProviderAuthStatusMap = Record<LLMProvider, ProviderAuthStatus>;
+export type ProviderAuthStatusMap = Record<ActiveLLMProvider, ProviderAuthStatus> & { cursor?: never };
 
 // ---------------------------
 
@@ -1718,7 +1720,7 @@ export type AgentContext = {
 export type SettingsMainTab = 'agents' | 'bots' | 'sessions' | 'appearance' | 'git' | 'api' | 'voice' | 'browser' | 'scheduled' | 'executions' | 'notifications' | 'plugins' | 'diagnostics' | 'about';
 
 /** The coding-agent CLI a settings screen is configuring, aliasing LLMProvider so agent-scoped settings read as being about an agent rather than a chat model. */
-export type AgentProvider = LLMProvider;
+export type AgentProvider = ActiveLLMProvider;
 
 /** One category of per-agent configuration in the agents settings tab (account, permissions, MCP servers or skills); use it to key which panel the tab renders. */
 export type AgentCategory = 'account' | 'permissions' | 'mcp' | 'skills';
@@ -1764,13 +1766,6 @@ export type NotificationPreferencesState = {
     stop: boolean;
     error: boolean;
   };
-};
-
-/** Cursor's persisted permission settings: the allowed and disallowed command patterns and whether permission prompts are skipped; read and written as one unit by the settings controller. */
-export type CursorPermissionsState = {
-  allowedCommands: string[];
-  disallowedCommands: string[];
-  skipPermissions: boolean;
 };
 
 /** The code editor display preferences shown in the appearance tab (word wrap, minimap, line numbers and font size), stored together as one server-backed `codeEditorSettings` preference. */
@@ -2135,7 +2130,7 @@ type SnippetHighlight = {
 //----------------- PROVIDER SKILLS ------------
 
 /** The LLM provider whose skills are being listed, uploaded or deleted; use it to target the provider-specific skills endpoints. */
-export type SkillsProvider = LLMProvider;
+export type SkillsProvider = ActiveLLMProvider;
 
 /** Where a skill was discovered - the user's home directory, a project, a plugin, the repository, an admin location, or the built-in system set - used to group, order and label skills and to decide whether one can be deleted. */
 export type SkillsScope = 'user' | 'project' | 'plugin' | 'repo' | 'admin' | 'system';
@@ -2233,7 +2228,6 @@ export type SettingsProps = {
 
 export type SettingsStoragePayload = {
   claude: ClaudePermissionsState & { projectSortOrder: ProjectSortOrder; lastUpdated: string };
-  cursor: CursorPermissionsState & { lastUpdated: string };
   codex: { permissionMode: CodexPermissionMode; lastUpdated: string };
   antigravity: { permissionMode: AntigravityPermissionMode; lastUpdated: string };
   zcode: { permissionMode: ZcodePermissionMode; lastUpdated: string };

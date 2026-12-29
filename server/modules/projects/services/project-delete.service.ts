@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { getConnection, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
+import { isRetiredProvider, PROVIDER_RETIRED_MESSAGE } from '@/shared/index.js';
 import { AppError, normalizeProjectPath } from '@/shared/utils.js';
 
 /**
@@ -156,8 +157,8 @@ export async function deleteSessionJsonlFilesForProjectPath(projectPath: string)
 
 /**
  * - **Soft delete** (`force` false): set `isArchived` on the `projects` row (hide from the active list; DB only).
- * - **Force** (`force` true): for each session row for that `project_path`, delete the file at `jsonl_path`
- *   (when set), then remove session rows and the `projects` row.
+ * - **Force** (`force` true): reject projects containing retired provider history, otherwise
+ *   delete each session's `jsonl_path` (when set), session rows, and the `projects` row.
  */
 export async function deleteOrArchiveProject(projectId: string, force: boolean): Promise<void> {
   const row = projectsDb.getProjectById(projectId);
@@ -172,6 +173,18 @@ export async function deleteOrArchiveProject(projectId: string, force: boolean):
     projectsDb.updateProjectIsArchivedById(projectId, true);
     await projectDeleteLifecycleHook?.onProjectArchived?.(row.project_path);
     return;
+  }
+
+  // This includes archived sessions and uses their persisted provider, not the
+  // active provider registry or native session id. Refuse before notifying
+  // lifecycle hooks: even the active sessions in this project must be untouched
+  // if the project contains history that is now read-only.
+  if (sessionsDb.getSessionsByProjectPathIncludingArchived(row.project_path)
+    .some((session) => isRetiredProvider(session.provider))) {
+    throw new AppError(`${PROVIDER_RETIRED_MESSAGE} This project may be archived but not permanently deleted.`, {
+      code: 'PROVIDER_RETIRED',
+      statusCode: 410,
+    });
   }
 
   // Synchronously erect the project force-delete launch barrier BEFORE awaiting

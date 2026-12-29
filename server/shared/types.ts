@@ -1,3 +1,4 @@
+export type { ActiveLLMProvider } from '../../shared/protocol/chatEvents.js';
 import type { IncomingMessage } from 'node:http';
 import type { Readable } from 'node:stream';
 

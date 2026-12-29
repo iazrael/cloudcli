@@ -4,7 +4,7 @@ import test from 'node:test';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { createProviderRuntimeService } from '@/modules/providers/services/provider-runtime.service.js';
 import type { IProvider, IProviderRuntime } from '@/shared/interfaces.js';
-import type { LLMProvider } from '@/shared/types.js';
+import type { ActiveLLMProvider } from '@/shared/types.js';
 
 function createRuntime(overrides: Partial<IProviderRuntime> = {}): IProviderRuntime {
   return {
@@ -18,7 +18,7 @@ function createRuntime(overrides: Partial<IProviderRuntime> = {}): IProviderRunt
   };
 }
 
-function createProvider(id: LLMProvider, runtime: IProviderRuntime): IProvider {
+function createProvider(id: ActiveLLMProvider, runtime: IProviderRuntime): IProvider {
   return {
     id,
     runtime,
@@ -49,7 +49,7 @@ function createService(providers: IProvider[]) {
   return createProviderRuntimeService({
     listProviders: () => providers,
     resolveProvider(providerName) {
-      const provider = providerMap.get(providerName as LLMProvider);
+      const provider = providerMap.get(providerName as ActiveLLMProvider);
       if (!provider) {
         throw new Error(`Missing provider: ${providerName}`);
       }
@@ -74,11 +74,15 @@ test('providerRegistry owns one runtime for every registered provider', () => {
   assert.deepEqual(providers.map((provider) => provider.id), [
     'claude',
     'codex',
-    'cursor',
     'opencode',
     'zcode',
     'antigravity',
   ]);
+  assert.throws(() => providerRegistry.resolveProvider('cursor'), { code: 'PROVIDER_RETIRED', statusCode: 410 });
+  assert.throws(() => providerRegistry.resolveProvider('made-up-engine'), { code: 'UNSUPPORTED_PROVIDER', statusCode: 400 });
+  const reader = providerRegistry.resolveHistoryReader('cursor');
+  assert.equal(typeof reader.fetchHistory, 'function');
+  assert.equal('runtime' in reader || 'deleteSession' in reader, false);
   assert.equal(providers.every((provider) => typeof provider.runtime.run === 'function'), true);
   assert.equal(providers.every((provider) => typeof provider.runtime.abort === 'function'), true);
 });
@@ -103,6 +107,10 @@ test('dispatches runs and aborts through the runtime owned by providerRegistry',
   const service = createService([createProvider('claude', runtime)]);
   const writer = { send() {} };
 
+  // Reject before looking up or starting a live provider (including a fallback).
+  await assert.rejects(service.getRunner('cursor')('hello', {}, writer), { code: 'PROVIDER_RETIRED', statusCode: 410 });
+  assert.deepEqual(calls, []);
+  assert.equal(service.hasRuntime('cursor'), false);
   assert.equal(service.hasRuntime('claude'), true);
   assert.equal(service.hasRuntime('unknown'), false);
   assert.equal(await service.getRunner('claude')('hello', { model: 'sonnet' }, writer), 'complete');
@@ -127,7 +135,7 @@ test('routes permission decisions through provider-owned runtime capabilities', 
   });
   const service = createService([
     createProvider('claude', claudeRuntime),
-    createProvider('cursor', createRuntime()),
+    createProvider('opencode', createRuntime()),
   ]);
   const decision = { allow: true, message: 'approved' };
 
@@ -182,12 +190,12 @@ test('background work holds back the next message unless the runtime holding it 
 
 test('execution discovery reads registered runtimes and installation state without a second engine list', async () => {
   const installed = createProvider('zcode', createRuntime({ supportsTaskExecution: true, supportsCoordinator: true, getExecutionMaxConcurrency: () => 3 }));
-  const unavailable = createProvider('cursor', createRuntime());
-  unavailable.auth.getStatus = async () => ({ provider: 'cursor', installed: false } as Awaited<ReturnType<typeof unavailable.auth.getStatus>>);
+  const unavailable = createProvider('opencode', createRuntime());
+  unavailable.auth.getStatus = async () => ({ provider: 'opencode', installed: false } as Awaited<ReturnType<typeof unavailable.auth.getStatus>>);
   const service = createService([installed, unavailable]);
   assert.deepEqual(await service.listExecutionProviders(), [
     { provider: 'zcode', installed: true, maxConcurrency: 3, supportsTaskExecution: true, supportsCoordinator: true },
-    { provider: 'cursor', installed: false, maxConcurrency: null, supportsTaskExecution: false, supportsCoordinator: false },
+    { provider: 'opencode', installed: false, maxConcurrency: null, supportsTaskExecution: false, supportsCoordinator: false },
   ]);
 });
 

@@ -26,7 +26,9 @@ const mockAuthenticatedFetch = vi.mocked(authenticatedFetch);
 
 const { useChatProviderState } = await import('@/modules/chat/hooks/useChatProviderState');
 
-const PROVIDER_COUNT = 6;
+// Independent of the registry under test: a retired catalog must never be probed.
+const expectedModelEndpoints = ['claude', 'codex', 'opencode', 'zcode', 'antigravity']
+  .map((provider) => `/api/providers/${provider}/models`);
 const RETRY_DELAYS_MS = [2_000, 8_000];
 
 const modelsPayload = (model: string) => ({
@@ -75,8 +77,9 @@ test('retries after network failures and recovers when the server comes back', a
   const { result } = renderProviderState();
   await settleRetries();
 
-  // The initial round loads all providers; only the failed provider retries.
-  assert.equal(modelsCalls().length, PROVIDER_COUNT + 1);
+  // Only live engines are probed (even during retries); only the failed one repeats.
+  assert.deepEqual(new Set(modelsCalls().map(([url]) => String(url))), new Set(expectedModelEndpoints));
+  assert.equal(modelsCalls().length, expectedModelEndpoints.length + 1);
   assert.equal(result.current.providerModelsError, false);
   assert.equal(result.current.providerModelsLoading, false);
   assert.equal(result.current.providerModelCatalog.zcode?.DEFAULT, 'glm-a');
@@ -89,7 +92,7 @@ test('marks the error state once retries are exhausted and reload clears it', as
   await settleRetries();
 
   // Initial round + two retry rounds
-  assert.equal(modelsCalls().length, PROVIDER_COUNT * 3);
+  assert.equal(modelsCalls().length, expectedModelEndpoints.length * 3);
   assert.equal(result.current.providerModelsError, true);
   assert.equal(result.current.providerModelsLoading, false);
   assert.deepEqual(Object.keys(result.current.providerModelCatalog), []);
@@ -111,7 +114,7 @@ test('an all-empty catalog (success:false responses) also retries and errors', a
   const { result } = renderProviderState();
   await settleRetries();
 
-  assert.equal(modelsCalls().length, PROVIDER_COUNT * 3);
+  assert.equal(modelsCalls().length, expectedModelEndpoints.length * 3);
   assert.equal(result.current.providerModelsError, true);
   assert.equal(result.current.providerModelsLoading, false);
 });

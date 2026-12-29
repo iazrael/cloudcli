@@ -1,3 +1,4 @@
+import { isRetiredProvider } from '@shared/protocol/chatEvents';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type {
   ChangeEvent,
@@ -489,6 +490,7 @@ export function useChatComposerState({
   // to currentSessionId for a just-established session that hasn't been
   // handed back to the parent's `selectedSession` prop yet.
   const sessionKey = selectedSession?.id || currentSessionId || null;
+  const providerRetired = isRetiredProvider(selectedSession?.__provider ?? selectedSession?.provider ?? provider);
   const sessionKeyRef = useRef(sessionKey);
   sessionKeyRef.current = sessionKey;
   // The route names a conversation this view has not bound yet, or names one
@@ -1329,6 +1331,7 @@ export function useChatComposerState({
     migrateDraft?: boolean;
     onBeforeSessionEstablished?: (sessionId: string) => void;
   }): Promise<{ sessionId: string; created: boolean }> => {
+    if (providerRetired) throw new Error('PROVIDER_RETIRED');
     if (!selectedProject || isConnected === false) {
       throw new Error('session');
     }
@@ -1378,7 +1381,7 @@ export function useChatComposerState({
       summary: returnedSessionName || options?.fallbackSummary || '',
     });
     return { sessionId: targetId, created: true };
-  }, [attachmentQueue, isConnected, onSessionEstablished, provider, refuseUnresolvedRouteSession, selectedProject]);
+  }, [attachmentQueue, isConnected, onSessionEstablished, provider, providerRetired, refuseUnresolvedRouteSession, selectedProject]);
 
   const handleSubmit = useCallback(
     async (
@@ -1388,7 +1391,7 @@ export function useChatComposerState({
       submitOptions?: SubmitOptions,
     ): Promise<boolean> => {
       event.preventDefault();
-      if (draftGenerationRef.current !== getChatDraftSessionGeneration()) return false;
+      if (providerRetired || draftGenerationRef.current !== getChatDraftSessionGeneration()) return false;
       const currentInput = queuedSubmission?.content ?? inputValueRef.current;
       // Read from the queue, not from render state, so an Enter in the same
       // tick as an upload change sees the truth. A queued flush brings its own
@@ -1712,7 +1715,7 @@ export function useChatComposerState({
         recordSentMessage(currentInput, targetSessionId);
       } catch (error) {
         accepted = false;
-        if (draftGenerationRef.current !== getChatDraftSessionGeneration()) return false;
+        if (providerRetired || draftGenerationRef.current !== getChatDraftSessionGeneration()) return false;
         // One place turns a failed submit back into an editable message, and
         // exactly one error row is rendered. Nothing is dropped silently.
         if (queuedSubmission) {
@@ -1744,6 +1747,7 @@ export function useChatComposerState({
     },
     [
       selectedSession,
+      providerRetired,
       attachmentQueue,
       buildSendOptions,
       currentSessionId,
@@ -1856,7 +1860,7 @@ export function useChatComposerState({
   // still in flight (RUN_IN_PROGRESS); only a session whose turn has ended
   // and that waits on background work alone can take one.
   const queueTargetActivity = processingSessions?.get(selectedSession?.id || currentSessionId || '');
-  const canForceSendQueuedDraft = provider !== 'claude' && Boolean(hasActiveBackgroundTasks)
+  const canForceSendQueuedDraft = !providerRetired && provider !== 'claude' && Boolean(hasActiveBackgroundTasks)
     && !(queueTargetActivity && !queueTargetActivity.background);
 
   const forceSendQueuedDraft = useCallback(async () => {
@@ -1898,6 +1902,7 @@ export function useChatComposerState({
     signal: AbortSignal,
     bindTarget: (target: VoiceTurnTarget) => void,
   ): Promise<VoiceTurnTarget> => {
+    if (providerRetired) throw new Error('PROVIDER_RETIRED');
     if (!selectedProject || isConnected === false || refuseUnresolvedRouteSession()) throw new Error('session');
     const originalScope = draftScopeRef.current;
     if (originalScope && !attachmentQueue.isReady(originalScope)) throw new Error('attachments_not_ready');
@@ -1933,7 +1938,7 @@ export function useChatComposerState({
       pendingVoiceAttachmentsRef.current.delete(targetId);
     }
     return buildVoiceTarget(targetId);
-  }, [selectedProject, isConnected, refuseUnresolvedRouteSession, buildSendOptions, attachmentQueue, ensureSessionForComposer]);
+  }, [providerRetired, selectedProject, isConnected, refuseUnresolvedRouteSession, buildSendOptions, attachmentQueue, ensureSessionForComposer]);
 
   const consumeAcceptedVoiceAttachments = useCallback((sessionId: string, attachmentIds?: string[]) => {
     const idsToRemove = attachmentIds?.length

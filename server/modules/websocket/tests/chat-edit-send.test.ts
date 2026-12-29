@@ -8,7 +8,7 @@ import test from 'node:test';
 import { appConfigDb, closeConnection, initializeDatabase, sessionsDb, taskContinuationDb, userDb } from '@/modules/database/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
 import { AppError } from '@/shared/utils.js';
-import { handleChatConnection, runDetachedChatTurn } from '@/modules/websocket/services/chat-websocket.service.js';
+import { handleChatConnection, runDetachedChatTurn, validateInteractiveVoiceTurn } from '@/modules/websocket/services/chat-websocket.service.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import { connectedClients } from '@/modules/websocket/services/websocket-state.service.js';
 
@@ -270,7 +270,7 @@ test('an anchor the transcript does not hold is refused', async () => {
 });
 
 test('a provider that cannot re-run from a point is refused rather than sending a new message', async () => {
-  await withGateway('cursor', async ({ socket, runs }) => {
+  await withGateway('opencode', async ({ socket, runs }) => {
     socket.emit('message', JSON.stringify({
       type: 'chat.edit-send',
       sessionId: SESSION_ID,
@@ -281,6 +281,29 @@ test('a provider that cannot re-run from a point is refused rather than sending 
 
     assert.equal(runs.length, 0);
     assert.equal(socket.frames.at(-1)?.code, 'EDIT_NOT_SUPPORTED');
+  });
+});
+
+test('legacy Cursor session rejects input, edits, steer and detached sends even if a caller requests Claude', async () => {
+  await withGateway('cursor', async ({ socket, runs, dependencies }) => {
+    for (const type of ['chat.send', 'chat.edit-send', 'chat.steer']) {
+      socket.emit('message', JSON.stringify({
+        type, sessionId: SESSION_ID, provider: 'claude', content: 'new message', anchorId: 'e-u2', messageId: 'new-id',
+      }));
+      await settle();
+      assert.equal(socket.frames.at(-1)?.code, 'PROVIDER_RETIRED', type);
+    }
+    const user = userDb.createUser('voice-test', 'unused-hash');
+    const voice = await validateInteractiveVoiceTurn({ userId: Number(user.id), sessionId: SESSION_ID }, dependencies as never);
+    assert.equal(voice.allowed, false);
+    if (!voice.allowed) assert.match(voice.reason, /retired/i);
+    const result = await runDetachedChatTurn({
+      sessionId: SESSION_ID, content: 'scheduled', userId: '1',
+    }, dependencies as never);
+    assert.equal(result.started, false);
+    assert.match(result.error ?? '', /retired/i);
+    assert.equal(runs.length, 0);
+    assert.equal(sessionsDb.getSessionById(SESSION_ID)?.provider, 'cursor');
   });
 });
 

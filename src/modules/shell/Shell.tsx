@@ -1,3 +1,4 @@
+import { isRetiredProvider } from '@shared/protocol/chatEvents';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Terminal } from '@xterm/xterm';
 import { ArrowDown, ClipboardCheck, RotateCcw, X } from 'lucide-react';
@@ -107,6 +108,10 @@ export default function Shell({
   });
   const isAgentMode = resolvedMode === 'agent';
   const isInteractiveMode = resolvedMode === 'interactive';
+  const shellProvider = isAgentMode
+    ? selectedSession?.__provider ?? selectedSession?.provider ?? readSelectedProvider()
+    : 'plain-shell';
+  const retiredAgent = isRetiredProvider(shellProvider);
   const projectTargetKey = selectedProject?.fullPath || selectedProject?.path || '';
 
   const shellRootRef = useRef<HTMLDivElement>(null);
@@ -162,7 +167,7 @@ export default function Shell({
     mode: resolvedMode,
     bypassPermissions,
     minimal,
-    autoConnect,
+    autoConnect: autoConnect && !retiredAgent,
     isRestarting,
     isActive,
     keyboardOpen,
@@ -480,9 +485,6 @@ export default function Shell({
     }, SHELL_RESTART_DELAY_MS);
   }, [clearModifiers]);
 
-  const shellProvider = !isAgentMode
-    ? 'plain-shell'
-    : selectedSession?.__provider || readSelectedProvider();
   const providerLabel = getProviderDisplayName(shellProvider);
 
   const handleToggleBypassPermissions = useCallback(() => {
@@ -517,6 +519,10 @@ export default function Shell({
     restartAfterInitRef.current = false;
     connectToShell({ forceRestart: true });
   }, [connectToShell, isConnected, isConnecting, isInitialized, isRestarting]);
+
+  if (retiredAgent) {
+    return <ShellEmptyState title="Cursor Agent" description={t(selectedSession ? 'retired.history' : 'retired.selection')} />;
+  }
 
   if (!selectedProject) {
     return (

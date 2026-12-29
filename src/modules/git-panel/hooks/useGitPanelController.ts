@@ -1,3 +1,4 @@
+import { isRetiredProvider } from '@shared/protocol/chatEvents';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api } from '@/shared/api';
@@ -628,7 +629,7 @@ export function useGitPanelController({
 
   const generateCommitMessage = useCallback(
     async (files: string[]) => {
-      if (!selectedProject || files.length === 0) {
+      if (isRetiredProvider(provider) || !selectedProject || files.length === 0) {
         return null;
       }
 

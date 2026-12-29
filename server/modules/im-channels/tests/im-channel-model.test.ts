@@ -14,6 +14,7 @@ import test from 'node:test';
 import { botsService, createBotsRuntime } from '@/modules/bots/index.js';
 import {
   closeConnection,
+  getConnection,
   initializeDatabase,
   projectsDb,
   sessionsDb,
@@ -330,6 +331,32 @@ test('two IM channels on one Bot run distinct models, sync same-engine model edi
     assert.equal(runtimeCalls.length, 5);
     assert.equal(readQueued()?.error_code, 'COMMAND_UNAVAILABLE');
     assert.equal(imModule.db.getConversationByKey(connCustom.connection_id, 'dm:TB:D_TB:U2')?.session_id, newSession?.session_id);
+    // A pre-upgrade crash left an uncommitted creation intent. Preserve both the old
+    // session and intent on restart; the native history may only be reachable by this id.
+    sessionsDb.createAppSession('retired-orphan', 'cursor', workspaceDir, 'Old');
+    imModule.db.createSessionIntent({ sessionId: 'retired-orphan', connectionId: connCustom.connection_id,
+      canonicalThreadKey: 'dm:TB:D_legacy:U2', botId: bot.botId });
+    imModule.dispatcher.recoverAfterRestart();
+    assert.equal(sessionsDb.getSessionById('retired-orphan')?.provider, 'cursor');
+    assert.ok(imModule.db.listPendingSessionIntents().some((row) => row.session_id === 'retired-orphan'));
+
+    // A legacy conversation remains bound to its owner: neither intake nor a queued
+    // dispatch may auto-rotate it to the Bot's default engine.
+    const retireMappedSession = () => getConnection()
+      .prepare("UPDATE sessions SET provider = 'cursor' WHERE session_id = ?").run(newSession!.session_id);
+    imModule.dispatcher.poke = (botId) => {
+      retireMappedSession();
+      poke(botId);
+    };
+    imModule.db.updateConnection(connCustom.connection_id, { modelMode: 'custom', customProvider: 'codex' });
+    const last = await sendTo(connCustom.connection_id, 'TB', 'U2', ' /review-only');
+    assert.ok(last.inboxId);
+    await waitUntil(() => imModule.db.getInboxById(last.inboxId!)?.status === 'cancelled');
+    assert.equal(imModule.db.getInboxById(last.inboxId!)?.error_code, 'PROVIDER_RETIRED');
+    const denied = await sendTo(connCustom.connection_id, 'TB', 'U2', '新消息');
+    assert.equal(denied.reason, 'PROVIDER_RETIRED');
+    assert.equal(runtimeCalls.length, 5);
+    assert.equal(imModule.db.getConversationByKey(connCustom.connection_id, 'dm:TB:D_TB:U2')?.session_id, newSession!.session_id);
   } finally {
     setBotSessionTurnHook(null);
     await imModule.shutdown();

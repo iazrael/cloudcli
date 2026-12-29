@@ -1,4 +1,10 @@
 {
+  "retired": {
+    "historyUnavailable": "無法讀取這段 Cursor 對話，請檢查原始歷史檔案。",
+    "history": "Cursor Agent 已退役，此對話僅供檢視。",
+    "selection": "Cursor Agent 已退役，請選擇其他模型開始新對話。",
+    "task": "Cursor Agent 已退役 · 無法執行"
+  },
   "imageLoad": {
     "unauthorized": "請重新登入後載入圖片。",
     "forbidden": "圖片不在可讀取目錄內，或沒有讀取權限。",
@@ -300,12 +306,10 @@
     "providerInfo": {
       "anthropic": "由 Anthropic 提供",
       "openai": "由 OpenAI 提供",
-      "cursorEditor": "AI 程式碼編輯器",
       "google": "由 Google 提供"
     },
     "readyPrompt": {
       "claude": "準備好使用 {{model}} 的 Claude。請在下方開始輸入您的訊息。",
-      "cursor": "準備好使用 {{model}} 的 Cursor。請在下方開始輸入您的訊息。",
       "codex": "準備好使用 {{model}} 的 Codex。請在下方開始輸入您的訊息。",
       "default": "請在上方選擇一個提供者以開始"
     },

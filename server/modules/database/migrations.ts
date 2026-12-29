@@ -389,12 +389,13 @@ const addProviderSessionIdMapping = (db: Database): void => {
   const sessionsTableInfo = getTableInfo(db, 'sessions');
   const columnNames = sessionsTableInfo.map((column) => column.name);
 
-  addColumnToTableIfNotExists(db, 'sessions', columnNames, 'provider_session_id', 'TEXT');
-  db.exec(`
-    UPDATE sessions
-    SET provider_session_id = session_id
-    WHERE provider_session_id IS NULL
-  `);
+  // Once the column exists, NULL means an app draft has never acquired a
+  // native transcript. It is not a migration marker.
+  if (columnNames.includes('provider_session_id')) return;
+  db.transaction(() => {
+    db.exec('ALTER TABLE sessions ADD COLUMN provider_session_id TEXT');
+    db.exec('UPDATE sessions SET provider_session_id = session_id');
+  })();
 };
 
 /**

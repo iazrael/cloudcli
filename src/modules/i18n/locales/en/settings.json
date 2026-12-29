@@ -687,7 +687,7 @@
     "apiDocsLink": "API Documentation",
     "documentation": {
       "title": "External API Documentation",
-      "description": "Learn how to use the external API to trigger Claude/Cursor sessions from your applications.",
+      "description": "Learn how to use the external API to trigger Claude sessions from your applications.",
       "viewLink": "View API Documentation →"
     },
     "loading": "Loading...",
@@ -715,9 +715,6 @@
     "account": {
       "claude": {
         "description": "Anthropic Claude AI assistant"
-      },
-      "cursor": {
-        "description": "Cursor AI-powered code editor"
       },
       "codex": {
         "description": "OpenAI Codex AI assistant"
@@ -786,7 +783,6 @@
     "title": "Permission Settings",
     "skipPermissions": {
       "label": "Skip permission prompts (use with caution)",
-      "cursorDescription": "Equivalent to -f flag in Cursor CLI",
       "claudeDescription": "Equivalent to --dangerously-skip-permissions flag"
     },
     "allowedTools": {
@@ -821,32 +817,12 @@
       "loadFailed": "Could not load the rules from the Claude settings files.",
       "projectNote": "A project's own .claude/settings.json and .claude/settings.local.json also apply to chats in that project. The Claude CLI ignores allow rules in .claude/settings.json until the folder is trusted: run Claude Code interactively there once and accept the trust dialog."
     },
-    "allowedCommands": {
-      "title": "Allowed Shell Commands",
-      "description": "Shell commands that are automatically allowed without prompting",
-      "placeholder": "e.g., \"Shell(ls)\" or \"Shell(git status)\"",
-      "quickAdd": "Quick add common commands:",
-      "empty": "No allowed commands configured"
-    },
-    "blockedCommands": {
-      "title": "Blocked Shell Commands",
-      "description": "Shell commands that are automatically blocked",
-      "placeholder": "e.g., \"Shell(rm -rf)\" or \"Shell(sudo)\"",
-      "empty": "No blocked commands configured"
-    },
     "toolExamples": {
       "title": "Tool Pattern Examples:",
       "bashGitLog": "- Allow all git log commands",
       "bashGitDiff": "- Allow all git diff commands",
       "write": "- Allow all Write tool usage",
       "bashRm": "- Block all rm commands (dangerous)"
-    },
-    "shellExamples": {
-      "title": "Shell Command Examples:",
-      "ls": "- Allow ls command",
-      "gitStatus": "- Allow git status",
-      "npmInstall": "- Allow npm install",
-      "rmRf": "- Block recursive delete"
     },
     "codex": {
       "permissionMode": "Permission Mode",
@@ -1005,7 +981,6 @@
     "title": "MCP Servers",
     "description": {
       "claude": "Model Context Protocol servers provide additional tools and data sources to Claude",
-      "cursor": "Model Context Protocol servers provide additional tools and data sources to Cursor",
       "codex": "Model Context Protocol servers provide additional tools and data sources to Codex",
       "opencode": "Model Context Protocol servers provide additional tools and data sources to OpenCode",
       "zcode": "Model Context Protocol servers provide additional tools and data sources to ZCode. Native config files: ~/.zcode/cli/config.json (user) and zcode.json in the project root (project)."
@@ -1337,9 +1312,9 @@
     "menuLabel": "Add MCP Server",
     "globalButtonLabel": "Add Global MCP Server",
     "providerButtonLabel": "Add {{provider}} MCP Server",
-    "globalAddDescription": "Add Global MCP Server writes one common stdio or HTTP server to Claude, Cursor, Codex, and OpenCode.",
+    "globalAddDescription": "Add Global MCP Server writes one common stdio or HTTP server to {{providers}}.",
     "providerAddDescription": "{{button}} only changes {{provider}}.",
-    "globalModalDescription": "Adds this MCP server to every provider: Claude, Cursor, Codex, and OpenCode. Only stdio and HTTP transports are supported because the same config must work across all providers.",
+    "globalModalDescription": "Adds this MCP server to every provider: {{providers}}. Only stdio and HTTP transports are supported because the same config must work across all providers.",
     "refreshingScopes": "Refreshing project scopes...",
     "loadingServers": "Loading MCP servers...",
     "configCwd": "Cwd",

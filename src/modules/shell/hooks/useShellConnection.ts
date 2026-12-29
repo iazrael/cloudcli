@@ -1,3 +1,4 @@
+import { isRetiredProvider } from '@shared/protocol/chatEvents';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import type { FitAddon } from '@xterm/addon-fit';
@@ -219,15 +220,22 @@ export function useShellConnection({
             const activeMode = modeRef?.current ?? 'agent';
             const isAgentMode = activeMode === 'agent';
 
+            const provider = isAgentMode
+              ? selectedSessionRef.current?.__provider ?? selectedSessionRef.current?.provider ?? readSelectedProvider()
+              : 'plain-shell';
+            // Recheck the current target after the delayed terminal resize.
+            if (isRetiredProvider(provider)) {
+              socket.close();
+              return;
+            }
+
             sendSocketMessage(socket, {
               type: 'init',
               mode: activeMode,
               projectPath: currentProject.fullPath || currentProject.path || '',
               sessionId: isAgentMode ? (selectedSessionRef.current?.id || null) : null,
               hasSession: isAgentMode ? Boolean(selectedSessionRef.current) : false,
-              provider: isAgentMode
-                ? (selectedSessionRef.current?.__provider || readSelectedProvider())
-                : 'plain-shell',
+              provider,
               cols: currentTerminal.cols,
               rows: currentTerminal.rows,
               initialCommand: activeMode === 'interactive' ? null : initialCommandRef.current,

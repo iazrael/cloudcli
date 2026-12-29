@@ -18,6 +18,7 @@
  * Consumers: `server/modules/im-channels/index.ts` and module tests.
  */
 
+import { assertProviderNotRetired, isRetiredProvider, PROVIDER_RETIRED_MESSAGE } from '@/shared/index.js';
 import { randomUUID } from 'node:crypto';
 
 import { botsService } from '@/modules/bots/index.js';
@@ -31,7 +32,7 @@ import {
 } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
 import type { ImConnectionRow, ImInboxRow, NormalizedMessage } from '@/shared/types.js';
-import { collectImInboxSourceKeys, hasVisibleText, resolveImConnectionModelTarget } from '@/shared/utils.js';
+import { collectImInboxSourceKeys, getErrorCode, hasVisibleText, resolveImConnectionModelTarget } from '@/shared/utils.js';
 
 import type { ImCommandRouter } from './im-command-router.service.js';
 import type { ImConnectionManager } from './im-connection-manager.service.js';
@@ -666,6 +667,7 @@ export function createImDispatcher(dependencies: {
     if (existingConv && existingConv.status === 'active') {
       const existingSession = sessionsDb.getSessionById(existingConv.session_id);
       if (existingSession && !existingSession.isArchived && existingSession.bot_id === inbox.bot_id) {
+        assertProviderNotRetired(existingSession.provider);
         if (existingSession.provider === targetModel.provider) {
           // Same engine: keep the conversation session alive and synchronize any model/effort
           // change onto `sessions` so Web views and resume paths reflect the channel target.
@@ -1230,6 +1232,13 @@ export function createImDispatcher(dependencies: {
       const { connection, bot: verifiedBot } = precheck;
       const platformDriver = getImPlatformDriver(connection.platform);
       const platformCaps = platformDriver?.capabilities;
+      const mapped = dependencies.db.getConversationByKey(connection.connection_id, claimed.canonical_thread_key);
+      const session = mapped?.status === 'active' ? sessionsDb.getSessionById(mapped.session_id) : null;
+      if (isRetiredProvider(connection.model_mode === 'custom' ? connection.custom_provider : verifiedBot.defaultProvider)
+        || (session?.bot_id === verifiedBot.botId && isRetiredProvider(session.provider))) {
+        cancelWithNotice(claimed, 'PROVIDER_RETIRED', PROVIDER_RETIRED_MESSAGE, 'Cursor Agent 已退役，这条排队消息未执行。');
+        return { outcome: 'progressed' };
+      }
       const targetModel = resolveImConnectionModelTarget(verifiedBot, connection);
 
       // The provider may have changed since acceptance. Check the canonical command
@@ -1260,7 +1269,7 @@ export function createImDispatcher(dependencies: {
         const committed = dependencies.db.completeInboxWithOutbox({
           inboxId: claimed.inbox_id,
           status: 'failed',
-          errorCode: 'SESSION_INIT_FAILED',
+          errorCode: getErrorCode(error) === 'PROVIDER_RETIRED' ? 'PROVIDER_RETIRED' : 'SESSION_INIT_FAILED',
           errorMessage: msg,
           outboxItems: canNotify
             ? [{
@@ -2160,6 +2169,8 @@ export function createImDispatcher(dependencies: {
         }
         try {
           const orphan = sessionsDb.getSessionById(intent.session_id);
+          // An interrupted intent is not permission to erase a retired conversation.
+          if (isRetiredProvider(orphan?.provider)) continue;
           if (orphan) {
             sessionsDb.deleteSessionById(intent.session_id);
             cleanedOrphanSessionsCount += 1;

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 
-import type { AgentCategory, AgentContextByProvider, AgentProvider, AgentSettingsProject, AntigravityPermissionMode, ClaudePermissionsState, CodexPermissionMode, CursorPermissionsState, OpencodePermissionMode, ProviderAuthStatus, ZcodePermissionMode } from '@/shared/types';
+import { ACTIVE_LLM_PROVIDERS } from '@shared/protocol/chatEvents';
+import type { AgentCategory, AgentContextByProvider, AgentProvider, AgentSettingsProject, AntigravityPermissionMode, ClaudePermissionsState, CodexPermissionMode, OpencodePermissionMode, ProviderAuthStatus, ZcodePermissionMode } from '@/shared/types';
 import AgentCategoryContentSection from '@/modules/settings/tabs/agents-settings/sections/AgentCategoryContentSection';
 import AgentCategoryTabsSection from '@/modules/settings/tabs/agents-settings/sections/AgentCategoryTabsSection';
 import AgentSelectorSection from '@/modules/settings/tabs/agents-settings/sections/AgentSelectorSection';
@@ -12,8 +13,6 @@ type AgentsSettingsTabProps = {
   onProviderLogin: (provider: AgentProvider) => void;
   claudePermissions: ClaudePermissionsState;
   onClaudePermissionsChange: (value: ClaudePermissionsState) => void;
-  cursorPermissions: CursorPermissionsState;
-  onCursorPermissionsChange: (value: CursorPermissionsState) => void;
   codexPermissionMode: CodexPermissionMode;
   onCodexPermissionModeChange: (value: CodexPermissionMode) => void;
   antigravityPermissionMode?: AntigravityPermissionMode;
@@ -31,8 +30,6 @@ export default function AgentsSettingsTab({
   onProviderLogin,
   claudePermissions,
   onClaudePermissionsChange,
-  cursorPermissions,
-  onCursorPermissionsChange,
   codexPermissionMode,
   onCodexPermissionModeChange,
   antigravityPermissionMode,
@@ -52,20 +49,14 @@ export default function AgentsSettingsTab({
     [],
   );
 
-  const allAgents: AgentProvider[] = ['claude', 'cursor', 'codex', 'opencode', 'zcode', 'antigravity'];
-
   const visibleAgents = useMemo<AgentProvider[]>(() => {
-    return allAgents.filter((agent) => providerAuthStatus[agent].installed);
-  }, [providerAuthStatus]); // eslint-disable-line react-hooks/exhaustive-deps
+    return ACTIVE_LLM_PROVIDERS.filter((agent) => providerAuthStatus[agent].installed);
+  }, [providerAuthStatus]);
 
   const agentContextById = useMemo<AgentContextByProvider>(() => ({
     claude: {
       authStatus: providerAuthStatus.claude,
       onLogin: () => onProviderLogin('claude'),
-    },
-    cursor: {
-      authStatus: providerAuthStatus.cursor,
-      onLogin: () => onProviderLogin('cursor'),
     },
     codex: {
       authStatus: providerAuthStatus.codex,
@@ -87,7 +78,6 @@ export default function AgentsSettingsTab({
     onProviderLogin,
     providerAuthStatus.claude,
     providerAuthStatus.codex,
-    providerAuthStatus.cursor,
     providerAuthStatus.opencode,
     providerAuthStatus.zcode,
     providerAuthStatus.antigravity,
@@ -128,8 +118,6 @@ export default function AgentsSettingsTab({
           agentContextById={agentContextById}
           claudePermissions={claudePermissions}
           onClaudePermissionsChange={onClaudePermissionsChange}
-          cursorPermissions={cursorPermissions}
-          onCursorPermissionsChange={onCursorPermissionsChange}
           codexPermissionMode={codexPermissionMode}
           onCodexPermissionModeChange={onCodexPermissionModeChange}
           antigravityPermissionMode={antigravityPermissionMode}

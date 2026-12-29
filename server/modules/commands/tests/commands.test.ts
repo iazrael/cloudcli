@@ -45,6 +45,8 @@ async function executeCommand(
   context: Record<string, unknown>,
   sessionModels: Record<string, string> = {},
   tokenUsageOverride?: { getSessionTokenUsage: (id: string) => Promise<unknown> },
+  expectedStatus = 200,
+  getSessionProvider?: (id: string) => string | undefined,
 ): Promise<Record<string, unknown>> {
   const router = createCommandsRouter({
     fileSystem: {
@@ -53,6 +55,7 @@ async function executeCommand(
     homeDirectory: () => '/home/test',
     appRoot: '/app',
     models: createModelsService(sessionModels) as never,
+    getSessionProvider,
     tokenUsage: tokenUsageOverride as never,
     runtime: {
       uptime: () => 0,
@@ -69,7 +72,7 @@ async function executeCommand(
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ commandName, context }),
     });
-    assert.equal(response.status, 200);
+    assert.equal(response.status, expectedStatus);
     return await response.json() as Record<string, unknown>;
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -86,6 +89,14 @@ test('models command falls back to claude for unsupported providers', async () =
   const result = await executeCommand('/models', { provider: 'unknown-provider' });
   const data = result.data as { current: { provider: string } };
   assert.equal(data.current.provider, 'claude');
+});
+
+test('retired provider commands do not fall back to Claude', async () => {
+  const result = await executeCommand('/models', { provider: 'Cursor' }, {}, undefined, 410);
+  assert.equal(result.code, 'PROVIDER_RETIRED');
+  const legacy = await executeCommand('/models', { provider: 'claude', sessionId: 'legacy' }, {}, undefined, 410,
+    id => id === 'legacy' ? 'cursor' : undefined);
+  assert.equal(legacy.code, 'PROVIDER_RETIRED');
 });
 
 test('models command reports the model recorded for the session', async () => {

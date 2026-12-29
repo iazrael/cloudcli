@@ -26,7 +26,6 @@ test('git init does not run when repository validation fails for an execution er
     spawnProcess,
     resolveProjectPathById: () => '/workspace/repo',
     queryClaude: unexpectedProvider,
-    queryCursor: unexpectedProvider,
   });
   const app = express();
   app.use(express.json());
@@ -75,7 +74,6 @@ test('delete branch parses force and uses Git force deletion', async () => {
     spawnProcess,
     resolveProjectPathById: () => '/workspace/repo',
     queryClaude: unexpectedProvider,
-    queryCursor: unexpectedProvider,
   });
   const app = express();
   app.use(express.json());
@@ -111,7 +109,6 @@ test('delete branch rejects a non-boolean force value before running Git', async
     spawnProcess,
     resolveProjectPathById: () => '/workspace/repo',
     queryClaude: unexpectedProvider,
-    queryCursor: unexpectedProvider,
   });
   const app = express();
   app.use(express.json());
@@ -129,6 +126,27 @@ test('delete branch rejects a non-boolean force value before running Git', async
     const body = await response.json() as { error: string };
     assert.equal(response.status, 400);
     assert.equal(body.error, 'force must be a boolean');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('asking Cursor to generate a commit message is refused before touching Git or Claude', async () => {
+  const fail = (): never => { throw new Error('unexpected call'); };
+  const app = express().use(express.json()).use('/api/git', createGitRouter({
+    fileSystem: {} as Parameters<typeof createGitRouter>[0]['fileSystem'],
+    spawnProcess: fail, resolveProjectPathById: fail, queryClaude: fail,
+  }));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const { port } = server.address() as AddressInfo;
+    const result = await fetch(`http://127.0.0.1:${port}/api/git/generate-commit-message`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ project: 'repo', files: ['index.ts'], provider: 'cursor' }),
+    });
+    assert.equal(result.status, 410);
+    assert.equal((await result.json() as { code: string }).code, 'PROVIDER_RETIRED');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

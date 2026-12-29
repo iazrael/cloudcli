@@ -26,6 +26,7 @@ import type {
 } from '@/shared/types.js';
 import {
   AppError,
+  assertProviderNotRetired,
   createNormalizedMessage,
   normalizeProjectPath,
   readBotProfileProposal,
@@ -366,6 +367,7 @@ async function archiveOrDeleteResolvedSession(
     };
   }
 
+  assertProviderNotRetired(session.provider);
   let removedFromDisk = false;
   if (options.deletedFromDisk) {
     removedFromDisk = await cleanupProviderNativeSession(session);
@@ -422,7 +424,7 @@ async function readClearedContextSegment(
   projectPath: string,
   segment: ClearedContextSegment,
 ): Promise<NormalizedMessage[]> {
-  const providerSessions = providerRegistry.resolveProvider(provider).sessions;
+  const providerSessions = providerRegistry.resolveHistoryReader(provider);
   const loadFull = () => providerSessions.fetchHistory(sessionId, {
     limit: null,
     offset: 0,
@@ -561,7 +563,7 @@ async function readCurrentContextHistory(
   }
 
   const provider = session.provider as LLMProvider;
-  const providerSessions = providerRegistry.resolveProvider(provider).sessions;
+  const providerSessions = providerRegistry.resolveHistoryReader(provider);
   const providerSessionId = session.provider_session_id;
   const projectPath = session.project_path ?? '';
 
@@ -619,11 +621,10 @@ async function readCurrentContextHistory(
 }
 
 export const sessionsService = {
-  /**
-   * Lists provider ids that can load session history and normalize live messages.
-   */
-  listProviderIds(): LLMProvider[] {
-    return providerRegistry.listProviders().map((provider) => provider.id);
+  /** Check the stored owner, not a client-supplied provider, before admitting a turn. */
+  assertSessionExecutable(sessionId: string): void {
+    const row = sessionsDb.getSessionById(sessionId) ?? sessionsDb.getSessionByProviderSessionId(sessionId);
+    assertProviderNotRetired(row?.provider);
   },
 
   /**
@@ -823,6 +824,7 @@ export const sessionsService = {
       worktree?: { path: string; branch: string | null };
     } = {},
   ): CreateAppSessionResult {
+    assertProviderNotRetired(provider);
     const normalizedProjectPath = projectPath.trim();
     if (!normalizedProjectPath) {
       throw new AppError('projectPath is required.', {
@@ -1421,7 +1423,7 @@ export const sessionsService = {
    * Whether the provider declares session-scoped external artifact directories.
    */
   supportsSessionArtifactDirs(provider: LLMProvider): boolean {
-    return typeof providerRegistry.resolveProvider(provider).sessions.listSessionArtifactDirs === 'function';
+    return typeof providerRegistry.resolveHistoryReader(provider).listSessionArtifactDirs === 'function';
   },
 
   /**
@@ -1434,7 +1436,7 @@ export const sessionsService = {
     if (!trimmedId) {
       return [];
     }
-    return providerRegistry.resolveProvider(provider).sessions.listSessionArtifactDirs?.(trimmedId) ?? [];
+    return providerRegistry.resolveHistoryReader(provider).listSessionArtifactDirs?.(trimmedId) ?? [];
   },
 
   /**

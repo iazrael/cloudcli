@@ -27,7 +27,7 @@ describe('useProviderAuthStatus cache', () => {
       JSON.stringify({
         success: true,
         data: {
-          installed: provider !== 'cursor' && provider !== 'opencode',
+          installed: provider !== 'opencode',
           authenticated: provider === 'claude',
         },
       }),
@@ -41,9 +41,12 @@ describe('useProviderAuthStatus cache', () => {
     first.unmount();
 
     // A newly mounted dialog (e.g. reopening Settings) should start with the
-    // last known installed flags rather than optimistic `installed: true` for all 6.
+    // last known installed flags rather than optimistic `installed: true` for every provider.
     const second = renderHook(() => useProviderAuthStatus());
-    expect(second.result.current.providerAuthStatus.cursor.installed).toBe(false);
+    expect(authStatusMock.mock.calls.map(([provider]) => provider).sort()).toEqual(
+      ['antigravity', 'claude', 'codex', 'opencode', 'zcode'],
+    );
+    expect(second.result.current.providerAuthStatus).not.toHaveProperty('cursor');
     expect(second.result.current.providerAuthStatus.opencode.installed).toBe(false);
     expect(second.result.current.providerAuthStatus.claude.installed).toBe(true);
     expect(second.result.current.providerAuthStatus.claude.authenticated).toBe(true);
@@ -57,19 +60,19 @@ describe('useProviderAuthStatus cache', () => {
 
     const { result, unmount } = renderHook(() => useProviderAuthStatus());
     await act(async () => {
-      await result.current.checkProviderAuthStatus('cursor');
+      await result.current.checkProviderAuthStatus('zcode');
     });
-    expect(result.current.providerAuthStatus.cursor.installed).toBe(false);
+    expect(result.current.providerAuthStatus.zcode.installed).toBe(false);
 
     authStatusMock.mockRejectedValueOnce(new Error('network down'));
     await act(async () => {
-      await result.current.checkProviderAuthStatus('cursor');
+      await result.current.checkProviderAuthStatus('zcode');
     });
-    expect(result.current.providerAuthStatus.cursor.installed).toBe(false);
+    expect(result.current.providerAuthStatus.zcode.installed).toBe(false);
     unmount();
 
     const remounted = renderHook(() => useProviderAuthStatus());
-    expect(remounted.result.current.providerAuthStatus.cursor.installed).toBe(false);
+    expect(remounted.result.current.providerAuthStatus.zcode.installed).toBe(false);
   });
   it('does not re-display a cached plan on remount before a fresh auth status', async () => {
     authStatusMock.mockResolvedValueOnce(new Response(JSON.stringify({

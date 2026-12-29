@@ -4,11 +4,11 @@ import path from 'path';
 import express from 'express';
 
 import type { FetchHistoryResult, LLMProvider, NormalizedMessage, ProviderRunFunction } from '@/shared/types.js';
-
-import { normalizeProjectPath } from '../../shared/utils.js';
+import { normalizeProjectPath } from '@/shared/utils.js';
+import { ACTIVE_LLM_PROVIDERS, isRetiredProvider, PROVIDER_RETIRED_MESSAGE } from '@/shared/index.js';
 
 /** The providers an Agent API run can start: the ones with a runtime and a model catalog. */
-const AGENT_RUN_PROVIDERS = ['claude', 'cursor', 'codex', 'opencode', 'zcode', 'antigravity'];
+const AGENT_RUN_PROVIDERS = ACTIVE_LLM_PROVIDERS;
 
 /**
  * Permission modes an Agent API caller may ask for, per provider (ported from upstream #1863, extended to
@@ -18,13 +18,12 @@ const AGENT_RUN_PROVIDERS = ['claude', 'cursor', 'codex', 'opencode', 'zcode', '
  *   - codex: `acceptEdits` runs in the `workspace-write` sandbox without approval requests; `default` is not
  *     offered because the Codex runtime cannot surface approval requests;
  *   - opencode: `default` asks in the session's tab;
- *   - cursor/zcode/antigravity: their runtimes cannot ask here, so bypass is the only mode.
+ *   - zcode/antigravity: their runtimes cannot ask here, so bypass is the only mode.
  */
 export const AGENT_PERMISSION_MODES: Readonly<Record<string, readonly string[]>> = {
   claude: ['bypassPermissions', 'default', 'acceptEdits', 'plan'],
   codex: ['bypassPermissions', 'acceptEdits'],
   opencode: ['bypassPermissions', 'default'],
-  cursor: ['bypassPermissions'],
   zcode: ['bypassPermissions'],
   antigravity: ['bypassPermissions'],
 };
@@ -83,7 +82,6 @@ type AgentRouterDependencies = {
   /** The provider runtime's stop path, shared with the chat socket's `chat.abort`. */
   runtime: Pick<typeof import('../providers/index.js').providerRuntimeService, 'abort' | 'hasBackgroundWork'>;
   queryClaude: ProviderRunFunction;
-  queryCursor: ProviderRunFunction;
   queryCodex: ProviderRunFunction;
   queryOpenCode: ProviderRunFunction;
   queryZCode: ProviderRunFunction;
@@ -110,7 +108,6 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
   const runRegistry = dependencies.runs;
   const runtime = dependencies.runtime;
   const queryClaudeSDK = dependencies.queryClaude;
-  const spawnCursor = dependencies.queryCursor;
   const queryCodex = dependencies.queryCodex;
   const spawnOpenCode = dependencies.queryOpenCode;
   const queryZCode = dependencies.queryZCode;
@@ -627,7 +624,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
     /**
      * The assistant's replies, as normalized `text` events.
      *
-     * Claude, Cursor and Codex send each reply as one `text` frame, which is
+     * Claude and Codex send each reply as one `text` frame, which is
      * returned unchanged. OpenCode streams its reply as `stream_delta` frames
      * closed by `stream_end`, with no `role` and no whole-message frame; those
      * deltas are assembled into the same `text` shape here. A provider that
@@ -805,6 +802,9 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       return res.status(404).json({ error: `Session "${req.params.sessionId}" was not found` });
     }
 
+    if (isRetiredProvider(sessionRow.provider)) {
+      return res.status(410).json({ code: 'PROVIDER_RETIRED', error: PROVIDER_RETIRED_MESSAGE });
+    }
     try {
       const result = await stopSession(sessionRow);
       if (!result.stopped) {
@@ -917,7 +917,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
    * `idle`. `limit` sizes the tail page read from history (default 200, max
    * 1000); the last user text in that page anchors the turn.
    */
-  router.get('/:sessionId/result', validateExternalApiKey, async (req, res) => {
+  router.get('/:sessionId/result', validateExternalApiKey, async (req, res, next) => {
     const sessionRow = resolveSessionRow(req.params.sessionId);
     if (!sessionRow) {
       return res.status(404).json({ error: `Session "${req.params.sessionId}" was not found` });
@@ -929,7 +929,13 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       : 200;
 
     const state = describeSession(sessionRow);
-    const history = await sessionGateway.fetchHistory(sessionRow.session_id, { limit, offset: 0 });
+    let history: FetchHistoryResult;
+    try {
+      history = await sessionGateway.fetchHistory(sessionRow.session_id, { limit, offset: 0 });
+    } catch (error) {
+      // Express 4 does not forward async rejections (e.g. a missing archived transcript).
+      return next(error);
+    }
     const messages = lastTurnAssistantText(history.messages);
 
     return res.json({
@@ -975,7 +981,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
    *                          - Source for auto-generated branch names (if createBranch=true and no branchName)
    *                          - Fallback for PR title if no commits are made
    *
-   * @param {string} provider - (Optional) AI provider to use. Options: 'claude' | 'cursor' | 'codex' | 'opencode' | 'zcode' | 'antigravity'
+   * @param {string} provider - (Optional) AI provider to use. Options: 'claude' | 'codex' | 'opencode' | 'zcode' | 'antigravity'
    *                           Default: 'claude'
    *
    * @param {boolean} stream - (Optional) Enable Server-Sent Events (SSE) streaming for real-time updates.
@@ -1008,14 +1014,9 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
    *
    * @param {string} model - (Optional) Model identifier for providers.
    *                        Omitted: the provider's catalog DEFAULT from GET /api/providers/:provider/models,
-   *                        which is the first custom model while "Use only my models" is on. Cursor
-   *                        without that setting leaves the choice to its CLI.
+   *                        which is the first custom model while "Use only my models" is on.
    *
    *                        Claude models: whatever the installed Claude Code lists, e.g. 'default', 'opus', 'fable', 'sonnet', 'haiku'
-   *                        Cursor models: 'gpt-5' (default), 'gpt-5.2', 'gpt-5.2-high', 'sonnet-4.5', 'opus-4.5',
-   *                                       'composer-1', 'auto', 'gpt-5.1', 'gpt-5.1-high',
-   *                                       'gpt-5.1-codex', 'gpt-5.1-codex-high', 'gpt-5.1-codex-max',
-   *                                       'gpt-5.1-codex-max-high', 'opus-4.1', 'grok', and thinking variants
    *                        Codex models: 'gpt-5.6-sol' (default), 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra',
    *                                      'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5'
    *
@@ -1134,7 +1135,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
    * Input Validations (400 Bad Request):
    *   - Either githubUrl OR projectPath must be provided (not neither)
    *   - message must be non-empty string
-   *   - provider must be 'claude', 'cursor', 'codex', or 'opencode'
+   *   - provider must be 'claude', 'codex', or 'opencode'
    *   - createBranch/createPR requires githubUrl OR projectPath (not neither)
    *   - createBranch/createPR with wait=false is refused; there is no response
    *     left to carry the branch or PR once the immediate answer is sent
@@ -1311,6 +1312,9 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       return res.status(400).json({ error: 'message is required' });
     }
 
+    if (isRetiredProvider(requestedProvider)) {
+      return res.status(410).json({ code: 'PROVIDER_RETIRED', error: PROVIDER_RETIRED_MESSAGE });
+    }
     if (requestedProvider !== null && !AGENT_RUN_PROVIDERS.includes(requestedProvider)) {
       return res.status(400).json({ error: `provider must be one of: ${AGENT_RUN_PROVIDERS.join(', ')}` });
     }
@@ -1331,6 +1335,9 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       sessionRow = resolveSessionRow(sessionId);
       if (!sessionRow) {
         return res.status(404).json({ error: `Session "${sessionId}" was not found` });
+      }
+      if (isRetiredProvider(sessionRow.provider)) {
+        return res.status(410).json({ code: 'PROVIDER_RETIRED', error: PROVIDER_RETIRED_MESSAGE });
       }
       if (requestedProvider !== null && requestedProvider !== sessionRow.provider) {
         return res.status(400).json({ error: `Session "${sessionRow.session_id}" belongs to provider "${sessionRow.provider}"` });
@@ -1479,17 +1486,11 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       // A request without `model` runs on the catalog's DEFAULT, the value
       // /api/providers/:provider/models and the API docs advertise. It is the
       // first custom model while the provider lists only custom models.
-      // Only the four runnable providers have a catalog: a continued legacy
+      // Only the runnable providers have a catalog: a continued legacy
       // session whose provider is no longer registered must not fail here.
       const providerModels = AGENT_RUN_PROVIDERS.includes(provider)
         ? await providerModelsService.getProviderModels(provider)
         : null;
-      // Cursor otherwise leaves the choice to its CLI, so it only takes the
-      // catalog DEFAULT when that is one of the user's own models.
-      const cursorDefaultModel = providerModels?.CUSTOM_MODELS_ONLY === true
-        && providerModels.OPTIONS.some((option) => option.isCustom)
-        ? providerModels.DEFAULT
-        : undefined;
 
       // Record what this run starts with, as chat.send does. The composer
       // reopens the session from this row, and a follow-up must not reset the
@@ -1503,7 +1504,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       const effortForRun = requestedEffort ?? (recordedEffort || undefined);
       const effectiveModel = model
         || (typeof sessionRow?.model === 'string' ? sessionRow.model.trim() : '')
-        || (provider === 'cursor' ? cursorDefaultModel : providerModels?.DEFAULT);
+        || providerModels?.DEFAULT;
       if (model || (!sessionRow && effectiveModel)) {
         providerModelsService.setSessionModel(provider, appSessionId, effectiveModel);
       }
@@ -1528,16 +1529,6 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
             // A caller that only reads this response cannot answer an MCP form;
             // one whose run a person watches in the UI says so with `false`.
             unattended
-          }, run.writer);
-        }
-        if (provider === 'cursor') {
-          console.log('🖱️ Starting Cursor CLI session');
-          return spawnCursor(message.trim(), {
-            projectPath: finalProjectPath,
-            cwd: finalProjectPath,
-            sessionId: appSessionId,
-            model: model || cursorDefaultModel,
-            skipPermissions: permissionMode === 'bypassPermissions'
           }, run.writer);
         }
         if (provider === 'codex') {

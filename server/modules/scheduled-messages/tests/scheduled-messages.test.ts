@@ -543,3 +543,22 @@ test('multiple due messages for the same session run sequentially without aborti
   });
 });
 
+
+test('retired provider messages remain pending across restart; new sends and background claims are blocked', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const sessionId = 'historical-cursor';
+    sessionsDb.createAppSession(sessionId, 'cursor', '/synthetic', 'Stored conversation');
+    const when = new Date(0);
+    const row = scheduledMessagesDb.create({ userId, sessionId, content: 'do not replay', options: {}, scheduledFor: when });
+    closeConnection();
+    await initializeDatabase();
+    assert.throws(() => scheduledMessagesService.schedule({
+      userId, sessionId, content: 'not allowed', scheduledFor: when.toISOString(),
+    }), { code: 'PROVIDER_RETIRED', statusCode: 410 });
+    const runs: RunCall[] = [];
+    assert.equal(await dispatchDueScheduledMessages(createRuntime(runs)), 0);
+    assert.equal(scheduledMessagesDb.claimNextDueForSession(sessionId, new Date()), null);
+    assert.deepEqual(scheduledMessagesDb.listForSession(userId, sessionId), [row]);
+    assert.deepEqual(runs, []);
+  });
+});

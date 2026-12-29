@@ -1,7 +1,8 @@
+import { isRetiredProvider } from '@shared/protocol/chatEvents';
 import { useEffect, useMemo, useState } from 'react';
 
 import { api } from '@/shared/api';
-import type { LLMProvider, ProviderCapabilities, ProviderMcpCapabilities } from '@/shared/types';
+import type { ActiveLLMProvider, LLMProvider, ProviderCapabilities, ProviderMcpCapabilities } from '@/shared/types';
 import { MCP_FALLBACK_CAPABILITIES } from '@/shared/mcpCapabilitiesFallback';
 
 /**
@@ -113,7 +114,7 @@ export function useSessionForkingProviders(): Set<LLMProvider> {
     }
     const forkable = new Set<LLMProvider>();
     for (const row of Object.values(capabilities)) {
-      if (row?.supportsSessionForking) {
+      if (row?.supportsSessionForking && !isRetiredProvider(row.provider)) {
         forkable.add(row.provider);
       }
     }
@@ -128,7 +129,7 @@ export function useSessionForkingProviders(): Set<LLMProvider> {
  * window before the matrix lands and a failed request. Callers must not decide
  * any of this by comparing provider ids.
  */
-export function useProviderMcpCapabilities(provider: LLMProvider): ProviderMcpCapabilities {
+export function useProviderMcpCapabilities(provider: ActiveLLMProvider): ProviderMcpCapabilities {
   const { capabilities } = useProviderCapabilitiesMap();
   return useMemo(() => {
     const declared = capabilities?.[provider]?.mcp;

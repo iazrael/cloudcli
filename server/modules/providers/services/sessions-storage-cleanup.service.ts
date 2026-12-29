@@ -55,6 +55,8 @@ export type SessionsStorageCleanupPreview = {
 type SessionsCleanupDependencies = {
   listProviders: () => string[];
   resolveSessions: (provider: string) => IProviderSessions;
+  /** Retired engines can still reference shared uploads, but must not become eligible for purging. */
+  historicalStorageRoots?: () => string[];
   runtime: {
     hasSessionWork: (sessionId: string) => boolean;
     closeSessionAdmission: (sessionId: string) => void;
@@ -350,6 +352,7 @@ export function createSessionsStorageCleanupService(deps: SessionsCleanupDepende
     try {
       const referenceRoots = [
         ...providers.flatMap((provider) => deps.resolveSessions(provider).listStorageRoots!()),
+        ...(deps.historicalStorageRoots?.() ?? []),
         getDatabasePath(),
         // Recent drafts can live only in the write-ahead log.
         `${getDatabasePath()}-wal`,
@@ -572,6 +575,7 @@ export const sessionsStorageCleanupService = createSessionsStorageCleanupService
   // Read on use: these modules import each other, so none is ready at load time.
   listProviders: () => providerRegistry.listProviders().map((provider) => provider.id),
   resolveSessions: (provider) => providerRegistry.resolveProvider(provider).sessions,
+  historicalStorageRoots: () => providerRegistry.resolveHistoryReader('cursor').listStorageRoots?.() ?? [],
   runtime: {
     hasSessionWork: (sessionId) => providerRuntimeService.hasSessionWork(sessionId),
     closeSessionAdmission: (sessionId) => providerRuntimeService.closeSessionAdmission(sessionId),

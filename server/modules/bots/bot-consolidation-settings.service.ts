@@ -13,6 +13,7 @@
  * `bot-agenda.service.ts`, `bot-title-generator.service.ts`, `bots.routes.ts`, and backend tests.
  */
 
+import { assertProviderNotRetired, isRetiredProvider } from '@/shared/index.js';
 import { appConfigDb } from '@/modules/database/index.js';
 import type {
   BotBackgroundTaskKind,
@@ -102,6 +103,7 @@ function parseStoredOverride(raw: unknown): BotBackgroundTaskOverride {
   if (mode !== 'custom') {
     return { mode, provider: null, model: null, effort: null };
   }
+  assertProviderNotRetired(record.provider);
   if (!isCoordinatorProvider(record.provider)) {
     return createDefaultOverride();
   }
@@ -153,6 +155,9 @@ function readStoredSettings(): BotConsolidationSettingsView | null {
         overrides,
       };
     }
+    // The old id is not an active coordinator. Never reinterpret an explicitly retired
+    // override as permission to send a background job to the Bot's default provider.
+    if (parsed?.mode === 'custom' && isRetiredProvider(parsed.provider)) assertProviderNotRetired(parsed.provider);
     if (parsed?.mode !== 'custom' || !isCoordinatorProvider(parsed.provider)) {
       console.warn('[BotConsolidation] Invalid engine settings, using Bot defaults.');
       return null;
@@ -164,7 +169,8 @@ function readStoredSettings(): BotConsolidationSettingsView | null {
       effort: normalizeOptionalString(parsed.effort),
       overrides,
     };
-  } catch {
+  } catch (error) {
+    if (getErrorCode(error) === 'PROVIDER_RETIRED') throw error;
     console.warn('[BotConsolidation] Invalid settings JSON, using Bot defaults.');
     return null;
   }
@@ -180,6 +186,8 @@ function normalizeOverrideInput(
   if (input.mode === 'bot_default') {
     return { mode: 'bot_default', provider: null, model: null, effort: null };
   }
+
+  assertProviderNotRetired(input.provider);
   if (!isCoordinatorProvider(input.provider)) {
     throw new AppError(
       `A valid provider (${BOT_COORDINATOR_PROVIDERS.join(', ')}) is required for custom ${kind} override.`,
@@ -229,6 +237,7 @@ export function updateBotConsolidationSettings(
   let nextEffort: string | null = null;
 
   if (input.mode === 'custom') {
+    assertProviderNotRetired(input.provider);
     if (!isCoordinatorProvider(input.provider)) {
       throw new AppError(`A valid provider (${BOT_COORDINATOR_PROVIDERS.join(', ')}) is required in custom mode.`, {
         code: 'INVALID_BOT_CONSOLIDATION_SETTINGS',

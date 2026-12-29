@@ -1,3 +1,4 @@
+import { assertProviderNotRetired } from '@/shared/index.js';
 import { z } from 'zod';
 
 import { botsService } from '@/modules/bots/index.js';
@@ -19,6 +20,12 @@ import {
   type ImPlatformDriverOverridesMap,
 } from './im-platform-registry.service.js';
 
+// Preserve the specific retirement error instead of treating this known historical id as a typo.
+const activeCoordinator = z.preprocess((value) => {
+  assertProviderNotRetired(value);
+  return value;
+}, z.enum(BOT_COORDINATOR_PROVIDERS));
+
 /** Input contract parsed by im-channels.routes before service dispatch. */
 export const createConnectionSchema = z.object({
   platform: z.enum(listRegisteredImPlatformIds()).default(getDefaultManualImPlatform()),
@@ -31,7 +38,7 @@ export const createConnectionSchema = z.object({
   enabled: z.boolean().optional(),
   remotePermissionMode: z.enum(['default', 'acceptEdits']).default('acceptEdits'),
   modelMode: z.enum(['bot_default', 'custom']).default('bot_default'),
-  customProvider: z.enum(BOT_COORDINATOR_PROVIDERS).nullable().optional(),
+  customProvider: activeCoordinator.nullable().optional(),
   customModel: z.string().trim().max(200).nullable().optional(),
   customEffort: z.string().trim().max(64).nullable().optional(),
   approvalTimeoutMs: z.number().int().min(30_000).max(3_600_000).optional(),
@@ -50,7 +57,7 @@ export const updateConnectionSchema = z.object({
   enabled: z.boolean().optional(),
   remotePermissionMode: z.enum(['default', 'acceptEdits']).optional(),
   modelMode: z.enum(['bot_default', 'custom']).optional(),
-  customProvider: z.enum(BOT_COORDINATOR_PROVIDERS).nullable().optional(),
+  customProvider: activeCoordinator.nullable().optional(),
   customModel: z.string().trim().max(200).nullable().optional(),
   customEffort: z.string().trim().max(64).nullable().optional(),
   approvalTimeoutMs: z.number().int().min(30_000).max(3_600_000).optional(),
@@ -304,6 +311,9 @@ export function createImConnectionService(dependencies: {
 
       const nextModelMode: ImConnectionModelMode = payload.modelMode
         ?? (existing.model_mode === 'custom' ? 'custom' : 'bot_default');
+      if (nextModelMode === 'custom') {
+        assertProviderNotRetired(payload.customProvider === undefined ? existing.custom_provider : payload.customProvider);
+      }
       const nextCustomProvider = payload.customProvider !== undefined
         ? payload.customProvider
         : normalizeOptionalCoordinatorProvider(existing.custom_provider);

@@ -8,7 +8,7 @@
 ## 核心架构（活文档，只写已实现事实）
 
 - [系统全景](core/overview.md) 进程拓扑、目录地图、数据与持久化、认证边界、构建与部署。
-- [Provider 架构](core/providers.md) 六家引擎接入框架、能力矩阵、各引擎协议细节。
+- [Provider 架构](core/providers.md) 五家在役引擎、能力矩阵、Cursor 已索引会话的只读边界。
 - [聊天链路](core/chat.md) 发送侧 run 旅程、断线恢复、时间线 store 与渲染契约。
 - [前端架构](core/frontend.md) 状态分层、性能守则、i18n、PWA、文件树与编辑器。
 - [工作区 Bot 与记忆系统](core/bots.md) 多实例 Bot 控制面、工作区记忆与检索、工作台议程复查与后台整理。
