@@ -23,8 +23,19 @@ import { AppError, getErrorCode, normalizeProjectPath, readBotProfileProposal } 
 import { BOT_COORDINATOR_PROVIDERS } from '../../../shared/protocol/capabilities.js';
 
 import { reconcileAgendaWithWorkingState } from './bot-agenda.service.js';
+import {
+  getMemoryCandidateById,
+  listMemoryCandidates,
+  observeMemoryCandidate,
+  removeMemoryCandidates,
+} from './bot-memory-candidates.store.js';
+import { evaluateLongTermMemoryAdmission } from './bot-memory-gate.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
-import { botMemoryManager } from './bot-memory-manager.service.js';
+import {
+  botMemoryManager,
+  findSemanticMemoryDuplicateReason,
+  stripLeadingMemoryDiaryDate,
+} from './bot-memory-manager.service.js';
 import { recordBotMetric } from './bot-telemetry.service.js';
 import { botWorkspaceStore } from './bot-workspace.store.js';
 
@@ -851,6 +862,296 @@ export const botsService = {
     });
     broadcastBotsChanged(botId, 'memory_undo');
     return result;
+  },
+
+  /**
+   * Lists pending (non-expired) memory candidates staged in `<workspace>/.bot/memory-candidates.json`
+   * (`GET /api/bots/:botId/memory/candidates`).
+   */
+  listBotMemoryCandidates(botId: string) {
+    const existing = botsDb.getById(botId);
+    if (!existing) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    return {
+      candidates: listMemoryCandidates(existing.project_path),
+    };
+  },
+
+  /**
+   * Manually promotes a staged memory candidate into long-term `.bot/MEMORY.md` & `.bot/ledger.jsonl`
+   * (`POST /api/bots/:botId/memory/candidates/:candidateId/promote`).
+   */
+  async promoteBotMemoryCandidate(
+    botId: string,
+    candidateId: string,
+    options: { principal?: string } = {},
+    memoryManager: BotMemoryManager = botMemoryManager,
+  ) {
+    const existing = botsDb.getById(botId);
+    if (!existing) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    if (existing.status !== 'active') {
+      throw new AppError(`Bot "${existing.name}" is ${existing.status} and memory records are read-only.`, {
+        code: 'BOT_INACTIVE',
+        statusCode: 409,
+      });
+    }
+    const candidate = getMemoryCandidateById(existing.project_path, candidateId);
+    if (!candidate) {
+      throw new AppError(`Memory candidate not found: ${candidateId}`, {
+        code: 'MEMORY_CANDIDATE_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    const personaText = botsService.getMemoryPersona(botsService.getBotById(botId)!);
+    try {
+      const retained = await memoryManager.retain({
+        botId,
+        opId: `candidate-promote:${candidate.id}`,
+        tier: 'semantic',
+        category: candidate.category,
+        content: candidate.content,
+        importance: Math.min(5, Math.max(4, candidate.importance)),
+        tags: Array.from(new Set([...candidate.tags, 'candidate-promoted'])),
+        sourceSessionId: candidate.sourceSessionId,
+        sourceType: 'user_direct',
+        principal: options.principal ?? 'user:promote',
+        trustLevel: 'verified',
+        evidenceNote: candidate.evidenceNote ?? '用户确认晋升自待观察候选',
+        rejectNearDuplicates: true,
+        personaText,
+      });
+      removeMemoryCandidates(existing.project_path, [candidate.id]);
+      broadcastBotsChanged(botId, 'memory_candidate_promoted');
+      return {
+        candidateId: candidate.id,
+        record: retained.record,
+        deduplicated: retained.deduplicated,
+      };
+    } catch (error) {
+      if (
+        error instanceof AppError
+        && (error.code === 'BOT_MEMORY_DUPLICATE_FACT' || error.code === 'BOT_MEMORY_DUPLICATES_PERSONA')
+      ) {
+        removeMemoryCandidates(existing.project_path, [candidate.id]);
+        broadcastBotsChanged(botId, 'memory_candidate_dismissed');
+        return {
+          candidateId: candidate.id,
+          record: null,
+          deduplicated: true,
+        };
+      }
+      throw error;
+    }
+  },
+
+  /**
+   * Handles MCP `bot_memory_retain` writes through the admission gate, duplicate check,
+   * candidate staging pool, and cross-session auto-promotion while keeping `/mcp/bots` thin.
+   * Consumed by `bots-mcp.routes.ts`.
+   */
+  async retainBotMemoryFromMcp(
+    input: {
+      botId: string;
+      sessionId: string;
+      opId?: string;
+      category: BotMemoryCategory;
+      content: string;
+      importance?: number;
+      tags?: string[];
+      evidenceNote?: string;
+      supersedesRecordId?: string;
+    },
+    memoryManager: BotMemoryManager = botMemoryManager,
+  ) {
+    const bot = botsService.getBotById(input.botId);
+    if (!bot || bot.status !== 'active') {
+      throw new AppError('当前 Bot 不存在或已停用。', {
+        code: 'BOT_INACTIVE',
+        statusCode: 403,
+      });
+    }
+    const cleanedContent = stripLeadingMemoryDiaryDate(input.content);
+    if (!cleanedContent) {
+      throw new AppError('Memory content must not be empty.', {
+        code: 'INVALID_BOT_MEMORY_INPUT',
+        statusCode: 400,
+      });
+    }
+
+    const importance = input.importance ?? 4;
+    const personaText = botsService.getMemoryPersona(bot);
+
+    // Verify `supersedesRecordId` refers to an actual active semantic record so a hallucinated ID
+    // cannot bypass the candidate staging pool.
+    let verifiedSupersedesId = input.supersedesRecordId?.trim() || undefined;
+    let activeRecordsCache: Array<{ recordId: string; content: string }> | null = null;
+    const loadActiveRecords = async () => {
+      if (activeRecordsCache) return activeRecordsCache;
+      const activeList = await memoryManager.listRecords(input.botId, {
+        includeInvalidated: false,
+        tiers: ['semantic'],
+        limit: 200,
+      });
+      activeRecordsCache = activeList.records;
+      return activeRecordsCache;
+    };
+    if (verifiedSupersedesId) {
+      const active = await loadActiveRecords();
+      if (!active.some((rec) => rec.recordId === verifiedSupersedesId)) {
+        verifiedSupersedesId = undefined;
+      }
+    }
+
+    const admission = evaluateLongTermMemoryAdmission({
+      content: cleanedContent,
+      category: input.category,
+      importance,
+      sourceType: 'mcp_agent',
+      trustLevel: 'inferred',
+      supersedesRecordId: verifiedSupersedesId,
+    });
+
+    if (admission.action === 'reject') {
+      throw new AppError(admission.reason, {
+        code: 'BOT_MEMORY_REJECTED_BY_GATE',
+        statusCode: 400,
+        details: { reasonCode: admission.reasonCode },
+      });
+    }
+
+    if (admission.action === 'stage') {
+      const activeRecords = await loadActiveRecords();
+      const dup = findSemanticMemoryDuplicateReason(cleanedContent, {
+        personaText,
+        activeRecords,
+      });
+      if (dup) {
+        throw new AppError(
+          dup.kind === 'persona'
+            ? '该记忆已存在于人设或工作规范中，无需重复写入。'
+            : `已存在相近长期记忆（id=${dup.existing.recordId}），如需更新请传 supersedesRecordId。`,
+          {
+            code: dup.kind === 'persona' ? 'BOT_MEMORY_DUPLICATES_PERSONA' : 'BOT_MEMORY_DUPLICATE_FACT',
+            statusCode: 409,
+            ...(dup.kind === 'fact' ? { details: { existingRecordId: dup.existing.recordId } } : {}),
+          },
+        );
+      }
+
+      const observed = observeMemoryCandidate(bot.projectPath, {
+        content: cleanedContent,
+        category: input.category,
+        importance,
+        tags: input.tags,
+        sourceType: 'mcp_agent',
+        sourceSessionId: input.sessionId,
+        evidenceNote: input.evidenceNote,
+      });
+      if (observed.shouldAutoPromote) {
+        try {
+          const retained = await memoryManager.retain({
+            botId: input.botId,
+            opId: input.opId,
+            tier: 'semantic',
+            category: observed.candidate.category,
+            content: observed.candidate.content,
+            importance: Math.max(4, observed.candidate.importance),
+            tags: Array.from(new Set([...observed.candidate.tags, 'rehearsed-promoted'])),
+            sourceSessionId: input.sessionId,
+            sourceType: 'candidate_promotion',
+            principal: `session:${input.sessionId}`,
+            trustLevel: 'inferred',
+            evidenceNote: observed.candidate.evidenceNote ?? '跨会话多次复现自动晋升',
+            rejectNearDuplicates: true,
+            personaText,
+          });
+          removeMemoryCandidates(bot.projectPath, [observed.candidate.id]);
+          if (!retained.deduplicated) {
+            recordBotMetric('memory.mcp.retain', { botId: input.botId });
+          }
+          broadcastBotsChanged(input.botId, 'mcp_memory_retain');
+          return { ...retained, promotedFromCandidate: true };
+        } catch (error) {
+          if (
+            error instanceof AppError
+            && (error.code === 'BOT_MEMORY_DUPLICATE_FACT' || error.code === 'BOT_MEMORY_DUPLICATES_PERSONA')
+          ) {
+            // Concurrent promotion or duplicate content: drop the stuck candidate cleanly.
+            removeMemoryCandidates(bot.projectPath, [observed.candidate.id]);
+            broadcastBotsChanged(input.botId, 'memory_candidate_dismissed');
+          }
+          throw error;
+        }
+      }
+      broadcastBotsChanged(input.botId, 'mcp_memory_candidate_staged');
+      return {
+        staged: true,
+        deduplicated: observed.merged,
+        candidate: observed.candidate,
+        message: admission.reason,
+      };
+    }
+
+    const retained = await memoryManager.retain({
+      botId: input.botId,
+      opId: input.opId,
+      tier: 'semantic',
+      category: input.category,
+      content: cleanedContent,
+      importance,
+      tags: input.tags,
+      sourceSessionId: input.sessionId,
+      sourceType: 'mcp_agent',
+      principal: `session:${input.sessionId}`,
+      trustLevel: 'inferred',
+      evidenceNote: input.evidenceNote,
+      supersedesRecordId: verifiedSupersedesId,
+      rejectNearDuplicates: true,
+      personaText,
+    });
+    if (!retained.deduplicated) {
+      recordBotMetric('memory.mcp.retain', { botId: input.botId });
+    }
+    broadcastBotsChanged(input.botId, 'mcp_memory_retain');
+    return retained;
+  },
+
+  /**
+   * Dismisses a staged memory candidate from `<workspace>/.bot/memory-candidates.json`
+   * (`POST /api/bots/:botId/memory/candidates/:candidateId/dismiss`).
+   */
+  dismissBotMemoryCandidate(botId: string, candidateId: string) {
+    const existing = botsDb.getById(botId);
+    if (!existing) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    if (existing.status !== 'active') {
+      throw new AppError(`Bot "${existing.name}" is ${existing.status} and memory records are read-only.`, {
+        code: 'BOT_INACTIVE',
+        statusCode: 409,
+      });
+    }
+    const removed = removeMemoryCandidates(existing.project_path, [candidateId]);
+    if (removed === 0) {
+      throw new AppError(`Memory candidate not found: ${candidateId}`, {
+        code: 'MEMORY_CANDIDATE_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    broadcastBotsChanged(botId, 'memory_candidate_dismissed');
+    return { dismissed: true, candidateId: candidateId.trim() };
   },
 
   /**

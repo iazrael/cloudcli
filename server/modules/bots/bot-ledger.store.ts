@@ -43,6 +43,7 @@ const VALID_SOURCE_TYPES = new Set([
   'dream',
   'workspace_edit',
   'agenda_resolution',
+  'candidate_promotion',
   'undo',
 ]);
 

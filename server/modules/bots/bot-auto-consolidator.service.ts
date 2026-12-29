@@ -37,6 +37,8 @@ import type {
 import { AppError, isBotConsolidationCompactionNoise } from '@/shared/utils.js';
 
 import { appendBotActivity } from './bot-activity.store.js';
+import { observeMemoryCandidate, removeMemoryCandidates } from './bot-memory-candidates.store.js';
+import { evaluateLongTermMemoryAdmission } from './bot-memory-gate.js';
 import { recordBotMetric } from './bot-telemetry.service.js';
 import type { BotAgentPromptRunner } from './bot-agent-extractor.service.js';
 import { createAgentConsolidationExtractor } from './bot-agent-extractor.service.js';
@@ -86,6 +88,7 @@ export type BotConsolidationResult =
     episodeWritten: boolean;
     stateUpdated: boolean;
     durableFactsWritten: number;
+    candidatesStaged?: number;
     invalidatedFactsCount: number;
   }
   | {
@@ -855,6 +858,7 @@ export function createBotAutoConsolidator(
         episodeWritten: boolean;
         stateUpdated: boolean;
         durableFactsWritten: number;
+        candidatesStaged: number;
         invalidatedFactsCount: number;
       }
     > => {
@@ -931,6 +935,7 @@ export function createBotAutoConsolidator(
       const freshPersonaText = botsService.getMemoryPersona(freshBot);
 
       let durableFactsWritten = 0;
+      let candidatesStaged = 0;
       const committedFacts = committed?.facts ?? [];
       for (const committedFact of committedFacts) {
         if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
@@ -940,14 +945,94 @@ export function createBotAutoConsolidator(
         durableFactsWritten += 1;
         recordBotMetric('memory.write.auto_consolidator', { botId: freshBot.botId });
       }
-      // Allocate contiguous `fact:<slot>` opIds so skipping a duplicate never leaves a gap
-      // that would truncate `readCommittedBatch` on cursorless crash recovery.
+      // Allocate contiguous `fact:<slot>` opIds so skipping a duplicate or staging a candidate
+      // never leaves a gap that would truncate `readCommittedBatch` on cursorless crash recovery.
       let nextFactSlot = committedFacts.length;
       for (let idx = committedFacts.length; idx < durableFacts.length; idx++) {
         if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
           return { preempted: true, reason: 'preempted_during_fact_persist' };
         }
         const fact = durableFacts[idx]!;
+        const factContent = truncateInline(fact.content, 480);
+        const factImportance = Math.min(5, Math.max(4, fact.importance ?? 4));
+        const admission = evaluateLongTermMemoryAdmission({
+          content: factContent,
+          category: fact.category,
+          importance: factImportance,
+          sourceType: 'auto_consolidator',
+          trustLevel: fact.trustLevel ?? 'inferred',
+          supersedesRecordId: fact.supersedesRecordId,
+        });
+        if (admission.action === 'reject') {
+          continue;
+        }
+        if (admission.action === 'stage') {
+          const activeSnapshot = await memoryManager.listRecords(freshBot.botId, {
+            includeInvalidated: false,
+            tiers: ['semantic'],
+            limit: 200,
+          });
+          if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+            return { preempted: true, reason: 'preempted_during_fact_persist' };
+          }
+          const dupBeforeStage = findSemanticMemoryDuplicateReason(factContent, {
+            personaText: freshPersonaText,
+            activeRecords: activeSnapshot.records,
+          });
+          if (dupBeforeStage) {
+            continue;
+          }
+          const observed = observeMemoryCandidate(
+            freshBot.projectPath,
+            {
+              content: factContent,
+              category: fact.category,
+              importance: factImportance,
+              tags: fact.tags ?? ['auto-consolidated', effectiveTrigger],
+              sourceType: 'auto_consolidator',
+              sourceSessionId: sessionId,
+              evidenceNote: `后台增量整理 (${effectiveTrigger})`,
+            },
+            batch.effectiveTimestamp.getTime(),
+          );
+          if (observed.shouldAutoPromote) {
+            try {
+              await memoryManager.retain({
+                botId: freshBot.botId,
+                opId: `${baseOpKey}:fact:${nextFactSlot}`,
+                tier: 'semantic',
+                category: observed.candidate.category,
+                content: observed.candidate.content,
+                importance: Math.min(5, Math.max(4, observed.candidate.importance)),
+                tags: Array.from(new Set([...observed.candidate.tags, 'rehearsed-promoted'])),
+                sourceSessionId: sessionId,
+                sourceType: 'candidate_promotion',
+                principal: 'system:consolidator',
+                trustLevel: 'inferred',
+                evidenceNote: '跨会话多次复现自动晋升',
+                rejectNearDuplicates: true,
+                personaText: freshPersonaText,
+              });
+              removeMemoryCandidates(freshBot.projectPath, [observed.candidate.id]);
+              nextFactSlot += 1;
+              durableFactsWritten += 1;
+              recordBotMetric('memory.write.auto_consolidator', { botId: freshBot.botId });
+            } catch (error) {
+              if (
+                error instanceof AppError
+                && (error.code === 'BOT_MEMORY_DUPLICATE_FACT' || error.code === 'BOT_MEMORY_DUPLICATES_PERSONA')
+              ) {
+                removeMemoryCandidates(freshBot.projectPath, [observed.candidate.id]);
+                continue;
+              }
+              throw error;
+            }
+          } else {
+            candidatesStaged += 1;
+          }
+          continue;
+        }
+
         // `memoryManager.retain` atomically appends to `ledger.jsonl`, mirrors `semantic` facts
         // into `MEMORY.md` with `<!-- mem:<recordId> -->`, and refreshes `.bot/index.db`.
         try {
@@ -956,8 +1041,10 @@ export function createBotAutoConsolidator(
             opId: `${baseOpKey}:fact:${nextFactSlot}`,
             tier: 'semantic',
             category: fact.category,
-            content: truncateInline(fact.content, 480),
-            importance: Math.min(4, fact.importance ?? 4),
+            content: factContent,
+            // Preserve Batch 3 safety invariant: background consolidation caps persisted importance at 4
+            // so it never crowds out user/MCP importance=5 high-watermark protection slots.
+            importance: Math.min(4, factImportance),
             tags: fact.tags ?? ['auto-consolidated', effectiveTrigger],
             sourceSessionId: sessionId,
             sourceType: 'auto_consolidator',
@@ -1010,6 +1097,7 @@ export function createBotAutoConsolidator(
         episodeWritten,
         stateUpdated,
         durableFactsWritten,
+        candidatesStaged,
         invalidatedFactsCount,
       };
     };
@@ -1039,6 +1127,7 @@ export function createBotAutoConsolidator(
         episodeWritten: false,
         stateUpdated: false,
         durableFactsWritten: 0,
+        candidatesStaged: 0,
         invalidatedFactsCount: 0,
       };
       let extractionBot: BotRecord = bot;
@@ -1065,6 +1154,7 @@ export function createBotAutoConsolidator(
         totals.episodeWritten = totals.episodeWritten || replayed.episodeWritten;
         totals.stateUpdated = totals.stateUpdated || replayed.stateUpdated;
         totals.durableFactsWritten += replayed.durableFactsWritten;
+        totals.candidatesStaged += replayed.candidatesStaged;
         totals.invalidatedFactsCount += replayed.invalidatedFactsCount;
         // The replay may have patched the workbench: re-read the Bot so the next extraction and its
         // CAS baseline start from the state the replayed batch left behind.
@@ -1121,6 +1211,7 @@ export function createBotAutoConsolidator(
               tiers: ['semantic'],
               limit: 8,
               ledgerOnly: true,
+              trackUsage: false,
               signal: controller.signal,
             });
             recalledMemories = hits
@@ -1151,6 +1242,14 @@ export function createBotAutoConsolidator(
         const allowFallback = trigger === 'rotation'
           || priorFailures + 1 >= MAX_IDLE_EXTRACTION_FAILURES_BEFORE_FALLBACK;
 
+        const negativeExamples = await memoryManager.listRecentUserNegativeExamples(
+          extractionBot.botId,
+          8,
+        );
+        if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+          return emitPreempted('preempted_before_extraction');
+        }
+
         let plan: BotConsolidationPlan | null;
         try {
           plan = await extractor(
@@ -1163,6 +1262,7 @@ export function createBotAutoConsolidator(
               retainedMemoriesInDelta,
               scheduledJobsSummary,
               recalledMemories,
+              negativeExamples,
               allowFallback,
             },
             controller.signal,
@@ -1282,6 +1382,7 @@ export function createBotAutoConsolidator(
           totals.episodeWritten = totals.episodeWritten || persisted.episodeWritten;
           totals.stateUpdated = totals.stateUpdated || persisted.stateUpdated;
           totals.durableFactsWritten += persisted.durableFactsWritten;
+          totals.candidatesStaged += persisted.candidatesStaged;
           totals.invalidatedFactsCount += persisted.invalidatedFactsCount;
         }
       }
@@ -1329,11 +1430,13 @@ export function createBotAutoConsolidator(
         totals.episodeWritten
         || totals.stateUpdated
         || totals.durableFactsWritten > 0
+        || totals.candidatesStaged > 0
         || totals.invalidatedFactsCount > 0
       ) {
         broadcastBotsChanged(botId, `consolidated:${trigger}`);
         const parts: string[] = [];
-        if (totals.durableFactsWritten > 0) parts.push(`沉淀 ${totals.durableFactsWritten} 条长期记忆`);
+        if (totals.durableFactsWritten > 0) parts.push(`写入 ${totals.durableFactsWritten} 条长期记忆`);
+        if (totals.candidatesStaged > 0) parts.push(`暂存 ${totals.candidatesStaged} 条待观察候选`);
         if (totals.invalidatedFactsCount > 0) parts.push(`淘汰 ${totals.invalidatedFactsCount} 条旧记忆`);
         if (totals.stateUpdated) parts.push('更新工作台');
         if (totals.episodeWritten) parts.push('写入会话交接');
@@ -1353,6 +1456,7 @@ export function createBotAutoConsolidator(
             episodeWritten: totals.episodeWritten,
             stateUpdated: totals.stateUpdated,
             durableFactsWritten: totals.durableFactsWritten,
+            candidatesStaged: totals.candidatesStaged,
             invalidatedFactsCount: totals.invalidatedFactsCount,
           },
         });

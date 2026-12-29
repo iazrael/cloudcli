@@ -10,6 +10,7 @@ import type {
   BotMemoryCategory,
   BotMemoryInspectRecord,
   BotMemoryLedgerRecord,
+  BotMemoryNegativeExample,
   BotMemoryRecallHit,
   BotMemorySourceType,
   BotMemoryTier,
@@ -36,6 +37,11 @@ import {
   botWorkspaceStore,
   getBotMemoryFilePath,
 } from './bot-workspace.store.js';
+import {
+  flushMemoryUsageStats,
+  readMemoryUsageStats,
+  recordMemoryRecallHits,
+} from './bot-memory-stats.store.js';
 import { recordBotMetric } from './bot-telemetry.service.js';
 import {
   createWorkspaceMarkdownIndex,
@@ -286,6 +292,8 @@ export type RecallBotMemoryInput = {
   signal?: AbortSignal;
   /** Restricts recall strictly to `.bot/ledger.jsonl` indexed records (skipping `md_chunks` and external HTTP providers). */
   ledgerOnly?: boolean;
+  /** Whether returned ledger hits should increment `.bot/memory-stats.json` recall counters (defaults to `true`). */
+  trackUsage?: boolean;
 };
 
 /**
@@ -354,6 +362,8 @@ export type BotMemoryManager = {
       offset?: number;
     },
   ): Promise<{ records: BotMemoryInspectRecord[]; total: number }>;
+  /** Lists recent memories manually invalidated or undone by the user for negative-example feedback. */
+  listRecentUserNegativeExamples(botId: string, limit?: number): Promise<BotMemoryNegativeExample[]>;
   syncFromCursor(botId: string): Promise<{
     appliedCount: number;
     skippedDuplicateCount: number;
@@ -2507,6 +2517,9 @@ export function createBotMemoryManager(options: {
           ...(precomputedQueryVector !== undefined ? { precomputedQueryVector } : {}),
         });
         if (input.ledgerOnly) {
+          if (input.trackUsage !== false && ledgerHits.length > 0) {
+            recordMemoryRecallHits(projectPath, ledgerHits.map((hit) => hit.recordId), nowMs);
+          }
           return ledgerHits;
         }
 
@@ -2552,9 +2565,13 @@ export function createBotMemoryManager(options: {
           }
         }
 
-        return hitGroups.length === 1
+        const finalHits = hitGroups.length === 1
           ? ledgerHits
           : mergeRecallHits(hitGroups, limit);
+        if (input.trackUsage !== false && finalHits.length > 0) {
+          recordMemoryRecallHits(projectPath, finalHits.map((hit) => hit.recordId), nowMs);
+        }
+        return finalHits;
       } catch (error) {
         if (input.signal?.aborted || isWorkspaceDeleting(workspaceKey)) {
           return [];
@@ -2715,8 +2732,87 @@ export function createBotMemoryManager(options: {
         } else {
           await syncFromCursorUnlocked(currentTarget);
         }
-        return workspaceIndex.listLedgerRecords(currentTarget.projectPath, listOptions);
+        const listed = await workspaceIndex.listLedgerRecords(currentTarget.projectPath, listOptions);
+        const stats = readMemoryUsageStats(currentTarget.projectPath);
+        return {
+          total: listed.total,
+          records: listed.records.map((record) => {
+            const stat = stats[record.recordId];
+            return stat
+              ? { ...record, recallCount: stat.recallCount, lastRecalledAtMs: stat.lastRecalledAtMs }
+              : record;
+          }),
+        };
       });
+    },
+
+    async listRecentUserNegativeExamples(botId: string, limit = 8) {
+      const safeId = assertNonEmptyBotId(botId);
+      const target = resolveTarget(safeId);
+      if (!target || !isExistingDirectory(target.projectPath)) {
+        return [];
+      }
+      const safeLimit = Math.max(1, Math.min(20, Math.floor(limit)));
+      try {
+        const batch = await readCommittedLedgerFromOffset(target.projectPath, 0, {
+          truncateCorruptTail: false,
+        });
+        const activeNormalizedContents = new Set(
+          foldActiveSemanticRecords(batch.records)
+            .map((rec) => normalizeCompactDedupeText(stripLeadingMemoryDiaryDate(rec.content)))
+            .filter(Boolean),
+        );
+        const upsertByRecordId = new Map<string, BotMemoryLedgerRecord>();
+        const rejectedEvents: Array<{ targetId: string; rejectedAtMs: number }> = [];
+        for (const rec of batch.records) {
+          if (rec.op === 'upsert') {
+            upsertByRecordId.set(rec.recordId, rec);
+          } else if (
+            rec.op === 'invalidate'
+            && (rec.sourceType === 'user_direct' || rec.sourceType === 'undo')
+          ) {
+            const targetId = rec.targetRecordId ?? rec.recordId;
+            if (targetId) {
+              rejectedEvents.push({ targetId, rejectedAtMs: rec.recordedAtMs });
+            }
+          }
+        }
+        rejectedEvents.sort((left, right) => right.rejectedAtMs - left.rejectedAtMs);
+        const examples: BotMemoryNegativeExample[] = [];
+        const seenContent = new Set<string>();
+        for (const evt of rejectedEvents) {
+          const original = upsertByRecordId.get(evt.targetId);
+          if (!original || original.tier !== 'semantic') {
+            continue;
+          }
+          const content = original.content.trim();
+          const compactKey = normalizeCompactDedupeText(stripLeadingMemoryDiaryDate(content));
+          // Skip records whose content was subsequently restored/re-added as an active memory.
+          if (!compactKey || activeNormalizedContents.has(compactKey)) {
+            continue;
+          }
+          if (seenContent.has(compactKey)) {
+            continue;
+          }
+          seenContent.add(compactKey);
+          examples.push({
+            content: content.slice(0, 200),
+            category: original.category,
+            ...(original.sourceType ? { sourceType: original.sourceType } : {}),
+            rejectedAtMs: evt.rejectedAtMs,
+          });
+          if (examples.length >= safeLimit) {
+            break;
+          }
+        }
+        return examples;
+      } catch (error) {
+        console.warn('[BotMemoryManager] Unable to read recent user negative examples:', {
+          botId: safeId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return [];
+      }
     },
 
     syncFromCursor(botId: string) {
@@ -2804,12 +2900,14 @@ export function createBotMemoryManager(options: {
           }
         }
         if (resolvedPath) {
+          flushMemoryUsageStats(resolvedPath);
           pendingExternalSyncNotificationByWorkspace.delete(path.resolve(resolvedPath));
           workspaceIndex.close(resolvedPath);
         }
         return;
       }
       disposed = true;
+      flushMemoryUsageStats();
       mirroredExternalOpsByBot.clear();
       lastKnownProjectPathByBotId.clear();
       pendingExternalSyncNotificationByWorkspace.clear();

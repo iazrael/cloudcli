@@ -210,11 +210,13 @@ const SYSTEM_PROMPT = [
   '4. Write summaries, goals, blockers, and facts in the same primary language used by the user.',
   '5. Boundary between Workbench (`statePatch`) and Long-term Memory (`durableFacts`):',
   '   - Workbench (`statePatch`) is for actionable to-dos, future reminders (e.g. "buy groceries next Monday", "prepare gift before the 15th"), ongoing checks, and blockers that have a completion point. Actively REMOVE completed/dropped goals from `activeGoals` and resolved blockers from `blockers`; keep still-active items. Set `statePatch` to `null` if no workbench change is needed (especially when the Bot already updated the workbench via MCP in this delta).',
-  '   - Long-term Memory (`durableFacts`, `importance >= 4`) is ONLY for timeless facts (e.g. family/personal facts like names or birthdays, owned device/environment ownership), lasting user preferences/habits, or explicit user corrections and durable architectural/operational boundaries.',
-  '6. Strict exclusions for `durableFacts` ("Four Nevers"):',
+  '   - Long-term Memory (`durableFacts`, `importance >= 4`) must pass the **30-day counterfactual test**: "30 days from now in a brand-new topic, would NOT knowing this cause the Bot to make a mistake or violate a user preference?" If no, do NOT emit it.',
+  '   - Importance tiers for `durableFacts`: use `importance: 5` ONLY for explicit, timeless user identity/personal facts, lasting user preferences, or explicit global red lines/corrections that should take effect immediately; use `importance: 4` for general experience/decision observations (which will stage in a candidate pool until repeated across sessions or distilled during dreaming).',
+  '6. Strict exclusions for `durableFacts` ("Five Nevers"):',
   '   - NEVER copy or restate persona traits, identity, or rules already present in `.bot/AGENTS.md` or root `AGENTS.md`.',
   '   - NEVER copy scheduled-task times, cron expressions, permission modes, or job UUIDs managed in `Bound scheduled tasks` (at most extract an underlying behavioral boundary such as "patrols report only and wait for approval before modifying"), and NEVER duplicate facts the Bot already saved in `Memory operations already executed by Bot in this turn`.',
-  '   - NEVER store one-off errors, transient auth/token hiccups, service restarts, single-turn troubleshooting logs, CLI version probes, or research inventories.',
+  '   - NEVER store one-off errors, transient auth/token hiccups, service restarts, single-turn troubleshooting logs, CLI version probes, research inventories, `/tmp/` temporary file paths, or stray-task / accidental-agenda cleanup notes.',
+  '   - NEVER repeat patterns shown in `Recently rejected / undone memories by user` (the user explicitly marked those kinds of entries as noise).',
   '   - NEVER write diary-style date prefixes (such as "2026-12-24 用户定了..." or "实测 (2026-12-24): ..."); write concise, timeless present-tense statements. Most routine conversations have NO new durable facts; prefer returning `"durableFacts": []`. When a new fact or rule updates/contradicts an existing `[id=<recordId>]` entry (from `.bot/MEMORY.md` or `Recalled archived / additional long-term memories`), set `supersedesRecordId` to `<recordId>` (otherwise `null`).',
   '7. In `invalidatedRecordIds`, list ONLY `[id=<recordId>]` values from `.bot/MEMORY.md` or `Recalled archived / additional long-term memories` that the user explicitly retired/revoked OR that became obsolete due to a decision in this transcript (including old memories that contradict updated `.bot/AGENTS.md` or root `AGENTS.md` rules). Otherwise return `[]`. Never invent recordIds.',
   '8. Default to episodeReason="none", episodeSummary="", episodeBullets=[]. Only record a handoff when the next session must resume an unfinished_task, resolve a blocker, or revisit a pending_decision. Name the specific next action and why it is needed. Do not invent follow-up, repeat unchanged workbench items, or duplicate durable facts.',
@@ -449,6 +451,18 @@ export function buildAgentConsolidationPrompts(
       '',
       'Recalled archived / additional long-term memories (eligible for supersede/invalidate by id):',
       extraRecalledLines.join('\n'),
+    );
+  }
+
+  const negativeExamples = context.negativeExamples ?? [];
+  if (negativeExamples.length > 0) {
+    const negLines = negativeExamples.slice(0, 8).map(
+      (item) => `- (${item.category}${item.sourceType ? `/${item.sourceType}` : ''}) ${truncateLine(item.content, 160)}`,
+    );
+    promptSections.push(
+      '',
+      'Recently rejected / undone memories by user (negative examples — DO NOT extract similar low-value noise):',
+      negLines.join('\n'),
     );
   }
 

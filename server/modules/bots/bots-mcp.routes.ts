@@ -34,7 +34,7 @@ import {
 import type { BotAuthService } from './bot-auth.service.js';
 import { botAuthService } from './bot-auth.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
-import { botMemoryManager, stripLeadingMemoryDiaryDate } from './bot-memory-manager.service.js';
+import { botMemoryManager } from './bot-memory-manager.service.js';
 import { recordBotMetric } from './bot-telemetry.service.js';
 import {
   BOT_SOUL_PROMPT_MAX_CHARS,
@@ -156,7 +156,7 @@ function registerBotMcpTools(
     'bot_agenda',
     {
       title: '管理工作台议程',
-      description: '读取与维护当前 Bot 唯一的工作台议程（支持 Web 对话、IM 对话、定时巡检与自动复查回合）。list 查看当前待拍板（waiting_user）、进行/观察中（active）与近期已结项记录；upsert 新建或按 id 更新事项标题、状态、实测证据（detail）、复查标准（checkCriteria）及下次自动复查时间（nextCheckAt，ISO 带时区偏移）；resolve 按 id 结项（outcome 为 completed 或 dropped，dropped 会自动沉淀长期决策记忆到 .bot/MEMORY.md）。自主复查总开关仅限用户在工作台界面切换。' + authNote,
+      description: '读取与维护当前 Bot 唯一的工作台议程（支持 Web 对话、IM 对话、定时巡检与自动复查回合）。list 查看当前待拍板（waiting_user）、进行/观察中（active）与近期已结项记录；upsert 新建或按 id 更新事项标题、状态、实测证据（detail）、复查标准（checkCriteria）及下次自动复查时间（nextCheckAt，ISO 带时区偏移）；resolve 按 id 结项（outcome 为 completed 完成、dropped 不再跟进，或 dismissed 误建/串任务清理；dropped 默认仅在工作台 14 天防复发列表中保留，不会自动污染长期记忆，仅当确有跨会话长期规则时才额外传 decisionFact）。自主复查总开关仅限用户在工作台界面切换。' + authNote,
       inputSchema: botAgendaMcpInputSchema,
       annotations: {
         title: '管理工作台议程',
@@ -307,7 +307,7 @@ function registerBotMcpTools(
     'bot_memory_retain',
     {
       title: '写入长期记忆',
-      description: '向当前 Bot 写入跨会话持续有效的长期记忆（同步写入 .bot/MEMORY.md，importance 仅限 4 或 5）。【只记三类】1) 用户稳定事实（如家庭/个人背景、自有设备/环境归属）；2) 明确偏好与协作习惯；3) 用户纠偏与长期架构/操作边界。【四不记】1) 严禁复述 .bot/AGENTS.md 人设守则、项目根 AGENTS.md 规范、工作台待办（下周/下月待办与提醒请用 bot_agenda）、定时任务排程时间/Cron/权限/UUID 或仓库现成文档；2) 一次性报错、临时故障与排障过程不记；3) 单次工具探测与版本号流水账不记；4) 禁止写“YYYY-MM-DD 用户定了…”等日记体前缀，须写成现行有效陈述。旧事实或旧规变更时必须先检索并传 supersedesRecordId 原地替换，勿重复追加。' + authNote,
+      description: '向当前 Bot 提交跨会话持续有效的长期记忆（importance 仅限 4 或 5）。【30天检验】动笔前先问：30天后开一个全新话题，不知道这条会让 Bot 犯错或违背用户偏好吗？如果不会，就不要调用。【分级机制】importance=5 仅用于用户明确要求记住的稳定事实、长期偏好或全局红线（直通 .bot/MEMORY.md）；importance=4 用于常规经验/决策推断（先进入待观察候选池，跨会话复现或经梦境整理提炼为知识点后晋升）。【硬性禁止】严禁写入 /tmp/ 临时路径、一次性串任务/误建待办清理、原始报错日志、带相对时间的待办提醒（请用 bot_agenda）、.bot/AGENTS.md 人设或根 AGENTS.md 规范副本、定时任务排程/UUID 及日记体日期前缀。旧事实变更时请先检索并传 supersedesRecordId 原地替换。' + authNote,
       inputSchema: memoryRetainSchema,
       annotations: {
         title: '写入长期记忆',
@@ -318,37 +318,22 @@ function registerBotMcpTools(
       },
     },
     wrap(async (rawInput) => {
-      const bot = assertActiveBot();
+      assertActiveBot();
       const parsed = memoryRetainSchema.parse(rawInput);
-      const cleanedContent = stripLeadingMemoryDiaryDate(parsed.content);
-      if (!cleanedContent) {
-        throw new AppError('Memory content must not be empty.', {
-          code: 'INVALID_BOT_MEMORY_INPUT',
-          statusCode: 400,
-        });
-      }
-      const retained = await memoryManager.retain({
-        botId: caller.botId,
-        opId: parsed.opId,
-        tier: 'semantic',
-        category: parsed.category,
-        content: cleanedContent,
-        importance: parsed.importance ?? 4,
-        tags: parsed.tags,
-        sourceSessionId: caller.sessionId,
-        sourceType: 'mcp_agent',
-        principal: `session:${caller.sessionId}`,
-        trustLevel: 'inferred',
-        evidenceNote: parsed.evidenceNote,
-        supersedesRecordId: parsed.supersedesRecordId,
-        rejectNearDuplicates: true,
-        personaText: botsService.getMemoryPersona(bot),
-      });
-      if (!retained.deduplicated) {
-        recordBotMetric('memory.mcp.retain', { botId: caller.botId });
-      }
-      broadcastBotsChanged(caller.botId, 'mcp_memory_retain');
-      return retained;
+      return botsService.retainBotMemoryFromMcp(
+        {
+          botId: caller.botId,
+          sessionId: caller.sessionId,
+          opId: parsed.opId,
+          category: parsed.category,
+          content: parsed.content,
+          importance: parsed.importance,
+          tags: parsed.tags,
+          evidenceNote: parsed.evidenceNote,
+          supersedesRecordId: parsed.supersedesRecordId,
+        },
+        memoryManager,
+      );
     }),
   );
 

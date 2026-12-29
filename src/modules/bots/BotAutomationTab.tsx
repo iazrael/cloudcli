@@ -427,6 +427,9 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                       disabled={isReadOnly || saving}
                       className="pt-1"
                     />
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      {t('automation.dreamCustomEffortHint')}
+                    </p>
                   </div>
                 )}
               </div>

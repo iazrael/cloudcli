@@ -52,6 +52,7 @@ import {
 import { BOT_COORDINATOR_PROVIDERS } from '../../../shared/protocol/capabilities.js';
 
 import { appendBotActivity } from './bot-activity.store.js';
+import { checkLongTermMemoryHygiene } from './bot-memory-gate.js';
 import { recordBotMetric } from './bot-telemetry.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
@@ -113,7 +114,7 @@ function sanitizeUntrustedJsonField(text: string): string {
   return text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/<\/agenda_items_data/gi, '<\\/agenda_items_data');
 }
 
-type BotAgendaStatus = 'waiting_user' | 'active' | 'completed' | 'dropped';
+type BotAgendaStatus = 'waiting_user' | 'active' | 'completed' | 'dropped' | 'dismissed';
 
 type BotAgendaEventView = {
   seq: number;
@@ -242,7 +243,7 @@ export const botAgendaMcpInputSchema = z
     nextCheckAt: z.string().trim().max(64).nullable().optional(),
     checkIntervalMinutes: z.number().int().min(MIN_REPEAT_CHECK_MINUTES).max(43_200).optional(),
     stopAt: z.string().trim().max(64).nullable().optional(),
-    outcome: z.enum(['completed', 'dropped']).optional(),
+    outcome: z.enum(['completed', 'dropped', 'dismissed']).optional(),
     resolutionNote: z.string().trim().max(500).optional(),
     decisionFact: z.string().trim().max(500).optional(),
     notify: z.boolean().optional(),
@@ -454,7 +455,7 @@ function appendAgendaEvent(input: {
   botId: string;
   version: number;
   at: number;
-  kind: 'created' | 'updated' | 'checked' | 'waiting_user' | 'completed' | 'dropped' | 'error';
+  kind: 'created' | 'updated' | 'checked' | 'waiting_user' | 'completed' | 'dropped' | 'dismissed' | 'error';
   summary: string;
   nextCheckAt?: number | null;
   sessionId?: string | null;
@@ -1451,7 +1452,7 @@ export async function manageBotAgendaFromMcp(
     });
   }
   if (!input.outcome) {
-    throw new AppError("resolve 操作必须指定 outcome（'completed' 或 'dropped'）。", {
+    throw new AppError("resolve 操作必须指定 outcome（'completed'、'dropped' 或 'dismissed'）。", {
       code: 'AGENDA_OUTCOME_REQUIRED',
       statusCode: 400,
     });
@@ -1467,31 +1468,37 @@ export async function manageBotAgendaFromMcp(
 
   const outcome = input.outcome;
   const resolutionNote = input.resolutionNote?.trim()
-    || (outcome === 'dropped' ? '用户确认不再跟进' : '已完成');
+    || (outcome === 'dismissed'
+      ? '误建或串任务清理'
+      : outcome === 'dropped'
+        ? '用户确认不再跟进'
+        : '已完成');
 
-  // Persist durable decision memory when dropping an item ("不再跟进") or when an explicit
-  // decisionFact is provided, so future scheduled patrols and chats respect the boundary.
+  // Never pollute long-term `.bot/MEMORY.md` on routine `dropped` or `dismissed` agenda cleanup.
+  // Short-term non-recurrence for `dropped` items is handled by injecting recent dropped items
+  // into the workbench agenda context (14-day TTL). Only persist a long-term `decision` memory
+  // when an explicit, hygiene-validated `decisionFact` is provided (and never on `dismissed`).
   let decisionMemoryId: string | null = target.decision_memory_id;
   const explicitFact = input.decisionFact?.trim() ?? '';
-  const shouldWriteDecisionMemory = outcome === 'dropped' || explicitFact.length > 0;
-  if (shouldWriteDecisionMemory) {
-    const decisionContent = explicitFact
-      || `已确认不再跟进「${target.title}」（${resolutionNote}），后续巡检与整理不再重复生成该待办，除非用户主动重提。`;
-    const retained = await memoryManager.retain({
-      botId,
-      opId: `agenda-resolve:${target.id}:v${target.version + 1}`,
-      tier: 'semantic',
-      category: 'decision',
-      content: decisionContent,
-      sourceType: 'agenda_resolution',
-      principal: 'system:agenda',
-      trustLevel: 'verified',
-      importance: 4,
-      tags: ['agenda-decision', outcome],
-      sourceSessionId: sessionId,
-      evidenceNote: `议程结项 (${outcome}): ${target.title}`,
-    });
-    decisionMemoryId = retained.record.recordId;
+  if (outcome !== 'dismissed' && explicitFact.length > 0) {
+    const hygiene = checkLongTermMemoryHygiene(explicitFact);
+    if (hygiene.ok) {
+      const retained = await memoryManager.retain({
+        botId,
+        opId: `agenda-resolve:${target.id}:v${target.version + 1}`,
+        tier: 'semantic',
+        category: 'decision',
+        content: explicitFact,
+        sourceType: 'agenda_resolution',
+        principal: 'system:agenda',
+        trustLevel: 'verified',
+        importance: 4,
+        tags: ['agenda-decision', outcome],
+        sourceSessionId: sessionId,
+        evidenceNote: `议程结项 (${outcome}): ${target.title}`,
+      });
+      decisionMemoryId = retained.record.recordId;
+    }
   }
 
   db.transaction(() => {
@@ -1528,7 +1535,11 @@ export async function manageBotAgendaFromMcp(
       sessionId,
       notify: Boolean(input.notify),
     });
-    recordBotMetric(outcome === 'dropped' ? 'agenda.item_dropped' : 'agenda.item_completed', { botId });
+    if (outcome === 'dropped') {
+      recordBotMetric('agenda.item_dropped', { botId });
+    } else if (outcome === 'completed') {
+      recordBotMetric('agenda.item_completed', { botId });
+    }
   })();
 
   syncDerivedWorkingStateFromAgenda(botId);
@@ -1575,6 +1586,26 @@ export function formatBotAgendaPromptSection(botId: string, fallbackWorkingState
         const safeDetail = sanitizeUntrustedInlineText(item.detail);
         const detailSuffix = safeDetail ? ` — ${truncateChars(safeDetail, 140)}` : '';
         lines.push(`- [id=${shortId}] ${safeTitle}${dueTag}${detailSuffix}`);
+      }
+    }
+
+    const recentDroppedCutoff = board.now - 14 * DAY_MS;
+    const recentDroppedRows = getConnection()
+      .prepare(
+        `SELECT title, resolution_note
+         FROM bot_agenda_items
+         WHERE bot_id = ? AND status = 'dropped' AND COALESCE(resolved_at, updated_at) >= ?
+         ORDER BY COALESCE(resolved_at, updated_at) DESC
+         LIMIT 6`,
+      )
+      .all(botId, recentDroppedCutoff) as Array<{ title: string; resolution_note: string }>;
+    if (recentDroppedRows.length > 0) {
+      lines.push('Recently Dropped (last 14 days — do NOT re-create unless user explicitly asks again):');
+      for (const item of recentDroppedRows) {
+        const safeTitle = sanitizeUntrustedInlineText(item.title);
+        const safeNote = sanitizeUntrustedInlineText(item.resolution_note);
+        const noteSuffix = safeNote ? ` (${truncateChars(safeNote, 80)})` : '';
+        lines.push(`- ${safeTitle}${noteSuffix}`);
       }
     }
 

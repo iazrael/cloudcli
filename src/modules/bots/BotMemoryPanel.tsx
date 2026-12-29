@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Activity, AlertTriangle, Archive, Ban, BellRing, BookOpen, Bot, Check, CheckCircle2, ChevronDown, ChevronRight, Clock, ExternalLink, Info, Loader2, MessageSquareQuote, MoonStar, RefreshCw, RotateCcw, Search, Target, X } from 'lucide-react';
+import { Activity, AlertTriangle, Archive, ArrowUpRight, Ban, BellRing, BookOpen, Bot, Check, CheckCircle2, ChevronDown, ChevronRight, Clock, ExternalLink, Hourglass, Info, Loader2, MessageSquareQuote, MoonStar, RefreshCw, RotateCcw, Search, Target, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
@@ -17,6 +17,7 @@ import { useBotAgenda } from '@/modules/bots/hooks/useBotAgenda';
 import { useBotDetail } from '@/modules/bots/hooks/useBotDetail';
 import { useBotKnowledge } from '@/modules/bots/hooks/useBotKnowledge';
 import { useBotMemory } from '@/modules/bots/hooks/useBotMemory';
+import { useBotMemoryCandidates } from '@/modules/bots/hooks/useBotMemoryCandidates';
 
 type BotMemoryPanelProps = {
   botId: string;
@@ -170,6 +171,16 @@ export function BotMemoryPanel({
   } = useBotKnowledge(botId, Boolean(botId) && activeTab === 'memory');
 
   const {
+    candidates: memoryCandidates,
+    error: candidatesError,
+    busyCandidateId,
+    busyAction: busyCandidateAction,
+    reload: reloadCandidates,
+    promoteCandidate,
+    dismissCandidate,
+  } = useBotMemoryCandidates(botId, Boolean(botId) && activeTab === 'memory');
+
+  const {
     entries: activityEntries,
     summary: activitySummary,
     total: activityTotal,
@@ -211,11 +222,28 @@ export function BotMemoryPanel({
     }
   };
 
+  const handlePromoteCandidate = async (candidateId: string) => {
+    if (isReadOnly || busyCandidateId) return;
+    const ok = await promoteCandidate(candidateId);
+    if (ok) {
+      await reloadMemory();
+      setMemoryNoticeEntry({ botId, text: t('notices.candidatePromoted') });
+    }
+  };
+
+  const handleDismissCandidate = async (candidateId: string) => {
+    if (isReadOnly || busyCandidateId) return;
+    const ok = await dismissCandidate(candidateId);
+    if (ok) {
+      setMemoryNoticeEntry({ botId, text: t('notices.candidateDismissed') });
+    }
+  };
+
   const handleApplyDreamProposal = async (proposalId: string) => {
     if (isReadOnly || proposalBusy) return;
     const result = await applyProposal(proposalId);
     if (result) {
-      await reloadMemory();
+      await Promise.all([reloadMemory(), reloadCandidates()]);
       setMemoryNoticeEntry({
         botId,
         text: t('notices.dreamCompleted', {
@@ -250,7 +278,7 @@ export function BotMemoryPanel({
     if (!result) {
       return;
     }
-    await reloadMemory();
+    await Promise.all([reloadMemory(), reloadCandidates()]);
     if (result.status === 'completed') {
       setMemoryNoticeEntry({
         botId,
@@ -768,6 +796,26 @@ export function BotMemoryPanel({
                     cleanedEpisodes: dreamState.pendingProposal.stats.episodesCleaned,
                   })}
                 </div>
+                {dreamState.pendingProposal.retireFactsPreview && dreamState.pendingProposal.retireFactsPreview.length > 0 && (
+                  <div className="space-y-1 rounded-md bg-amber-100/60 px-2 py-1.5 text-[11px] dark:bg-amber-950/50">
+                    <div className="font-medium">{t('drawer.dreamProposalRetireListTitle')}</div>
+                    <ul className="list-disc space-y-0.5 pl-4 opacity-90">
+                      {dreamState.pendingProposal.retireFactsPreview.map((item) => (
+                        <li key={item.recordId} className="break-words">{item.content}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {dreamState.pendingProposal.promoteCandidatesPreview && dreamState.pendingProposal.promoteCandidatesPreview.length > 0 && (
+                  <div className="space-y-1 rounded-md bg-amber-100/60 px-2 py-1.5 text-[11px] dark:bg-amber-950/50">
+                    <div className="font-medium">{t('drawer.dreamProposalPromoteListTitle')}</div>
+                    <ul className="list-disc space-y-0.5 pl-4 opacity-90">
+                      {dreamState.pendingProposal.promoteCandidatesPreview.map((text, idx) => (
+                        <li key={idx} className="break-words">{text}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 {!isReadOnly && (
                   <div className="flex items-center gap-2 pt-1">
                     <button
@@ -866,6 +914,90 @@ export function BotMemoryPanel({
                     </li>
                   )}
                 </ul>
+              </details>
+            )}
+
+            {/* Pending staged memory candidates (.bot/memory-candidates.json) */}
+            {(memoryCandidates.length > 0 || candidatesError) && (
+              <details className="rounded-lg border border-border/70 bg-card/60 px-3 py-2 text-xs">
+                <summary className="flex cursor-pointer select-none items-center justify-between text-xs font-medium text-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Hourglass className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                    <span>{t('drawer.candidatesTitle')}</span>
+                  </span>
+                  <span className="text-[11px] tabular-nums text-muted-foreground">
+                    {memoryCandidates.length}
+                  </span>
+                </summary>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                  {t('drawer.candidatesHint')}
+                </p>
+                {candidatesError && (
+                  <p className="mt-1 text-[11px] text-destructive">{candidatesError}</p>
+                )}
+                {memoryCandidates.length > 0 && (
+                  <ul className="mt-2 space-y-1.5">
+                    {memoryCandidates.map((cand) => {
+                      const isBusy = busyCandidateId === cand.id;
+                      return (
+                        <li
+                          key={cand.id}
+                          className="space-y-1.5 rounded-md border border-border/60 bg-background/80 p-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                                {t(`drawer.category${cand.category[0].toUpperCase()}${cand.category.slice(1)}`)}
+                              </span>
+                              <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                {t(`drawer.source_${cand.sourceType}`)}
+                              </span>
+                              <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
+                                {t('drawer.candidateSeenBadge', { count: cand.seenCount })}
+                              </span>
+                            </div>
+                            <span className="text-[10px] tabular-nums text-muted-foreground">
+                              {formatMemoryTimestamp(cand.lastSeenAtMs)}
+                            </span>
+                          </div>
+                          <p className="whitespace-pre-wrap break-words leading-relaxed text-foreground">
+                            {cand.content}
+                          </p>
+                          {!isReadOnly && (
+                            <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                              <button
+                                type="button"
+                                disabled={Boolean(busyCandidateId)}
+                                onClick={() => void handlePromoteCandidate(cand.id)}
+                                className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/5 px-2 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10 disabled:opacity-50"
+                              >
+                                <ArrowUpRight className="h-3 w-3" />
+                                <span>
+                                  {isBusy && busyCandidateAction === 'promote'
+                                    ? t('drawer.candidatePromoting')
+                                    : t('drawer.candidatePromoteAction')}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(busyCandidateId)}
+                                onClick={() => void handleDismissCandidate(cand.id)}
+                                className="inline-flex items-center gap-1 rounded border border-border/70 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-700 disabled:opacity-50 dark:hover:border-red-800 dark:hover:bg-red-950/40 dark:hover:text-red-300"
+                              >
+                                <X className="h-3 w-3" />
+                                <span>
+                                  {isBusy && busyCandidateAction === 'dismiss'
+                                    ? t('drawer.candidateDismissing')
+                                    : t('drawer.candidateDismissAction')}
+                                </span>
+                              </button>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
               </details>
             )}
 
@@ -1047,6 +1179,21 @@ export function BotMemoryPanel({
                           <span className="text-[10px] text-muted-foreground">
                             {t('drawer.importance', { value: record.importance })}
                           </span>
+                          {!record.invalidated && (
+                            <span
+                              className={cn(
+                                'rounded px-1.5 py-0.5 text-[10px] tabular-nums',
+                                (record.recallCount ?? 0) > 0
+                                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-muted/70 text-muted-foreground',
+                              )}
+                              title={record.lastRecalledAtMs ? formatMemoryTimestamp(record.lastRecalledAtMs) : undefined}
+                            >
+                              {(record.recallCount ?? 0) > 0
+                                ? t('drawer.recallCountBadge', { count: record.recallCount })
+                                : t('drawer.recallZeroBadge')}
+                            </span>
+                          )}
                           {record.invalidated && (
                             <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-medium text-red-700 dark:bg-red-900/40 dark:text-red-300">
                               {t('drawer.invalidatedBadge')}

@@ -609,6 +609,41 @@ export function createBotsRouter(options: {
     }),
   );
 
+  router.get(
+    '/:botId/memory/candidates',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const result = botsService.listBotMemoryCandidates(botId);
+      res.json(createApiSuccessResponse(result));
+    }),
+  );
+
+  router.post(
+    '/:botId/memory/candidates/:candidateId/promote',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const candidateId = readRequiredParam(req.params.candidateId, 'candidateId');
+      const userId = (req as Request & { user?: { id?: number } }).user?.id;
+      const result = await botsService.promoteBotMemoryCandidate(
+        botId,
+        candidateId,
+        { principal: typeof userId === 'number' ? `user:${userId}` : 'user:unknown' },
+        memoryManager,
+      );
+      res.json(createApiSuccessResponse(result));
+    }),
+  );
+
+  router.post(
+    '/:botId/memory/candidates/:candidateId/dismiss',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const candidateId = readRequiredParam(req.params.candidateId, 'candidateId');
+      const result = botsService.dismissBotMemoryCandidate(botId, candidateId);
+      res.json(createApiSuccessResponse(result));
+    }),
+  );
+
   router.post(
     '/:botId/memory/rebuild',
     asyncHandler(async (req: Request, res: Response) => {

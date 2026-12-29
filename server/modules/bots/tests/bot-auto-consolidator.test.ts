@@ -574,7 +574,7 @@ test('P1-4 & P2-1 & P2-2: preemption during persist skips workbench/cursor, mult
       extractor: async () => ({
         episodeSummary: '后台抢占测试摘要',
         statePatch: { activeGoals: ['旧的后台目标，不应覆盖前台'] },
-        durableFacts: [{ content: '抢占窗口长期事实', category: 'decision', importance: 4 }],
+        durableFacts: [{ content: '抢占窗口长期事实', category: 'decision', importance: 5 }],
       }),
       now: () => fixedNow,
     });
@@ -705,7 +705,7 @@ test('P1-1: workbench disk write failure aborts without advancing cursor and rec
             {
               content: '跨天重试记忆：必须完整落盘且无 opId 冲突。',
               category: 'decision',
-              importance: 4,
+              importance: 5,
             },
           ],
         };
@@ -796,7 +796,7 @@ test('recovery replays a checkpointed batch at its original boundary when histor
         episodeSummary: '第一批次摘要：端口冲突已定位',
         statePatch: { activeGoals: ['第一批次目标：等待复现'] },
         durableFacts: [
-          { content: '第一批次长期记忆：端口排查先看占用进程。', category: 'decision', importance: 4 },
+          { content: '第一批次长期记忆：端口排查先看占用进程。', category: 'decision', importance: 5 },
         ],
       }),
       now: () => day1,
@@ -812,7 +812,7 @@ test('recovery replays a checkpointed batch at its original boundary when histor
           episodeSummary: '第二批次摘要：回归测试已补齐',
           statePatch: { activeGoals: ['第二批次目标：跑完回归'] },
           durableFacts: [
-            { content: '第二批次长期记忆：改动后必须补回归。', category: 'preference', importance: 4 },
+            { content: '第二批次长期记忆：改动后必须补回归。', category: 'preference', importance: 5 },
           ],
         };
       },
@@ -901,7 +901,7 @@ test('a checkpoint whose original batch no longer matches (rewritten or truncate
     const oldPlan: BotConsolidationPlan = {
       episodeSummary: '旧批次摘要：不应套到别的消息上',
       statePatch: { activeGoals: ['旧批次目标：不应写入'] },
-      durableFacts: [{ content: '旧批次长期记忆：不应写入', category: 'decision', importance: 4 }],
+      durableFacts: [{ content: '旧批次长期记忆：不应写入', category: 'decision', importance: 5 }],
     };
     const day1Consolidator = createBotAutoConsolidator({
       idleDelayMs: 60_000,
@@ -928,7 +928,7 @@ test('a checkpoint whose original batch no longer matches (rewritten or truncate
         return {
           episodeSummary: '重新提炼的摘要',
           statePatch: { activeGoals: ['重新提炼的目标'] },
-          durableFacts: [{ content: '重新提炼的长期记忆', category: 'decision', importance: 4 }],
+          durableFacts: [{ content: '重新提炼的长期记忆', category: 'decision', importance: 5 }],
         };
       },
       now: () => day2,
@@ -988,7 +988,7 @@ test('manual workbench edits made after a checkpoint survive CAS on recovery whi
     const plan: BotConsolidationPlan = {
       episodeSummary: '手改保护摘要',
       statePatch: { activeGoals: ['后台提炼的目标'], nextWakeupNote: '后台提炼的备忘' },
-      durableFacts: [{ content: '手改保护长期记忆', category: 'decision', importance: 4 }],
+      durableFacts: [{ content: '手改保护长期记忆', category: 'decision', importance: 5 }],
     };
     const day1Consolidator = createBotAutoConsolidator({
       idleDelayMs: 60_000,
@@ -1086,7 +1086,7 @@ test('a failed final cursor write reports failure without advancing the in-memor
         return {
           episodeSummary: `游标写失败摘要 #${extractorCalls}`,
           statePatch: { activeGoals: ['游标写失败目标'] },
-          durableFacts: [{ content: '游标写失败长期记忆', category: 'decision', importance: 4 }],
+          durableFacts: [{ content: '游标写失败长期记忆', category: 'decision', importance: 5 }],
         };
       },
       now: () => fixedNow,
@@ -1268,7 +1268,7 @@ test('lost checkpoint reuses committed operations across days and finishes missi
       },
       extractor: async () => ({
         episodeSummary: '已提交摘要',
-        durableFacts: [{ content: '已提交决定', category: 'decision' }],
+        durableFacts: [{ content: '已提交决定', category: 'decision', importance: 5 }],
       }),
     });
     const retry = createBotAutoConsolidator({
@@ -1278,8 +1278,8 @@ test('lost checkpoint reuses committed operations across days and finishes missi
       extractor: async () => ({
         episodeSummary: '另一份摘要',
         durableFacts: [
-          { content: '重新措辞的决定', category: 'decision' },
-          { content: '尚未提交的偏好', category: 'preference' },
+          { content: '重新措辞的决定', category: 'decision', importance: 5 },
+          { content: '尚未提交的偏好', category: 'preference', importance: 5 },
         ],
       }),
     });
@@ -1667,7 +1667,7 @@ test('P1 memory metabolism: consolidator injects [id=<recordId>], supersedes con
               {
                 content: '即使携带幻觉 supersedesRecordId 也应剥离旧 ID 后正常保留新事实',
                 category: 'decision',
-                importance: 4,
+                importance: 5,
                 supersedesRecordId: episodicHiddenRecord.record.recordId,
               },
             ],
@@ -1856,7 +1856,7 @@ test('compact consolidation: filters /compact, compact notices, and isCompactSum
               {
                 content: '后端接口错误响应统一带 requestId 字段',
                 category: 'decision',
-                importance: 4,
+                importance: 5,
                 supersedesRecordId: null,
               },
             ],
@@ -2058,7 +2058,7 @@ test('idle extraction errors defer without advancing cursor for transient retrie
             episodeSummary: '完成 tunnel 巡检并沉淀桌面应用巡检规范。',
             episodeBullets: [],
             statePatch: null,
-            durableFacts: [{ content: '巡检默认跳过桌面托管应用', category: 'preference', importance: 4, supersedesRecordId: null }],
+            durableFacts: [{ content: '巡检默认跳过桌面托管应用', category: 'preference', importance: 5, supersedesRecordId: null }],
             invalidatedRecordIds: [],
           }),
         };
@@ -2197,7 +2197,7 @@ test('BotAutoConsolidator excludes importance < 4 durableFacts from MEMORY.md wh
           {
             content: '常驻服务统一由 PM2 托管。',
             category: 'decision',
-            importance: 4,
+            importance: 5,
           },
         ],
       }),
@@ -2493,7 +2493,7 @@ test('consolidation omits persona and preloads scheduled jobs, foreground memory
       assert.equal(result.status, 'consolidated');
 
       // 1. Consolidator saw scheduled jobs, foreground memory ops, and recalled cold-archived recordId.
-      assert.match(capturedSystem, /Four Nevers/);
+      assert.match(capturedSystem, /Five Nevers/);
       assert.doesNotMatch(capturedUser, /妖精的尾巴|Recent Session Handoffs/);
       assert.match(capturedUser, /每周一 09:00 巡检 Nexus KB/);
       assert.match(capturedUser, /retained\(decision\): 巡检只输出报告不自动修改/);
@@ -2554,7 +2554,7 @@ test('consolidation distinguishes successful edits from queries and checks subse
       ],
       extractor: async (context) => {
         seen.push(context.alreadyPatchedStateInDelta);
-        return { episodeSummary: '已核对工作台', durableFacts: [{ content, category: 'decision', importance: 4 }] };
+        return { episodeSummary: '已核对工作台', durableFacts: [{ content, category: 'decision', importance: 5 }] };
       },
     });
     try {
@@ -2604,7 +2604,7 @@ test('clear and compact defer fallback until retry ceiling and reschedule idle r
             episodeReason: 'unfinished_task',
             episodeSummary: '已决定将发布脚本超时调到 180 秒，待提交验证',
             durableFacts: [
-              { content: '发布脚本超时统一设置为 180 秒', category: 'decision', importance: 4 },
+              { content: '发布脚本超时统一设置为 180 秒', category: 'decision', importance: 5 },
             ],
           }),
         };

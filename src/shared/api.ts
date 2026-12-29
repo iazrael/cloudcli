@@ -503,6 +503,12 @@ export const api = {
         })}`,
         options,
       ),
+    listMemoryCandidates: (botId: string, options: ApiRequestOptions = {}) =>
+      get(`/api/bots/${encodeURIComponent(botId)}/memory/candidates`, options),
+    promoteMemoryCandidate: (botId: string, candidateId: string) =>
+      post(`/api/bots/${encodeURIComponent(botId)}/memory/candidates/${encodeURIComponent(candidateId)}/promote`, {}),
+    dismissMemoryCandidate: (botId: string, candidateId: string) =>
+      post(`/api/bots/${encodeURIComponent(botId)}/memory/candidates/${encodeURIComponent(candidateId)}/dismiss`, {}),
     invalidateMemory: (botId: string, recordId: string, opId?: string) =>
       post(
         `/api/bots/${encodeURIComponent(botId)}/memory/${encodeURIComponent(recordId)}/invalidate`,

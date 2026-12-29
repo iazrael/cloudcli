@@ -2553,6 +2553,7 @@ export type BotMemorySourceType =
   | 'dream'
   | 'workspace_edit'
   | 'agenda_resolution'
+  | 'candidate_promotion'
   | 'undo';
 
 /** Trust classification attached to a Bot memory record. */
@@ -2576,6 +2577,27 @@ export type BotMemoryInspectRecord = {
   supersedesRecordId?: string;
   recordedAtMs: number;
   invalidated: boolean;
+  /** Number of times this ledger record was returned by recall. */
+  recallCount?: number;
+  /** Timestamp (ms) when this ledger record was last returned by recall. */
+  lastRecalledAtMs?: number;
+};
+
+/** One staged memory candidate awaiting cross-session rehearsal, dreaming review, or user promotion. */
+export type BotMemoryCandidateRecord = {
+  id: string;
+  content: string;
+  category: BotMemoryCategory;
+  importance: 1 | 2 | 3 | 4 | 5;
+  tags: string[];
+  sourceType: BotMemorySourceType;
+  sourceSessionId?: string;
+  sessionIds: string[];
+  evidenceNote?: string;
+  seenCount: number;
+  firstSeenAtMs: number;
+  lastSeenAtMs: number;
+  expiresAtMs: number;
 };
 
 /** Result payload returned by `POST /api/bots/:botId/memory/ops/:opId/undo`. */
@@ -2828,6 +2850,8 @@ export type BotDreamLastRunStats = {
   knowledgeUpserted: number;
   knowledgeDeleted: number;
   episodesCleaned: number;
+  candidatesPromoted?: number;
+  candidatesDismissed?: number;
 };
 
 /** Risk reason code explaining why a dreaming plan requires manual confirmation. */
@@ -2847,6 +2871,10 @@ export type BotDreamProposalSummary = {
   deleteKnowledgeSlugs: string[];
   cleanupEpisodeDateKeys: string[];
   upsertFactsPreview: string[];
+  /** Existing core memory entries scheduled for retirement so users can verify before applying. */
+  retireFactsPreview?: Array<{ recordId: string; content: string }>;
+  /** Candidate entries scheduled for promotion during this dream run. */
+  promoteCandidatesPreview?: string[];
 };
 
 /** Persisted dreaming metadata surfaced in `BotMemoryPanel`. */

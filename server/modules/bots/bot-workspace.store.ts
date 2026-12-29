@@ -2099,6 +2099,8 @@ export const botWorkspaceStore = {
             knowledgeUpserted: typeof statsRaw.knowledgeUpserted === 'number' ? statsRaw.knowledgeUpserted : 0,
             knowledgeDeleted: typeof statsRaw.knowledgeDeleted === 'number' ? statsRaw.knowledgeDeleted : 0,
             episodesCleaned: typeof statsRaw.episodesCleaned === 'number' ? statsRaw.episodesCleaned : 0,
+            ...(typeof statsRaw.candidatesPromoted === 'number' ? { candidatesPromoted: statsRaw.candidatesPromoted } : {}),
+            ...(typeof statsRaw.candidatesDismissed === 'number' ? { candidatesDismissed: statsRaw.candidatesDismissed } : {}),
           }
         : null;
       const lastTrigger = parsed.lastTrigger === 'auto' || parsed.lastTrigger === 'manual'

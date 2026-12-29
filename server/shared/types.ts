@@ -2525,6 +2525,7 @@ export type BotMemorySourceType =
   | 'dream'
   | 'workspace_edit'
   | 'agenda_resolution'
+  | 'candidate_promotion'
   | 'undo';
 
 /** Trust classification attached to a Bot memory record for poisoning defense and UI display. */
@@ -2607,6 +2608,40 @@ export type BotMemoryInspectRecord = {
   invalidated: boolean;
   invalidatedAtMs?: number;
   recordedAtMs: number;
+  /** Number of times this ledger record was returned by recall (persisted in `.bot/memory-stats.json`). */
+  recallCount?: number;
+  /** Timestamp (ms) when this ledger record was last returned by recall. */
+  lastRecalledAtMs?: number;
+};
+
+/**
+ * Staged long-term memory candidate persisted in `<workspace>/.bot/memory-candidates.json`
+ * while awaiting cross-session rehearsal (`seenCount >= 2`), dreaming distillation, or manual promotion.
+ */
+export type BotMemoryCandidateRecord = {
+  id: string;
+  content: string;
+  category: BotMemoryCategory;
+  importance: 1 | 2 | 3 | 4 | 5;
+  tags: string[];
+  sourceType: BotMemorySourceType;
+  sourceSessionId?: string;
+  /** Distinct session IDs where this candidate was observed (cross-session rehearsal signal). */
+  sessionIds: string[];
+  evidenceNote?: string;
+  seenCount: number;
+  firstSeenAtMs: number;
+  lastSeenAtMs: number;
+  /** Epoch ms after which an unpromoted candidate expires automatically. */
+  expiresAtMs: number;
+};
+
+/** Recently rejected/undone memory sample fed back to consolidation and dreaming prompts as a negative example. */
+export type BotMemoryNegativeExample = {
+  content: string;
+  category: BotMemoryCategory;
+  sourceType?: BotMemorySourceType;
+  rejectedAtMs: number;
 };
 
 /** Result of append-only compensation performed by `POST /api/bots/:botId/memory/ops/:opId/undo`. */
@@ -2872,6 +2907,8 @@ export type BotConsolidationContext = {
     importance: number;
     content: string;
   }>;
+  /** Recently invalidated/undone user negative examples so extractors avoid repeating rejected noise. */
+  negativeExamples?: BotMemoryNegativeExample[];
   /**
    * Whether the extractor may degrade to the rule-based fallback on local Agent errors.
    * `BotAutoConsolidator` sets this to `false` on early `idle` failures so the cursor stays
@@ -3182,6 +3219,8 @@ export type BotDreamLastRunStats = {
   knowledgeUpserted: number;
   knowledgeDeleted: number;
   episodesCleaned: number;
+  candidatesPromoted?: number;
+  candidatesDismissed?: number;
 };
 
 /** One old topic note a dreaming run could not delete before an interruption; deleted later only if still unmodified. */
@@ -3208,6 +3247,10 @@ export type BotDreamProposalSummary = {
   deleteKnowledgeSlugs: string[];
   cleanupEpisodeDateKeys: string[];
   upsertFactsPreview: string[];
+  /** Exact existing core memory entries scheduled for retirement so users can inspect before confirming. */
+  retireFactsPreview?: Array<{ recordId: string; content: string }>;
+  /** Candidate entries scheduled for promotion or distillation during this dream run. */
+  promoteCandidatesPreview?: string[];
 };
 
 /** Normalized dreaming mutation plan persisted inside `.bot/dream-proposal.json`. */
@@ -3224,6 +3267,8 @@ export type BotDreamProposalPlan = {
   upsertKnowledgeNotes: Array<{ slug: string; content: string }>;
   deleteKnowledgeSlugs: string[];
   cleanupEpisodeDateKeys: string[];
+  promoteCandidateIds?: string[];
+  dismissCandidateIds?: string[];
 };
 
 /** Full persisted high-risk dream proposal saved to `<projectPath>/.bot/dream-proposal.json`. */
