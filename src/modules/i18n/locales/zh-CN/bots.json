@@ -385,6 +385,7 @@
     "permissionDefault": "default（高危操作需回 CloudCLI 审批）",
     "permissionAcceptEdits": "acceptEdits（自动接受编辑，高危命令需审批）",
     "codexAcceptEditsWarning": "注意：Codex 引擎的 acceptEdits 模式对应 approvalPolicy=never，会在工作区内自动执行命令且不弹审批卡；如需逐条确认请选择 default。",
+    "bypassCeilingNotice": "IM 对话权限最高受限于 acceptEdits，不会透传 Bot 配置的 bypassPermissions。",
     "approvalTimeoutLabel": "审批超时（分钟）",
     "maxQueueDepthLabel": "排队上限",
     "advancedOptions": "高级参数",

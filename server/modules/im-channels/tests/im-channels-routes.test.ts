@@ -367,3 +367,141 @@ test('per-connection model endpoints validate custom provider, preserve configVe
     },
   );
 });
+
+test('Slack enforces installation_owner_only, rejects missing/invalid principal, enforces archived-Bot lifecycle, and validates externalUserId', async () => {
+  const prevDb = process.env.DATABASE_PATH;
+  const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'im-routes-sec-'));
+  const workspaceDir = path.join(tempDir, 'workspace');
+  const credentialsFilePath = path.join(tempDir, 'im-credentials.json');
+  await fsp.mkdir(workspaceDir, { recursive: true });
+
+  closeConnection();
+  process.env.DATABASE_PATH = ':memory:';
+  await initializeDatabase();
+
+  const owner = userDb.createUser('install-owner', 'hash');
+  const other = userDb.createUser('other-user', 'hash');
+  const ownerId = Number(owner.id);
+  const otherId = Number(other.id);
+  const projectRes = projectsDb.createProjectPath(workspaceDir, 'IM Security Project');
+  assert.ok(projectRes.project);
+  const bot = botsService.createBot({
+    projectPath: projectRes.project.project_path,
+    name: '安全测试 Bot',
+    defaultProvider: 'codex',
+    permissionMode: 'default',
+    soulPrompt: 'Helper',
+  });
+  const botsRuntime = createBotsRuntime({
+    isSessionBusy: () => false,
+    abortSessionRun: async () => false,
+    titleGenerator: null,
+  });
+  const imModule = createImChannelsModule({
+    imDatabasePath: ':memory:',
+    credentialsFilePath,
+    skipRuntimeLock: true,
+    installMode: 'git',
+    botsRuntime,
+    testAuth: async () => ({ ok: true, platform: 'slack', workspaceId: 'T_SEC', teamName: 'Sec Team', botUserId: 'U_BOT' }),
+    runtime: {
+      hasRuntime: () => true,
+      run: async () => ({ terminalStatus: 'completed' }),
+      abort: async () => true,
+      stopBackgroundTask: async () => false,
+      steer: async () => false,
+      askSideQuestion: async () => ({ status: 'done' as const, answer: '' }),
+    } as unknown as Parameters<typeof createImChannelsModule>[0]['runtime'],
+  });
+  assert.equal(imModule.db.initialize().ok, true);
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    const hdr = req.headers['x-test-user'];
+    if (hdr !== undefined) {
+      const parsed = Number(hdr);
+      (req as express.Request & { user?: { id: unknown } }).user = {
+        id: Number.isNaN(parsed) ? String(hdr) : parsed,
+      };
+    }
+    next();
+  });
+  app.use('/api/im-channels', imModule.router);
+  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const statusCode = (err as { statusCode?: number })?.statusCode ?? 500;
+    const code = (err as { code?: string })?.code ?? 'INTERNAL_ERROR';
+    res.status(statusCode).json({ error: err instanceof Error ? err.message : String(err), code });
+  });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const reqJson = (p: string, method: string, userHeader?: string, body?: unknown) =>
+    fetch(`${baseUrl}/api/im-channels${p}`, {
+      method,
+      headers: {
+        'content-type': 'application/json',
+        ...(userHeader !== undefined ? { 'x-test-user': userHeader } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+
+  try {
+    const draftPayload = { platform: 'slack', botToken: 'xoxb-sec', appToken: 'xapp-sec' };
+    // Missing/invalid user -> 401
+    assert.equal((await reqJson(`/bots/${bot.botId}/connections`, 'POST', undefined, draftPayload)).status, 401);
+    assert.equal((await reqJson(`/bots/${bot.botId}/connections`, 'POST', 'abc', draftPayload)).status, 401);
+    assert.equal((await reqJson('/test-draft', 'POST', undefined, draftPayload)).status, 401);
+    // Non-owner -> 403 on create/test-draft
+    assert.equal((await reqJson(`/bots/${bot.botId}/connections`, 'POST', String(otherId), draftPayload)).status, 403);
+    assert.equal((await reqJson('/test-draft', 'POST', String(otherId), draftPayload)).status, 403);
+
+    // Owner creates connection (default remotePermissionMode='acceptEdits')
+    const createdRes = await reqJson(`/bots/${bot.botId}/connections`, 'POST', String(ownerId), draftPayload);
+    assert.equal(createdRes.status, 201);
+    const created = ((await createdRes.json()) as { connection: { connectionId: string; remotePermissionMode: string } }).connection;
+    assert.equal(created.remotePermissionMode, 'acceptEdits');
+
+    // Non-owner sees empty list & 404 on connection-scoped routes
+    const otherList = ((await (await reqJson(`/bots/${bot.botId}/connections`, 'GET', String(otherId))).json()) as { connections: unknown[] });
+    assert.deepEqual(otherList.connections, []);
+    assert.equal((await reqJson(`/connections/${created.connectionId}`, 'PATCH', String(otherId), { enabled: false })).status, 404);
+    assert.equal((await reqJson(`/connections/${created.connectionId}`, 'DELETE', String(otherId))).status, 404);
+    assert.equal((await reqJson(`/connections/${created.connectionId}/bindings`, 'POST', String(otherId), { externalUserId: 'U1' })).status, 404);
+    assert.equal((await reqJson(`/connections/${created.connectionId}/bindings/missing`, 'DELETE', String(otherId))).status, 404);
+
+    // Invalid externalUserId (whitespace / newline) -> 400
+    assert.equal((await reqJson(`/connections/${created.connectionId}/bindings`, 'POST', String(ownerId), { externalUserId: 'U1 bad' })).status, 400);
+    assert.equal((await reqJson(`/connections/${created.connectionId}/bindings`, 'POST', String(ownerId), { externalUserId: 'U1\nU2' })).status, 400);
+
+    // Valid binding succeeds
+    const bindRes = await reqJson(`/connections/${created.connectionId}/bindings`, 'POST', String(ownerId), { externalUserId: 'U_OK_1' });
+    assert.equal(bindRes.status, 201);
+    const binding = ((await bindRes.json()) as { binding: { bindingId: string } }).binding;
+
+    // Disable & archive Bot -> forbid re-enable and new bindings, allow unbind and delete
+    assert.equal((await reqJson(`/connections/${created.connectionId}`, 'PATCH', String(ownerId), { enabled: false })).status, 200);
+    botsService.archiveBot(bot.botId);
+    assert.equal((await reqJson(`/connections/${created.connectionId}`, 'PATCH', String(ownerId), { enabled: true })).status, 404);
+    const newBindArchived = await reqJson(`/connections/${created.connectionId}/bindings`, 'POST', String(ownerId), { externalUserId: 'U_NEW' });
+    assert.equal(newBindArchived.status, 404);
+    assert.equal((await newBindArchived.json() as { code: string }).code, 'BOT_INACTIVE');
+    assert.equal((await reqJson(`/connections/${created.connectionId}/bindings/${binding.bindingId}`, 'DELETE', String(ownerId))).status, 200);
+    assert.equal((await reqJson(`/connections/${created.connectionId}`, 'DELETE', String(ownerId))).status, 200);
+
+    // Deactivated installation owner cannot manage Slack either
+    const { getConnection } = await import('@/modules/database/index.js');
+    getConnection().prepare('UPDATE users SET is_active = 0 WHERE id = ?').run(ownerId);
+    assert.equal((await reqJson('/test-draft', 'POST', String(ownerId), draftPayload)).status, 403);
+    assert.equal((await reqJson(`/bots/${bot.botId}/connections`, 'POST', String(ownerId), draftPayload)).status, 403);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await imModule.shutdown();
+    botsRuntime.shutdown();
+    closeConnection();
+    if (prevDb === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = prevDb;
+    await fsp.rm(tempDir, { recursive: true, force: true });
+  }
+});

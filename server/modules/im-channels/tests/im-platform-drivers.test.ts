@@ -37,7 +37,7 @@ test('platform registry registers Slack and Weixin drivers with complete capabil
     uncertainOnMidSendCrash: false,
     releaseSdkLockOnStartup: false,
     reportsConnectedAsync: false,
-    accessPolicy: 'any_user',
+    accessPolicy: 'installation_owner_only',
     identityManagement: 'manual',
     uploadScopeName: 'files:write',
   });

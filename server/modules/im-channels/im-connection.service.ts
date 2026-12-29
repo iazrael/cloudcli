@@ -29,7 +29,7 @@ export const createConnectionSchema = z.object({
   appToken: z.string().trim().min(1).max(512),
   signingSecret: z.string().trim().max(256).optional(),
   enabled: z.boolean().optional(),
-  remotePermissionMode: z.enum(['default', 'acceptEdits']).default('default'),
+  remotePermissionMode: z.enum(['default', 'acceptEdits']).default('acceptEdits'),
   modelMode: z.enum(['bot_default', 'custom']).default('bot_default'),
   customProvider: z.enum(BOT_COORDINATOR_PROVIDERS).nullable().optional(),
   customModel: z.string().trim().max(200).nullable().optional(),
@@ -68,21 +68,14 @@ export const testDraftSchema = z.object({
 
 /** Input contract parsed by im-channels.routes before service dispatch. */
 export const createBindingSchema = z.object({
-  externalUserId: z.string().trim().min(1).max(64),
+  externalUserId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9._:@-]+$/, 'Invalid external user ID format.'),
   scope: z.enum(['dm_only', 'dm_and_allowlisted_channels']).default('dm_only'),
 });
-
-/** Preserves the IM router's single-user fallback when the request has no numeric account ID. */
-export function resolveDefaultImUserId(): number {
-  const fallback = userDb.getFirstUser();
-  if (fallback) {
-    return fallback.id;
-  }
-  throw new AppError('Authenticated user is required.', {
-    code: 'AUTH_USER_REQUIRED',
-    statusCode: 401,
-  });
-}
 
 /** Coordinates IM connection CRUD, credential lifecycle, and identity bindings through platform drivers. */
 export function createImConnectionService(dependencies: {
@@ -113,6 +106,33 @@ export function createImConnectionService(dependencies: {
 
   const isVerifiedLoginOnlyPlatform = (platform: Parameters<typeof getImPlatformDriver>[0]): boolean =>
     getImPlatformDriver(platform)?.capabilities.identityManagement !== 'manual';
+
+  const assertCanManagePlatform = (
+    platform: Parameters<typeof getImPlatformDriver>[0],
+    userId: number | undefined,
+  ): void => {
+    if (!isOwnerOnlyPlatform(platform) || isInstallationOwner(userId)) {
+      return;
+    }
+    if (IS_PLATFORM || typeof userId !== 'number' || !Number.isSafeInteger(userId) || userId <= 0) {
+      throw new AppError('Web login required.', { code: 'AUTH_USER_REQUIRED', statusCode: 401 });
+    }
+    throw new AppError('Only the active installation owner can manage this IM channel.', {
+      code: 'IM_FORBIDDEN',
+      statusCode: 403,
+    });
+  };
+
+  const assertBotActive = (botId: string) => {
+    const bot = botsService.getBotById(botId);
+    if (!bot || bot.status !== 'active') {
+      throw new AppError('Target Bot does not exist or is not active.', {
+        code: 'BOT_INACTIVE',
+        statusCode: 404,
+      });
+    }
+    return bot;
+  };
 
   const platformLabel = (platform: Parameters<typeof getImPlatformDriver>[0]): string =>
     getImPlatformDriver(platform)?.displayName ?? platform;
@@ -162,14 +182,13 @@ export function createImConnectionService(dependencies: {
       }
     },
 
-    async create(botId: string, payload: z.output<typeof createConnectionSchema>) {
-      const bot = botsService.getBotById(botId);
-      if (!bot || bot.status !== 'active') {
-        throw new AppError('Target Bot does not exist or is not active.', {
-          code: 'BOT_INACTIVE',
-          statusCode: 404,
-        });
-      }
+    async create(
+      botId: string,
+      payload: z.output<typeof createConnectionSchema>,
+      userId?: number,
+    ) {
+      assertCanManagePlatform(payload.platform, userId);
+      const bot = assertBotActive(botId);
 
       const driver = getImPlatformDriver(payload.platform);
       if (!driver) {
@@ -256,6 +275,9 @@ export function createImConnectionService(dependencies: {
 
     async update(connectionId: string, payload: z.output<typeof updateConnectionSchema>) {
       const existing = requireConnection(connectionId);
+      if (payload.enabled === true && existing.enabled !== 1) {
+        assertBotActive(existing.bot_id);
+      }
       const driver = getImPlatformDriver(existing.platform);
       if (!driver) {
         throw new AppError('Unsupported IM platform.', {
@@ -371,7 +393,8 @@ export function createImConnectionService(dependencies: {
       });
     },
 
-    testDraft(payload: z.output<typeof testDraftSchema>) {
+    testDraft(payload: z.output<typeof testDraftSchema>, userId?: number) {
+      assertCanManagePlatform(payload.platform, userId);
       const driver = getImPlatformDriver(payload.platform);
       if (!driver || !driver.testDraftCredentials) {
         throw new AppError('Draft credential probing is not supported for this IM platform.', {
@@ -401,6 +424,13 @@ export function createImConnectionService(dependencies: {
           statusCode: 400,
         });
       }
+      if (IS_PLATFORM || !Number.isSafeInteger(principalUserId) || principalUserId <= 0 || !userDb.getUserById(principalUserId)) {
+        throw new AppError('Authenticated user is required.', {
+          code: 'AUTH_USER_REQUIRED',
+          statusCode: 401,
+        });
+      }
+      assertBotActive(existing.bot_id);
       try {
         return dependencies.db.createBinding({
           connectionId,

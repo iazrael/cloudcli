@@ -46,7 +46,7 @@ import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import { createBotRunRegistry } from '../bot-run-registry.service.js';
 import { botWorkspaceStore, getBotLedgerPath, getBotMemoryFilePath } from '../bot-workspace.store.js';
 import { BOT_MCP_SERVER_NAME } from '../bots-mcp-forward.js';
-import { createBotsRuntime } from '../bots-runtime.service.js';
+import { createBotsRuntime, resolveImPermissionCeiling } from '../bots-runtime.service.js';
 import type { BotsRuntime } from '../bots-runtime.service.js';
 import { botsService, setBotDeactivationHook } from '../bots.service.js';
 import { createQmdExternalMemoryProvider } from '../qmd-external-memory.provider.js';
@@ -2972,7 +2972,7 @@ test('IM Bot source clamps permission ceiling, gates slash passthrough, creates 
             assert.equal(turnAllowedSlash.command, '/compact');
             turnAllowedSlash.release();
 
-            // 5) source='im' without an explicit permissionCeiling inherits the Bot's configured permissionMode
+            // 5) source='im' without an explicit permissionCeiling is still hard-capped at acceptEdits
             const turnInherited = await botsRuntime.prepareSessionTurn({
                 sessionId: created.sessionId,
                 provider: 'zcode',
@@ -2986,8 +2986,35 @@ test('IM Bot source clamps permission ceiling, gates slash passthrough, creates 
             if (!turnInherited.allowed) {
                 return;
             }
-            assert.equal(turnInherited.permissionMode, 'bypassPermissions');
+            assert.equal(turnInherited.permissionMode, 'acceptEdits');
             turnInherited.release();
+
+            // 6) IM permission ceiling matrix: never elevates bypassPermissions/auto, never promotes plan
+            assert.equal(resolveImPermissionCeiling('bypassPermissions', undefined), 'acceptEdits');
+            assert.equal(resolveImPermissionCeiling('bypassPermissions', 'acceptEdits'), 'acceptEdits');
+            assert.equal(resolveImPermissionCeiling('bypassPermissions', 'bypassPermissions'), 'acceptEdits');
+            assert.equal(resolveImPermissionCeiling('bypassPermissions', 'auto'), 'acceptEdits');
+            assert.equal(resolveImPermissionCeiling('bypassPermissions', 'default'), 'default');
+            assert.equal(resolveImPermissionCeiling('plan', 'acceptEdits'), 'plan');
+            assert.equal(resolveImPermissionCeiling('default', 'acceptEdits'), 'default');
+            assert.equal(resolveImPermissionCeiling('unknown_mode', 'acceptEdits'), 'default');
+
+            // 7) Non-IM interactive turn still honours bypassPermissions without regression
+            const interactiveTurn = await botsRuntime.prepareSessionTurn({
+                sessionId: created.sessionId,
+                provider: 'zcode',
+                botId: bot.botId,
+                providerSessionId: null,
+                command: 'run tests',
+                source: 'interactive',
+                permissionMode: 'bypassPermissions',
+            });
+            assert.equal(interactiveTurn.allowed, true);
+            if (!interactiveTurn.allowed) {
+                return;
+            }
+            assert.equal(interactiveTurn.permissionMode, 'bypassPermissions');
+            interactiveTurn.release();
             offReleased();
         } finally {
             botsRuntime.shutdown();

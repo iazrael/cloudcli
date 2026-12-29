@@ -347,3 +347,216 @@ test('schema v4 migration adds per-connection model columns and preserves custom
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('schema v8 migration promotes legacy default connections without bumping config_version, cleans received status, creates indexes, and rolls back atomically on failure', async () => {
+  const { default: Database } = await import('better-sqlite3');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'im-v8-mig-'));
+  const file = path.join(root, 'im.db');
+  const seed = new Database(file);
+  seed.exec(`
+    CREATE TABLE im_schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+    INSERT INTO im_schema_migrations (version, applied_at) VALUES (7, '2026-12-20T00:00:00.000Z');
+    CREATE TABLE im_connections (
+      connection_id TEXT PRIMARY KEY,
+      platform TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      external_installation_id TEXT NOT NULL,
+      workspace_id TEXT NOT NULL,
+      bot_id TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'disconnected',
+      last_error TEXT,
+      credential_ref TEXT NOT NULL,
+      credential_mask TEXT NOT NULL,
+      group_mode TEXT NOT NULL DEFAULT 'disabled',
+      allowed_channel_ids_json TEXT NOT NULL DEFAULT '[]',
+      remote_permission_mode TEXT NOT NULL DEFAULT 'default',
+      model_mode TEXT NOT NULL DEFAULT 'bot_default',
+      custom_provider TEXT,
+      custom_model TEXT,
+      custom_effort TEXT,
+      approval_timeout_ms INTEGER NOT NULL DEFAULT 600000,
+      max_queue_depth INTEGER NOT NULL DEFAULT 5,
+      inbox_ttl_ms INTEGER NOT NULL DEFAULT 900000,
+      config_version INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE (platform, external_installation_id)
+    );
+    INSERT INTO im_connections (
+      connection_id, platform, display_name, external_installation_id, workspace_id,
+      bot_id, enabled, status, credential_ref, credential_mask, remote_permission_mode,
+      config_version, created_at, updated_at
+    ) VALUES (
+      'conn-v7', 'slack', 'Legacy v7', 'T7:c7', 'T7',
+      'bot-7', 1, 'connected', 'c7', 'mask', 'default', 3,
+      '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z'
+    );
+    CREATE TABLE im_inbox (
+      inbox_id TEXT PRIMARY KEY,
+      connection_id TEXT NOT NULL,
+      idempotency_key TEXT NOT NULL,
+      workspace_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      reply_thread_ts TEXT,
+      source_message_ts TEXT,
+      external_user_id TEXT NOT NULL,
+      principal_user_id INTEGER NOT NULL,
+      canonical_thread_key TEXT NOT NULL,
+      bot_id TEXT NOT NULL,
+      session_id TEXT,
+      run_id TEXT,
+      prompt_text TEXT,
+      allow_slash_passthrough INTEGER NOT NULL DEFAULT 0,
+      coalesce_barrier INTEGER NOT NULL DEFAULT 0,
+      attachment_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL,
+      config_version_at_accept INTEGER NOT NULL,
+      attempt_count INTEGER NOT NULL DEFAULT 0,
+      lease_expires_at INTEGER,
+      engine_launched INTEGER NOT NULL DEFAULT 0,
+      dispatch_after INTEGER NOT NULL DEFAULT 0,
+      merged_into_inbox_id TEXT,
+      merged_source_keys_json TEXT,
+      error_code TEXT,
+      error_message TEXT,
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      UNIQUE (connection_id, idempotency_key)
+    );
+    INSERT INTO im_inbox (
+      inbox_id, connection_id, idempotency_key, workspace_id, channel_id,
+      external_user_id, principal_user_id, canonical_thread_key, bot_id,
+      prompt_text, status, config_version_at_accept, expires_at, created_at, updated_at
+    ) VALUES (
+      'inb-received', 'conn-v7', 'ev-received', 'T7', 'D7',
+      'U7', 1, 'dm:T7:D7:U7', 'bot-7', 'hi', 'received', 3, 9999999999999, 1000, 1000
+    );
+    CREATE TABLE im_outbox (
+      outbox_id TEXT PRIMARY KEY,
+      inbox_id TEXT NOT NULL,
+      connection_id TEXT NOT NULL,
+      run_id TEXT,
+      segment_key TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      thread_ts TEXT,
+      target_message_ts TEXT,
+      external_user_id TEXT,
+      principal_user_id INTEGER,
+      content_markdown TEXT NOT NULL,
+      status TEXT NOT NULL,
+      attempt_count INTEGER NOT NULL DEFAULT 0,
+      next_retry_at INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      UNIQUE (inbox_id, segment_key)
+    );
+  `);
+  seed.close();
+
+  const db = createImDatabaseService({ imDatabasePath: file, skipRuntimeLock: true });
+  try {
+    assert.equal(db.initialize().ok, true);
+    const conn = db.getConnectionById('conn-v7');
+    assert.equal(conn?.remote_permission_mode, 'acceptEdits');
+    assert.equal(conn?.config_version, 3);
+    assert.equal(db.getInboxById('inb-received')?.status, 'queued');
+
+    // Explicit PATCH back to default persists permanently across reopen.
+    const downgraded = db.updateConnection('conn-v7', { remotePermissionMode: 'default' });
+    assert.equal(downgraded?.remote_permission_mode, 'default');
+    db.close();
+
+    const rawCheck = new Database(file);
+    try {
+      const inboxIdx = rawCheck.pragma('index_list(im_inbox)') as Array<{ name: string }>;
+      const outboxIdx = rawCheck.pragma('index_list(im_outbox)') as Array<{ name: string }>;
+      assert.equal(inboxIdx.some((i) => i.name === 'idx_im_inbox_merged_into'), true);
+      assert.equal(outboxIdx.some((i) => i.name === 'idx_im_outbox_conn_pending'), true);
+      const version = rawCheck.prepare('SELECT MAX(version) as v FROM im_schema_migrations').get() as { v: number };
+      assert.equal(version.v, 8);
+      const savedPerm = rawCheck.prepare("SELECT remote_permission_mode FROM im_connections WHERE connection_id = 'conn-v7'").get() as { remote_permission_mode: string };
+      assert.equal(savedPerm.remote_permission_mode, 'default');
+    } finally {
+      rawCheck.close();
+    }
+
+    // Atomic rollback test: inject a failing trigger on im_schema_migrations v8 insert
+    const rollbackFile = path.join(root, 'im-rollback.db');
+    const rbSeed = new Database(rollbackFile);
+    rbSeed.exec(`
+      CREATE TABLE im_schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+      INSERT INTO im_schema_migrations (version, applied_at) VALUES (7, '2026-12-20T00:00:00.000Z');
+      CREATE TRIGGER fail_v8 BEFORE INSERT ON im_schema_migrations WHEN NEW.version = 8
+      BEGIN SELECT RAISE(ABORT, 'simulated v8 failure'); END;
+      CREATE TABLE im_connections (
+        connection_id TEXT PRIMARY KEY, platform TEXT NOT NULL, display_name TEXT NOT NULL,
+        external_installation_id TEXT NOT NULL, workspace_id TEXT NOT NULL, bot_id TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'disconnected', last_error TEXT,
+        credential_ref TEXT NOT NULL, credential_mask TEXT NOT NULL, group_mode TEXT NOT NULL DEFAULT 'disabled',
+        allowed_channel_ids_json TEXT NOT NULL DEFAULT '[]', remote_permission_mode TEXT NOT NULL DEFAULT 'default',
+        model_mode TEXT NOT NULL DEFAULT 'bot_default', custom_provider TEXT, custom_model TEXT, custom_effort TEXT,
+        approval_timeout_ms INTEGER NOT NULL DEFAULT 600000, max_queue_depth INTEGER NOT NULL DEFAULT 5,
+        inbox_ttl_ms INTEGER NOT NULL DEFAULT 900000, config_version INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (platform, external_installation_id)
+      );
+      INSERT INTO im_connections (
+        connection_id, platform, display_name, external_installation_id, workspace_id,
+        bot_id, enabled, status, credential_ref, credential_mask, remote_permission_mode,
+        config_version, created_at, updated_at
+      ) VALUES (
+        'conn-rb', 'slack', 'Rollback v7', 'TRB:c1', 'TRB',
+        'bot-rb', 1, 'connected', 'c1', 'mask', 'default', 1,
+        '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z'
+      );
+      CREATE TABLE im_inbox (
+        inbox_id TEXT PRIMARY KEY, connection_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
+        workspace_id TEXT NOT NULL, channel_id TEXT NOT NULL, reply_thread_ts TEXT, source_message_ts TEXT,
+        external_user_id TEXT NOT NULL, principal_user_id INTEGER NOT NULL, canonical_thread_key TEXT NOT NULL,
+        bot_id TEXT NOT NULL, session_id TEXT, run_id TEXT, prompt_text TEXT,
+        allow_slash_passthrough INTEGER NOT NULL DEFAULT 0, coalesce_barrier INTEGER NOT NULL DEFAULT 0,
+        attachment_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, config_version_at_accept INTEGER NOT NULL,
+        attempt_count INTEGER NOT NULL DEFAULT 0, lease_expires_at INTEGER, engine_launched INTEGER NOT NULL DEFAULT 0,
+        dispatch_after INTEGER NOT NULL DEFAULT 0, merged_into_inbox_id TEXT, merged_source_keys_json TEXT,
+        error_code TEXT, error_message TEXT, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL, UNIQUE (connection_id, idempotency_key)
+      );
+      INSERT INTO im_inbox (
+        inbox_id, connection_id, idempotency_key, workspace_id, channel_id,
+        external_user_id, principal_user_id, canonical_thread_key, bot_id,
+        prompt_text, status, config_version_at_accept, expires_at, created_at, updated_at
+      ) VALUES (
+        'inb-rb', 'conn-rb', 'ev-rb', 'TRB', 'DRB',
+        'URB', 1, 'dm:TRB:DRB:URB', 'bot-rb', 'hi', 'received', 1, 9999999999999, 1000, 1000
+      );
+      CREATE TABLE im_outbox (
+        outbox_id TEXT PRIMARY KEY, inbox_id TEXT NOT NULL, connection_id TEXT NOT NULL, run_id TEXT,
+        segment_key TEXT NOT NULL, channel_id TEXT NOT NULL, thread_ts TEXT, target_message_ts TEXT,
+        external_user_id TEXT, principal_user_id INTEGER, content_markdown TEXT NOT NULL, status TEXT NOT NULL,
+        attempt_count INTEGER NOT NULL DEFAULT 0, next_retry_at INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE (inbox_id, segment_key)
+      );
+    `);
+    rbSeed.close();
+
+    const rbDb = createImDatabaseService({ imDatabasePath: rollbackFile, skipRuntimeLock: true });
+    const rbRes = rbDb.initialize();
+    assert.equal(rbRes.ok, false);
+    rbDb.close();
+
+    const rbVerify = new Database(rollbackFile);
+    try {
+      const connPerm = rbVerify.prepare("SELECT remote_permission_mode FROM im_connections WHERE connection_id = 'conn-rb'").get() as { remote_permission_mode: string };
+      assert.equal(connPerm.remote_permission_mode, 'default');
+      const inboxStatus = rbVerify.prepare("SELECT status FROM im_inbox WHERE inbox_id = 'inb-rb'").get() as { status: string };
+      assert.equal(inboxStatus.status, 'received');
+    } finally {
+      rbVerify.close();
+    }
+  } finally {
+    db.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

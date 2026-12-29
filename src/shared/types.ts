@@ -2993,7 +2993,7 @@ export type CreateImConnectionPayload = {
   appToken: string;
   signingSecret?: string;
   enabled?: boolean;
-  remotePermissionMode: ImRemotePermissionMode;
+  remotePermissionMode?: ImRemotePermissionMode;
   approvalTimeoutMs?: number;
   maxQueueDepth?: number;
 };

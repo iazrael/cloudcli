@@ -327,7 +327,7 @@ const SLACK_CAPABILITIES: ImPlatformCapabilities = {
   uncertainOnMidSendCrash: false,
   releaseSdkLockOnStartup: false,
   reportsConnectedAsync: false,
-  accessPolicy: 'any_user',
+  accessPolicy: 'installation_owner_only',
   identityManagement: 'manual',
   uploadScopeName: 'files:write',
 };

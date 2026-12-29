@@ -385,6 +385,7 @@
     "permissionDefault": "default（高風險操作需回 CloudCLI 審批）",
     "permissionAcceptEdits": "acceptEdits（自動接受編輯，高風險指令需審批）",
     "codexAcceptEditsWarning": "注意：Codex 引擎的 acceptEdits 對應 approvalPolicy=never，會在工作區內自動執行指令且不彈審批卡；如需逐條確認請選 default。",
+    "bypassCeilingNotice": "IM 對話權限最高受限於 acceptEdits，不會透傳 Bot 設定的 bypassPermissions。",
     "approvalTimeoutLabel": "審批逾時（分鐘）",
     "maxQueueDepthLabel": "排隊上限",
     "advancedOptions": "進階參數",

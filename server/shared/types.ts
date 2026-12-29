@@ -3307,7 +3307,6 @@ export type ImConversationStatus = 'active' | 'invalidated' | 'needs_reconciliat
 
 /** Durable processing state of an inbound IM message in `im_inbox`. */
 export type ImInboxStatus =
-  | 'received'
   | 'queued'
   | 'awaiting_instruction'
   | 'dispatching'

@@ -239,7 +239,7 @@ async function withImTestHarness(
       botId: bot.botId,
       credentialRef: creds.credentialRef,
       credentialMask: creds.credentialMask,
-      remotePermissionMode: 'default',
+      remotePermissionMode: 'acceptEdits',
       approvalTimeoutMs: 600_000,
       maxQueueDepth: 5,
     });
@@ -308,17 +308,18 @@ test('DM end-to-end reuses same session, preserves DM thread reply_thread_ts, cl
     imModule,
     connectionId,
   }) => {
-    // 1) First top-level DM message
+    // 1) First top-level DM message (Bot=bypassPermissions, connection=acceptEdits -> clamped to acceptEdits)
     const first = await sendInbound({ text: '帮我看下项目结构', eventId: 'Ev-first' });
     assert.equal(first.accepted, true);
     await waitUntil(() => postedMessages.length >= 1);
     assert.equal(postedMessages[0].threadTs, null);
     assert.equal(runtimeCalls.length, 1);
     const firstSessionId = runtimeCalls[0].sessionId;
-    assert.equal(runtimeCalls[0].options.permissionMode, 'bypassPermissions');
+    assert.equal(runtimeCalls[0].options.permissionMode, 'acceptEdits');
     assert.equal(runtimeCalls[0].options.strictPermissionMode, true);
+    assert.equal(sessionsDb.getSessionById(firstSessionId)?.permission_mode, 'acceptEdits');
 
-    // 2) Simulate Web user switching the same session to default; IM follow-up still inherits Bot's permissionMode & does not overwrite DB
+    // 2) Simulate Web user switching the same session to default; IM follow-up stays capped at acceptEdits & does not overwrite DB
     sessionsDb.setSessionPermissionMode(firstSessionId, 'default');
     const second = await sendInbound({
       text: '继续分析',
@@ -328,17 +329,38 @@ test('DM end-to-end reuses same session, preserves DM thread reply_thread_ts, cl
     assert.equal(second.accepted, true);
     await waitUntil(() => postedMessages.length >= 2);
     assert.equal(runtimeCalls[1].sessionId, firstSessionId);
-    assert.equal(runtimeCalls[1].options.permissionMode, 'bypassPermissions');
+    assert.equal(runtimeCalls[1].options.permissionMode, 'acceptEdits');
     assert.equal(postedMessages[1].threadTs, '1700000.111');
     assert.equal(sessionsDb.getSessionById(firstSessionId)?.permission_mode, 'default');
 
-    // 3) Slack leading-space slash command ` /new` rebinds DM to a brand-new verified Bot session
+    // 3) /status shows effective clamped permission mode and notes the Bot config ceiling
+    const statusCmd = await sendInbound({ text: '/status', eventId: 'Ev-status' });
+    assert.equal(statusCmd.accepted, true);
+    assert.equal(statusCmd.reason, 'control_status');
+    await waitUntil(() => postedMessages.length >= 3);
+    assert.match(postedMessages[2].markdown, /权限模式：`acceptEdits`/);
+    assert.match(postedMessages[2].markdown, /bypassPermissions/);
+
+    // 4) Explicitly setting remotePermissionMode='default' clamps turns to 'default'
+    imModule.db.updateConnection(connectionId, { remotePermissionMode: 'default', bumpConfigVersion: true });
+    const third = await sendInbound({ text: '低权限测试', eventId: 'Ev-third-default' });
+    assert.equal(third.accepted, true);
+    await waitUntil(() => runtimeCalls.length >= 3);
+    assert.equal(runtimeCalls[2].options.permissionMode, 'default');
+
+    // 5) /status reflects explicit default ceiling
+    const statusDefault = await sendInbound({ text: '/status', eventId: 'Ev-status-default' });
+    assert.equal(statusDefault.accepted, true);
+    await waitUntil(() => postedMessages.some((m) => m.markdown.includes('权限模式：`default`')));
+
+    // 6) Slack leading-space slash command ` /new` rebinds DM to a brand-new verified Bot session capped at <= acceptEdits
     const newCmd = await sendInbound({ text: '  /new', eventId: 'Ev-new' });
     assert.equal(newCmd.accepted, true);
     assert.equal(newCmd.reason, 'control_new');
     const convs = imModule.db.listConversationsByConnectionId(connectionId);
     assert.equal(convs.length, 1);
     assert.notEqual(convs[0].session_id, firstSessionId);
+    assert.equal(sessionsDb.getSessionById(convs[0].session_id)?.permission_mode, 'default');
   });
 });
 

@@ -38,6 +38,7 @@ export type ImChannelsModuleDependencies = {
   plainMessageMaxWaitMs?: number;
   interruptCooldownMs?: number;
   maxAutoInterrupts?: number;
+  outboxRateLimitMaxWindowMs?: number;
   onBeforePersistConversation?: (sessionId: string) => void;
 };
 
@@ -76,6 +77,7 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
     previewThrottleMs: dependencies.previewThrottleMs,
     interruptCooldownMs: dependencies.interruptCooldownMs,
     maxAutoInterrupts: dependencies.maxAutoInterrupts,
+    outboxRateLimitMaxWindowMs: dependencies.outboxRateLimitMaxWindowMs,
     onBeforePersistConversation: dependencies.onBeforePersistConversation,
   });
   const conversationRouter = createImConversationRouter({

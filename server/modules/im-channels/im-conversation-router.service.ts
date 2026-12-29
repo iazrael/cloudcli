@@ -8,7 +8,7 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { botsService } from '@/modules/bots/index.js';
+import { botsService, resolveImPermissionCeiling } from '@/modules/bots/index.js';
 import type { BotsRuntime } from '@/modules/bots/index.js';
 import { projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
@@ -435,11 +435,18 @@ export function createImConversationRouter(dependencies: {
           const effectiveModelLabel = targetModel.model || '引擎默认';
           const effortSuffix = targetModel.effort ? ` · 推理：${targetModel.effort}` : '';
           const sourceLabel = targetModel.isCustom ? '渠道专属' : '跟随 Bot 默认';
+          const effectivePermissionMode = resolveImPermissionCeiling(
+            bot.permissionMode,
+            connection.remote_permission_mode,
+          );
+          const permissionSuffix = effectivePermissionMode !== bot.permissionMode
+            ? `（已受 IM 上限 \`${connection.remote_permission_mode}\` 限制，Bot 配置为 \`${bot.permissionMode}\`）`
+            : '';
           const text = [
             `**${bot.name}** 状态：`,
             `- 当前会话：${sessionDesc}`,
             `- 引擎：${targetModel.provider} · 模型：${effectiveModelLabel}${effortSuffix}（${sourceLabel}）`,
-            `- 权限模式：\`${bot.permissionMode}\``,
+            `- 权限模式：\`${effectivePermissionMode}\`${permissionSuffix}`,
             `- 运行状态：${running ? `运行中（来源: ${running.source}）` : '空闲'}`,
             `- 排队消息数：${queuedCount}`,
             ...(awaitingCount > 0 ? [`- 待补充说明文件批次：${awaitingCount}`] : []),
@@ -497,6 +504,8 @@ export function createImConversationRouter(dependencies: {
               provider: targetModel.provider,
               model: targetModel.model,
               effort: targetModel.effort,
+              permissionMode: connection.remote_permission_mode,
+              permissionCeiling: connection.remote_permission_mode,
               sessionName: `${bot.name} (IM)`,
               initialPrompt: '',
             });
