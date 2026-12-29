@@ -12,15 +12,18 @@ import express from 'express';
 import { z } from 'zod';
 
 import type { BotsRuntime } from '@/modules/bots/index.js';
+import { userDb } from '@/modules/database/index.js';
 import type { ImInboxRow, ImModuleHealthStatus } from '@/shared/types.js';
 import { AppError, IS_PLATFORM } from '@/shared/utils.js';
 
 import { createWeixinLoginService } from './im-weixin-login.service.js';
-import { createBindingSchema, createConnectionSchema, createImConnectionService, resolveDefaultImUserId, testDraftSchema, updateConnectionSchema } from './im-connection.service.js';
+import { createBindingSchema, createConnectionSchema, createImConnectionService, testDraftSchema, updateConnectionSchema } from './im-connection.service.js';
 import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImCredentialsService } from './im-credentials.service.js';
 import { mapImConnectionRow, mapImConversationRow, mapImIdentityBindingRow } from './im-database.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
+import type { ImMetricsService } from './im-metrics.service.js';
+import type { ImPlatformDriverOverridesMap } from './im-platform-registry.service.js';
 
 function mapInboxItem(row: ImInboxRow) {
   return {
@@ -38,13 +41,16 @@ function mapInboxItem(row: ImInboxRow) {
   };
 }
 
-function readAuthenticatedUserId(req: express.Request): number {
+function requireAuthenticatedUserId(req: express.Request): number {
   const user = (req as express.Request & { user?: { id?: number | string } }).user;
   const parsed = typeof user?.id === 'number' ? user.id : Number(user?.id);
-  if (Number.isInteger(parsed) && parsed > 0) {
-    return parsed;
+  if (IS_PLATFORM || !Number.isSafeInteger(parsed) || parsed <= 0 || !userDb.getUserById(parsed)) {
+    throw new AppError('Authenticated user is required.', {
+      code: 'AUTH_USER_REQUIRED',
+      statusCode: 401,
+    });
   }
-  return resolveDefaultImUserId();
+  return parsed;
 }
 
 /**
@@ -76,6 +82,8 @@ export function createImChannelsRouter(dependencies: {
   connectionManager: ImConnectionManager;
   botsRuntime: BotsRuntime;
   getHealthStatus: () => ImModuleHealthStatus;
+  metrics?: ImMetricsService;
+  driverOverrides?: ImPlatformDriverOverridesMap;
   /** Test-only injection of an isolated login transport; never read from HTTP. */
   weixinLogin?: Pick<Parameters<typeof createWeixinLoginService>[0], 'loadLogin' | 'canManage'>;
 }): express.Router {
@@ -138,8 +146,27 @@ export function createImChannelsRouter(dependencies: {
     try { res.json(await wx.commit(...identity(req), String(req.params.id))); } catch (e) { next(e); }
   });
 
-  router.get('/health', (_req, res) => {
-    res.json({ health: dependencies.getHealthStatus() });
+  router.get('/health', (req, res) => {
+    const health = dependencies.getHealthStatus();
+    if (req.query.includeMetrics === '0') {
+      res.json({ health });
+      return;
+    }
+    if (!dependencies.db.isHealthy() || !dependencies.metrics) {
+      res.json({ health, metrics: null });
+      return;
+    }
+    try {
+      const visibleConnections = connections.listVisibleByPrincipal(principalId(req));
+      const metrics = dependencies.metrics.getSnapshot({
+        visibleConnections,
+        isTransportActive: (connectionId) => Boolean(dependencies.connectionManager.getActiveTransport(connectionId)),
+      });
+      res.json({ health, metrics });
+    } catch (error) {
+      console.warn('[ImChannels] Failed to collect operational metrics snapshot:', error instanceof Error ? error.message : String(error));
+      res.json({ health, metrics: null });
+    }
   });
 
   router.get('/bots/:botId/connections', (req, res, next) => {
@@ -161,7 +188,7 @@ export function createImChannelsRouter(dependencies: {
       assertImHealthy();
       const botId = String(req.params.botId || '').trim();
       const payload = parseBody(createConnectionSchema, req.body);
-      const latest = await connections.create(botId, payload);
+      const latest = await connections.create(botId, payload, principalId(req));
       res.status(201).json({ connection: mapImConnectionRow(latest) });
     } catch (error) {
       next(error);
@@ -205,7 +232,7 @@ export function createImChannelsRouter(dependencies: {
   router.post('/test-draft', async (req, res, next) => {
     try {
       const payload = parseBody(testDraftSchema, req.body);
-      const result = await connections.testDraft(payload);
+      const result = await connections.testDraft(payload, principalId(req));
       res.json({ result });
     } catch (error) {
       next(error);
@@ -228,7 +255,7 @@ export function createImChannelsRouter(dependencies: {
       assertImHealthy();
       const connectionId = connectionKey(req);
       const payload = parseBody(createBindingSchema, req.body);
-      const created = connections.bind(connectionId, readAuthenticatedUserId(req), payload);
+      const created = connections.bind(connectionId, requireAuthenticatedUserId(req), payload);
       res.status(201).json({ binding: mapImIdentityBindingRow(created) });
     } catch (error) {
       next(error);

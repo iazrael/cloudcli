@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { installModel, parseMacSystemProxy, verifyModel } from '../sherpa-asr/model-cache.js';
+import { installModel, verifyModel } from '../sherpa-asr/model-cache.js';
 import { defaultModel, findModel, files, modelId, modelRevision } from '../sherpa-asr/model-manifest.js';
 import { installedNativeDirectory } from '../sherpa-asr/worker-host.js';
 import { LocalAsrService } from '../sherpa-asr/local-asr.service.js';
@@ -394,35 +394,6 @@ test('download handles stall retry, 200 fallback when Range is ignored, and 416 
       { maxRetries: 0 },
     ),
     /unsafe-cache/,
-  );
-});
-
-test('parseMacSystemProxy extracts enabled HTTP/HTTPS proxy and NO_PROXY entries', () => {
-  const parsed = parseMacSystemProxy(`
-<dictionary> {
-  ExceptionsList : <array> {
-    0 : 127.0.0.1
-    1 : localhost
-    2 : *.local
-    3 : <local>
-  }
-  HTTPEnable : 1
-  HTTPPort : 1080
-  HTTPProxy : 127.0.0.1
-  HTTPSEnable : 1
-  HTTPSPort : 7890
-  HTTPSProxy : 127.0.0.1
-}
-`);
-  assert.deepEqual(parsed, {
-    HTTPS_PROXY: 'http://127.0.0.1:7890',
-    HTTP_PROXY: 'http://127.0.0.1:1080',
-    NO_PROXY: '127.0.0.1,localhost,*.local',
-  });
-  assert.deepEqual(parseMacSystemProxy('<dictionary> { HTTPEnable : 0 HTTPSEnable : 0 }'), {});
-  assert.deepEqual(
-    parseMacSystemProxy('<dictionary> { HTTPSEnable : 1 HTTPSProxy : bad/host HTTPSPort : 1080 }'),
-    {},
   );
 });
 

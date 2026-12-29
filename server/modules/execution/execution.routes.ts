@@ -1,6 +1,6 @@
 /**
  * Thin transport routes for unified execution:
- * - `/mcp/execution`: Streamable HTTP MCP exposing 9 standard tools
+ * - `/mcp/execution`: Streamable HTTP MCP exposing standard tools
  * - `/api/executions`: JWT REST management surface
  * - `/api/settings/execution`: orchestration settings read/update
  *
@@ -113,7 +113,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
       }
     };
 
-  // ---------------- Standard 9 Tools (zero credential parameters) ----------------
+  // ---------------- Standard Tools (zero credential parameters) ----------------
   server.registerTool(
     'task_capabilities',
     {
@@ -170,7 +170,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
     'task_continue',
     {
       title: '续跑返工任务',
-      description: '在原 worker 会话与原工作树上严格续跑返工。effort 取值以目标模型声明的档位为准，无效值回落引擎默认；未传沿用任务既有值。',
+      description: '在原 worker 会话与原工作树上严格续跑返工，成功排队后自动确认上一轮结果。effort 取值以目标模型声明的档位为准，无效值回落引擎默认；未传沿用任务既有值。',
       inputSchema: {
         taskId: identifier,
         requestId: identifier,
@@ -193,11 +193,27 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
     }, caller)).run),
   );
 
+  const resultRef = z.object({ taskId: identifier, runId: identifier }).strict();
+  const resultList = z.array(resultRef).min(1).max(100);
+  server.registerTool(
+    'task_ack',
+    {
+      title: '确认任务结果',
+      description: '主动处理完终态结果后，传 taskId 和 runId，或批量传 results 数组（1–100 项），二选一。仅停止待投递通知，不更改任务状态。返工、合并和清理成功时自动确认。changed 表示本次是否更新通知。',
+      inputSchema: { ...resultRef.partial().shape, results: resultList.optional() },
+      annotations: { title: '确认任务结果', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    wrap((input) => {
+      const parsed = z.union([resultRef, z.object({ results: resultList }).strict()]).parse(input);
+      return kernel.acknowledgeResults('results' in parsed ? parsed.results : [parsed], caller);
+    }),
+  );
+
   server.registerTool(
     'task_get',
     {
       title: '查询任务详情',
-      description: '查询任务详情、客观 Git 摘要、最新回复与字节游标分页事件。',
+      description: '查询任务详情、客观 Git 摘要、最新回复与字节游标分页事件。查询不会确认回调，主动处理结果后调用 task_ack。',
       inputSchema: {
         taskId: identifier.optional(),
         runId: identifier.optional(),
@@ -260,7 +276,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
     'task_merge',
     {
       title: '合并任务分支',
-      description: '受控合并终态任务的 worktree 分支回固化目标分支（同仓串行锁，遇冲突自动回滚）。',
+      description: '受控合并终态任务的 worktree 分支回固化目标分支（同仓串行锁，遇冲突自动回滚），合并成功后自动确认该轮结果。',
       inputSchema: {
         taskId: identifier,
         expectedHeadSha: z.string().min(7).max(64).optional(),
@@ -285,7 +301,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
     'task_cleanup',
     {
       title: '清理任务工作树',
-      description: '清理终态任务的 worktree 与可选分支。',
+      description: '清理终态任务的 worktree 与可选分支，成功后自动确认该轮结果。',
       inputSchema: {
         taskId: identifier,
         deleteBranch: z.boolean().optional(),
@@ -422,7 +438,7 @@ export function createExecutionRestRouter(options: { kernel: () => Kernel }): ex
 
   router.get('/callbacks', (req, res) => {
     try {
-      const status = z.enum(['pending', 'claimed', 'sending', 'delivered', 'reply_failed', 'cancelled', 'needs_review']).optional().parse(req.query.status);
+      const status = z.enum(['pending', 'claimed', 'sending', 'delivered', 'reply_failed', 'cancelled', 'acknowledged', 'needs_review']).optional().parse(req.query.status);
       const coordinatorSessionId = typeof req.query.coordinatorSessionId === 'string' ? req.query.coordinatorSessionId : undefined;
       const limit = z.coerce.number().int().min(1).max(500).optional().parse(req.query.limit);
       const userId = toUiCaller(req).userId;

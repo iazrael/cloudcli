@@ -3444,13 +3444,21 @@ export function buildCodexTitleIsolationConfig(effectiveConfig: unknown): Record
  * sandbox than the original turn received.
  */
 export function resolveCodexExecutionPolicy(permissionMode: string): {
-  sandbox: 'workspace-write' | 'danger-full-access';
+  sandbox: 'read-only' | 'workspace-write' | 'danger-full-access';
   approvalPolicy: 'never' | 'on-request';
   sandboxPolicy: {
-    type: 'workspaceWrite' | 'dangerFullAccess';
+    type: 'readOnly' | 'workspaceWrite' | 'dangerFullAccess';
     networkAccess: boolean;
   };
 } {
+  if (permissionMode === 'readOnly') {
+    return {
+      sandbox: 'read-only',
+      approvalPolicy: 'on-request',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+    };
+  }
+
   if (permissionMode === 'bypassPermissions') {
     return {
       sandbox: 'danger-full-access',
@@ -4017,12 +4025,55 @@ export function readBotProfileProposal(message: NormalizedMessage) {
  * Consumed by `bot-workspace.store.ts` and `bot-activity.store.ts`.
  */
 export function atomicWriteUtf8(filePath: string, content: string): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const dirPath = path.dirname(filePath);
+  fs.mkdirSync(dirPath, { recursive: true });
   const tempPath = `${filePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`;
+  const data = Buffer.from(content, 'utf8');
+  let fd: number | null = null;
   try {
-    fs.writeFileSync(tempPath, content, 'utf8');
+    fd = fs.openSync(tempPath, 'w', 0o666);
+    let offset = 0;
+    while (offset < data.length) {
+      const written = fs.writeSync(fd, data, offset, data.length - offset);
+      if (written <= 0) {
+        throw new Error(`Short write while writing temporary file: ${tempPath}`);
+      }
+      offset += written;
+    }
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
     fs.renameSync(tempPath, filePath);
+    // Best-effort directory entry fsync on POSIX filesystems.
+    let dirFd: number | null = null;
+    try {
+      dirFd = fs.openSync(dirPath, 'r');
+      fs.fsyncSync(dirFd);
+    } catch (dirSyncError) {
+      const code = (dirSyncError as NodeJS.ErrnoException)?.code;
+      if (code !== 'EINVAL' && code !== 'EBADF' && code !== 'EPERM' && code !== 'EISDIR') {
+        console.warn('[atomicWriteUtf8] Failed to fsync parent directory:', {
+          dirPath,
+          error: dirSyncError instanceof Error ? dirSyncError.message : String(dirSyncError),
+        });
+      }
+    } finally {
+      if (dirFd !== null) {
+        try {
+          fs.closeSync(dirFd);
+        } catch {
+          // Ignore close failure after directory fsync.
+        }
+      }
+    }
   } catch (error) {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close failure while unwinding write error.
+      }
+    }
     try {
       fs.unlinkSync(tempPath);
     } catch (unlinkError) {
@@ -4224,6 +4275,42 @@ export function isTimeWithinWallClockWindow(
     return nowMins >= startMins && nowMins < endMins;
   }
   return nowMins >= startMins || nowMins < endMins;
+}
+
+// ---------------------------
+
+//----------------- IM INBOX SOURCE KEY HELPERS ------------
+
+/**
+ * Collects unique non-empty inbound source message keys from an `im_inbox` row,
+ * combining its own `source_message_ts` with any previously merged keys stored in
+ * `merged_source_keys_json`. Malformed JSON is logged and ignored so delivery can
+ * still proceed with valid keys.
+ * Consumed by `im-database.service.ts` and `im-dispatcher.service.ts`.
+ */
+export function collectImInboxSourceKeys(
+  row: { source_message_ts: string | null; merged_source_keys_json: string | null },
+  logTag = '[ImChannels]',
+): string[] {
+  const keys: string[] = [];
+  if (row.merged_source_keys_json) {
+    try {
+      const parsed: unknown = JSON.parse(row.merged_source_keys_json);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === 'string' && item) {
+            keys.push(item);
+          }
+        }
+      }
+    } catch {
+      console.warn(`${logTag} Malformed merged_source_keys_json; falling back to source_message_ts.`);
+    }
+  }
+  if (row.source_message_ts) {
+    keys.push(row.source_message_ts);
+  }
+  return Array.from(new Set(keys));
 }
 
 // ---------------------------

@@ -69,16 +69,26 @@ import { botMemoryManager } from './bot-memory-manager.service.js';
 import type { BotRunLease, BotRunRegistry } from './bot-run-registry.service.js';
 import { botRunRegistry } from './bot-run-registry.service.js';
 import { createBotTitleGenerator } from './bot-title-generator.service.js';
+import { shutdownBotTelemetry } from './bot-telemetry.service.js';
 import { createBotWorkspaceWatcher } from './bot-workspace-watcher.service.js';
 import { buildBotSessionMcpServer } from './bots-mcp-forward.js';
 import { createBotMcpRouter } from './bots-mcp.routes.js';
 import { botsService, setBotActivationHook } from './bots.service.js';
 
+const IM_MAX_PERMISSION_CEILING = 'acceptEdits';
+
 const PERMISSION_MODE_RANK: Readonly<Record<string, number>> = {
+    plan: -1,
     default: 0,
     acceptEdits: 1,
-    bypassPermissions: 2,
+    auto: 2,
+    bypassPermissions: 3,
 };
+
+function resolveAgendaCheckPermissionMode(provider: LLMProvider): string {
+    const capabilities = providerCapabilitiesService.getProviderCapabilities(provider);
+    return capabilities.permissionModes.includes('plan') ? 'plan' : 'default';
+}
 
 const ENVELOPE_INTERACTIVE_PROVIDERS: ReadonlySet<LLMProvider> = new Set([
     'zcode',
@@ -177,23 +187,29 @@ function clampPermissionModeToBotCeiling(
 }
 
 /**
- * Resolves the effective remote permission ceiling for IM turns by intersecting
- * the connection's remote ceiling (V1 strictly `'default' | 'acceptEdits'`) with
- * the Bot's configured permission mode, guaranteeing IM can never elevate to `bypassPermissions`.
+ * Resolves the effective remote permission ceiling for IM turns by capping the
+ * connection's remote ceiling at `acceptEdits` and intersecting it with the
+ * Bot's configured permission mode. Guarantees IM can never elevate to
+ * `bypassPermissions` or `auto`, and never promotes `plan` up to `acceptEdits`.
+ *
+ * Consumers: `bots-runtime.service.ts` and `server/modules/im-channels/im-conversation-router.service.ts`.
  */
-function resolveImPermissionCeiling(
+export function resolveImPermissionCeiling(
     botPermissionMode: string,
     requestedCeiling?: string | null,
 ): string {
-    if (!requestedCeiling || !(requestedCeiling in PERMISSION_MODE_RANK)) {
-        return botPermissionMode;
-    }
-    const remoteRank = PERMISSION_MODE_RANK[requestedCeiling];
+    const maxRank = PERMISSION_MODE_RANK[IM_MAX_PERMISSION_CEILING];
+    const requestedRank = requestedCeiling ? PERMISSION_MODE_RANK[requestedCeiling] : undefined;
+    const cappedRequest =
+        requestedCeiling && requestedRank !== undefined && requestedRank <= maxRank
+            ? requestedCeiling
+            : IM_MAX_PERMISSION_CEILING;
+    const cappedRank = PERMISSION_MODE_RANK[cappedRequest];
     const botRank = PERMISSION_MODE_RANK[botPermissionMode];
-    if (botRank !== undefined && botRank < remoteRank) {
-        return botPermissionMode;
-    }
-    return requestedCeiling;
+    // Fail closed for unknown Bot permission modes instead of promoting them.
+    const safeBotMode = botRank !== undefined ? botPermissionMode : 'default';
+    const safeBotRank = PERMISSION_MODE_RANK[safeBotMode];
+    return safeBotRank < cappedRank ? safeBotMode : cappedRequest;
 }
 
 function verifyBotActiveForRun(botId: string): { allowed: true; bot: BotRecord } | { allowed: false; reason: string } {
@@ -330,7 +346,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             if (disposed) {
                 return;
             }
-            if (reason === 'workspace_file:MEMORY.md') {
+            if (reason === 'workspace_file:.bot/MEMORY.md') {
                 void memoryManager.reconcileWorkspaceMemoryFile(botId, { consumeNotification: true })
                     .then((reconciled) => {
                         if (disposed) {
@@ -346,7 +362,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                             memoryManager.close(botId);
                             return;
                         }
-                        console.warn('[BotsRuntime] Failed to reconcile workspace MEMORY.md edit:', {
+                        console.warn('[BotsRuntime] Failed to reconcile workspace .bot/MEMORY.md edit:', {
                             botId,
                             error: error instanceof Error ? error.message : String(error),
                         });
@@ -361,6 +377,30 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         workspaceWatcher.watchBot(bot.botId, bot.projectPath);
     };
     setBotActivationHook(activationHook);
+    const unsubscribeLeaseExpired = runRegistry.onLeaseExpired((run, reason) => {
+        if (disposed) {
+            return;
+        }
+        console.error('[BotsRuntime] Revoking token and aborting session for expired Bot lease:', {
+            botId: run.botId,
+            sessionId: run.sessionId,
+            reason,
+        });
+        if (run.sessionId) {
+            authService.revokeSessionToken(run.sessionId);
+            const sessionRow = sessionsDb.getSessionById(run.sessionId);
+            if (sessionRow) {
+                void dependencies.abortSessionRun(sessionRow.provider as LLMProvider, run.sessionId)
+                    .catch((error: unknown) => {
+                        console.warn('[BotsRuntime] Failed to abort expired Bot lease session:', {
+                            botId: run.botId,
+                            sessionId: run.sessionId,
+                            error: error instanceof Error ? error.message : String(error),
+                        });
+                    });
+            }
+        }
+    });
     const isWorkerSession = dependencies.isWorkerSession
         ?? ((sessionId: string) => executionsDb.getTaskByWorkerSessionId(sessionId) !== null);
     const createAppSession = dependencies.createAppSession
@@ -476,13 +516,22 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             const injectedMemoryKeys = isInteractiveLike
                 ? getOrCreateSessionInjectedKeys(input.sessionId)
                 : undefined;
+            const memoryKeysBeforeTurn = injectedMemoryKeys ? new Set(injectedMemoryKeys) : null;
+            let builtFirstTurnWarmSnapshot = false;
             let performedAsyncContextAssembly = false;
-            // Autonomous agenda checks share the scheduled source but own a dedicated session.
-            const isScheduledJob = input.source === 'scheduled' && !getConnection()
+            // Autonomous agenda checks share the scheduled source but own a dedicated read-only session.
+            const isAgendaCheckSession = input.source === 'scheduled' && Boolean(getConnection()
                 .prepare('SELECT 1 FROM bot_agenda_settings WHERE bot_id = ? AND check_session_id = ?')
-                .get(bot.botId, input.sessionId);
+                .get(bot.botId, input.sessionId));
+            const isScheduledJob = input.source === 'scheduled' && !isAgendaCheckSession;
             if (input.source === 'scheduled' || input.source === 'callback') {
-                command = await buildDetachedWakeupPrompt(bot, input.command, memoryManager);
+                const latestL0Body = buildInteractiveBotContextBody(bot);
+                const includePersonaBody = ENVELOPE_INTERACTIVE_PROVIDERS.has(input.provider)
+                    || !botSystemPrompt
+                    || botSystemPrompt !== latestL0Body;
+                command = await buildDetachedWakeupPrompt(bot, input.command, memoryManager, {
+                    includePersonaBody,
+                });
                 performedAsyncContextAssembly = true;
             } else if (
                 (!input.providerSessionId || wasDeferredWarmTurn)
@@ -499,6 +548,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                     deferredWarmSnapshotSessions.add(input.sessionId);
                 } else {
                     deferredWarmSnapshotSessions.delete(input.sessionId);
+                    builtFirstTurnWarmSnapshot = true;
                 }
             } else if (
                 ((!input.providerSessionId && shouldFreezeL0Snapshot) || wasDeferredWarmTurn)
@@ -515,6 +565,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                     deferredWarmSnapshotSessions.add(input.sessionId);
                 } else {
                     deferredWarmSnapshotSessions.delete(input.sessionId);
+                    builtFirstTurnWarmSnapshot = true;
                 }
             } else if (isInteractiveLike) {
                 command = await buildInteractiveAutoRecallCommand(bot, input.command, {
@@ -577,16 +628,18 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             }
 
             // Interactive turns honour the user's live composer selection directly so switching
-            // to bypassPermissions in the UI takes effect immediately; IM turns inherit the
-            // Bot's configured permissionMode (or min(bot, permissionCeiling) when explicitly
-            // constrained); unattended wakeups stay clamped to the Bot's ceiling.
+            // to bypassPermissions in the UI takes effect immediately; IM turns are always
+            // capped at `acceptEdits` via `resolveImPermissionCeiling`; autonomous agenda checks
+            // are unconditionally forced to read-only; other unattended wakeups stay clamped to
+            // the Bot's ceiling.
             let effectivePermissionMode: string;
-            if (input.source === 'interactive') {
+            if (isAgendaCheckSession) {
+                effectivePermissionMode = resolveAgendaCheckPermissionMode(input.provider);
+                sessionsDb.setSessionPermissionMode(input.sessionId, effectivePermissionMode);
+            } else if (input.source === 'interactive') {
                 effectivePermissionMode = resolveInteractivePermissionMode(input.provider, input.permissionMode, bot.permissionMode);
             } else if (input.source === 'im') {
-                const imCeiling = input.permissionCeiling
-                    ? resolveImPermissionCeiling(bot.permissionMode, input.permissionCeiling)
-                    : bot.permissionMode;
+                const imCeiling = resolveImPermissionCeiling(bot.permissionMode, input.permissionCeiling);
                 effectivePermissionMode = clampPermissionModeToBotCeiling(
                     input.provider,
                     input.permissionMode ?? imCeiling,
@@ -605,7 +658,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 : [];
             if (notices.length) {
                 const ids = notices.map(({ proposalId }) => proposalId).join(', ');
-                const receipt = `The user confirmed and applied profile proposal(s) ${ids}. Do not ask again. Read the current workspace AGENTS.md for the latest persona and rules.`;
+                const receipt = `The user confirmed and applied profile proposal(s) ${ids}. Do not ask again. Read the current .bot/AGENTS.md for the latest persona and rules.`;
                 // Preserve the existing context envelope and the original user message.
                 command = command === input.command
                     ? wrapWithBotContextEnvelope({
@@ -618,14 +671,34 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             if (input.userId && input.source === 'interactive') {
                 touchBotAgendaNotifyUser(bot.botId, input.userId);
             }
+            const activeToken = ownedLease?.runToken ?? input.existingBotRunToken ?? null;
             return {
                 allowed: true,
                 command,
                 ...(botSystemPrompt ? { botSystemPrompt } : {}),
                 sessionMcpServers,
                 permissionMode: effectivePermissionMode,
+                heartbeat: () => {
+                    if (ownedLease) {
+                        ownedLease.heartbeat();
+                    } else if (activeToken) {
+                        runRegistry.heartbeat(bot.botId, activeToken);
+                    }
+                },
                 release(outcome) {
                     ownedLease?.release();
+                    if (!outcome?.successful && outcome?.userInputPersisted === false) {
+                        if (injectedMemoryKeys && memoryKeysBeforeTurn) {
+                            for (const key of [...injectedMemoryKeys]) {
+                                if (!memoryKeysBeforeTurn.has(key)) {
+                                    injectedMemoryKeys.delete(key);
+                                }
+                            }
+                        }
+                        if (builtFirstTurnWarmSnapshot) {
+                            deferredWarmSnapshotSessions.add(input.sessionId);
+                        }
+                    }
                     if (outcome?.successful && notices.length) {
                         try {
                             for (const { proposalId } of notices) {
@@ -734,16 +807,18 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 onCheckSessionRotated: (previousSessionId) => {
                     authService.revokeSessionToken(previousSessionId);
                 },
+                abortSessionRun: dependencies.abortSessionRun,
                 runtime,
                 createCheckSession: (botId, previousSessionId) => {
                     const currentBot = botsService.getBotById(botId);
                     const prev = previousSessionId ? sessionsDb.getSessionById(previousSessionId) : null;
+                    const provider = currentBot?.defaultProvider ?? 'claude';
                     return createVerifiedBotSession({
                         botId,
-                        provider: currentBot?.defaultProvider,
+                        provider,
                         model: prev?.model ?? currentBot?.defaultModel ?? null,
                         effort: prev?.effort ?? currentBot?.defaultEffort ?? null,
-                        permissionMode: currentBot?.permissionMode,
+                        permissionMode: resolveAgendaCheckPermissionMode(provider),
                         sessionName: `${currentBot?.name ?? 'Bot'} · 自动复查`,
                     });
                 },
@@ -934,6 +1009,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
 
     const shutdown = (): void => {
         disposed = true;
+        unsubscribeLeaseExpired();
         deferredWarmSnapshotSessions.clear();
         sessionInjectedMemoryKeys.clear();
         setBotActivationHook(null);
@@ -941,6 +1017,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         titleGenerator?.shutdown();
         autoConsolidator.shutdown();
         dreamService.shutdown();
+        shutdownBotTelemetry();
         authService.clearAll();
         runRegistry.clearAll();
         memoryManager.close();

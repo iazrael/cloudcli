@@ -251,7 +251,7 @@ const MANAGED_MCP_TOOL_SPECS: readonly ManagedMcpToolSpec[] = [
     },
   }),
 
-  // ---- cloudcli-execution (9 tools) ----
+  // ---- cloudcli-execution ----
   defineManagedTool({
     server: 'cloudcli-execution',
     tool: 'task_capabilities',
@@ -280,6 +280,14 @@ const MANAGED_MCP_TOOL_SPECS: readonly ManagedMcpToolSpec[] = [
       }
       return prompt ? truncateText(prompt, 56) : null;
     },
+  }),
+  defineManagedTool({
+    server: 'cloudcli-execution',
+    tool: 'task_ack',
+    defaultTitle: 'Acknowledge Task Results',
+    defaultDescription: 'Stop pending notifications for results already handled.',
+    riskLevel: 'write',
+    summarizeInput: (input) => readString(input, 'taskId') || null,
   }),
   defineManagedTool({
     server: 'cloudcli-execution',

@@ -2542,6 +2542,19 @@ export type BotMemoryTier = 'episodic' | 'semantic';
 /** Structured category tagging each memory ledger entry. */
 export type BotMemoryCategory = 'observation' | 'experience' | 'decision' | 'preference';
 
+/** Origin channel recorded for each Bot memory ledger event. */
+export type BotMemorySourceType =
+  | 'user_direct'
+  | 'mcp_agent'
+  | 'auto_consolidator'
+  | 'dream'
+  | 'workspace_edit'
+  | 'agenda_resolution'
+  | 'undo';
+
+/** Trust classification attached to a Bot memory record. */
+export type BotMemoryTrustLevel = 'verified' | 'inferred' | 'untrusted_fallback';
+
 /** One inspectable memory record returned by `GET /api/bots/:botId/memory`. */
 export type BotMemoryInspectRecord = {
   recordId: string;
@@ -2553,9 +2566,23 @@ export type BotMemoryInspectRecord = {
   sourceSessionId?: string;
   whenCondition?: string;
   evidenceNote?: string;
+  lastOpId?: string;
+  sourceType?: BotMemorySourceType;
+  principal?: string;
+  trustLevel?: BotMemoryTrustLevel;
   supersedesRecordId?: string;
   recordedAtMs: number;
   invalidated: boolean;
+};
+
+/** Result payload returned by `POST /api/bots/:botId/memory/ops/:opId/undo`. */
+export type UndoBotMemoryOpResult = {
+  undoOpId: string;
+  targetOpId: string;
+  action: 'invalidated_upsert' | 'reverted_supersede' | 'restored_invalidated';
+  restoredRecordId?: string;
+  invalidatedRecordId?: string;
+  deduplicated: boolean;
 };
 
 /** Paginated memory response returned by `GET /api/bots/:botId/memory`. */
@@ -2705,11 +2732,30 @@ export type BotActivityType =
   | 'dream'
   | 'consolidation'
   | 'agenda_check'
+  | 'title_generation'
   | 'archive'
   | 'scheduled_job';
 
 /** Outcome status of one Bot background activity entry. */
 export type BotActivityStatus = 'running' | 'completed' | 'skipped' | 'preempted' | 'failed';
+
+/** Token and cost usage reported for one background Bot activity entry. */
+export type BotActivityUsage = {
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cacheReadTokens?: number | null;
+  totalTokens?: number | null;
+  costUsd?: number | null;
+};
+
+/** 7-day rolling usage rollup returned by `GET /api/bots/:botId/activity`. */
+export type BotActivitySummary = {
+  windowDays: number;
+  totalRuns: number;
+  totalTokens: number;
+  totalCostUsd: number;
+  byType: Partial<Record<BotActivityType, { runs: number; totalTokens: number; costUsd: number }>>;
+};
 
 /** Single timeline entry returned by `GET /api/bots/:botId/activity`. */
 export type BotActivityEntry = {
@@ -2725,6 +2771,7 @@ export type BotActivityEntry = {
   summary: string;
   sessionId?: string | null;
   error?: string | null;
+  usage?: BotActivityUsage | null;
   details?: Record<string, unknown> | null;
 };
 
@@ -2733,19 +2780,11 @@ export type BotActivityListResponse = {
   entries: BotActivityEntry[];
   total: number;
   hasMore: boolean;
+  summary: BotActivitySummary;
 };
 
-/** Secret-masked read-only view of external knowledge bases (`/api/bots/settings/external-memory`). */
+/** Secret-masked read-only view of the external HTTP memory bridge (`/api/bots/settings/external-memory`). */
 export type BotExternalMemoryStatusView = {
-  qmd: {
-    configured: boolean;
-    url: string | null;
-    collections: string[];
-    searchMode: 'lex' | 'hybrid' | 'deep';
-    timeoutMs: number;
-    scoreDiscount: number;
-    hasApiKey: boolean;
-  };
   httpBridge: {
     configured: boolean;
     url: string | null;
@@ -2757,7 +2796,7 @@ export type BotExternalMemoryStatusView = {
 /** Connectivity probe result returned by `POST /api/bots/settings/external-memory/test`. */
 export type TestBotExternalMemoryResult = {
   ok: boolean;
-  provider: 'qmd' | 'http' | 'none';
+  provider: 'http' | 'none';
   latencyMs: number;
   hitsCount?: number;
   error?: string;
@@ -2786,6 +2825,25 @@ export type BotDreamLastRunStats = {
   episodesCleaned: number;
 };
 
+/** Risk reason code explaining why a dreaming plan requires manual confirmation. */
+export type BotDreamProposalRiskReason =
+  | 'delete_knowledge_notes'
+  | 'high_core_churn'
+  | 'bulk_episode_cleanup';
+
+/** Pending high-risk dreaming proposal summary shown in `BotMemoryPanel`. */
+export type BotDreamProposalSummary = {
+  proposalId: string;
+  createdAtMs: number;
+  trigger: 'auto' | 'manual';
+  riskReasons: BotDreamProposalRiskReason[];
+  summary: string;
+  stats: BotDreamLastRunStats;
+  deleteKnowledgeSlugs: string[];
+  cleanupEpisodeDateKeys: string[];
+  upsertFactsPreview: string[];
+};
+
 /** Persisted dreaming metadata surfaced in `BotMemoryPanel`. */
 export type BotDreamState = {
   lastDreamAtMs: number | null;
@@ -2794,8 +2852,9 @@ export type BotDreamState = {
   lastSummary: string | null;
   lastStats: BotDreamLastRunStats | null;
   lastBackupDir: string | null;
-  lastStatus: 'completed' | 'skipped' | 'failed' | null;
+  lastStatus: 'completed' | 'skipped' | 'failed' | 'pending_review' | null;
   lastError: string | null;
+  pendingProposal?: BotDreamProposalSummary | null;
 };
 
 /** Response payload returned by `GET /api/bots/:botId/knowledge`. */
@@ -2808,12 +2867,13 @@ export type BotKnowledgeListResponse = {
 
 /** Result returned by `POST /api/bots/:botId/memory/dream`. */
 export type BotDreamRunResult = {
-  status: 'completed' | 'skipped' | 'preempted' | 'failed';
+  status: 'completed' | 'skipped' | 'preempted' | 'failed' | 'pending_review';
   botId: string;
   trigger: 'auto' | 'manual';
   summary: string;
   stats: BotDreamLastRunStats;
   backupDir: string | null;
+  proposal?: BotDreamProposalSummary | null;
   reason?: string;
   ranAtMs: number;
 };
@@ -2993,7 +3053,7 @@ export type CreateImConnectionPayload = {
   appToken: string;
   signingSecret?: string;
   enabled?: boolean;
-  remotePermissionMode: ImRemotePermissionMode;
+  remotePermissionMode?: ImRemotePermissionMode;
   approvalTimeoutMs?: number;
   maxQueueDepth?: number;
 };
@@ -3034,4 +3094,187 @@ export type VoiceDiagnosticEvent = {
   processStarted?: boolean;
   emptyInput?: boolean;
   rebuilt?: boolean;
+};
+
+// ---------------------------
+//----------------- BOT TELEMETRY & IM OPS METRICS ------------
+
+/** Supported window sizes (in days) for local Bot usage telemetry (`GET /api/bots/metrics`). */
+export type BotMetricsWindowDays = 7 | 30 | 90;
+
+/** Local-only Bot feature usage telemetry snapshot (numeric counters, rates, durations only). */
+export type BotMetricsResponse = {
+  windowDays: BotMetricsWindowDays;
+  retentionDays: 90;
+  generatedAt: string;
+  storageScope: 'local_only';
+  adoption: {
+    activeBots: number;
+    dreamEnabledBots: number;
+    dreamEnabledRate: number;
+    agendaEnabledBots: number;
+    agendaEnabledRate: number;
+  };
+  dream: {
+    triggers: { scheduled: number; manual: number };
+    outcomes: {
+      completed: number;
+      skipped: number;
+      proposalCreated: number;
+      proposalApplied: number;
+      proposalDismissed: number;
+      safetyBlocked: number;
+      failed: number;
+      preempted: number;
+    };
+  };
+  agenda: {
+    items: { created: number; completed: number; dropped: number };
+    checks: {
+      runs: number;
+      findingWaitingUser: number;
+      findingCompleted: number;
+      silentDefer: number;
+      error: number;
+      preempted: number;
+      effectiveFindingRate: number | null;
+      silentDeferRate: number | null;
+    };
+  };
+  memory: {
+    recall: {
+      warm: { total: number; hit: number; timeout: number; error: number; hitRate: number | null; timeoutRate: number | null };
+      auto: { total: number; hit: number; timeout: number; error: number; hitRate: number | null; timeoutRate: number | null };
+      mcp: { total: number; hit: number; hitRate: number | null };
+    };
+    mcpTools: { recall: number; read: number; readFound: number; retain: number; invalidate: number };
+    writes: { autoConsolidator: number; mcpAgent: number; dream: number };
+    undo: {
+      total: number;
+      bySource: { autoConsolidator: number; dream: number; mcpAgent: number; other: number };
+      autoConsolidatorUndoRate: number | null;
+    };
+    userManualInvalidates: number;
+  };
+  retrieval: {
+    embedding: {
+      enabled: boolean;
+      model: string | null;
+      queryCount: number;
+      queryDegradedCount: number;
+      queryDegradedRate: number | null;
+      queryAvgMs: number | null;
+      queryMaxMs: number | null;
+      batchCount: number;
+      batchDegradedCount: number;
+    };
+    externalMemory: {
+      httpBridgeConfigured: boolean;
+      http: {
+        count: number;
+        degradedCount: number;
+        degradedRate: number | null;
+        avgMs: number | null;
+        maxMs: number | null;
+      };
+    };
+  };
+};
+
+/** Active or unresolved `im_inbox` counts returned by `GET /api/im-channels/health`. */
+export type ImInboxQueueSnapshot = {
+  queued: number;
+  awaitingInstruction: number;
+  dispatching: number;
+  running: number;
+  needsReconciliation: number;
+};
+
+/** Active or unresolved `im_outbox` counts returned by `GET /api/im-channels/health`. */
+export type ImOutboxQueueSnapshot = {
+  pending: number;
+  sending: number;
+  uncertain: number;
+  failedPermanent: number;
+};
+
+/** Percentile summary over bounded in-memory IM latency samples. */
+export type ImLatencySummary = {
+  sampleCount: number;
+  p50Ms: number | null;
+  p95Ms: number | null;
+  maxMs: number | null;
+};
+
+/** Sliding-window operational metrics for IM channels (1h or 24h). */
+export type ImWindowMetrics = {
+  windowMinutes: 60 | 1440;
+  inboxAccepted: number;
+  inboxMerged: number;
+  coalesceRate: number | null;
+  turnsStarted: number;
+  turnsCompleted: number;
+  turnsFailed: number;
+  supersededTerminal: number;
+  supersededRequeued: number;
+  coalesceBounced: number;
+  fairnessSkipped: number;
+  outboxAttempts: number;
+  outboxSent: number;
+  outboxRateLimited: number;
+  outboxRateLimitRate: number | null;
+  outboxRetries: number;
+  outboxRetryRate: number | null;
+  outboxFailedPermanent: number;
+  outboxUncertain: number;
+  queueWaitLatency: ImLatencySummary;
+  turnDurationLatency: ImLatencySummary;
+};
+
+/** Per-connection realtime status and queue snapshot visible to the signed-in user. */
+export type ImOpsConnectionSnapshot = {
+  connectionId: string;
+  botId: string;
+  platform: ImPlatform;
+  displayName: string;
+  enabled: boolean;
+  status: ImConnectionStatus;
+  transportActive: boolean;
+  lastConnectedAt: string | null;
+  lastDisconnectedAt: string | null;
+  lastError: string | null;
+  inbox: ImInboxQueueSnapshot;
+  outbox: ImOutboxQueueSnapshot;
+};
+
+/** Per-bot aggregated realtime IM queue depth across visible connections. */
+export type ImOpsBotSnapshot = {
+  botId: string;
+  inbox: ImInboxQueueSnapshot;
+  outbox: ImOutboxQueueSnapshot;
+};
+
+/** Operational metrics snapshot returned alongside `health` by `GET /api/im-channels/health`. */
+export type ImOpsMetricsSnapshot = {
+  generatedAt: string;
+  realtime: {
+    inboxTotal: ImInboxQueueSnapshot;
+    outboxTotal: ImOutboxQueueSnapshot;
+    byConnection: ImOpsConnectionSnapshot[];
+    byBot: ImOpsBotSnapshot[];
+  };
+  windows: {
+    '1h': ImWindowMetrics;
+    '24h': ImWindowMetrics;
+  };
+};
+
+/** Combined payload shape returned by `GET /api/im-channels/health`. */
+export type ImHealthStatusResponse = {
+  health: {
+    status: string;
+    reason?: string;
+    autoConnectEnabled: boolean;
+  };
+  metrics?: ImOpsMetricsSnapshot | null;
 };

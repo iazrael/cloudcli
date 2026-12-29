@@ -268,7 +268,7 @@ export function BotMemorySettingsTab() {
     <div className="space-y-6 text-sm">
       <div
         role="tablist"
-        aria-label={t('tabs.bots')}
+        aria-label={t('mainTabs.bots')}
         className="inline-flex rounded-lg border border-border bg-muted/40 p-1"
       >
         {(

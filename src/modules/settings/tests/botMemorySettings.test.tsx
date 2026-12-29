@@ -48,15 +48,6 @@ describe('BotMemorySettingsTab', () => {
         success: true,
         data: {
           status: {
-            qmd: {
-              configured: false,
-              url: null,
-              collections: [],
-              searchMode: 'lex',
-              timeoutMs: 8000,
-              scoreDiscount: 0.72,
-              hasApiKey: false,
-            },
             httpBridge: {
               configured: false,
               url: null,
@@ -142,6 +133,9 @@ describe('BotMemorySettingsTab', () => {
     );
 
     render(<BotMemorySettingsTab />);
+    const tablist = screen.getByRole('tablist');
+    expect(tablist.getAttribute('aria-label')).toBe('mainTabs.bots');
+    expect(tablist.getAttribute('aria-label')).not.toBe('tabs.bots');
     fireEvent.click(screen.getByRole('tab', { name: /botsSubTabs\.retrieval/i }));
 
     const modelInput = (await screen.findByLabelText(/botMemory\.modelLabel/i)) as HTMLInputElement;
@@ -212,6 +206,9 @@ describe('BotMemorySettingsTab', () => {
     );
 
     render(<BotMemorySettingsTab />);
+    const tablist = screen.getByRole('tablist');
+    expect(tablist.getAttribute('aria-label')).toBe('mainTabs.bots');
+    expect(tablist.getAttribute('aria-label')).not.toBe('tabs.bots');
     fireEvent.click(screen.getByRole('tab', { name: /botsSubTabs\.retrieval/i }));
     const ollamaBtn = await screen.findByRole('button', { name: /botMemory\.presetOllama/i });
     fireEvent.click(ollamaBtn);
@@ -407,20 +404,11 @@ describe('BotMemorySettingsTab', () => {
         success: true,
         data: {
           status: {
-            qmd: {
-              configured: true,
-              url: 'http://127.0.0.1:8181/mcp',
-              collections: ['notes', 'docs'],
-              searchMode: 'hybrid',
-              timeoutMs: 8000,
-              scoreDiscount: 0.72,
-              hasApiKey: true,
-            },
             httpBridge: {
-              configured: false,
-              url: null,
-              timeoutMs: 8000,
-              hasApiKey: false,
+              configured: true,
+              url: 'http://127.0.0.1:8182',
+              timeoutMs: 600,
+              hasApiKey: true,
             },
           },
         },
@@ -432,7 +420,7 @@ describe('BotMemorySettingsTab', () => {
         data: {
           result: {
             ok: true,
-            provider: 'qmd',
+            provider: 'http',
             latencyMs: 24,
             hitsCount: 3,
           },
@@ -441,10 +429,12 @@ describe('BotMemorySettingsTab', () => {
     );
 
     render(<BotMemorySettingsTab />);
+    const tablist = screen.getByRole('tablist');
+    expect(tablist.getAttribute('aria-label')).toBe('mainTabs.bots');
+    expect(tablist.getAttribute('aria-label')).not.toBe('tabs.bots');
     fireEvent.click(screen.getByRole('tab', { name: /botsSubTabs\.retrieval/i }));
 
-    expect(await screen.findByText('http://127.0.0.1:8181/mcp')).toBeTruthy();
-    expect(screen.getByText('notes')).toBeTruthy();
+    expect(await screen.findByText('http://127.0.0.1:8182')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /botExternalMemory\.testButton/i }));
     await waitFor(() => {

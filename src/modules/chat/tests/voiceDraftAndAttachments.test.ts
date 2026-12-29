@@ -162,4 +162,76 @@ describe('useChatComposerState voice draft & attachment recovery', () => {
 
     expect(result.current.attachmentQueue.getItems('session-1').map((item) => item.file.name)).toEqual(['keep.txt']);
   });
+
+  test('ensureSessionForComposer reuses existing session without calling createSession', async () => {
+    const fetchSpy = vi.mocked(globalThis.fetch);
+    const session: ProjectSession = { id: 'session-existing', summary: 'Existing' };
+    const { result } = renderComposerHook(session);
+
+    await act(async () => {
+      const ensured = await result.current.ensureSessionForComposer({ initialMessage: 'hello later' });
+      expect(ensured).toEqual({ sessionId: 'session-existing', created: false });
+    });
+
+    const createCalls = fetchSpy.mock.calls.filter(
+      ([url, init]) => String(url) === '/api/providers/sessions' && init?.method === 'POST',
+    );
+    expect(createCalls).toHaveLength(0);
+  });
+
+  test('ensureSessionForComposer allocates a session with initialMessage and migrates draft', async () => {
+    const fetchSpy = vi.mocked(globalThis.fetch);
+    writeDraftText('project:project-voice', 'scheduled prompt');
+    const { result } = renderComposerHook(null);
+
+    await act(async () => {
+      const ensured = await result.current.ensureSessionForComposer({ initialMessage: 'scheduled prompt' });
+      expect(ensured).toEqual({ sessionId: 'session-created-1', created: true });
+    });
+
+    const createCall = fetchSpy.mock.calls.find(([url]) => String(url) === '/api/providers/sessions');
+    expect(createCall).toBeTruthy();
+    const requestBody = JSON.parse(String(createCall?.[1]?.body));
+    expect(requestBody.initialMessage).toBe('scheduled prompt');
+    expect(readDraftText('session-created-1')).toBe('scheduled prompt');
+    expect(readDraftText('project:project-voice')).toBe('');
+  });
+
+  test('ensureSessionForComposer rejects when session creation fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(jsonResponse({ error: 'boom' }, 500))),
+    );
+    const { result } = renderComposerHook(null);
+
+    await act(async () => {
+      await expect(
+        result.current.ensureSessionForComposer({ initialMessage: 'scheduled prompt' }),
+      ).rejects.toThrow('Failed to create session');
+    });
+  });
+
+  test('ensureSessionForComposer migrates attachments so clearing scheduled text preserves attachments', async () => {
+    writeDraftText('project:project-voice', 'scheduled with file');
+    const { result } = renderComposerHook(null);
+
+    await act(async () => {
+      result.current.attachmentQueue.restore('project:project-voice', [
+        {
+          file: new File(['img'], 'photo.png', { type: 'image/png' }),
+          uploaded: { path: '/tmp/photo.png', name: 'photo.png', mimeType: 'image/png' },
+        },
+      ]);
+    });
+
+    await act(async () => {
+      const ensured = await result.current.ensureSessionForComposer({ initialMessage: 'scheduled with file' });
+      expect(ensured).toEqual({ sessionId: 'session-created-1', created: true });
+    });
+
+    // Clearing the scheduled text in the created session must not remove its migrated attachments.
+    writeDraftText('session-created-1', '');
+    expect(readDraftText('session-created-1')).toBe('');
+    expect(result.current.attachmentQueue.getItems('session-created-1').map((item) => item.file.name)).toEqual(['photo.png']);
+  });
 });

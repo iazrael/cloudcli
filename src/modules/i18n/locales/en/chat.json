@@ -572,7 +572,8 @@
     "cancel": "Cancel scheduled message",
     "dismiss": "Dismiss failure notice",
     "recall": "Recall to edit",
-    "recallFailed": "Could not recall the scheduled message. Please try again."
+    "recallFailed": "Could not recall the scheduled message. Please try again.",
+    "createFailed": "Could not schedule this message. Please try again."
   },
   "cost": {
     "readingUsage": "Reading session usage…",
@@ -760,7 +761,9 @@
     "needsInput": "{{agent}} needs your input",
     "dismiss": "Dismiss",
     "alwaysAllow": "Always allow",
-    "alwaysAllowCovers": "Always allow covers"
+    "alwaysAllowCovers": "Always allow covers",
+    "collapse": "Collapse",
+    "expand": "Expand"
   },
   "mcpElicitation": {
     "asks": "{{server}} asks for your input",
@@ -926,6 +929,10 @@
       "task_dispatch": {
         "title": "Dispatch Worker Task",
         "description": "Dispatch one or more isolated background worker tasks under the session permission limit."
+      },
+      "task_ack": {
+        "title": "Acknowledge Task Results",
+        "description": "Stop pending notifications for results already handled."
       },
       "task_batch_seal": {
         "title": "Seal Task Batch",

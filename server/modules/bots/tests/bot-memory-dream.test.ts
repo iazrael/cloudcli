@@ -189,7 +189,7 @@ test('warm context loads concise MEMORY.md in full, switches oversized MEMORY.md
         includeL0Guidance: false,
         memoryManager,
       });
-      assert.match(firstTurn, /Core Long-term Memory \(MEMORY\.md, reference only\):/);
+      assert.match(firstTurn, /Core Long-term Memory \(\.bot\/MEMORY\.md, reference only\):/);
       assert.match(firstTurn, /用户偏好 TypeScript 和 pnpm/);
       assert.match(firstTurn, /Topic Knowledge Notes/);
       assert.match(firstTurn, /\.bot\/knowledge\/services-and-inspection\.md — 本机服务与巡检例外/);
@@ -208,7 +208,15 @@ test('warm context loads concise MEMORY.md in full, switches oversized MEMORY.md
         uri: 'MEMORY.md',
       });
       assert.ok(memoryDoc);
+      assert.equal(memoryDoc.uri, '.bot/MEMORY.md');
       assert.match(memoryDoc.content, /TypeScript/);
+
+      const dottedMemoryDoc = await memoryManager.readExternalDocument({
+        botId: bot.botId,
+        uri: '.bot/MEMORY.md',
+      });
+      assert.ok(dottedMemoryDoc);
+      assert.equal(dottedMemoryDoc.uri, '.bot/MEMORY.md');
 
       // Rejects traversal paths explicitly before any external provider is queried.
       await assert.rejects(
@@ -230,8 +238,8 @@ test('warm context loads concise MEMORY.md in full, switches oversized MEMORY.md
         });
       }
       const wakeupPrompt = await buildDetachedWakeupPrompt(bot, '每日巡检开始', memoryManager);
-      assert.match(wakeupPrompt, /Core Long-term Memory Outline \(MEMORY\.md/);
-      assert.match(wakeupPrompt, /read workspace MEMORY\.md directly/i);
+      assert.match(wakeupPrompt, /Core Long-term Memory Outline \(\.bot\/MEMORY\.md/);
+      assert.match(wakeupPrompt, /read \.bot\/MEMORY\.md directly/i);
       assert.match(wakeupPrompt, /\.bot\/knowledge\/services-and-inspection\.md/);
     } finally {
       memoryManager.close();
@@ -619,12 +627,14 @@ test('Dream saves an incomplete-note skip and starts the cooldown, so polling st
       await dreamService.pollScheduledDreams();
       assert.equal(prompts, 1);
 
-      // Once the note is shortened and the cooldown has passed, the next night retries and completes.
+      // Once the note is shortened and the cooldown has passed, the next night retries;
+      // under Batch 3 conservative dreaming, deleting a topic note in auto mode stages pending_review.
       botWorkspaceStore.writeKnowledgeNote(projectPath, 'topic', '# Short');
       fakeNow = new Date(fakeNow.getTime() + 24 * 60 * 60 * 1000);
       await dreamService.pollScheduledDreams();
       assert.equal(prompts, 2);
-      assert.equal(botWorkspaceStore.readDreamState(projectPath).lastStatus, 'completed');
+      assert.equal(botWorkspaceStore.readDreamState(projectPath).lastStatus, 'pending_review');
+      assert.ok(botWorkspaceStore.readKnowledgeNote(projectPath, 'topic'));
     } finally {
       memoryManager.close();
     }
@@ -729,8 +739,8 @@ test('bots REST routes expose /:botId/automation, /:botId/activity, /:botId/memo
       // External memory status endpoint
       const extRes = await fetch(`${baseUrl}/settings/external-memory`);
       assert.equal(extRes.status, 200);
-      const extJson = (await extRes.json()) as { data: { status: { qmd: { configured: boolean } } } };
-      assert.equal(typeof extJson.data.status.qmd.configured, 'boolean');
+      const extJson = (await extRes.json()) as { data: { status: { httpBridge: { configured: boolean } } } };
+      assert.equal(typeof extJson.data.status.httpBridge.configured, 'boolean');
 
       // Per-Bot automation GET / PUT
       const autoGet = await fetch(`${baseUrl}/${bot.botId}/automation`);
@@ -1020,10 +1030,10 @@ test('Dream stops retirements on duplicate rejection and stops subsequent writes
           }),
         }),
       });
-      await assert.rejects(service.runDream(botId), { code: 'BOT_MEMORY_DUPLICATE_FACT' });
+      await assert.rejects(service.runDream(botId, { trigger: 'manual', applyHighRisk: true }), { code: 'BOT_MEMORY_DUPLICATE_FACT' });
       assert.equal(botWorkspaceStore.parseMemoryDocument(projectPath)?.bullets.length, 3);
       interrupt = true;
-      assert.equal((await service.runDream(botId)).status, 'preempted');
+      assert.equal((await service.runDream(botId, { trigger: 'manual', applyHighRisk: true })).status, 'preempted');
       assert.match(readFileSync(episode, 'utf8'), /新交接/);
       assert.equal(botWorkspaceStore.parseMemoryDocument(projectPath)?.bullets.length, 3);
     } finally {
@@ -1062,13 +1072,13 @@ test('Dream protects incomplete notes, concurrent edits and fresh episode bodies
       assert.ok(existsSync(ep));
       assert.deepEqual(dreamSkipReasons(bot.botId), ['incomplete_note']);
       botWorkspaceStore.writeKnowledgeNote(projectPath, 'topic', '# Short');
-      const result = await service.runDream(bot.botId);
+      const result = await service.runDream(bot.botId, { trigger: 'manual', applyHighRisk: true });
       assert.equal(result.stats.knowledgeDeleted, 1);
       assert.equal(result.stats.episodesCleaned, 0);
       assert.ok(existsSync(ep));
       botWorkspaceStore.writeKnowledgeNote(projectPath, 'topic', '# Short');
       edit = true;
-      assert.equal((await service.runDream(bot.botId)).reason, 'workspace_changed_concurrently');
+      assert.equal((await service.runDream(bot.botId, { trigger: 'manual', applyHighRisk: true })).reason, 'workspace_changed_concurrently');
       assert.equal(botWorkspaceStore.readKnowledgeNote(projectPath, 'topic')?.content.trim(), '# User edit');
       assert.ok(existsSync(ep));
       assert.deepEqual(dreamSkipReasons(bot.botId).sort(), ['incomplete_note', 'workspace_changed_concurrently']);
@@ -1145,15 +1155,13 @@ test('Dream backup rotation preserves unrelated directories and refuses linked p
   });
 });
 
-test('Review hardening: QMD probe fails on HTTP 500, status defaults to lex with credential-stripped URLs, scheduler-off allows dream edits, and running jobs map to running status', async () => {
+test('Review hardening: HTTP bridge probe fails on HTTP 500, strips credentialed URLs, scheduler-off allows dream edits, and running jobs map to running status', async () => {
   await withIsolatedDreamEnv(async ({ projectPath, tempDir }) => {
     const bot = botsService.createBot({ projectPath, name: 'HardeningBot', defaultProvider: 'codex' });
     const user = userDb.getUserByUsername('dream-tester');
     assert.ok(user);
 
-    // 1) QMD status matches runtime defaults (`lex`) and strips embedded URL credentials/query params.
-    const prevQmdUrl = process.env.CLOUDCLI_BOT_QMD_URL;
-    const prevQmdMode = process.env.CLOUDCLI_BOT_QMD_SEARCH_MODE;
+    // 1) HTTP bridge status strips embedded URL credentials/query params.
     const prevHttpUrl = process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL;
     const server = http.createServer((_req, res) => {
       res.statusCode = 500;
@@ -1163,29 +1171,22 @@ test('Review hardening: QMD probe fails on HTTP 500, status defaults to lex with
     const addr = server.address();
     assert.ok(addr && typeof addr === 'object');
     try {
-      process.env.CLOUDCLI_BOT_QMD_URL = `http://secretUser:secretPass@127.0.0.1:${addr.port}/api?token=raw`;
-      delete process.env.CLOUDCLI_BOT_QMD_SEARCH_MODE;
-      delete process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL;
+      process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL = `http://secretUser:secretPass@127.0.0.1:${addr.port}/api?token=raw`;
 
       const status = getBotExternalMemoryStatus();
-      assert.equal(status.qmd.configured, true);
-      assert.equal(status.qmd.searchMode, 'lex');
-      assert.equal(status.qmd.url, `http://127.0.0.1:${addr.port}/api`);
-      assert.equal(status.qmd.url?.includes('secretPass'), false);
-      assert.equal(status.qmd.url?.includes('token='), false);
+      assert.equal(status.httpBridge.configured, true);
+      assert.equal(status.httpBridge.url, `http://127.0.0.1:${addr.port}/api`);
+      assert.equal(status.httpBridge.url?.includes('secretPass'), false);
+      assert.equal(status.httpBridge.url?.includes('token='), false);
 
-      // Probe MUST fail (not fail-open ok:true) when QMD returns HTTP 500.
-      process.env.CLOUDCLI_BOT_QMD_URL = `http://127.0.0.1:${addr.port}`;
+      // Probe MUST fail (not fail-open ok:true) when the bridge returns HTTP 500.
+      process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL = `http://127.0.0.1:${addr.port}`;
       const probe = await testBotExternalMemoryConnection();
       assert.equal(probe.ok, false);
-      assert.equal(probe.provider, 'qmd');
+      assert.equal(probe.provider, 'http');
       assert.match(probe.error ?? '', /500/);
     } finally {
       server.close();
-      if (prevQmdUrl === undefined) delete process.env.CLOUDCLI_BOT_QMD_URL;
-      else process.env.CLOUDCLI_BOT_QMD_URL = prevQmdUrl;
-      if (prevQmdMode === undefined) delete process.env.CLOUDCLI_BOT_QMD_SEARCH_MODE;
-      else process.env.CLOUDCLI_BOT_QMD_SEARCH_MODE = prevQmdMode;
       if (prevHttpUrl === undefined) delete process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL;
       else process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL = prevHttpUrl;
     }
@@ -1421,7 +1422,7 @@ test('Astra review P1/P2/P3 hardening: replace dedup, full input hash, 12-note i
           }),
         }),
       });
-      await assert.rejects(rollbackService.runDream(bot.botId, { trigger: 'manual' }), { code: 'BOT_MEMORY_DUPLICATE_FACT' });
+      await assert.rejects(rollbackService.runDream(bot.botId, { trigger: 'manual', applyHighRisk: true }), { code: 'BOT_MEMORY_DUPLICATE_FACT' });
       assert.equal(botWorkspaceStore.listKnowledgeNotes(projectPath).length, 12);
       assert.equal(botWorkspaceStore.readKnowledgeNote(projectPath, 'topic-13'), null);
       assert.equal(botWorkspaceStore.readDreamState(projectPath).pendingDeleteSlugs, undefined);
@@ -1455,7 +1456,7 @@ test('Astra review P1/P2/P3 hardening: replace dedup, full input hash, 12-note i
         }),
       });
       await assert.rejects(
-        updateExistingRollbackService.runDream(bot.botId, { trigger: 'manual' }),
+        updateExistingRollbackService.runDream(bot.botId, { trigger: 'manual', applyHighRisk: true }),
         { code: 'BOT_MEMORY_DUPLICATE_FACT' },
       );
       assert.equal(botWorkspaceStore.readDreamState(projectPath).pendingDeleteSlugs, undefined);
@@ -1499,7 +1500,7 @@ test('Astra review P1/P2/P3 hardening: replace dedup, full input hash, 12-note i
           }),
         }),
       });
-      const preemptedRes = await preemptService.runDream(bot.botId, { trigger: 'manual' });
+      const preemptedRes = await preemptService.runDream(bot.botId, { trigger: 'manual', applyHighRisk: true });
       assert.equal(preemptedRes.status, 'preempted');
       assert.equal(botWorkspaceStore.readDreamState(projectPath).pendingDeleteSlugs?.[0]?.slug, 'topic-01');
 

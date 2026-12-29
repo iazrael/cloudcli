@@ -663,7 +663,12 @@ test('OpenCode answers a one-shot prompt from a hidden session and aborts with t
       removeShadowedEphemeralSession: (_provider, id) => { removed.push(id); },
     }),
   );
-  assert.deepEqual(result, { text: '{"ok":true}', provider: 'opencode', mode: 'opencode-generate' });
+  assert.equal(result.text, '{"ok":true}');
+  assert.equal(result.provider, 'opencode');
+  assert.equal(result.mode, 'opencode-generate');
+  assert.equal(result.usage, null);
+  assert.equal(typeof result.durationMs, 'number');
+  assert.ok((result.durationMs ?? -1) >= 0);
   assert.equal(hiddenWhileRunning, true);
   assert.deepEqual(removed, ['ses_tmp']);
   assert.equal(isEphemeralNativeSession('opencode', 'ses_tmp'), false);

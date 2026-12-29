@@ -454,6 +454,54 @@ export const executionsDb = {
     return this.getCallbackById(callback.callback_id)!;
   },
 
+  /** Runs consumed before the batch was sealed. Rework gets a different run id. */
+  acknowledgedBatchRuns(batchId: string): Set<string> {
+    const rows = getConnection().prepare(
+      "SELECT run_id FROM execution_callbacks WHERE batch_id = ? AND status = 'acknowledged' AND run_id IS NOT NULL",
+    ).all(batchId) as Array<{ run_id: string }>;
+    return new Set(rows.map(row => row.run_id));
+  },
+
+  /** Never retract a claimed or sending notification. Claiming and consuming compete for pending rows. */
+  acknowledgeResult(task: ExecutionTaskRow, runId: string): boolean {
+    const db = getConnection();
+    const now = new Date().toISOString();
+    const direct = db.prepare(
+      `UPDATE execution_callbacks SET status = 'acknowledged', updated_at = ?
+       WHERE task_id = ? AND run_id = ? AND status = 'pending'`,
+    ).run(now, task.task_id, runId);
+    // A per-run notification and a sealed batch may both reference the same result.
+    const changed = direct.changes > 0;
+    if (!task.batch_id || !task.coordinator_session_id) return changed;
+
+    const batch = this.getBatchById(task.batch_id);
+    if (!batch) return changed;
+    if (!batch.callback_emitted) {
+      // Before sealing there is no aggregate to trim. Persist a terminal receipt in the same outbox.
+      if (changed || task.notify_mode !== 'batch' || task.current_run_id !== runId) return changed;
+      return db.prepare(
+        `INSERT INTO execution_callbacks
+           (callback_id, task_id, run_id, batch_id, coordinator_session_id, payload_json, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, '{}', 'acknowledged', ?, ?) ON CONFLICT(callback_id) DO NOTHING`,
+      ).run(`ack-${runId}`, task.task_id, runId, task.batch_id, task.coordinator_session_id, now, now).changes > 0;
+    }
+
+    const row = db.prepare(
+      `SELECT callback_id, payload_json FROM execution_callbacks
+       WHERE batch_id = ? AND coordinator_session_id = ? AND task_id IS NULL AND status = 'pending'`,
+    ).get(task.batch_id, task.coordinator_session_id) as Pick<ExecutionCallbackRow, 'callback_id' | 'payload_json'> | undefined;
+    if (!row) return changed;
+    const payload = JSON.parse(row.payload_json) as { tasks: { taskId: string; runId: string }[] };
+    const tasks = payload.tasks.filter(item => item.taskId !== task.task_id || item.runId !== runId);
+    if (tasks.length === payload.tasks.length) return changed;
+    const trimmed = db.prepare(
+      `UPDATE execution_callbacks SET status = ?, payload_json = ?, updated_at = ?
+       WHERE callback_id = ? AND status = 'pending'`,
+    ).run(tasks.length ? 'pending' : 'acknowledged', JSON.stringify({ ...payload, tasks, totalTasks: tasks.length }),
+      now, row.callback_id);
+    return changed || trimmed.changes > 0;
+  },
+
   getCallbackById(callbackId: string): ExecutionCallbackRow | null {
     const db = getConnection();
     return (db.prepare('SELECT * FROM execution_callbacks WHERE callback_id = ?').get(callbackId) as ExecutionCallbackRow | undefined) ?? null;

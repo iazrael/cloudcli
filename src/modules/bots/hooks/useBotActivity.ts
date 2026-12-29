@@ -6,6 +6,7 @@ import { BOTS_CHANGED_EVENT } from '@/shared/constants';
 import type {
   BotActivityEntry,
   BotActivityListResponse,
+  BotActivitySummary,
   BotActivityType,
 } from '@/shared/types';
 import { readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
@@ -14,6 +15,7 @@ const ACTIVITY_PAGE_SIZE = 25;
 
 type UseBotActivityResult = {
   entries: BotActivityEntry[];
+  summary: BotActivitySummary | null;
   total: number;
   hasMore: boolean;
   loading: boolean;
@@ -26,6 +28,7 @@ type UseBotActivityResult = {
 type BotActivitySnapshot = {
   botId: string;
   entries: BotActivityEntry[];
+  summary: BotActivitySummary | null;
   total: number;
   hasMore: boolean;
   error: string | null;
@@ -71,6 +74,7 @@ export function useBotActivity(
 
   const activeSnapshot = snapshot?.botId === botId ? snapshot : null;
   const entries = activeSnapshot?.entries ?? [];
+  const summary = activeSnapshot?.summary ?? null;
   const total = activeSnapshot?.total ?? 0;
   const hasMore = activeSnapshot?.hasMore ?? false;
   const error = activeSnapshot?.error ?? null;
@@ -100,6 +104,7 @@ export function useBotActivity(
         setSnapshot((prev) => ({
           botId: targetBotId,
           entries: prev?.botId === targetBotId ? prev.entries : [],
+          summary: prev?.botId === targetBotId ? prev.summary : null,
           total: prev?.botId === targetBotId ? prev.total : 0,
           hasMore: prev?.botId === targetBotId ? prev.hasMore : false,
           error: message,
@@ -112,12 +117,14 @@ export function useBotActivity(
         return;
       }
       const nextEntries = Array.isArray(payload.data?.entries) ? payload.data.entries : [];
+      const nextSummary = payload.data?.summary ?? null;
       const nextTotal = Number(payload.data?.total ?? nextEntries.length);
       const nextHasMore = Boolean(payload.data?.hasMore);
       if (append) {
         setSnapshot((prev) => ({
           botId: targetBotId,
           entries: mergeEntriesById(prev?.botId === targetBotId ? prev.entries : [], nextEntries),
+          summary: nextSummary ?? (prev?.botId === targetBotId ? prev.summary : null),
           total: nextTotal,
           hasMore: nextHasMore,
           error: null,
@@ -127,6 +134,7 @@ export function useBotActivity(
         setSnapshot({
           botId: targetBotId,
           entries: nextEntries,
+          summary: nextSummary,
           total: nextTotal,
           hasMore: nextHasMore,
           error: null,
@@ -140,6 +148,7 @@ export function useBotActivity(
         setSnapshot((prev) => ({
           botId: targetBotId,
           entries: prev?.botId === targetBotId ? prev.entries : [],
+          summary: prev?.botId === targetBotId ? prev.summary : null,
           total: prev?.botId === targetBotId ? prev.total : 0,
           hasMore: prev?.botId === targetBotId ? prev.hasMore : false,
           error: message,
@@ -198,6 +207,7 @@ export function useBotActivity(
 
   return {
     entries,
+    summary,
     total,
     hasMore,
     loading,

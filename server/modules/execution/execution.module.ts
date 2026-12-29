@@ -231,6 +231,33 @@ export function createExecutionModule(overrides: {
           console.error('[Execution] 会话广播失败', caught);
         });
 
+        // Orchestrated runs start without a client-side optimistic bubble or a
+        // fresh `chat_subscribed` ack. Mirror the voice path's `local_*` prompt
+        // row so open Worker tabs display the dispatched instruction at once and
+        // reconcile it seamlessly with engine echoes / persisted history, then
+        // announce the active run state so the composer shows processing.
+        const launchedAt = new Date().toISOString();
+        if (input.prompt.trim().length > 0) {
+          run.writer.send({
+            id: `local_exec_${run.runId}`,
+            kind: 'text',
+            role: 'user',
+            content: input.prompt,
+            provider: input.provider,
+            sessionId: input.workerSessionId,
+            timestamp: launchedAt,
+          });
+        }
+        run.writer.send({
+          id: `vol_exec_status_${run.runId}`,
+          kind: 'status',
+          text: 'activity_state',
+          activityState: { queued: false, reporting: false },
+          provider: input.provider,
+          sessionId: input.workerSessionId,
+          timestamp: launchedAt,
+        });
+
         void (async () => {
           try {
             const result = await runtime.run(

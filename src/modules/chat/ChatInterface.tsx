@@ -325,6 +325,7 @@ function ChatInterface({
     cancelEditMessage,
     editQueuedDraft,
     deleteQueuedDraft,
+    ensureSessionForComposer,
     prepareVoiceTarget,
     consumeAcceptedVoiceAttachments,
     clearPendingVoiceAttachments,
@@ -638,7 +639,7 @@ function ChatInterface({
       addMessage({ type: 'error', content: t('schedule.recallFailed'), timestamp: new Date() });
       return;
     }
-    recallContentToComposer(message.content, currentSessionId || selectedSession?.id || '');
+    recallContentToComposer(message.content, message.sessionId || currentSessionId || selectedSession?.id || '');
   }, [cancelScheduledMessage, recallContentToComposer, addMessage, t, currentSessionId, selectedSession?.id]);
 
   const { createJob: createScheduledJob } = useScheduledJobs({ enabled: false });
@@ -684,29 +685,72 @@ function ChatInterface({
     if (isVoiceBusyRef.current) return;
     const content = input.trim();
     if (!content) return;
-    if (!scheduledSessionId || (routeSessionId && routeSessionId !== scheduledSessionId)) return;
+    if (routeSessionId && routeSessionId !== scheduledSessionId) return;
     const scopeAtSubmit = composerScopeRef.current;
 
-    const scheduled = await scheduleMessage({
-      content,
-      scheduledFor,
-      options: { model: currentProviderModel, effort: currentProviderEffort, permissionMode },
-    });
-    // Only the text that was scheduled, still in the scope it was scheduled
-    // from, leaves the composer: newer typing and a chat that changed during
-    // the round trip are neither ours to clear nor in the scope we captured.
-    if (
-      scheduled
-      && shouldClearComposerAfterSchedule({
-        scopeAtSubmit,
-        scopeNow: composerScopeRef.current,
-        composerText: inputValueRef.current,
-        scheduledText: content,
-      })
-    ) {
-      setInput('');
+    let targetSessionId = scheduledSessionId;
+    let created = false;
+    try {
+      if (!targetSessionId) {
+        const ensured = await ensureSessionForComposer({ initialMessage: content });
+        targetSessionId = ensured.sessionId;
+        created = ensured.created;
+      }
+      const scheduled = await scheduleMessage({
+        sessionId: targetSessionId,
+        content,
+        scheduledFor,
+        options: { model: currentProviderModel, effort: currentProviderEffort, permissionMode },
+      });
+      if (!scheduled) {
+        throw new Error('schedule_failed');
+      }
+    } catch (error) {
+      if (error instanceof Error && (error.message === 'cancelled' || error.message === 'route_unresolved')) {
+        return;
+      }
+      addMessage({
+        type: 'error',
+        content: t('schedule.createFailed', { defaultValue: 'Could not schedule this message. Please try again.' }),
+        timestamp: new Date(),
+      });
+      return;
     }
-  }, [currentProviderEffort, currentProviderModel, input, permissionMode, routeSessionId, scheduleMessage, scheduledSessionId, setInput]);
+
+    // Only the text that was scheduled, still in the scope it was scheduled
+    // from (or the newly allocated session it moved to), leaves the composer:
+    // newer typing and a chat that changed during the round trip are kept intact.
+    const scopeNow = composerScopeRef.current;
+    const shouldClearCurrent = shouldClearComposerAfterSchedule({
+      scopeAtSubmit,
+      scopeNow,
+      targetSessionId: created ? targetSessionId : undefined,
+      composerText: inputValueRef.current,
+      scheduledText: content,
+    });
+    if (shouldClearCurrent) {
+      if (created && scopeNow !== targetSessionId) {
+        writeDraftText(targetSessionId, '');
+      }
+      setInput('');
+    } else if (created && readDraftText(targetSessionId).trim() === content) {
+      // User switched away after session creation; clear only the migrated text
+      // in the newly created session while keeping its attachments and the active chat untouched.
+      writeDraftText(targetSessionId, '');
+    }
+  }, [
+    addMessage,
+    currentProviderEffort,
+    currentProviderModel,
+    ensureSessionForComposer,
+    input,
+    permissionMode,
+    routeSessionId,
+    scheduleMessage,
+    scheduledSessionId,
+    setInput,
+    t,
+  ]);
 
   const handleScheduleTask = useCallback(async (schedule: {
     cronExpression?: string;
@@ -892,7 +936,7 @@ function ChatInterface({
             isMemoryPanelOpen={isBotMemoryPanelOpen}
             onToggleMemoryPanel={() => setMemoryPanelBotId((current) => (current === activeBotId ? null : activeBotId))}
             onTunePersona={() => sendPresetMessage(t('bots:bootstrap.tunePersonaPrompt'))}
-            onOpenAgentsFile={onFileOpen ? () => onFileOpen('AGENTS.md') : undefined}
+            onOpenAgentsFile={onFileOpen ? () => onFileOpen('.bot/AGENTS.md') : undefined}
           />
         )}
         {chatMessages.length === 0 ? (
@@ -1063,7 +1107,7 @@ function ChatInterface({
           isEditingSentMessage={Boolean(editingAnchorId)}
           onCancelEditMessage={cancelEditMessage}
           scheduledMessages={scheduledMessages}
-          scheduledJobsEnabled={scheduledJobsEnabled}
+          scheduledJobsEnabled={scheduledJobsEnabled && Boolean(scheduledSessionId)}
           onScheduleMessage={handleScheduleMessage}
           onScheduleTask={handleScheduleTask}
           onRecallScheduledMessage={recallScheduledMessage}

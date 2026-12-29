@@ -158,3 +158,64 @@ test('cancel resolves true when the server accepts it and false when it refuses'
   });
   assert.equal(cancelSpy.mock.calls.length, 2);
 });
+
+test('schedule accepts an explicit sessionId before the hook rerenders to that session', async () => {
+  const listSpy = vi.spyOn(api.scheduledMessages, 'list').mockImplementation(async () => listResponse([]));
+  const createSpy = vi.spyOn(api.scheduledMessages, 'create')
+    .mockResolvedValueOnce({ ok: true } as unknown as Response);
+
+  const { result } = renderHook(({ sessionId }: { sessionId: string | null }) => useScheduledMessages(sessionId), {
+    initialProps: { sessionId: null },
+  });
+
+  await act(async () => {
+    const ok = await result.current.schedule({
+      sessionId: 'session-new-1',
+      content: 'ping later',
+      scheduledFor: new Date('2026-12-30T01:00:00.000Z'),
+      options: { model: 'test' },
+    });
+    assert.equal(ok, true);
+  });
+
+  assert.equal(createSpy.mock.calls.length, 1);
+  assert.equal(createSpy.mock.calls[0]?.[0].sessionId, 'session-new-1');
+  // The hook is still bound to null, so it must not refresh with the stale session id.
+  assert.equal(listSpy.mock.calls.length, 0);
+});
+
+test('cancel returns false when server responds with a non-ok HTTP status', async () => {
+  vi.spyOn(api.scheduledMessages, 'list').mockImplementation(async () => listResponse([]));
+  vi.spyOn(api.scheduledMessages, 'cancel')
+    .mockResolvedValueOnce({ ok: false, status: 409 } as unknown as Response);
+
+  const { result } = renderHook(({ sessionId }) => useScheduledMessages(sessionId), {
+    initialProps: { sessionId: 'session-a' },
+  });
+  await waitFor(() => assert.ok(result.current.cancel));
+
+  await act(async () => {
+    assert.equal(await result.current.cancel('sm-1'), false);
+  });
+});
+
+test('schedule refuses cross-session target mismatch when hook is already bound to a session', async () => {
+  vi.spyOn(api.scheduledMessages, 'list').mockImplementation(async () => listResponse([]));
+  const createSpy = vi.spyOn(api.scheduledMessages, 'create')
+    .mockResolvedValue({ ok: true } as unknown as Response);
+
+  const { result } = renderHook(({ sessionId }) => useScheduledMessages(sessionId), {
+    initialProps: { sessionId: 'session-a' },
+  });
+  await waitFor(() => assert.ok(result.current.schedule));
+
+  await act(async () => {
+    const ok = await result.current.schedule({
+      sessionId: 'session-b',
+      content: 'wrong target',
+      scheduledFor: new Date('2026-12-30T01:00:00.000Z'),
+    });
+    assert.equal(ok, false);
+  });
+  assert.equal(createSpy.mock.calls.length, 0);
+});

@@ -34,3 +34,36 @@ test('keeps the composer when the chat moved to another scope during the round t
     false,
   );
 });
+
+test('clears when an empty-session schedule created a new session regardless of whether route switched yet', () => {
+  assert.equal(
+    shouldClearComposerAfterSchedule({
+      scopeAtSubmit: 'project:p1',
+      scopeNow: 'project:p1',
+      targetSessionId: 'session-new-1',
+      composerText: 'hello',
+      scheduledText: 'hello',
+    }),
+    true,
+  );
+  assert.equal(
+    shouldClearComposerAfterSchedule({
+      scopeAtSubmit: 'project:p1',
+      scopeNow: 'session-new-1',
+      targetSessionId: 'session-new-1',
+      composerText: 'hello',
+      scheduledText: 'hello',
+    }),
+    true,
+  );
+  assert.equal(
+    shouldClearComposerAfterSchedule({
+      scopeAtSubmit: 'project:p1',
+      scopeNow: 'session-other',
+      targetSessionId: 'session-new-1',
+      composerText: 'hello',
+      scheduledText: 'hello',
+    }),
+    false,
+  );
+});

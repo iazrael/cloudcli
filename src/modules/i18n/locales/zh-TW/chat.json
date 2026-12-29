@@ -593,7 +593,8 @@
     "cancel": "取消排程訊息",
     "dismiss": "關閉失敗提示",
     "recall": "撤回編輯",
-    "recallFailed": "無法撤回排程訊息，請重試。"
+    "recallFailed": "無法撤回排程訊息，請重試。",
+    "createFailed": "無法建立排程訊息，請重試。"
   },
   "cost": {
     "readingUsage": "正在讀取會話用量…",
@@ -701,7 +702,9 @@
     "needsInput": "{{agent}} 需要你的輸入",
     "dismiss": "拒絕",
     "alwaysAllow": "一律允許",
-    "alwaysAllowCovers": "「一律允許」適用於"
+    "alwaysAllowCovers": "「一律允許」適用於",
+    "collapse": "收起",
+    "expand": "展開"
   },
   "asyncQuestion": {
     "barTitle": "等你回答",
@@ -808,6 +811,10 @@
       "task_dispatch": {
         "title": "派發編排任務",
         "description": "按目前對話權限上限派發一個或多個獨立背景 Worker 任務。"
+      },
+      "task_ack": {
+        "title": "確認任務結果",
+        "description": "停止傳送已處理結果的待發通知。"
       },
       "task_batch_seal": {
         "title": "封存任務批次",

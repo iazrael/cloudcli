@@ -21,6 +21,7 @@ import type {
   NormalizedMessage,
   ProviderPermissionDecision,
   ProviderRuntimeWriter,
+  RunOutcomeReason,
   SessionDynamicMcpServer,
   SideQuestion,
   SideQuestionEvent,
@@ -145,7 +146,9 @@ export type BotSessionTurnPreparation =
       botSystemPrompt?: string;
       sessionMcpServers: SessionDynamicMcpServer[];
       permissionMode?: string;
-      release(outcome?: { compacted?: boolean; successful?: boolean }): void;
+      /** Refreshes the per-Bot single-flight lease idle watchdog while streaming. */
+      heartbeat?: () => void;
+      release(outcome?: { compacted?: boolean; successful?: boolean; userInputPersisted?: boolean }): void;
     }
   | {
       allowed: false;
@@ -190,6 +193,7 @@ const CLIENT_RESERVED_RUNTIME_OPTIONS = new Set([
   'toolOutput',
   'onInputAccepted',
   'onBeforeInputAccepted',
+  'onUserInputPersisted',
   'taskContinuation',
   'taskExecutionContext',
   'taskContinuationContext',
@@ -206,6 +210,8 @@ const CLIENT_RESERVED_RUNTIME_OPTIONS = new Set([
   'permissionCeiling',
   'allowSlashPassthrough',
   'strictPermissionMode',
+  'readOnlySandbox',
+  'autoDenyPermissionRequests',
   'interactiveVoice',
   'onInteractiveVoiceLaunch',
 ]);
@@ -973,6 +979,8 @@ async function dispatchRun(
   error: string | null;
   engineTurnId?: string;
   terminalStatus?: 'completed' | 'failed' | 'interrupted' | 'unknown';
+  endReason?: RunOutcomeReason | null;
+  userInputPersisted?: boolean;
 }> {
   const provider = session.provider as LLMProvider;
 
@@ -994,9 +1002,17 @@ async function dispatchRun(
   let botSystemPrompt: string | undefined;
   let botSessionMcpServers: SessionDynamicMcpServer[] = [];
   let botPermissionModeOverride: string | undefined;
-  let releaseBotTurn: ((outcome?: { compacted?: boolean; successful?: boolean }) => void) | null = null;
+  let botHeartbeat: (() => void) | undefined;
+  let releaseBotTurn: ((outcome?: { compacted?: boolean; successful?: boolean; userInputPersisted?: boolean }) => void) | null = null;
 
-  if (session.bot_id && botSessionTurnHook) {
+  if (session.bot_id) {
+    if (!botSessionTurnHook) {
+      const message = 'Bot runtime hook is unavailable; refusing to run Bot session without safety controls.';
+      if (ws) {
+        sendProtocolError(ws, 'BOT_RUNTIME_UNAVAILABLE', message, sessionId);
+      }
+      return { started: false, error: message };
+    }
     const rawSource = extraRuntimeOptions.botRunSource;
     const source: BotRunSource = rawSource === 'scheduled' || rawSource === 'callback' || rawSource === 'im'
       ? rawSource
@@ -1039,11 +1055,13 @@ async function dispatchRun(
     botSystemPrompt = prepared.botSystemPrompt;
     botSessionMcpServers = prepared.sessionMcpServers;
     botPermissionModeOverride = prepared.permissionMode;
+    botHeartbeat = prepared.heartbeat;
     releaseBotTurn = prepared.release;
   }
 
   const baseRowId = readOptionalTurnBaseRowId(data.turnBaseRowId);
 
+  const autoDenyPermissionRequests = extraRuntimeOptions.autoDenyPermissionRequests === true;
   const rawUnattendedApprovalTimeoutMs = extraRuntimeOptions.unattendedApprovalTimeoutMs;
   const unattendedApprovalTimeoutMs = typeof rawUnattendedApprovalTimeoutMs === 'number'
     && Number.isFinite(rawUnattendedApprovalTimeoutMs)
@@ -1057,7 +1075,7 @@ async function dispatchRun(
     }
     pendingApprovalTimers.clear();
   };
-  const onPermissionLifecycle = unattendedApprovalTimeoutMs !== null
+  const onPermissionLifecycle = (autoDenyPermissionRequests || unattendedApprovalTimeoutMs !== null)
     ? (event: { kind: 'requested' | 'cancelled'; requestId: string; toolName?: string }) => {
         if (event.kind === 'cancelled') {
           const timer = pendingApprovalTimers.get(event.requestId);
@@ -1065,6 +1083,20 @@ async function dispatchRun(
             clearTimeout(timer);
             pendingApprovalTimers.delete(event.requestId);
           }
+          return;
+        }
+        if (autoDenyPermissionRequests) {
+          queueMicrotask(() => {
+            if (typeof dependencies.runtime.resolveToolApproval === 'function') {
+              dependencies.runtime.resolveToolApproval(event.requestId, {
+                allow: false,
+                message: 'Autonomous read-only check denies mutating or interactive tools; use read-only inspection and call bot_agenda to settle.',
+              });
+            }
+          });
+          return;
+        }
+        if (unattendedApprovalTimeoutMs === null) {
           return;
         }
         // Keep the initial deadline for each requestId so periodic engine
@@ -1109,8 +1141,21 @@ async function dispatchRun(
       }
     : undefined;
 
-  const onOutboundEvent = typeof extraRuntimeOptions.onOutboundEvent === 'function'
+  const externalOnOutboundEvent = typeof extraRuntimeOptions.onOutboundEvent === 'function'
     ? (extraRuntimeOptions.onOutboundEvent as (message: NormalizedMessage) => void)
+    : undefined;
+  let lastBotHeartbeatAtMs = 0;
+  const onOutboundEvent = (externalOnOutboundEvent || botHeartbeat)
+    ? (message: NormalizedMessage) => {
+        if (botHeartbeat) {
+          const nowMs = Date.now();
+          if (nowMs - lastBotHeartbeatAtMs >= 5000) {
+            lastBotHeartbeatAtMs = nowMs;
+            botHeartbeat();
+          }
+        }
+        externalOnOutboundEvent?.(message);
+      }
     : undefined;
 
   const run = chatRunRegistry.startRun({
@@ -1174,6 +1219,8 @@ async function dispatchRun(
   };
   let deferred = false;
   let launchRevoked = false;
+  let runtimeReportedInputPersisted = false;
+  let userInputPersisted = false;
   let failure: string | null = null;
   let runtimeOutcome: unknown;
   let taskRunToken: string | null = null;
@@ -1286,7 +1333,10 @@ async function dispatchRun(
         ? extraRuntimeOptions.residentBetweenTurns
         : true,
       ...(extraRuntimeOptions.suppressNotifications === true ? { suppressNotifications: true } : {}),
-      ...(extraRuntimeOptions.botRunSource === 'im' ? { strictPermissionMode: true } : {}),
+      ...(extraRuntimeOptions.botRunSource === 'im' || extraRuntimeOptions.readOnlySandbox === true
+        ? { strictPermissionMode: true }
+        : {}),
+      ...(extraRuntimeOptions.readOnlySandbox === true ? { readOnlySandbox: true } : {}),
     };
     delete runtimeOptions.botRunSource;
     delete runtimeOptions.botRunToken;
@@ -1294,10 +1344,15 @@ async function dispatchRun(
     delete runtimeOptions.interactiveVoice;
     delete runtimeOptions.onInteractiveVoiceLaunch;
     delete runtimeOptions.unattendedApprovalTimeoutMs;
+    delete runtimeOptions.autoDenyPermissionRequests;
     delete runtimeOptions.onRunCreated;
     delete runtimeOptions.onOutboundEvent;
     delete runtimeOptions.permissionCeiling;
     delete runtimeOptions.allowSlashPassthrough;
+
+    runtimeOptions.onUserInputPersisted = (persisted = true) => {
+      runtimeReportedInputPersisted = Boolean(persisted);
+    };
 
     if (typeof onInputAccepted === 'function') {
       runtimeOptions.onInputAccepted = () => {
@@ -1348,7 +1403,7 @@ async function dispatchRun(
     // run instead of leaving the session processing forever.
     await beforeRun?.(run);
 
-    if (provider === 'codex') {
+    if (provider === 'codex' && extraRuntimeOptions.readOnlySandbox !== true) {
       const taskContinuationModule = await import('@/modules/task-continuations/index.js');
       if (taskContinuationModule.areTaskContinuationsEnabled()) {
       const ownerId = readTaskOwnerId(userId);
@@ -1357,28 +1412,30 @@ async function dispatchRun(
           ? runtimeOptions.permissionMode
           : 'default';
         const executionPolicy = resolveCodexExecutionPolicy(permissionMode);
-        const capability = taskContinuationModule.createTaskRunCapability({
-          userId: ownerId,
-          sessionId,
-          runId: randomUUID(),
-          providerThreadId: session.provider_session_id,
-          sessionProjectPath: path.resolve(session.project_path || runtimeOptions.cwd || process.cwd()),
-          cwd: path.resolve(typeof runtimeOptions.cwd === 'string' ? runtimeOptions.cwd : process.cwd()),
-          sandboxPolicy: executionPolicy.sandboxPolicy,
-          approvalPolicy: executionPolicy.approvalPolicy,
-        });
-        taskRunToken = capability.token;
-        revokeTaskCapability = taskContinuationModule.revokeTaskRunCapability;
-        runtimeOptions.taskExecutionContext = { token: taskRunToken };
-        const trustedLifecycle = readObjectRecord(runtimeOptions.taskContinuationLifecycle);
-        const onEngineTurnStarted = typeof trustedLifecycle?.onEngineTurnStarted === 'function'
-          ? trustedLifecycle.onEngineTurnStarted as (engineTurnId: string) => boolean
-          : undefined;
-        runtimeOptions.taskContinuationLifecycle = {
-          onNativeThreadResolved: (providerThreadId: string) =>
-            taskContinuationModule.setTaskRunProviderThreadId(taskRunToken!, providerThreadId),
-          ...(onEngineTurnStarted ? { onEngineTurnStarted } : {}),
-        };
+        if (executionPolicy.sandboxPolicy.type !== 'readOnly') {
+          const capability = taskContinuationModule.createTaskRunCapability({
+            userId: ownerId,
+            sessionId,
+            runId: randomUUID(),
+            providerThreadId: session.provider_session_id,
+            sessionProjectPath: path.resolve(session.project_path || runtimeOptions.cwd || process.cwd()),
+            cwd: path.resolve(typeof runtimeOptions.cwd === 'string' ? runtimeOptions.cwd : process.cwd()),
+            sandboxPolicy: executionPolicy.sandboxPolicy as { type: 'workspaceWrite' | 'dangerFullAccess'; networkAccess: boolean },
+            approvalPolicy: executionPolicy.approvalPolicy,
+          });
+          taskRunToken = capability.token;
+          revokeTaskCapability = taskContinuationModule.revokeTaskRunCapability;
+          runtimeOptions.taskExecutionContext = { token: taskRunToken };
+          const trustedLifecycle = readObjectRecord(runtimeOptions.taskContinuationLifecycle);
+          const onEngineTurnStarted = typeof trustedLifecycle?.onEngineTurnStarted === 'function'
+            ? trustedLifecycle.onEngineTurnStarted as (engineTurnId: string) => boolean
+            : undefined;
+          runtimeOptions.taskContinuationLifecycle = {
+            onNativeThreadResolved: (providerThreadId: string) =>
+              taskContinuationModule.setTaskRunProviderThreadId(taskRunToken!, providerThreadId),
+            ...(onEngineTurnStarted ? { onEngineTurnStarted } : {}),
+          };
+        }
       }
       }
     }
@@ -1453,7 +1510,9 @@ async function dispatchRun(
       );
     } finally {
       const outcomeRecord = readObjectRecord(runtimeOutcome);
-      const runAborted = run.endReason === 'client_abort' || outcomeRecord?.terminalStatus === 'interrupted';
+      const runAborted = run.endReason === 'client_abort'
+        || run.endReason === 'superseded'
+        || outcomeRecord?.terminalStatus === 'interrupted';
       const scheduledCompleted = run.endReason !== 'engine_failed'
         && outcomeRecord?.terminalStatus !== 'unknown'
         && (run.endReason === 'engine_completed' || outcomeRecord?.terminalStatus === 'completed');
@@ -1464,7 +1523,17 @@ async function dispatchRun(
         && !runAborted
         && outcomeRecord?.success !== false
         && outcomeRecord?.terminalStatus !== 'failed';
-      releaseBotTurn?.({ compacted: compactedInTurn && successful, successful });
+      const hasPersistedProviderSession = Boolean(sessionsDb.getSessionById(sessionId)?.provider_session_id?.trim());
+      userInputPersisted = !deferred
+        && !launchRevoked
+        && inputAccepted
+        && hasPersistedProviderSession
+        && (runtimeReportedInputPersisted || successful);
+      releaseBotTurn?.({
+        compacted: compactedInTurn && successful,
+        successful,
+        userInputPersisted,
+      });
     }
     sessionsDb.touchSession(sessionId);
     if (executionLease) {
@@ -1473,7 +1542,9 @@ async function dispatchRun(
       const hasRemainingWork = dependencies.runtime.hasBackgroundWork(sessionId)
         || (dependencies.runtime.hasSessionWork?.(sessionId) ?? false);
       const result = readObjectRecord(runtimeOutcome);
-      const aborted = run.endReason === 'client_abort' || result?.terminalStatus === 'interrupted';
+      const aborted = run.endReason === 'client_abort'
+        || run.endReason === 'superseded'
+        || result?.terminalStatus === 'interrupted';
       const succeeded = run.endReason === 'engine_completed' && result?.success !== false
         && result?.terminalStatus !== 'failed' && result?.terminalStatus !== 'unknown';
       void leaseToSettle.settle({
@@ -1491,7 +1562,7 @@ async function dispatchRun(
     return { started: false, ...(deferred ? { busy: true } : {}), error: failure ?? 'The engine did not accept the input.' };
   }
   const outcome = readObjectRecord(runtimeOutcome);
-  const terminalStatus = outcome?.terminalStatus;
+  const terminalStatus = run.endReason === 'superseded' ? 'interrupted' : outcome?.terminalStatus;
   if (extraRuntimeOptions.taskContinuation && outcome?.busy === true && !outcome.engineTurnId) {
     return { started: false, busy: true, error: 'The engine is busy; the tool result has not been submitted.' };
   }
@@ -1503,6 +1574,8 @@ async function dispatchRun(
       || terminalStatus === 'interrupted' || terminalStatus === 'unknown'
       ? { terminalStatus }
       : {}),
+    endReason: run.endReason,
+    userInputPersisted,
   };
 }
 
@@ -1891,6 +1964,8 @@ export async function runDetachedChatTurn(
     suppressNotifications?: boolean;
     /** Entry channel for Bot single-flight tracking and wakeup context assembly. */
     botRunSource?: BotRunSource;
+    /** Server-only session-scoped dynamic MCP servers, never accepted from client options. */
+    sessionMcpServers?: SessionDynamicMcpServer[];
     /** Pre-acquired per-Bot single-flight token when the caller (e.g. scheduled dispatcher) owns the lease. */
     botRunToken?: string;
     /** Explicit remote permission ceiling for IM turns (never trusts stored Web session mode). */
@@ -1909,6 +1984,10 @@ export async function runDetachedChatTurn(
      * `resolveToolApproval` so the turn settles and releases session/Bot locks.
      */
     unattendedApprovalTimeoutMs?: number;
+    /** Server-only flag requesting OS-level read-only sandbox (e.g. Codex autonomous agenda checks). */
+    readOnlySandbox?: boolean;
+    /** Server-only flag immediately denying any interactive/mutating permission request. */
+    autoDenyPermissionRequests?: boolean;
     taskContinuation?: AnyRecord;
     onEngineTurnStarted?: (engineTurnId: string) => boolean;
     taskContinuationTarget?: {
@@ -1927,6 +2006,8 @@ export async function runDetachedChatTurn(
   error: string | null;
   engineTurnId?: string;
   terminalStatus?: 'completed' | 'failed' | 'interrupted' | 'unknown';
+  endReason?: RunOutcomeReason | null;
+  userInputPersisted?: boolean;
 }> {
   const session = sessionsDb.getSessionById(input.sessionId);
   if (!session) {
@@ -1990,6 +2071,7 @@ export async function runDetachedChatTurn(
       ...(typeof input.residentBetweenTurns === 'boolean' ? { residentBetweenTurns: input.residentBetweenTurns } : {}),
       ...(input.suppressNotifications === true ? { suppressNotifications: true } : {}),
       ...(input.botRunSource ? { botRunSource: input.botRunSource } : {}),
+      ...(input.sessionMcpServers?.length ? { sessionMcpServers: input.sessionMcpServers } : {}),
       ...(input.botRunToken ? { botRunToken: input.botRunToken } : {}),
       ...(input.permissionCeiling ? { permissionCeiling: input.permissionCeiling } : {}),
       ...(input.allowSlashPassthrough === true ? { allowSlashPassthrough: true } : {}),
@@ -1999,15 +2081,18 @@ export async function runDetachedChatTurn(
       ...(typeof input.unattendedApprovalTimeoutMs === 'number'
         ? { unattendedApprovalTimeoutMs: input.unattendedApprovalTimeoutMs }
         : {}),
+      ...(input.readOnlySandbox === true ? { readOnlySandbox: true } : {}),
+      ...(input.autoDenyPermissionRequests === true ? { autoDenyPermissionRequests: true } : {}),
     },
     !waitForInputAcceptance && input.onRunStarted ? () => input.onRunStarted?.() : undefined,
   );
 }
 
 /**
- * Aborts an active detached chat turn (e.g. triggered by IM `/stop`) through the
- * gateway so `chatRunRegistry` settles with `client_abort` and never terminates
- * an unrelated run started by another channel (such as the Web composer).
+ * Aborts an active detached chat turn (e.g. triggered by IM `/stop` or phase-aware
+ * message replacement) through the gateway so `chatRunRegistry` settles with
+ * `client_abort` (default) or `superseded` and never terminates an unrelated run
+ * started by another channel (such as the Web composer).
  *
  * Consumers: `server/modules/im-channels/` via `server/modules/websocket/index.ts`.
  */
@@ -2015,6 +2100,7 @@ export async function abortDetachedChatTurn(
   input: {
     sessionId: string;
     expectedRunId?: string;
+    reason?: 'client_abort' | 'superseded';
   },
   dependencies: ChatWebSocketDependencies,
 ): Promise<{
@@ -2037,7 +2123,7 @@ export async function abortDetachedChatTurn(
   chatRunRegistry.completeRunIfCurrent(run, {
     exitCode: 0,
     aborted: true,
-    reason: 'client_abort',
+    reason: input.reason ?? 'client_abort',
   });
   return { aborted: true };
 }

@@ -12,10 +12,16 @@ import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImCredentialsService } from './im-credentials.service.js';
 import { mapImConversationRow } from './im-database.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
+import {
+  getDefaultManualImPlatform,
+  getImPlatformDriver,
+  listRegisteredImPlatformIds,
+  type ImPlatformDriverOverridesMap,
+} from './im-platform-registry.service.js';
 
 /** Input contract parsed by im-channels.routes before service dispatch. */
 export const createConnectionSchema = z.object({
-  platform: z.literal('slack').default('slack'),
+  platform: z.enum(listRegisteredImPlatformIds()).default(getDefaultManualImPlatform()),
   displayName: z.string().trim().max(80).optional(),
   workspaceId: z.string().trim().max(64).optional(),
   externalInstallationId: z.string().trim().min(1).max(128).optional(),
@@ -23,7 +29,7 @@ export const createConnectionSchema = z.object({
   appToken: z.string().trim().min(1).max(512),
   signingSecret: z.string().trim().max(256).optional(),
   enabled: z.boolean().optional(),
-  remotePermissionMode: z.enum(['default', 'acceptEdits']).default('default'),
+  remotePermissionMode: z.enum(['default', 'acceptEdits']).default('acceptEdits'),
   modelMode: z.enum(['bot_default', 'custom']).default('bot_default'),
   customProvider: z.enum(BOT_COORDINATOR_PROVIDERS).nullable().optional(),
   customModel: z.string().trim().max(200).nullable().optional(),
@@ -54,7 +60,7 @@ export const updateConnectionSchema = z.object({
 
 /** Input contract parsed by im-channels.routes before service dispatch. */
 export const testDraftSchema = z.object({
-  platform: z.literal('slack').default('slack'),
+  platform: z.enum(listRegisteredImPlatformIds()).default(getDefaultManualImPlatform()),
   botToken: z.string().trim().min(1).max(512),
   appToken: z.string().trim().min(1).max(512),
   signingSecret: z.string().trim().max(256).optional(),
@@ -62,28 +68,22 @@ export const testDraftSchema = z.object({
 
 /** Input contract parsed by im-channels.routes before service dispatch. */
 export const createBindingSchema = z.object({
-  externalUserId: z.string().trim().min(1).max(64),
+  externalUserId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9._:@-]+$/, 'Invalid external user ID format.'),
   scope: z.enum(['dm_only', 'dm_and_allowlisted_channels']).default('dm_only'),
 });
 
-/** Preserves the IM router's single-user fallback when the request has no numeric account ID. */
-export function resolveDefaultImUserId(): number {
-  const fallback = userDb.getFirstUser();
-  if (fallback) {
-    return fallback.id;
-  }
-  throw new AppError('Authenticated user is required.', {
-    code: 'AUTH_USER_REQUIRED',
-    statusCode: 401,
-  });
-}
-
-/** Used by im-channels.routes to coordinate Slack credentials, connection lifecycle and bindings. */
+/** Coordinates IM connection CRUD, credential lifecycle, and identity bindings through platform drivers. */
 export function createImConnectionService(dependencies: {
   db: ImDatabaseService;
   credentials: ImCredentialsService;
   connectionManager: ImConnectionManager;
   botsRuntime: BotsRuntime;
+  driverOverrides?: ImPlatformDriverOverridesMap;
 }) {
   const requireConnection = (connectionId: string) => {
     const existing = dependencies.db.getConnectionById(connectionId);
@@ -97,22 +97,64 @@ export function createImConnectionService(dependencies: {
   };
 
   // Platform mode supplies a synthetic principal. Never substitute the default IM user.
-  const isWeixinManager = (id: number | undefined): boolean =>
+  const isInstallationOwner = (id: number | undefined): boolean =>
     !IS_PLATFORM && typeof id === 'number' && Number.isSafeInteger(id) && id > 0
     && userDb.isActiveInstallationOwner(id);
+
+  const isOwnerOnlyPlatform = (platform: Parameters<typeof getImPlatformDriver>[0]): boolean =>
+    getImPlatformDriver(platform)?.capabilities.accessPolicy !== 'any_user';
+
+  const isVerifiedLoginOnlyPlatform = (platform: Parameters<typeof getImPlatformDriver>[0]): boolean =>
+    getImPlatformDriver(platform)?.capabilities.identityManagement !== 'manual';
+
+  const assertCanManagePlatform = (
+    platform: Parameters<typeof getImPlatformDriver>[0],
+    userId: number | undefined,
+  ): void => {
+    if (!isOwnerOnlyPlatform(platform) || isInstallationOwner(userId)) {
+      return;
+    }
+    if (IS_PLATFORM || typeof userId !== 'number' || !Number.isSafeInteger(userId) || userId <= 0) {
+      throw new AppError('Web login required.', { code: 'AUTH_USER_REQUIRED', statusCode: 401 });
+    }
+    throw new AppError('Only the active installation owner can manage this IM channel.', {
+      code: 'IM_FORBIDDEN',
+      statusCode: 403,
+    });
+  };
+
+  const assertBotActive = (botId: string) => {
+    const bot = botsService.getBotById(botId);
+    if (!bot || bot.status !== 'active') {
+      throw new AppError('Target Bot does not exist or is not active.', {
+        code: 'BOT_INACTIVE',
+        statusCode: 404,
+      });
+    }
+    return bot;
+  };
+
+  const platformLabel = (platform: Parameters<typeof getImPlatformDriver>[0]): string =>
+    getImPlatformDriver(platform)?.displayName ?? platform;
 
   return {
     assertAccess(connectionId: string, userId: number | undefined) {
       const row = dependencies.db.getConnectionById(connectionId);
-      if (row?.platform === 'weixin' && !isWeixinManager(userId)) {
+      if (row && isOwnerOnlyPlatform(row.platform) && !isInstallationOwner(userId)) {
         throw new AppError('Connection not found.', { code: 'IM_CONNECTION_NOT_FOUND', statusCode: 404 });
       }
     },
 
     listVisible(botId: string, userId: number | undefined) {
       const rows = dependencies.db.listConnectionsByBotId(botId);
-      if (!rows.some(row => row.platform === 'weixin') || isWeixinManager(userId)) return rows;
-      return rows.filter(row => row.platform !== 'weixin');
+      if (!rows.some((row) => isOwnerOnlyPlatform(row.platform)) || isInstallationOwner(userId)) return rows;
+      return rows.filter((row) => !isOwnerOnlyPlatform(row.platform));
+    },
+
+    listVisibleByPrincipal(userId: number | undefined) {
+      const rows = dependencies.db.listAllConnections();
+      if (!rows.some((row) => isOwnerOnlyPlatform(row.platform)) || isInstallationOwner(userId)) return rows;
+      return rows.filter((row) => !isOwnerOnlyPlatform(row.platform));
     },
 
     listConversations(connectionId: string): ImConversationRecord[] {
@@ -130,9 +172,10 @@ export function createImConnectionService(dependencies: {
 
     unbind(connectionId: string, bindingId: string) {
       const connection = dependencies.db.getConnectionById(connectionId);
-      if (connection?.platform === 'weixin') {
-        throw new AppError('微信本人绑定不可手动删除，请直接删除该微信连接。', {
-          code: 'IM_WEIXIN_VERIFIED_IDENTITY_REQUIRED',
+      if (connection && isVerifiedLoginOnlyPlatform(connection.platform)) {
+        const label = platformLabel(connection.platform);
+        throw new AppError(`${label}本人绑定不可手动删除，请直接删除该${label}连接。`, {
+          code: 'IM_VERIFIED_IDENTITY_REQUIRED',
           statusCode: 400,
         });
       }
@@ -145,12 +188,25 @@ export function createImConnectionService(dependencies: {
       }
     },
 
-    async create(botId: string, payload: z.output<typeof createConnectionSchema>) {
-      const bot = botsService.getBotById(botId);
-      if (!bot || bot.status !== 'active') {
-        throw new AppError('Target Bot does not exist or is not active.', {
-          code: 'BOT_INACTIVE',
-          statusCode: 404,
+    async create(
+      botId: string,
+      payload: z.output<typeof createConnectionSchema>,
+      userId?: number,
+    ) {
+      assertCanManagePlatform(payload.platform, userId);
+      const bot = assertBotActive(botId);
+
+      const driver = getImPlatformDriver(payload.platform);
+      if (!driver) {
+        throw new AppError('Unsupported IM platform.', {
+          code: 'IM_PLATFORM_UNSUPPORTED',
+          statusCode: 400,
+        });
+      }
+      if (isVerifiedLoginOnlyPlatform(payload.platform) || !driver.prepareManualConnectionCreate) {
+        throw new AppError(`${driver.displayName}连接只能通过本人验证登录创建。`, {
+          code: 'IM_VERIFIED_IDENTITY_REQUIRED',
+          statusCode: 400,
         });
       }
 
@@ -163,60 +219,37 @@ export function createImConnectionService(dependencies: {
         });
       }
 
-      let resolvedWorkspaceId = payload.workspaceId?.trim() || '';
-      let resolvedDisplayName = payload.displayName?.trim() || '';
-
-      if (!resolvedWorkspaceId) {
-        const draftCreds = dependencies.credentials.resolveDraftSlackCredentials({
-          botToken: payload.botToken,
-          appToken: payload.appToken,
-          signingSecret: payload.signingSecret,
-        });
-        const probe = await dependencies.connectionManager.testCredentials(draftCreds);
-        if (!probe.ok || !probe.workspaceId) {
-          throw new AppError(
-            probe.error
-              ? `Failed to detect Slack Workspace ID: ${probe.error}`
-              : 'Failed to detect Slack Workspace ID from Slack auth.test. Please verify your Bot Token and App Token, or enter Workspace ID manually.',
-            {
-              code: 'IM_WORKSPACE_DETECTION_FAILED',
-              statusCode: 400,
+      const prepared = await driver.prepareManualConnectionCreate(
+        {
+          botName: bot.name,
+          payload: {
+            displayName: payload.displayName,
+            workspaceId: payload.workspaceId,
+            externalInstallationId: payload.externalInstallationId,
+            credentials: {
+              botToken: payload.botToken,
+              appToken: payload.appToken,
+              signingSecret: payload.signingSecret,
             },
-          );
-        }
-        resolvedWorkspaceId = probe.workspaceId;
-        if (!resolvedDisplayName) {
-          const teamName = probe.teamName?.trim();
-          const fallbackName = teamName
-            ? `${teamName} Slack`
-            : (bot.name.trim() ? `${bot.name.trim()} Slack` : 'Slack');
-          resolvedDisplayName = fallbackName.slice(0, 80);
-        }
-      } else if (!resolvedDisplayName) {
-        const fallbackName = bot.name.trim() ? `${bot.name.trim()} Slack` : 'Slack';
-        resolvedDisplayName = fallbackName.slice(0, 80);
-      }
-
-      const savedCreds = dependencies.credentials.saveSlackCredentials({
-        botToken: payload.botToken,
-        appToken: payload.appToken,
-        signingSecret: payload.signingSecret,
-      });
-
-      const externalInstallationId = payload.externalInstallationId
-        ?? `${resolvedWorkspaceId}:${savedCreds.credentialRef}`;
+          },
+        },
+        {
+          credentials: dependencies.credentials,
+          overrides: dependencies.driverOverrides?.[payload.platform],
+        },
+      );
 
       let createdRow;
       try {
         createdRow = dependencies.db.createConnection({
           platform: payload.platform,
-          displayName: resolvedDisplayName,
-          externalInstallationId,
-          workspaceId: resolvedWorkspaceId,
+          displayName: prepared.displayName,
+          externalInstallationId: prepared.externalInstallationId,
+          workspaceId: prepared.workspaceId,
           botId: bot.botId,
           enabled: payload.enabled ?? true,
-          credentialRef: savedCreds.credentialRef,
-          credentialMask: savedCreds.credentialMask,
+          credentialRef: prepared.credentialRef,
+          credentialMask: prepared.credentialMask,
           remotePermissionMode: payload.remotePermissionMode,
           modelMode,
           customProvider,
@@ -227,10 +260,10 @@ export function createImConnectionService(dependencies: {
           inboxTtlMs: payload.inboxTtlMs,
         });
       } catch (error) {
-        dependencies.credentials.deleteCredentials(savedCreds.credentialRef);
+        dependencies.credentials.deleteCredentials(prepared.credentialRef);
         throw new AppError(
           error instanceof Error && /UNIQUE/i.test(error.message)
-            ? 'This Slack installation is already bound to another Bot connection.'
+            ? `This ${driver.displayName} installation is already bound to another Bot connection.`
             : (error instanceof Error ? error.message : 'Failed to create IM connection.'),
           {
             code: 'IM_CONNECTION_CONFLICT',
@@ -248,10 +281,25 @@ export function createImConnectionService(dependencies: {
 
     async update(connectionId: string, payload: z.output<typeof updateConnectionSchema>) {
       const existing = requireConnection(connectionId);
+      if (payload.enabled === true && existing.enabled !== 1) {
+        assertBotActive(existing.bot_id);
+      }
+      const driver = getImPlatformDriver(existing.platform);
+      if (!driver) {
+        throw new AppError('Unsupported IM platform.', {
+          code: 'IM_PLATFORM_UNSUPPORTED',
+          statusCode: 400,
+        });
+      }
 
-      if (existing.platform === 'weixin' && (payload.botToken || payload.appToken || payload.signingSecret
-        || payload.workspaceId || payload.externalInstallationId)) {
-        throw new AppError('微信身份和凭证只能通过本人扫码绑定。', { code: 'IM_WEIXIN_VERIFIED_IDENTITY_REQUIRED', statusCode: 400 });
+      if (
+        isVerifiedLoginOnlyPlatform(existing.platform)
+        && (payload.botToken || payload.appToken || payload.signingSecret || payload.workspaceId || payload.externalInstallationId)
+      ) {
+        throw new AppError(`${driver.displayName}身份和凭据只能通过本人验证登录绑定。`, {
+          code: 'IM_VERIFIED_IDENTITY_REQUIRED',
+          statusCode: 400,
+        });
       }
 
       const nextModelMode: ImConnectionModelMode = payload.modelMode
@@ -266,38 +314,32 @@ export function createImConnectionService(dependencies: {
         });
       }
 
-      let credentialRef = existing.credential_ref;
-      let credentialMask = existing.credential_mask;
-      let credentialsUpdated = false;
-
-      if (payload.botToken || payload.appToken) {
-        if (!payload.botToken || !payload.appToken) {
-          throw new AppError('Updating Slack credentials requires both botToken and appToken.', {
-            code: 'IM_CREDENTIALS_INCOMPLETE',
-            statusCode: 400,
-          });
-        }
-        const saved = dependencies.credentials.saveSlackCredentials(
-          {
-            botToken: payload.botToken,
-            appToken: payload.appToken,
-            signingSecret: payload.signingSecret,
-          },
-          existing.credential_ref,
-        );
-        credentialRef = saved.credentialRef;
-        credentialMask = saved.credentialMask;
-        credentialsUpdated = true;
-      }
+      const credPatch = driver.prepareManualConnectionUpdate
+        ? driver.prepareManualConnectionUpdate(
+            {
+              existing,
+              credentials: {
+                botToken: payload.botToken,
+                appToken: payload.appToken,
+                signingSecret: payload.signingSecret,
+              },
+            },
+            { credentials: dependencies.credentials },
+          )
+        : {
+            credentialRef: existing.credential_ref,
+            credentialMask: existing.credential_mask,
+            credentialsUpdated: false,
+          };
 
       // Model preference edits deliberately do NOT bump `config_version`: `config_version`
       // is a security/credential generation fence that cancels queued `im_inbox` items and
-      // pending Weixin `im_outbox` deliveries.
+      // pending `im_outbox` deliveries.
       const shouldBumpVersion = Boolean(
         payload.remotePermissionMode !== undefined
         || payload.enabled !== undefined
         || payload.workspaceId !== undefined
-        || credentialsUpdated,
+        || credPatch.credentialsUpdated,
       );
 
       const updated = dependencies.db.updateConnection(connectionId, {
@@ -305,8 +347,8 @@ export function createImConnectionService(dependencies: {
         workspaceId: payload.workspaceId,
         externalInstallationId: payload.externalInstallationId,
         enabled: payload.enabled,
-        credentialRef,
-        credentialMask,
+        credentialRef: credPatch.credentialRef,
+        credentialMask: credPatch.credentialMask,
         remotePermissionMode: payload.remotePermissionMode,
         modelMode: payload.modelMode,
         ...(payload.customProvider !== undefined ? { customProvider: payload.customProvider } : {}),
@@ -328,7 +370,7 @@ export function createImConnectionService(dependencies: {
       if (updated.enabled !== 1) {
         await dependencies.connectionManager.stopConnection(connectionId, true);
       } else if (
-        (payload.enabled === true || credentialsUpdated || payload.workspaceId !== undefined)
+        (payload.enabled === true || credPatch.credentialsUpdated || payload.workspaceId !== undefined)
         && dependencies.connectionManager.isAutoConnectEnabled()
       ) {
         await dependencies.connectionManager.startConnection(connectionId);
@@ -347,27 +389,54 @@ export function createImConnectionService(dependencies: {
 
     test(connectionId: string) {
       const existing = requireConnection(connectionId);
-      if (existing.platform === 'weixin') {
-        return Promise.resolve({ ok: existing.status === 'connected', platform: 'weixin' as const, workspaceId: existing.workspace_id });
+      const driver = getImPlatformDriver(existing.platform);
+      if (!driver) {
+        throw new AppError('Unsupported IM platform.', { code: 'IM_PLATFORM_UNSUPPORTED', statusCode: 400 });
       }
-      const creds = dependencies.credentials.resolveSlackCredentials(existing.credential_ref);
-      return dependencies.connectionManager.testCredentials(creds);
+      return driver.testConnection(existing, {
+        credentials: dependencies.credentials,
+        overrides: dependencies.driverOverrides?.[existing.platform],
+      });
     },
 
-    testDraft(payload: z.output<typeof testDraftSchema>) {
-      const creds = dependencies.credentials.resolveDraftSlackCredentials({
-        botToken: payload.botToken,
-        appToken: payload.appToken,
-        signingSecret: payload.signingSecret,
-      });
-      return dependencies.connectionManager.testCredentials(creds);
+    testDraft(payload: z.output<typeof testDraftSchema>, userId?: number) {
+      assertCanManagePlatform(payload.platform, userId);
+      const driver = getImPlatformDriver(payload.platform);
+      if (!driver || !driver.testDraftCredentials) {
+        throw new AppError('Draft credential probing is not supported for this IM platform.', {
+          code: 'IM_PLATFORM_UNSUPPORTED',
+          statusCode: 400,
+        });
+      }
+      return driver.testDraftCredentials(
+        {
+          botToken: payload.botToken,
+          appToken: payload.appToken,
+          signingSecret: payload.signingSecret,
+        },
+        {
+          credentials: dependencies.credentials,
+          overrides: dependencies.driverOverrides?.[payload.platform],
+        },
+      );
     },
 
     bind(connectionId: string, principalUserId: number, payload: z.output<typeof createBindingSchema>) {
       const existing = requireConnection(connectionId);
-      if (existing.platform === 'weixin') {
-        throw new AppError('微信绑定仅在本人扫码后创建。', { code: 'IM_WEIXIN_VERIFIED_IDENTITY_REQUIRED', statusCode: 400 });
+      if (isVerifiedLoginOnlyPlatform(existing.platform)) {
+        const label = platformLabel(existing.platform);
+        throw new AppError(`${label}绑定仅在本人验证登录后自动创建。`, {
+          code: 'IM_VERIFIED_IDENTITY_REQUIRED',
+          statusCode: 400,
+        });
       }
+      if (IS_PLATFORM || !Number.isSafeInteger(principalUserId) || principalUserId <= 0 || !userDb.getUserById(principalUserId)) {
+        throw new AppError('Authenticated user is required.', {
+          code: 'AUTH_USER_REQUIRED',
+          statusCode: 401,
+        });
+      }
+      assertBotActive(existing.bot_id);
       try {
         return dependencies.db.createBinding({
           connectionId,
@@ -390,6 +459,7 @@ export function createImConnectionService(dependencies: {
     },
 
     reset(connectionId: string, conversationId: string) {
+      requireConnection(connectionId);
       const existing = dependencies.db.getConversationById(conversationId);
       if (!existing || existing.connection_id !== connectionId) {
         throw new AppError('IM conversation not found.', {
@@ -403,6 +473,11 @@ export function createImConnectionService(dependencies: {
           statusCode: 409,
         });
       }
+      dependencies.db.resetConversationInboundState(
+        connectionId,
+        existing.canonical_thread_key,
+        'Cleared on conversation reset.',
+      );
       dependencies.db.invalidateConversationById(conversationId);
       return dependencies.db.getConversationById(conversationId);
     },

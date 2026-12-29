@@ -7,8 +7,8 @@ export {
 // botsRoutes: mounted at `/api/bots` in `server/index.ts`.
 export { botsRoutes } from './bots.routes.js';
 
-// createBotsRuntime: composition root facade wired in `server/index.ts`.
-export { createBotsRuntime } from './bots-runtime.service.js';
+// createBotsRuntime & resolveImPermissionCeiling: composition root facade and IM permission ceiling helper.
+export { createBotsRuntime, resolveImPermissionCeiling } from './bots-runtime.service.js';
 export type { BotsRuntime, CreateVerifiedBotSessionInput } from './bots-runtime.service.js';
 
 /**

@@ -32,7 +32,7 @@ import {
 import { setBotSessionTurnHook } from '@/modules/websocket/index.js';
 import type { AnyRecord, LLMProvider } from '@/shared/types.js';
 
-import { installPersistBeforeAckSocketHook } from '../im-connection-manager.service.js';
+import { installPersistBeforeAckSocketHook } from '../im-slack-transport.service.js';
 import type {
   ImOutboundEditInput,
   ImOutboundSendInput,
@@ -259,6 +259,7 @@ test('P1-2, P2-2, P2-3, P2-4: auth revocation blocks all outbound leaks, /bot ne
     imDatabasePath: ':memory:',
     skipRuntimeLock: true,
     previewThrottleMs: 15,
+    plainMessageDebounceMs: 0,
     commandRouterDeps: {
       listProviderSkills: async () => [],
       listCustomCommands: async () => [],
@@ -540,6 +541,621 @@ test('P2-1: completeInboxWithOutbox atomically persists terminal inbox + outbox 
     }
   } finally {
     db.close();
+    closeConnection();
+    if (prevDb === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = prevDb;
+    await fsp.rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('CAS guards block /stop resurrection, recover running+unlaunched rows, and notify on DISPATCH_ERROR/MID_RUN_ERROR', async () => {
+  const prevDb = process.env.DATABASE_PATH;
+  const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'im-cas-rel-'));
+  const workspaceDir = path.join(tempDir, 'ws');
+  await fsp.mkdir(workspaceDir, { recursive: true });
+  closeConnection();
+  process.env.DATABASE_PATH = ':memory:';
+  await initializeDatabase();
+
+  const user = userDb.createUser('cas-owner', 'hash');
+  const userId = Number(user.id);
+  const projectRes = projectsDb.createProjectPath(workspaceDir, 'CAS Project');
+  assert.ok(projectRes.project);
+  const bot = botsService.createBot({
+    projectPath: projectRes.project.project_path,
+    name: 'CAS Bot',
+    defaultProvider: 'claude',
+    permissionMode: 'acceptEdits',
+    soulPrompt: 'Helper',
+  });
+  const botsRuntime = createBotsRuntime({
+    isSessionBusy: () => false,
+    abortSessionRun: async () => true,
+    titleGenerator: null,
+  });
+
+  const posted: Array<{ connectionId: string; markdown: string; targetMessageTs?: string }> = [];
+  const reactions: Array<{ op: 'add' | 'remove'; emoji: string }> = [];
+  let launchCount = 0;
+  let bindingIdToDelete: string | null = null;
+  let dbRef!: ReturnType<typeof createImChannelsModule>['db'];
+
+  const fakeRuntime = {
+    hasRuntime: () => true,
+    hasBackgroundWork: () => false,
+    hasSessionWork: () => false,
+    run: async () => {
+      launchCount += 1;
+      return { terminalStatus: 'completed' };
+    },
+    abort: async () => true,
+    stopBackgroundTask: async () => false,
+    steer: async () => false,
+    askSideQuestion: async () => ({ status: 'done' as const, answer: '' }),
+  };
+
+  const imModule = createImChannelsModule({
+    imDatabasePath: ':memory:',
+    credentialsFilePath: path.join(tempDir, 'creds.json'),
+    skipRuntimeLock: true,
+    installMode: 'git',
+    botsRuntime,
+    previewThrottleMs: 0,
+    runtime: fakeRuntime as unknown as Parameters<typeof createImChannelsModule>[0]['runtime'],
+    transportFactory: ({ connection }) => ({
+      start: async () => {},
+      stop: async () => {},
+      postMessage: async (input: ImOutboundSendInput): Promise<ImOutboundSendResult> => {
+        posted.push({ connectionId: connection.connection_id, markdown: input.markdown });
+        return { ok: true, messageTs: `ts-${posted.length}` };
+      },
+      editMessage: async (input: ImOutboundEditInput): Promise<ImOutboundSendResult> => {
+        posted.push({ connectionId: connection.connection_id, markdown: input.markdown, targetMessageTs: input.messageTs });
+        return { ok: true, messageTs: input.messageTs };
+      },
+      addReaction: async (input: ImReactionInput) => {
+        reactions.push({ op: 'add', emoji: input.emoji });
+        return { ok: true };
+      },
+      removeReaction: async (input: ImReactionInput) => {
+        reactions.push({ op: 'remove', emoji: input.emoji });
+        return { ok: true };
+      },
+    }),
+  });
+  dbRef = imModule.db;
+  assert.equal(imModule.db.initialize().ok, true);
+  imModule.dispatcher.start();
+  setBotSessionTurnHook(botsRuntime.prepareSessionTurn);
+
+  try {
+    const creds = imModule.credentials.saveSlackCredentials({ botToken: 'xoxb-cas', appToken: 'xapp-cas' });
+    const conn = imModule.db.createConnection({
+      platform: 'slack',
+      displayName: 'CAS Slack',
+      externalInstallationId: 'T_CAS:A_CAS',
+      workspaceId: 'T_CAS',
+      botId: bot.botId,
+      credentialRef: creds.credentialRef,
+      credentialMask: creds.credentialMask,
+    });
+    const binding = imModule.db.createBinding({
+      connectionId: conn.connection_id,
+      workspaceId: 'T_CAS',
+      externalUserId: 'U_CAS',
+      principalUserId: userId,
+    });
+    bindingIdToDelete = binding.binding_id;
+    await imModule.connectionManager.startConnection(conn.connection_id);
+
+    // 1) Unit CAS checks on cancelled row
+    const row1 = imModule.db.insertInboxIdempotent({
+      connectionId: conn.connection_id,
+      idempotencyKey: 'ev-cas-1',
+      workspaceId: 'T_CAS',
+      channelId: 'D_CAS',
+      replyThreadTs: null,
+      externalUserId: 'U_CAS',
+      principalUserId: userId,
+      canonicalThreadKey: 'dm:T_CAS:D_CAS:U_CAS',
+      botId: bot.botId,
+      promptText: 'msg1',
+      configVersionAtAccept: 1,
+      expiresAt: Date.now() + 60_000,
+    }).row;
+    const claimed1 = imModule.db.claimNextQueuedInboxBatchForBot(bot.botId);
+    assert.equal(claimed1?.inbox_id, row1.inbox_id);
+    assert.equal(imModule.db.markInboxTerminal(row1.inbox_id, 'cancelled', 'CANCELLED_BY_STOP', 'stopped'), true);
+    assert.equal(imModule.db.setInboxRunId(row1.inbox_id, 'run-late'), false);
+    assert.equal(imModule.db.markInboxEngineLaunched(row1.inbox_id), false);
+    assert.equal(imModule.db.requeueInbox(row1.inbox_id), false);
+    assert.equal(imModule.db.markInboxTerminal(row1.inbox_id, 'failed', 'X', 'late'), false);
+    assert.equal(
+      imModule.db.completeInboxWithOutbox({
+        inboxId: row1.inbox_id,
+        status: 'completed',
+        outboxItems: [{
+          connectionId: conn.connection_id,
+          segmentKey: 'final:0',
+          channelId: 'D_CAS',
+          threadTs: null,
+          externalUserId: 'U_CAS',
+          principalUserId: userId,
+          contentMarkdown: 'should not exist',
+        }],
+      }),
+      false,
+    );
+    assert.equal(imModule.db.getInboxById(row1.inbox_id)?.status, 'cancelled');
+    assert.equal(imModule.db.listOutboxByInboxId(row1.inbox_id).length, 0);
+
+    // 2) recoverAfterRestart closes running + engine_launched=0 window (unexpired & expired)
+    const unexp = imModule.db.insertInboxIdempotent({
+      connectionId: conn.connection_id,
+      idempotencyKey: 'ev-run0-live',
+      workspaceId: 'T_CAS',
+      channelId: 'D_CAS',
+      replyThreadTs: null,
+      externalUserId: 'U_CAS',
+      principalUserId: userId,
+      canonicalThreadKey: 'dm:T_CAS:D_CAS:LIVE',
+      botId: bot.botId,
+      promptText: 'live',
+      configVersionAtAccept: 1,
+      expiresAt: Date.now() + 60_000,
+    }).row;
+    const exp = imModule.db.insertInboxIdempotent({
+      connectionId: conn.connection_id,
+      idempotencyKey: 'ev-run0-exp',
+      workspaceId: 'T_CAS',
+      channelId: 'D_CAS',
+      replyThreadTs: null,
+      externalUserId: 'U_CAS',
+      principalUserId: userId,
+      canonicalThreadKey: 'dm:T_CAS:D_CAS:EXP',
+      botId: bot.botId,
+      promptText: 'expired',
+      configVersionAtAccept: 1,
+      expiresAt: Date.now() - 1000,
+    }).row;
+    imModule.db.claimNextQueuedInboxBatchForBot(bot.botId);
+    imModule.db.setInboxRunId(unexp.inbox_id, 'run-unexp');
+    imModule.db.claimNextQueuedInboxBatchForBot(bot.botId);
+    imModule.db.setInboxRunId(exp.inbox_id, 'run-exp');
+
+    const recovered = imModule.db.recoverAfterRestart(Date.now());
+    assert.equal(recovered.requeued.some((r) => r.inbox_id === unexp.inbox_id), true);
+    assert.equal(recovered.expiredCancelled.some((r) => r.inbox_id === exp.inbox_id), true);
+    assert.equal(imModule.db.getInboxById(unexp.inbox_id)?.status, 'queued');
+    assert.equal(imModule.db.getInboxById(unexp.inbox_id)?.run_id, null);
+    assert.equal(imModule.db.getInboxById(exp.inbox_id)?.status, 'cancelled');
+    assert.equal(imModule.db.hasUnsettledInboxForConversation(conn.connection_id, 'dm:T_CAS:D_CAS:EXP'), false);
+    // Clean up unexpired row so later dispatcher tests start empty
+    imModule.db.markInboxTerminal(unexp.inbox_id, 'cancelled', 'TEST_CLEANUP', 'done');
+
+    // 3) DISPATCH_ERROR (pre-launch exception) sends terminal_notice and marks failed
+    const preRow = imModule.db.insertInboxIdempotent({
+      connectionId: conn.connection_id,
+      idempotencyKey: 'ev-dispatch-err',
+      workspaceId: 'T_CAS',
+      channelId: 'D_CAS',
+      replyThreadTs: null,
+      sourceMessageTs: '1700.1',
+      externalUserId: 'U_CAS',
+      principalUserId: userId,
+      canonicalThreadKey: 'dm:T_CAS:D_CAS:U_CAS',
+      botId: bot.botId,
+      promptText: 'boom before launch',
+      configVersionAtAccept: 1,
+      expiresAt: Date.now() + 60_000,
+    }).row;
+    setBotSessionTurnHook(async () => {
+      throw new Error('prepare failed');
+    });
+    await imModule.dispatcher.drainBot(bot.botId);
+    setBotSessionTurnHook(botsRuntime.prepareSessionTurn);
+    const preAfter = imModule.db.getInboxById(preRow.inbox_id);
+    assert.equal(preAfter?.status, 'failed');
+    assert.equal(preAfter?.error_code, 'DISPATCH_ERROR');
+    await waitUntil(() => posted.some((p) => p.markdown.includes('派发消息时发生异常')));
+    await waitUntil(() => reactions.some((r) => r.op === 'add' && r.emoji === 'x'));
+    assert.equal(launchCount, 0);
+
+    // 4) MID_RUN_ERROR (post-launch exception) marks needs_reconciliation, removes thinking_face, adds x, sends notice
+    posted.length = 0;
+    reactions.length = 0;
+    const origCompleteInbox = imModule.db.completeInboxWithOutbox.bind(imModule.db);
+    let throwOncePostLaunch = false;
+    imModule.db.completeInboxWithOutbox = (...args) => {
+      if (throwOncePostLaunch) {
+        throwOncePostLaunch = false;
+        throw new Error('simulated mid-run crash');
+      }
+      return origCompleteInbox(...args);
+    };
+    const origRun = fakeRuntime.run;
+    fakeRuntime.run = async () => {
+      launchCount += 1;
+      throwOncePostLaunch = true;
+      return { terminalStatus: 'completed' };
+    };
+    const midRow = imModule.db.insertInboxIdempotent({
+      connectionId: conn.connection_id,
+      idempotencyKey: 'ev-mid-err',
+      workspaceId: 'T_CAS',
+      channelId: 'D_CAS',
+      replyThreadTs: null,
+      sourceMessageTs: '1700.2',
+      externalUserId: 'U_CAS',
+      principalUserId: userId,
+      canonicalThreadKey: 'dm:T_CAS:D_CAS:U_CAS',
+      botId: bot.botId,
+      promptText: 'boom mid run',
+      configVersionAtAccept: 1,
+      expiresAt: Date.now() + 60_000,
+    }).row;
+    await imModule.dispatcher.drainBot(bot.botId);
+    const midAfter = imModule.db.getInboxById(midRow.inbox_id);
+    assert.equal(midAfter?.status, 'needs_reconciliation');
+    assert.equal(midAfter?.error_code, 'MID_RUN_ERROR');
+    await waitUntil(() => posted.some((p) => p.markdown.includes('运行中途发生异常')));
+    await waitUntil(() => reactions.some((r) => r.op === 'remove' && r.emoji === 'thinking_face'));
+    await waitUntil(() => reactions.some((r) => r.op === 'add' && r.emoji === 'x'));
+
+    // 5) MID_RUN_ERROR after unbind sends NO notice and clears reaction
+    posted.length = 0;
+    reactions.length = 0;
+    fakeRuntime.run = async () => {
+      launchCount += 1;
+      if (bindingIdToDelete) {
+        const conns = dbRef.listConnectionsByBotId(bot.botId);
+        dbRef.deleteBinding(conns[0]!.connection_id, bindingIdToDelete);
+      }
+      throwOncePostLaunch = true;
+      return { terminalStatus: 'completed' };
+    };
+    const midUnbound = imModule.db.insertInboxIdempotent({
+      connectionId: conn.connection_id,
+      idempotencyKey: 'ev-mid-unbind',
+      workspaceId: 'T_CAS',
+      channelId: 'D_CAS',
+      replyThreadTs: null,
+      sourceMessageTs: '1700.3',
+      externalUserId: 'U_CAS',
+      principalUserId: userId,
+      canonicalThreadKey: 'dm:T_CAS:D_CAS:U_CAS',
+      botId: bot.botId,
+      promptText: 'boom after unbind',
+      configVersionAtAccept: 1,
+      expiresAt: Date.now() + 60_000,
+    }).row;
+    await imModule.dispatcher.drainBot(bot.botId);
+    imModule.db.completeInboxWithOutbox = origCompleteInbox;
+    fakeRuntime.run = origRun;
+    assert.equal(imModule.db.getInboxById(midUnbound.inbox_id)?.status, 'needs_reconciliation');
+    assert.equal(imModule.db.listOutboxByInboxId(midUnbound.inbox_id).length, 0);
+    assert.equal(posted.length, 0);
+    assert.equal(reactions.some((r) => r.op === 'add' && r.emoji === 'x'), false);
+  } finally {
+    setBotSessionTurnHook(null);
+    await imModule.shutdown();
+    botsRuntime.shutdown();
+    closeConnection();
+    if (prevDb === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = prevDb;
+    await fsp.rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('fair scheduling skips busy conversation without starving sibling or inflating attempts; outbox handles 429 window, final:* cascade, and cross-connection concurrency', async () => {
+  const prevDb = process.env.DATABASE_PATH;
+  const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'im-fair-outbox-'));
+  const workspaceDir = path.join(tempDir, 'ws');
+  await fsp.mkdir(workspaceDir, { recursive: true });
+  closeConnection();
+  process.env.DATABASE_PATH = ':memory:';
+  await initializeDatabase();
+
+  const user = userDb.createUser('fair-owner', 'hash');
+  const userId = Number(user.id);
+  const projectRes = projectsDb.createProjectPath(workspaceDir, 'Fair Project');
+  assert.ok(projectRes.project);
+  const bot = botsService.createBot({
+    projectPath: projectRes.project.project_path,
+    name: 'Fair Bot',
+    defaultProvider: 'claude',
+    permissionMode: 'acceptEdits',
+    soulPrompt: 'Helper',
+  });
+  const botsRuntime = createBotsRuntime({
+    isSessionBusy: () => false,
+    abortSessionRun: async () => true,
+    titleGenerator: null,
+  });
+
+  let busySessionId: string | null = null;
+  const executedPrompts: string[] = [];
+  let postBehavior: (connId: string, input: ImOutboundSendInput) => Promise<ImOutboundSendResult> =
+    async () => ({ ok: true, messageTs: 'ok' });
+
+    const fakeRuntime = {
+    hasRuntime: () => true,
+    hasBackgroundWork: () => false,
+    hasSessionWork: (sessionId: string) => sessionId === busySessionId,
+    run: async (
+      provider: LLMProvider,
+      command: string,
+      _opts: AnyRecord,
+      writer: { send: (msg: unknown) => void },
+    ) => {
+      executedPrompts.push(command);
+      writer.send({
+        kind: 'text',
+        role: 'assistant',
+        provider,
+        id: `row-${executedPrompts.length}`,
+        content: `Echo: ${command}`,
+        timestamp: new Date().toISOString(),
+      });
+      return { terminalStatus: 'completed' };
+    },
+    abort: async () => true,
+    stopBackgroundTask: async () => false,
+    steer: async () => false,
+    askSideQuestion: async () => ({ status: 'done' as const, answer: '' }),
+  };
+
+  const imModule = createImChannelsModule({
+    imDatabasePath: ':memory:',
+    credentialsFilePath: path.join(tempDir, 'creds.json'),
+    skipRuntimeLock: true,
+    installMode: 'git',
+    botsRuntime,
+    previewThrottleMs: 0,
+    outboxRateLimitMaxWindowMs: 80,
+    runtime: fakeRuntime as unknown as Parameters<typeof createImChannelsModule>[0]['runtime'],
+    transportFactory: ({ connection }) => ({
+      start: async () => {},
+      stop: async () => {},
+      postMessage: async (input: ImOutboundSendInput) => postBehavior(connection.connection_id, input),
+      editMessage: async (input: ImOutboundEditInput) => ({ ok: true, messageTs: input.messageTs }),
+      addReaction: async () => ({ ok: true }),
+      removeReaction: async () => ({ ok: true }),
+    }),
+  });
+  setBotSessionTurnHook(botsRuntime.prepareSessionTurn);
+  assert.equal(imModule.db.initialize().ok, true);
+
+  try {
+    const credsA = imModule.credentials.saveSlackCredentials({ botToken: 'xoxb-a', appToken: 'xapp-a' });
+    const credsB = imModule.credentials.saveSlackCredentials({ botToken: 'xoxb-b', appToken: 'xapp-b' });
+    const connA = imModule.db.createConnection({
+      platform: 'slack', displayName: 'Conn A', externalInstallationId: 'TA:A',
+      workspaceId: 'TA', botId: bot.botId, credentialRef: credsA.credentialRef, credentialMask: 'm',
+    });
+    const connB = imModule.db.createConnection({
+      platform: 'slack', displayName: 'Conn B', externalInstallationId: 'TB:B',
+      workspaceId: 'TB', botId: bot.botId, credentialRef: credsB.credentialRef, credentialMask: 'm',
+    });
+    imModule.db.createBinding({ connectionId: connA.connection_id, workspaceId: 'TA', externalUserId: 'UA', principalUserId: userId });
+    imModule.db.createBinding({ connectionId: connB.connection_id, workspaceId: 'TB', externalUserId: 'UB', principalUserId: userId });
+    await imModule.connectionManager.startConnection(connA.connection_id);
+    await imModule.connectionManager.startConnection(connB.connection_id);
+
+    // 1) Fair scheduling across conversations A (busy) and B (idle)
+    const convASession = botsRuntime.createVerifiedBotSession({ botId: bot.botId, provider: 'claude', sessionName: 'A' });
+    imModule.db.createConversation({
+      connectionId: connA.connection_id, workspaceId: 'TA', channelId: 'DA',
+      conversationKind: 'dm', canonicalThreadKey: 'dm:TA:DA:UA', botId: bot.botId, sessionId: convASession.sessionId,
+    });
+    busySessionId = convASession.sessionId;
+    const rowA1 = imModule.db.insertInboxIdempotent({
+      connectionId: connA.connection_id, idempotencyKey: 'ev-a1', workspaceId: 'TA', channelId: 'DA',
+      replyThreadTs: null, externalUserId: 'UA', principalUserId: userId, canonicalThreadKey: 'dm:TA:DA:UA',
+      botId: bot.botId, promptText: 'A1', configVersionAtAccept: 1, expiresAt: Date.now() + 60_000,
+    }).row;
+    // Seal A1's barrier so A1 and A2 stay distinct queued items, proving FIFO ordering within conversation A.
+    imModule.db.sealConversationCoalesceBarrier(connA.connection_id, 'dm:TA:DA:UA');
+    const rowA2 = imModule.db.insertInboxIdempotent({
+      connectionId: connA.connection_id, idempotencyKey: 'ev-a2', workspaceId: 'TA', channelId: 'DA',
+      replyThreadTs: null, externalUserId: 'UA', principalUserId: userId, canonicalThreadKey: 'dm:TA:DA:UA',
+      botId: bot.botId, promptText: 'A2', configVersionAtAccept: 1, expiresAt: Date.now() + 60_000,
+    }).row;
+    const rowB1 = imModule.db.insertInboxIdempotent({
+      connectionId: connB.connection_id, idempotencyKey: 'ev-b1', workspaceId: 'TB', channelId: 'DB',
+      replyThreadTs: null, externalUserId: 'UB', principalUserId: userId, canonicalThreadKey: 'dm:TB:DB:UB',
+      botId: bot.botId, promptText: 'B1', configVersionAtAccept: 1, expiresAt: Date.now() + 60_000,
+    }).row;
+
+    await imModule.dispatcher.drainBot(bot.botId);
+    assert.equal(imModule.db.getInboxById(rowB1.inbox_id)?.status, 'completed');
+    assert.equal(imModule.db.getInboxById(rowA1.inbox_id)?.status, 'queued');
+    assert.equal(imModule.db.getInboxById(rowA1.inbox_id)?.attempt_count, 0);
+    assert.equal(imModule.db.getInboxById(rowA2.inbox_id)?.status, 'queued');
+
+    // Once A becomes idle, A1/A2 run in strict FIFO order
+    busySessionId = null;
+    await imModule.dispatcher.drainBot(bot.botId);
+    assert.equal(imModule.db.getInboxById(rowA1.inbox_id)?.status, 'completed');
+    assert.equal(imModule.db.getInboxById(rowA2.inbox_id)?.status, 'completed');
+    await waitUntil(() => imModule.db.listOutboxByInboxId(rowA2.inbox_id)[0]?.status === 'sent');
+    await imModule.dispatcher.processOutboxOnce();
+
+    // 2) Outbox 429 independent backoff + max age window fallback
+    const rlInbox = imModule.db.insertInboxIdempotent({
+      connectionId: connA.connection_id, idempotencyKey: 'ev-rl', workspaceId: 'TA', channelId: 'DA',
+      replyThreadTs: null, externalUserId: 'UA', principalUserId: userId, canonicalThreadKey: 'dm:TA:DA:UA',
+      botId: bot.botId, promptText: 'rl', configVersionAtAccept: 1, expiresAt: Date.now() + 60_000,
+    }).row;
+    imModule.db.completeInboxWithOutbox({
+      inboxId: rlInbox.inbox_id,
+      status: 'completed',
+      outboxItems: [{
+        connectionId: connA.connection_id, segmentKey: 'final:0', channelId: 'DA', threadTs: null,
+        externalUserId: 'UA', principalUserId: userId, contentMarkdown: 'rate limited msg',
+      }],
+    });
+    let rlAttempts = 0;
+    postBehavior = async () => {
+      rlAttempts += 1;
+      if (rlAttempts <= 10) {
+        return { ok: false, rateLimited: true, retryAfterMs: 1, error: 'rate_limited' };
+      }
+      return { ok: true, messageTs: 'rl-sent' };
+    };
+    // Direct unit check with decrementAttemptCount + processOutboxOnce
+    const outItem = imModule.db.listOutboxByInboxId(rlInbox.inbox_id)[0]!;
+    for (let i = 0; i < 10; i += 1) {
+      imModule.db.claimDueOutbox(1, Date.now() + 10_000, connA.connection_id);
+      imModule.db.scheduleOutboxRetry(outItem.outbox_id, Date.now() - 1, 'rate_limited', false, { decrementAttemptCount: true });
+    }
+    assert.equal(imModule.db.listOutboxByInboxId(rlInbox.inbox_id)[0]?.attempt_count, 0);
+    // Now real dispatcher call hits 11th attempt (succeeds)
+    rlAttempts = 10;
+    await imModule.dispatcher.processOutboxOnce();
+    await waitUntil(() => imModule.db.listOutboxByInboxId(rlInbox.inbox_id)[0]?.status === 'sent');
+
+    // Exceeding outboxRateLimitMaxWindowMs (80ms) turns rateLimited into failed_permanent
+    const rlExpInbox = imModule.db.insertInboxIdempotent({
+      connectionId: connA.connection_id, idempotencyKey: 'ev-rl-exp', workspaceId: 'TA', channelId: 'DA',
+      replyThreadTs: null, externalUserId: 'UA', principalUserId: userId, canonicalThreadKey: 'dm:TA:DA:UA',
+      botId: bot.botId, promptText: 'rl-exp', configVersionAtAccept: 1, expiresAt: Date.now() + 60_000,
+    }).row;
+    imModule.db.completeInboxWithOutbox({
+      inboxId: rlExpInbox.inbox_id,
+      status: 'completed',
+      outboxItems: [{
+        connectionId: connA.connection_id, segmentKey: 'final:0', channelId: 'DA', threadTs: null,
+        externalUserId: 'UA', principalUserId: userId, contentMarkdown: 'will expire',
+      }],
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    postBehavior = async () => ({ ok: false, rateLimited: true, retryAfterMs: 1, error: 'rate_limited' });
+    await imModule.dispatcher.processOutboxOnce();
+    assert.equal(imModule.db.listOutboxByInboxId(rlExpInbox.inbox_id)[0]?.status, 'failed_permanent');
+
+    // 3) 3-segment final:0/1/2 permanent failure cancels final:1/2 & sends 1 delivery_incomplete_notice
+    const segInbox = imModule.db.insertInboxIdempotent({
+      connectionId: connA.connection_id, idempotencyKey: 'ev-seg', workspaceId: 'TA', channelId: 'DA',
+      replyThreadTs: null, externalUserId: 'UA', principalUserId: userId, canonicalThreadKey: 'dm:TA:DA:UA',
+      botId: bot.botId, promptText: 'seg', configVersionAtAccept: 1, expiresAt: Date.now() + 60_000,
+    }).row;
+    imModule.db.completeInboxWithOutbox({
+      inboxId: segInbox.inbox_id,
+      status: 'completed',
+      outboxItems: [
+        { connectionId: connA.connection_id, segmentKey: 'final:0', channelId: 'DA', threadTs: null, externalUserId: 'UA', principalUserId: userId, contentMarkdown: 'part 0' },
+        { connectionId: connA.connection_id, segmentKey: 'final:1', channelId: 'DA', threadTs: null, externalUserId: 'UA', principalUserId: userId, contentMarkdown: 'part 1' },
+        { connectionId: connA.connection_id, segmentKey: 'final:2', channelId: 'DA', threadTs: null, externalUserId: 'UA', principalUserId: userId, contentMarkdown: 'part 2' },
+      ],
+    });
+    const deliveredTexts: string[] = [];
+    postBehavior = async (_c, input) => {
+      if (input.markdown === 'part 0') {
+        return { ok: false, rateLimited: false, permanent: true, error: 'msg_too_long' };
+      }
+      deliveredTexts.push(input.markdown);
+      return { ok: true, messageTs: 'notice-ts' };
+    };
+    await imModule.dispatcher.processOutboxOnce();
+    const segRows = imModule.db.listOutboxByInboxId(segInbox.inbox_id);
+    assert.equal(segRows.find((r) => r.segment_key === 'final:0')?.status, 'failed_permanent');
+    assert.equal(segRows.find((r) => r.segment_key === 'final:1')?.status, 'cancelled');
+    assert.equal(segRows.find((r) => r.segment_key === 'final:2')?.status, 'cancelled');
+    assert.equal(segRows.filter((r) => r.segment_key === 'delivery_incomplete_notice').length, 1);
+    assert.equal(deliveredTexts.length, 1);
+    assert.equal(deliveredTexts[0]?.includes('部分回复分段投递失败'), true);
+
+    // Channel unreachable error (invalid_auth) suppresses delivery_incomplete_notice
+    const authFailInbox = imModule.db.insertInboxIdempotent({
+      connectionId: connA.connection_id, idempotencyKey: 'ev-auth-fail', workspaceId: 'TA', channelId: 'DA',
+      replyThreadTs: null, externalUserId: 'UA', principalUserId: userId, canonicalThreadKey: 'dm:TA:DA:UA',
+      botId: bot.botId, promptText: 'auth', configVersionAtAccept: 1, expiresAt: Date.now() + 60_000,
+    }).row;
+    imModule.db.completeInboxWithOutbox({
+      inboxId: authFailInbox.inbox_id,
+      status: 'completed',
+      outboxItems: [
+        { connectionId: connA.connection_id, segmentKey: 'final:0', channelId: 'DA', threadTs: null, externalUserId: 'UA', principalUserId: userId, contentMarkdown: 'a0' },
+        { connectionId: connA.connection_id, segmentKey: 'final:1', channelId: 'DA', threadTs: null, externalUserId: 'UA', principalUserId: userId, contentMarkdown: 'a1' },
+      ],
+    });
+    postBehavior = async () => ({ ok: false, rateLimited: false, permanent: true, error: 'invalid_auth' });
+    await imModule.dispatcher.processOutboxOnce();
+    const authFailRows = imModule.db.listOutboxByInboxId(authFailInbox.inbox_id);
+    assert.equal(authFailRows.find((r) => r.segment_key === 'final:1')?.status, 'cancelled');
+    assert.equal(authFailRows.some((r) => r.segment_key === 'delivery_incomplete_notice'), false);
+
+    // progress:0 failing permanently does NOT cancel final:0
+    const progInbox = imModule.db.insertInboxIdempotent({
+      connectionId: connA.connection_id, idempotencyKey: 'ev-prog', workspaceId: 'TA', channelId: 'DA',
+      replyThreadTs: null, externalUserId: 'UA', principalUserId: userId, canonicalThreadKey: 'dm:TA:DA:UA',
+      botId: bot.botId, promptText: 'prog', configVersionAtAccept: 1, expiresAt: Date.now() + 60_000,
+    }).row;
+    imModule.db.enqueueOutboxIdempotent({
+      inboxId: progInbox.inbox_id, connectionId: connA.connection_id, segmentKey: 'progress:0',
+      channelId: 'DA', threadTs: null, externalUserId: 'UA', principalUserId: userId, contentMarkdown: 'progress text',
+    });
+    imModule.db.completeInboxWithOutbox({
+      inboxId: progInbox.inbox_id,
+      status: 'completed',
+      outboxItems: [
+        { connectionId: connA.connection_id, segmentKey: 'final:0', channelId: 'DA', threadTs: null, externalUserId: 'UA', principalUserId: userId, contentMarkdown: 'final text' },
+      ],
+    });
+    postBehavior = async (_c, input) => (
+      input.markdown === 'progress text'
+        ? { ok: false, rateLimited: false, permanent: true, error: 'progress_failed' }
+        : { ok: true, messageTs: 'final-ok' }
+    );
+    await imModule.dispatcher.processOutboxOnce();
+    const progRows = imModule.db.listOutboxByInboxId(progInbox.inbox_id);
+    assert.equal(progRows.find((r) => r.segment_key === 'progress:0')?.status, 'failed_permanent');
+    assert.equal(progRows.find((r) => r.segment_key === 'final:0')?.status, 'sent');
+
+    // 4) Cross-connection concurrency: Conn A hanging never blocks Conn B; same-conn order stays strict
+    const hangInbox = imModule.db.insertInboxIdempotent({
+      connectionId: connA.connection_id, idempotencyKey: 'ev-hang', workspaceId: 'TA', channelId: 'DA',
+      replyThreadTs: null, externalUserId: 'UA', principalUserId: userId, canonicalThreadKey: 'dm:TA:DA:UA',
+      botId: bot.botId, promptText: 'hang', configVersionAtAccept: 1, expiresAt: Date.now() + 60_000,
+    }).row;
+    const fastInbox = imModule.db.insertInboxIdempotent({
+      connectionId: connB.connection_id, idempotencyKey: 'ev-fast', workspaceId: 'TB', channelId: 'DB',
+      replyThreadTs: null, externalUserId: 'UB', principalUserId: userId, canonicalThreadKey: 'dm:TB:DB:UB',
+      botId: bot.botId, promptText: 'fast', configVersionAtAccept: 1, expiresAt: Date.now() + 60_000,
+    }).row;
+    imModule.db.completeInboxWithOutbox({
+      inboxId: hangInbox.inbox_id, status: 'completed',
+      outboxItems: [{ connectionId: connA.connection_id, segmentKey: 'final:0', channelId: 'DA', threadTs: null, externalUserId: 'UA', principalUserId: userId, contentMarkdown: 'slow A' }],
+    });
+    imModule.db.completeInboxWithOutbox({
+      inboxId: fastInbox.inbox_id, status: 'completed',
+      outboxItems: [
+        { connectionId: connB.connection_id, segmentKey: 'final:0', channelId: 'DB', threadTs: null, externalUserId: 'UB', principalUserId: userId, contentMarkdown: 'fast B0' },
+        { connectionId: connB.connection_id, segmentKey: 'final:1', channelId: 'DB', threadTs: null, externalUserId: 'UB', principalUserId: userId, contentMarkdown: 'fast B1' },
+      ],
+    });
+    let releaseHang!: () => void;
+    const bOrder: string[] = [];
+    postBehavior = async (connId, input) => {
+      if (connId === connA.connection_id) {
+        await new Promise<void>((r) => { releaseHang = r; });
+        return { ok: true, messageTs: 'a-done' };
+      }
+      bOrder.push(input.markdown);
+      return { ok: true, messageTs: `b-${bOrder.length}` };
+    };
+    const workerPromise = imModule.dispatcher.processOutboxOnce();
+    await waitUntil(() => bOrder.length === 2);
+    assert.deepEqual(bOrder, ['fast B0', 'fast B1']);
+    assert.equal(imModule.db.listOutboxByInboxId(hangInbox.inbox_id)[0]?.status, 'sending');
+    releaseHang();
+    await workerPromise;
+    assert.equal(imModule.db.listOutboxByInboxId(hangInbox.inbox_id)[0]?.status, 'sent');
+  } finally {
+    setBotSessionTurnHook(null);
+    await imModule.shutdown();
+    botsRuntime.shutdown();
     closeConnection();
     if (prevDb === undefined) delete process.env.DATABASE_PATH;
     else process.env.DATABASE_PATH = prevDb;

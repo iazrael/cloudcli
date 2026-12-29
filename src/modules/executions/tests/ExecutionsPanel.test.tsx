@@ -31,15 +31,17 @@ vi.mock('@/shared/api', () => ({
   } },
 }));
 
-it('renders the effort short label in the provider · model chip when dispatched with effort', async () => {
+it('renders the provider logo and effort short label in the model chip when dispatched with effort', async () => {
   vi.spyOn(api.executions, 'list').mockResolvedValueOnce(Response.json({ tasks: [
     { taskId: 'eff', state: 'running', provider: 'zcode', model: 'GLM-5.3-Flash', effort: 'medium', promptPreview: 'with effort' },
     { taskId: 'plain', state: 'running', provider: 'zcode', model: 'GLM-5.3-Flash', promptPreview: 'no effort' },
   ] }));
   render(<ExecutionsPanel projectPath="/repo" />);
-  expect(await screen.findByText('zcode · GLM-5.3-Flash · Med')).toBeTruthy();
-  // Dispatched without effort: the chip stays provider · model only.
-  expect(screen.getByText('zcode · GLM-5.3-Flash')).toBeTruthy();
+  expect(await screen.findByText('GLM-5.3-Flash · Med')).toBeTruthy();
+  // Dispatched without effort: the chip stays model only, paired with the provider icon.
+  expect(screen.getByText('GLM-5.3-Flash')).toBeTruthy();
+  expect(screen.getAllByRole('img', { name: 'ZCode' })).toHaveLength(2);
+  expect(screen.queryByText(/zcode\s*·/i)).toBeNull();
 });
 
 it('drops the stop-confirmation copy and flags unverified finished tasks with a warning color', async () => {
@@ -172,4 +174,52 @@ it('surfaces callback retry failures through the shared feedback line', async ()
   render(<CrossProjectExecutionHarness />);
   fireEvent.click(await screen.findByText('execution.retry'));
   expect(await screen.findByText('execution.actionFailed')).toBeTruthy();
+});
+
+it('collapses non-empty git diff lists by default and toggles on click while keeping empty summaries static', async () => {
+  vi.spyOn(api.executions, 'list').mockResolvedValueOnce(Response.json({ tasks: [
+    {
+      taskId: 'with-diff',
+      state: 'succeeded',
+      stopConfirmed: true,
+      provider: 'codex',
+      summary: {
+        headCommitSha: 'cf52886b1234',
+        commitsAhead: 2,
+        uncommittedFilesCount: 0,
+        diffStat: 'server/a.ts | 10 +++++\nserver/b.ts | 2 +-',
+        responseExcerpt: '',
+      },
+    },
+    {
+      taskId: 'empty-diff',
+      state: 'succeeded',
+      stopConfirmed: true,
+      provider: 'codex',
+      summary: {
+        headCommitSha: 'dccc95e91234',
+        commitsAhead: 0,
+        uncommittedFilesCount: 0,
+        diffStat: '   ',
+        responseExcerpt: '',
+      },
+    },
+  ] }));
+  render(<ExecutionsPanel projectPath="/repo" />);
+
+  const toggle = await screen.findByRole('button', { name: /HEAD: cf52886b/ });
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByText(/server\/a\.ts/)).toBeNull();
+
+  // Empty/whitespace diff list renders as a static summary without a toggle button.
+  expect(screen.getByText(/HEAD: dccc95e9/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /HEAD: dccc95e9/ })).toBeNull();
+
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByText(/server\/a\.ts/)).toBeTruthy();
+
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByText(/server\/a\.ts/)).toBeNull();
 });

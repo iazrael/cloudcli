@@ -77,7 +77,7 @@ type BotFormModalProps = {
   onProjectCreated?: (project: Project) => void;
   /** Invoked in edit mode when the user chooses to refine the Bot's persona conversationally. */
   onTunePersona?: () => void;
-  /** Invoked in edit mode when the user chooses to inspect or edit `<workspace>/AGENTS.md` in the editor. */
+  /** Invoked in edit mode when the user chooses to inspect or edit `<workspace>/.bot/AGENTS.md` in the editor. */
   onOpenAgentsFile?: () => void;
 };
 
@@ -786,7 +786,7 @@ function BotFormModalContent({
                   {permissionSection}
                 </section>
 
-                {/* Group 3: Persona & AGENTS.md quick card */}
+                {/* Group 3: Persona & .bot/AGENTS.md quick card */}
                 <section className="space-y-2.5 rounded-xl border border-border/75 bg-muted/15 p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
@@ -795,7 +795,7 @@ function BotFormModalContent({
                       </span>
                       <span className="inline-flex items-center gap-1 rounded bg-background px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground ring-1 ring-border/60">
                         <FileText className="h-2.5 w-2.5" />
-                        AGENTS.md
+                        .bot/AGENTS.md
                       </span>
                       {personaSummaryText.length > 0 && (
                         <span className="text-[11px] tabular-nums text-muted-foreground">

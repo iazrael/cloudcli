@@ -12,7 +12,7 @@ function fixture(login: Login) {
   const saves: unknown[] = [];
   const deps = {
     canManage: () => true, loadLogin: async () => login,
-    db: {createWeixinOwnerConnection: () => ({connection_id:'connection',enabled:0})},
+    db: {createVerifiedOwnerConnection: () => ({connection_id:'connection',enabled:0})},
     credentials: {saveWeixinCredentials: (v: unknown) => { saves.push(v); return {credentialRef:'ref',credentialMask:'***'}; }},
     connectionManager: {},
   };
@@ -96,7 +96,7 @@ test('Bot settings HTTP flow rejects absent identity, isolates QR, and consumes 
       listConnectionsByBotId: () => ['first', 'second'].map(connection_id => ({
         connection_id, platform: 'weixin', allowed_channel_ids_json: '[]',
       })),
-      createWeixinOwnerConnection: () => ({ connection_id: 'created', enabled: 0 }),
+      createVerifiedOwnerConnection: () => ({ connection_id: 'created', enabled: 0 }),
     },
     credentials:{saveWeixinCredentials:()=>{saves++; return {credentialRef:'private',credentialMask:'***'};}},
     connectionManager:{}, weixinLogin:{loadLogin:async()=>login,canManage:()=>true},

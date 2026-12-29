@@ -20,21 +20,30 @@ const RULES = [
     code: ['server/modules/websocket/', 'src/modules/chat/'],
   },
   {
-    doc: 'docs/core/frontend.md',
-    code: ['src/shared/'],
-  },
-  {
     doc: 'docs/core/overview.md',
     code: [
       'server/index.ts',
       'server/load-env.ts',
       'server/modules/database/schema.ts',
       'server/modules/database/migrations.ts',
+      'server/modules/system/',
+      'server/modules/voice/',
+      'server/modules/local-proxy/',
+      'server/modules/file-tree/',
+      'server/modules/user/',
     ],
   },
   {
+    doc: 'docs/core/frontend.md',
+    code: ['src/shared/', 'src/modules/settings/', 'src/modules/version-upgrade/', 'src/modules/sidebar/'],
+  },
+  {
     doc: 'docs/core/bots.md',
-    code: ['server/modules/bots/', 'server/modules/im-channels/', 'src/modules/bots/'],
+    code: ['server/modules/bots/', 'src/modules/bots/'],
+  },
+  {
+    doc: 'docs/core/im-channels.md',
+    code: ['server/modules/im-channels/'],
   },
   {
     doc: 'docs/core/scheduling.md',
@@ -59,8 +68,8 @@ const files = stagedFiles();
 if (files.length === 0) process.exit(0);
 
 const missing = RULES.filter((rule) => {
-  const codeTouched = files.some(
-    (file) => file === rule.code || rule.code.some((prefix) => file.startsWith(prefix)),
+  const codeTouched = files.some((file) =>
+    rule.code.some((prefix) => file === prefix || file.startsWith(prefix)),
   );
   return codeTouched && !files.includes(rule.doc);
 });

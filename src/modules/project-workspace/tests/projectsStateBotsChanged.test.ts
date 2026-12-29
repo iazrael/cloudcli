@@ -68,13 +68,13 @@ test('forwards bots_changed websocket frames to window BOTS_CHANGED_EVENT with b
     subscriber.listener({
       kind: 'bots_changed',
       botId: 'bot-afei',
-      reason: 'workspace_file:STATE.md',
+      reason: 'workspace_file:.bot/MEMORY.md',
       timestamp: '2026-12-22T10:00:00.000Z',
     });
 
     assert.deepEqual(receivedDetails, [{
       botId: 'bot-afei',
-      reason: 'workspace_file:STATE.md',
+      reason: 'workspace_file:.bot/MEMORY.md',
     }]);
   } finally {
     window.removeEventListener(BOTS_CHANGED_EVENT, onBotsChanged);

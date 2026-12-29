@@ -19,6 +19,7 @@ import type {
   BotMemoryCategory,
   BotMemoryDreamService,
   BotMemoryTier,
+  BotMetricsWindowDays,
 } from '@/shared/types.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
 
@@ -53,7 +54,13 @@ import {
   getBotExternalMemoryStatus,
   testBotExternalMemoryConnection,
 } from './bot-memory-manager.service.js';
+import { getBotMetrics } from './bot-telemetry.service.js';
 import { botsService } from './bots.service.js';
+
+const botMetricsQuerySchema = z.object({
+  days: z.enum(['7', '30', '90']).optional(),
+  botId: z.string().trim().min(1).max(128).optional(),
+});
 
 const VALID_TIERS: ReadonlySet<BotMemoryTier> = new Set(['episodic', 'semantic']);
 const VALID_CATEGORIES: ReadonlySet<BotMemoryCategory> = new Set([
@@ -66,6 +73,7 @@ const VALID_ACTIVITY_TYPES: ReadonlySet<BotActivityType> = new Set([
   'dream',
   'consolidation',
   'agenda_check',
+  'title_generation',
   'archive',
   'scheduled_job',
 ]);
@@ -112,6 +120,14 @@ const openSessionBodySchema = z.object({
 
 const invalidateMemoryBodySchema = z.object({
   opId: z.string().min(1).max(200).optional(),
+}).strict();
+
+const undoMemoryOpBodySchema = z.object({
+  undoOpId: z.string().min(1).max(200).optional(),
+}).strict();
+
+const dreamProposalActionBodySchema = z.object({
+  proposalId: z.string().min(1).max(200),
 }).strict();
 
 const updateEmbeddingSettingsBodySchema = z.object({
@@ -441,6 +457,46 @@ export function createBotsRouter(options: {
     }),
   );
 
+  // Local-only usage telemetry; static route MUST precede `/:botId`.
+  router.get(
+    '/metrics',
+    asyncHandler(async (req: Request, res: Response) => {
+      const parsed = botMetricsQuerySchema.safeParse({
+        days: typeof req.query.days === 'string' ? req.query.days : undefined,
+        botId: typeof req.query.botId === 'string' && req.query.botId.trim()
+          ? req.query.botId.trim()
+          : undefined,
+      });
+      if (!parsed.success) {
+        throw new AppError('Invalid metrics query parameters. Expected days to be 7, 30, or 90.', {
+          code: 'VALIDATION_ERROR',
+          statusCode: 400,
+        });
+      }
+      const days = (parsed.data.days ? Number(parsed.data.days) : 30) as BotMetricsWindowDays;
+      let embedding = { enabled: false, model: null as string | null };
+      try {
+        const view = getBotEmbeddingSettingsView();
+        embedding = { enabled: Boolean(view.enabled), model: view.model.trim() || null };
+      } catch (error) {
+        console.warn('[BotsRoutes] Failed to read embedding settings for metrics:', error instanceof Error ? error.message : String(error));
+      }
+      let httpBridgeConfigured = false;
+      try {
+        httpBridgeConfigured = Boolean(getBotExternalMemoryStatus().httpBridge.configured);
+      } catch (error) {
+        console.warn('[BotsRoutes] Failed to read external memory status for metrics:', error instanceof Error ? error.message : String(error));
+      }
+      const metrics = getBotMetrics({
+        days,
+        botId: parsed.data.botId,
+        embedding,
+        httpBridgeConfigured,
+      });
+      res.json(createApiSuccessResponse({ metrics }));
+    }),
+  );
+
   router.get(
     '/:botId',
     asyncHandler(async (req: Request, res: Response) => {
@@ -568,6 +624,58 @@ export function createBotsRouter(options: {
       const botId = readRequiredParam(req.params.botId, 'botId');
       const result = await dreamService.runDream(botId, { trigger: 'manual' });
       res.json(createApiSuccessResponse({ result }));
+    }),
+  );
+
+  router.post(
+    '/:botId/memory/dream/proposal/apply',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const body = parseBody(dreamProposalActionBodySchema, req.body);
+      if (!dreamService.applyDreamProposal) {
+        throw new AppError('Dream proposal confirmation is unavailable.', {
+          code: 'BOT_DREAM_PROPOSAL_UNAVAILABLE',
+          statusCode: 501,
+        });
+      }
+      const result = await dreamService.applyDreamProposal(botId, body.proposalId);
+      res.json(createApiSuccessResponse({ result }));
+    }),
+  );
+
+  router.post(
+    '/:botId/memory/dream/proposal/dismiss',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const body = parseBody(dreamProposalActionBodySchema, req.body);
+      if (!dreamService.dismissDreamProposal) {
+        throw new AppError('Dream proposal dismissal is unavailable.', {
+          code: 'BOT_DREAM_PROPOSAL_UNAVAILABLE',
+          statusCode: 501,
+        });
+      }
+      const result = await dreamService.dismissDreamProposal(botId, body.proposalId);
+      res.json(createApiSuccessResponse(result));
+    }),
+  );
+
+  router.post(
+    '/:botId/memory/ops/:opId/undo',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const opId = readRequiredParam(req.params.opId, 'opId');
+      const body = parseBody(undoMemoryOpBodySchema, req.body);
+      const userId = (req as Request & { user?: { id?: number } }).user?.id;
+      const result = await botsService.undoBotMemoryOp(
+        botId,
+        opId,
+        {
+          undoOpId: body.undoOpId,
+          principal: typeof userId === 'number' ? `user:${userId}` : 'user:unknown',
+        },
+        memoryManager,
+      );
+      res.json(createApiSuccessResponse(result));
     }),
   );
 

@@ -352,6 +352,7 @@ test('acceptance #4 & #5: base_branch mismatch rejection and serialized same-rep
       () => kernel.mergeTask({ taskId: t1.taskId }, caller),
       (err: unknown) => err instanceof AppError && err.code === 'WORKTREE_TARGET_BRANCH_MISMATCH',
     );
+    assert.equal(executionsDb.listActiveCallbacksByTaskId(t1.taskId).length, 1);
     git(['checkout', 'main'], env.repoDir);
 
     // Concurrent merges on the same repo must serialize cleanly and land both files.
@@ -359,6 +360,7 @@ test('acceptance #4 & #5: base_branch mismatch rejection and serialized same-rep
       kernel.mergeTask({ taskId: t1.taskId, removeAfterMerge: true, deleteBranch: false }, caller),
       kernel.mergeTask({ taskId: t2.taskId, removeAfterMerge: true, deleteBranch: true }, caller),
     ]);
+    assert.equal(executionsDb.listActiveCallbacksByTaskId(t1.taskId).length, 0);
     assert.equal(r1.outcome, 'merged');
     assert.equal(r1.deletedBranch, false);
     assert.equal(r2.outcome, 'merged');
@@ -511,6 +513,10 @@ test('acceptance #7: batch notifyMode waits for explicit seal or expectedCount a
     assert.equal(afterRetry.find(row => row.run_id === run.runId)?.task_id, t1.taskId);
 
     const id = callbacks[0].callback_id;
+    const remaining = JSON.parse(executionsDb.getCallbackById(id)!.payload_json);
+    assert.equal(remaining.totalTasks, 1);
+    assert.equal(remaining.tasks[0].runId, t2.currentRunId);
+    assert.equal(afterRetry.find(row => row.run_id === run.runId)?.status, 'pending');
     assert.throws(() => kernel.dismissCallback(id, env.userId));
     executionsDb.updateCallbackStatus([id], 'needs_review', {});
     assert.throws(() => kernel.retryCallback(id, env.userId + 1));
@@ -933,6 +939,9 @@ test('pending merge approval stays visible beyond history limit and refuses conc
     kernel.decideApproval(first.taskId, pending()!.id, false, ui);
     await assert.rejects(merge, { code: 'APPROVAL_DENIED' });
     assert.equal(pending(), undefined);
+    assert.equal(executionsDb.listActiveCallbacksByTaskId(first.taskId).length, 1);
+    await kernel.cleanupTask({ taskId: first.taskId }, ui);
+    assert.equal(executionsDb.listActiveCallbacksByTaskId(first.taskId).length, 0);
   } finally {
     teardownTestEnv(env.root, env.repoDir);
   }
@@ -1848,6 +1857,71 @@ test('normalizes dispatch and continue effort against the target model catalog',
     const after = kernel.getTask({ taskId: invalid.taskId }, caller);
     assert.equal(after.effort, null);
     await waitSucceeded(invalid.taskId);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('task_ack consumes only handled runs, including unsealed batch members', async () => {
+  const env = setupTestEnv();
+  try {
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const caller: ExecutionCaller = {
+      principalKey: 'session:coord-cb', callerType: 'session', userId: env.userId,
+      coordinatorSessionId: 'coord-cb', coordinatorPermissionMode: 'bypassPermissions', projectPath: env.repoDir, depth: 0,
+    };
+    const dispatch = async (requestId: string, batchId?: string, notifyMode?: 'each' | 'batch') => {
+      const task = await kernel.dispatchTask({
+        requestId, provider: 'codex', prompt: 'test', workspaceMode: 'inplace', batchId, notifyMode,
+      }, caller);
+      await waitUntil(() => Boolean(executionsDb.getTaskById(task.taskId)?.ended_at));
+      assert.equal(kernel.getTask({ taskId: task.taskId }, caller).state, 'succeeded', executionsDb.getTaskById(task.taskId)?.error ?? '');
+      return { taskId: task.taskId, runId: task.currentRunId! };
+    };
+    const early = await dispatch('early', 'early-group');
+    kernel.acknowledgeResults([early], caller);
+    kernel.sealBatch('early-group', caller);
+    assert.equal(executionsDb.getBatchById('early-group')?.callback_emitted, 1);
+    const first = await dispatch('first');
+    const second = await dispatch('second');
+    const pending = () => executionsDb.listCallbacks({ coordinatorSessionId: 'coord-cb', status: 'pending' });
+    assert.throws(() => kernel.acknowledgeResults([first], { ...caller, principalKey: 'session:other' }), { code: 'TASK_NOT_FOUND' });
+    assert.throws(() => kernel.acknowledgeResults([first, { ...second, runId: first.runId }], caller), { code: 'RUN_NOT_FOUND' });
+    assert.equal(pending().length, 2);
+    kernel.acknowledgeResults([first, second, first], caller);
+    assert.equal(pending().length, 0);
+    const { run } = await kernel.continueTask({ taskId: first.taskId, requestId: 'retry', prompt: 'more' }, caller);
+    await waitUntil(() => pending().length === 1);
+    kernel.acknowledgeResults([first], caller);
+    assert.equal(pending()[0].run_id, run.runId);
+    const mixed = await dispatch('mixed', 'mixed-group', 'each');
+    kernel.sealBatch('mixed-group', caller);
+    assert.equal(pending().filter(row => row.batch_id === 'mixed-group').length, 2);
+    assert.equal(kernel.acknowledgeResults([mixed], caller).results[0].changed, true);
+    assert.equal(pending().filter(row => row.batch_id === 'mixed-group').length, 0);
+    assert.equal(kernel.acknowledgeResults([mixed], caller).results[0].changed, false);
+    const a = await dispatch('a', 'group');
+    const b = await dispatch('b', 'group');
+    kernel.acknowledgeResults([a], caller);
+    kernel.sealBatch('group', caller);
+    const batch = pending().find(row => row.batch_id === 'group')!;
+    assert.deepEqual(JSON.parse(batch.payload_json).tasks.map((t: { runId: string }) => t.runId), [b.runId]);
+    kernel.acknowledgeResults([b], caller);
+    assert.equal(executionsDb.getCallbackById(batch.callback_id)?.status, 'acknowledged');
+    const sent: string[] = [];
+    const dispatcher = createExecutionCallbackDispatcher({
+      debounceMs: 0, isCoordinatorBusy: () => false, isCoordinatorArchivedOrMissing: () => false,
+      getCoordinatorUserId: () => env.userId,
+      deliverMessage: async ({ content }) => {
+        sent.push(content);
+        kernel.acknowledgeResults([{ taskId: first.taskId, runId: run.runId }], caller);
+        return { started: true, error: null };
+      },
+    });
+    assert.equal(await dispatcher.drainOnce(), 1);
+    assert.equal(sent[0].includes(run.runId), true);
+    assert.equal(sent[0].includes(first.runId), false);
+    assert.equal(executionsDb.listCallbacks({ status: 'delivered', coordinatorSessionId: 'coord-cb' }).length, 1);
   } finally {
     teardownTestEnv(env.root, env.repoDir);
   }

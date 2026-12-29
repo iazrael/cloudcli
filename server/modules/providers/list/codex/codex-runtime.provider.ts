@@ -1016,9 +1016,11 @@ async function queryCodex(
     : cwd || projectPath || process.cwd();
   const taskSandboxPolicyType = taskContinuationTarget?.sandboxPolicyType;
   const taskApprovalPolicy = taskContinuationTarget?.approvalPolicy;
-  const targetPermissionMode = taskSandboxPolicyType === 'dangerFullAccess'
-    ? 'bypassPermissions'
-    : taskApprovalPolicy === 'never' ? 'acceptEdits' : permissionMode;
+  const targetPermissionMode = options.readOnlySandbox === true
+    ? 'readOnly'
+    : taskSandboxPolicyType === 'dangerFullAccess'
+      ? 'bypassPermissions'
+      : taskApprovalPolicy === 'never' ? 'acceptEdits' : permissionMode;
   const { sandbox, approvalPolicy, sandboxPolicy } = resolveCodexExecutionPolicy(targetPermissionMode);
   const toolOutputParam = options.toolOutput ?? (options.taskContinuation ? {
       name: 'cloudcli_task_result',
@@ -1122,6 +1124,12 @@ async function queryCodex(
   let acceptanceUnknown = false;
   let acceptedTurnCallbackSent = false;
 
+  const reportUserInputPersisted = (persisted: boolean): void => {
+    if (typeof options.onUserInputPersisted === 'function') {
+      (options.onUserInputPersisted as (value: boolean) => void)(persisted);
+    }
+  };
+
   const recordStartedTurn = (turnId: string | null): void => {
     if (!turnId) return;
     if (engineTurnId && engineTurnId !== turnId) {
@@ -1130,6 +1138,9 @@ async function queryCodex(
       return;
     }
     engineTurnId = turnId;
+    if (!acceptanceUnknown) {
+      reportUserInputPersisted(true);
+    }
     if (!acceptedTurnCallbackSent) {
       acceptedTurnCallbackSent = true;
       onEngineTurnStarted?.(turnId);
@@ -1838,6 +1849,7 @@ async function queryCodex(
           } else {
             terminalStatus = 'unknown';
             acceptanceUnknown = true;
+            reportUserInputPersisted(false);
             surfaceFailure(cause === 'interrupt'
               ? 'Codex could not confirm that this turn stopped. Its conversation process and background agents were force-stopped. Check the results before retrying; independent tasks may still be running.'
               : cause === 'stop'
@@ -1956,7 +1968,10 @@ async function queryCodex(
 
 
 
-    if (residentGeneration !== null) {
+    if (currentSession()?.status === 'aborted') {
+      terminalStatus = 'interrupted';
+      reportUserInputPersisted(false);
+    } else if (residentGeneration !== null) {
       // The engine's queue is the admission gate: the input waits while the
       // thread is busy and becomes a turn of its own once it is idle.
       const submitted = await submitCodexResidentRound({
@@ -1977,9 +1992,11 @@ async function queryCodex(
       residentRoundId = submitted.clientUserMessageId;
       // The engine has the input but has not started its turn yet.
       announceActivityState();
+      await turnSettled;
     } else if (compactCommand) {
       // The answer names no turn; the `turn/started` event records it.
       await connection.call('thread/compact/start', { threadId: capturedSessionId });
+      await turnSettled;
     } else {
       const startResult = readObjectRecord(await connection.call('turn/start', {
         threadId: capturedSessionId,
@@ -1990,9 +2007,10 @@ async function queryCodex(
       }));
       const startedTurn = readObjectRecord(startResult?.turn);
       recordStartedTurn(typeof startedTurn?.id === 'string' ? startedTurn.id : null);
+      await turnSettled;
     }
 
-    await turnSettled;
+    reportUserInputPersisted(Boolean(engineTurnId) && !acceptanceUnknown);
     if (toolOutputParam && residentGeneration !== null) {
       releaseCodexResidentSession(residentKey, { dispose: true, generation: residentGeneration });
     }

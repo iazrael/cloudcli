@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useRef, useEffect } from 'react';
+import { ChevronDownIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import type { PermissionPanelProps,Question } from '@/shared/types';
@@ -25,6 +26,8 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
   const [otherTexts, setOtherTexts] = useState<Map<number, string>>(() => new Map());
   const [otherActive, setOtherActive] = useState<Map<number, boolean>>(() => new Map());
   const [mounted, setMounted] = useState(false);
+  // Tracks whether the panel is folded to its header so the user can read the chat behind it, especially on mobile.
+  const [collapsed, setCollapsed] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const otherInputRef = useRef<HTMLInputElement>(null);
@@ -35,16 +38,16 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
 
   // Focus the container for keyboard events when step changes
   useEffect(() => {
-    if (!otherActive.get(currentStep)) {
+    if (!collapsed && !otherActive.get(currentStep)) {
       containerRef.current?.focus();
     }
-  }, [currentStep, otherActive]);
+  }, [collapsed, currentStep, otherActive]);
 
   useEffect(() => {
-    if (otherActive.get(currentStep)) {
+    if (!collapsed && otherActive.get(currentStep)) {
       otherInputRef.current?.focus();
     }
-  }, [otherActive, currentStep]);
+  }, [collapsed, otherActive, currentStep]);
 
   const toggleOption = useCallback((qIdx: number, label: string, multiSelect: boolean) => {
     setSelections(prev => {
@@ -101,8 +104,8 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
 
   // Keyboard handler for number keys and navigation
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    // Don't capture keys when typing in the "Other" input
-    if (e.target instanceof HTMLInputElement) return;
+    // Ignore shortcuts while folded or typing in the "Other" input so reading chat never submits or skips.
+    if (collapsed || e.target instanceof HTMLInputElement) return;
 
     const q = questions[currentStep];
     if (!q) return;
@@ -139,7 +142,7 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
       handleSkip();
       return;
     }
-  }, [currentStep, questions, toggleOption, toggleOther, handleSubmit, handleSkip]);
+  }, [collapsed, currentStep, questions, toggleOption, toggleOther, handleSubmit, handleSkip]);
 
   if (questions.length === 0) return null;
 
@@ -166,6 +169,41 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
         {/* Accent line */}
         <div className="absolute left-0 right-0 top-0 h-[2px] bg-gradient-to-r from-blue-500 via-cyan-400 to-teal-400" />
 
+        {collapsed ? (
+          <button
+            type="button"
+            onClick={() => setCollapsed(false)}
+            aria-expanded={false}
+            aria-label={t('chat:agentPrompts.expand', { defaultValue: 'Expand' })}
+            title={t('chat:agentPrompts.expand', { defaultValue: 'Expand' })}
+            className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left transition-colors hover:bg-gray-50/70 dark:hover:bg-gray-700/30"
+          >
+            {/* Question icon */}
+            <div className="relative flex-shrink-0">
+              <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-gradient-to-br from-blue-500/10 to-cyan-500/10 dark:from-blue-400/15 dark:to-cyan-400/15">
+                <svg className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" fill="none" viewBox="0 0 24 24" strokeWidth={1.75} stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827m0 3h.01" />
+                </svg>
+              </div>
+              <div className="absolute -right-0.5 -top-0.5 h-2 w-2 animate-pulse rounded-full bg-cyan-400 dark:bg-cyan-500" />
+            </div>
+
+            <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-gray-900 dark:text-gray-100">
+              {q.question}
+            </span>
+
+            {!isSingle && (
+              <span className="flex-shrink-0 text-[10px] tabular-nums text-gray-400 dark:text-gray-500">
+                {currentStep + 1}/{total}
+              </span>
+            )}
+
+            <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg text-gray-400 dark:text-gray-500">
+              <ChevronDownIcon className="h-4 w-4 rotate-180 transition-transform" aria-hidden />
+            </span>
+          </button>
+        ) : (
+        <>
         {/* Header + Question — compact */}
         <div className="px-4 pb-2 pt-3.5">
           <div className="mb-1.5 flex items-center gap-2.5">
@@ -196,6 +234,17 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
                 {currentStep + 1}/{total}
               </span>
             )}
+
+            <button
+              type="button"
+              onClick={() => setCollapsed(true)}
+              aria-expanded={true}
+              aria-label={t('chat:agentPrompts.collapse', { defaultValue: 'Collapse' })}
+              title={t('chat:agentPrompts.collapse', { defaultValue: 'Collapse' })}
+              className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:text-gray-500 dark:hover:bg-gray-700/60 dark:hover:text-gray-300"
+            >
+              <ChevronDownIcon className="h-4 w-4 transition-transform" aria-hidden />
+            </button>
           </div>
 
           {/* Progress dots (multi-question) */}
@@ -389,6 +438,8 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
             )}
           </div>
         </div>
+        </>
+        )}
       </div>
     </div>
   );

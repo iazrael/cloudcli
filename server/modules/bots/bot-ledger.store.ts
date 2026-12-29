@@ -36,11 +36,36 @@ type CommittedLedgerBatch = {
   truncatedTailBytes: number;
 };
 
+const VALID_SOURCE_TYPES = new Set([
+  'user_direct',
+  'mcp_agent',
+  'auto_consolidator',
+  'dream',
+  'workspace_edit',
+  'agenda_resolution',
+  'undo',
+]);
+
+const VALID_TRUST_LEVELS = new Set([
+  'verified',
+  'inferred',
+  'untrusted_fallback',
+]);
+
 function isValidLedgerRecord(value: unknown): value is BotMemoryLedgerRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return false;
   }
   const candidate = value as Record<string, unknown>;
+  if (candidate.sourceType !== undefined && (typeof candidate.sourceType !== 'string' || !VALID_SOURCE_TYPES.has(candidate.sourceType))) {
+    return false;
+  }
+  if (candidate.principal !== undefined && typeof candidate.principal !== 'string') {
+    return false;
+  }
+  if (candidate.trustLevel !== undefined && (typeof candidate.trustLevel !== 'string' || !VALID_TRUST_LEVELS.has(candidate.trustLevel))) {
+    return false;
+  }
   return (
     typeof candidate.opId === 'string'
     && candidate.opId.length > 0

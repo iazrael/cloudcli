@@ -7,6 +7,7 @@ import test from 'node:test';
 import { ClaudeSessionsProvider } from '@/modules/providers/list/claude/claude-sessions.provider.js';
 import { CLAUDE_PREDEFINED_MODELS } from '@/modules/providers/list/claude/claude-models.provider.js';
 import {
+  abortClaudeSDKSession,
   queryClaudeSDK,
   steerClaudeSDKSession,
 } from '@/modules/providers/list/claude/claude-runtime.provider.js';
@@ -288,4 +289,73 @@ test('history leaves the CLI\'s own queued notes out', () => {
   };
 
   assert.deepEqual(sessions.normalizeMessage(row, SESSION_ID), []);
+});
+
+test('onUserInputPersisted distinguishes cold-start/pre-write abort from disk-persisted JSONL user turn', async () => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'claude-persist-'));
+  const transcriptPath = path.join(cwd, `${NATIVE_ID}.jsonl`);
+  const { writeFile, appendFile } = await import('node:fs/promises');
+  const sessions = new ClaudeSessionsProvider({ getLiveRunStartTime: () => null });
+
+  try {
+    // 1. Cold-start abort before any user line is written to disk -> false.
+    await writeFile(transcriptPath, `${JSON.stringify({ type: 'system', subtype: 'init', sessionId: NATIVE_ID })}\n`);
+    const cold = createScriptedQuery();
+    let coldPersisted: boolean | undefined;
+    const coldContext: ProviderRuntimeContext = {
+      resolveProviderSessionId: () => NATIVE_ID,
+      resolveResumeModel: async () => undefined,
+      getProviderModels: async () => CLAUDE_PREDEFINED_MODELS as never,
+      normalizeMessage: (raw, sid) => sessions.normalizeMessage(raw, sid),
+      isProviderInstalled: async () => true,
+      resolveTranscriptPath: () => transcriptPath,
+      createQuery: cold.createQuery,
+    };
+    const coldDone = queryClaudeSDK(
+      'first turn cold abort',
+      {
+        sessionId: 'claude-persist-app-1',
+        cwd,
+        residentBetweenTurns: false,
+        onUserInputPersisted: (persisted?: boolean) => { coldPersisted = persisted; },
+      } as never,
+      { send: () => {}, userId: null } as never,
+      coldContext,
+    );
+    await waitFor(() => cold.script.stdin.length > 0);
+    await abortClaudeSDKSession('claude-persist-app-1');
+    cold.script.end();
+    await coldDone;
+    assert.equal(coldPersisted, false);
+
+    // 2. Resumed turn where CLI appends the new user row after baseline offset before abort -> true.
+    const warm = createScriptedQuery();
+    const warmContext: ProviderRuntimeContext = {
+      ...coldContext,
+      createQuery: warm.createQuery,
+    };
+    let warmPersisted: boolean | undefined;
+    const warmDone = queryClaudeSDK(
+      'second turn persisted before abort',
+      {
+        sessionId: 'claude-persist-app-2',
+        cwd,
+        residentBetweenTurns: false,
+        onUserInputPersisted: (persisted?: boolean) => { warmPersisted = persisted; },
+      } as never,
+      { send: () => {}, userId: null } as never,
+      warmContext,
+    );
+    await waitFor(() => warm.script.stdin.length > 0);
+    await appendFile(
+      transcriptPath,
+      `${JSON.stringify({ type: 'user', uuid: 'u-2', sessionId: NATIVE_ID, message: { role: 'user', content: 'second turn persisted before abort' } })}\n`,
+    );
+    await abortClaudeSDKSession('claude-persist-app-2');
+    warm.script.end();
+    await warmDone;
+    assert.equal(warmPersisted, true);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
 });

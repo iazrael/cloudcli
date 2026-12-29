@@ -447,7 +447,7 @@ describe('BotFormModal', () => {
     });
   });
 
-  test('shows read-only AGENTS.md summary without slug input in edit mode and omits soulPrompt/slug on save', async () => {
+  test('shows read-only .bot/AGENTS.md summary without slug input in edit mode and omits soulPrompt/slug on save', async () => {
     const updateSpy = vi.spyOn(api.bots, 'update').mockResolvedValue(
       jsonResponse({ success: true, data: { bot: { ...SAMPLE_BOT, name: '发布守卫' } } }),
     );
@@ -469,11 +469,11 @@ describe('BotFormModal', () => {
     // No editable persona textarea and no slug field in edit mode.
     expect(container.querySelector('textarea')).toBeNull();
     expect(screen.queryByLabelText(/Slug/i)).toBeNull();
-    expect(screen.getByText('AGENTS.md')).toBeTruthy();
+    expect(screen.getByText('.bot/AGENTS.md')).toBeTruthy();
     expect(screen.getByText(SAMPLE_BOT.soulPrompt)).toBeTruthy();
 
-    // Clicking "Open AGENTS.md" closes the modal and opens the workspace file.
-    fireEvent.click(screen.getByRole('button', { name: 'Open AGENTS.md' }));
+    // Clicking "Open .bot/AGENTS.md" closes the modal and opens the workspace file.
+    fireEvent.click(screen.getByRole('button', { name: 'Open .bot/AGENTS.md' }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onOpenAgentsFile).toHaveBeenCalledTimes(1);
 
@@ -504,7 +504,7 @@ describe('BotFormModal', () => {
     expect(screen.getByText(/This Bot is archived and read-only/)).toBeTruthy();
     expect((screen.getByLabelText('Name') as HTMLInputElement).disabled).toBe(true);
     expect(container.querySelector('textarea')).toBeNull();
-    expect(screen.getByText('AGENTS.md')).toBeTruthy();
+    expect(screen.getByText('.bot/AGENTS.md')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
     expect(updateSpy).not.toHaveBeenCalled();
   });
@@ -1827,12 +1827,17 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
       />,
     );
 
-    // Default notice accurately states `.bot/` is kept and checkbox warns about irreversible deletion of the sole memory ledger.
-    expect(screen.getByText(/Keeps workspace AGENTS\.md, MEMORY\.md, and \.bot\/ memory files by default/)).toBeTruthy();
-    expect(screen.getByText(/Also permanently delete workspace \.bot\/ memory directory/)).toBeTruthy();
-    expect(screen.getByText(/sole memory ledger \(\.bot\/ledger\.jsonl\)/)).toBeTruthy();
+    // Default notice accurately states `.bot/` is kept and checkbox warns about irreversible deletion of persona, memory, and ledger.
+    expect(screen.getByText(/Keeps the entire \.bot\/ directory by default \(including \.bot\/AGENTS\.md persona, \.bot\/MEMORY\.md long-term memory, and ledger\)/)).toBeTruthy();
+    expect(screen.getByText(/Also permanently delete workspace \.bot\/ directory \(persona & memory\)/)).toBeTruthy();
+    expect(screen.getByText(/\.bot\/AGENTS\.md persona, \.bot\/MEMORY\.md long-term memory, the sole memory ledger \(\.bot\/ledger\.jsonl\)/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('checkbox'));
+    const checkbox = screen.getByRole('checkbox');
+    const label = checkbox.closest('label');
+    expect(label?.className).not.toContain('border-destructive/60');
+    fireEvent.click(checkbox);
+    expect(label?.className).toContain('border-destructive/60');
+    expect(label?.className).toContain('bg-destructive/5');
     fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
 
     // When `.bot/` cleanup fails, dialog MUST stay open with an alert instead of silently closing.
@@ -2126,6 +2131,193 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
           dreamModelMode: 'bot_default',
           maxDailyChecks: 8,
         }),
+      ),
+    );
+  });
+
+  test('renders memory source badges, Undo button for active and invalidated records, pending dream proposal review card, and Activity 7d summary with Auto Title filter', async () => {
+    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }));
+    vi.mocked(api.bots.getAgenda).mockResolvedValue(jsonResponse({ success: true, data: SAMPLE_AGENDA_BOARD }));
+    vi.spyOn(api.bots, 'listMemory').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          records: [
+            {
+              recordId: 'rec-active-1',
+              botId: SAMPLE_BOT.botId,
+              tier: 'semantic',
+              category: 'decision',
+              content: '发布前必须检查迁移脚本',
+              importance: 4,
+              tags: [],
+              invalidated: false,
+              recordedAtMs: Date.now() - 10_000,
+              sourceType: 'auto_consolidator',
+              trustLevel: 'inferred',
+              lastOpId: 'op-active-1',
+            },
+            {
+              recordId: 'rec-inv-1',
+              botId: SAMPLE_BOT.botId,
+              tier: 'semantic',
+              category: 'preference',
+              content: '已作废的旧偏好',
+              importance: 4,
+              tags: [],
+              invalidated: true,
+              recordedAtMs: Date.now() - 20_000,
+              sourceType: 'user_direct',
+              trustLevel: 'verified',
+              lastOpId: 'op-inv-1',
+            },
+          ],
+          total: 2,
+          limit: 20,
+          offset: 0,
+          hasMore: false,
+        },
+      }),
+    );
+    const undoSpy = vi.spyOn(api.bots, 'undoMemoryOp').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          undoOpId: 'undo-op-1',
+          targetOpId: 'op-active-1',
+          action: 'invalidated_upsert',
+          deduplicated: false,
+        },
+      }),
+    );
+    const proposalSummary = {
+      proposalId: 'prop-123',
+      createdAtMs: Date.now() - 5_000,
+      trigger: 'auto' as const,
+      summary: '清理过期专题 notes',
+      riskReasons: ['delete_knowledge_notes' as const],
+      stats: { coreUpserted: 0, coreRetired: 1, knowledgeUpserted: 0, knowledgeDeleted: 1, episodesCleaned: 0 },
+      deleteKnowledgeSlugs: ['old-topic'],
+      cleanupEpisodeDateKeys: [],
+      upsertFactsPreview: [],
+    };
+    vi.spyOn(api.bots, 'listKnowledgeNotes').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          notes: [],
+          archiveNote: null,
+          dreamState: {
+            lastDreamAtMs: Date.now() - 5_000,
+            lastTrigger: 'auto',
+            lastInputHash: 'abc',
+            lastSummary: '待确认',
+            lastStats: proposalSummary.stats,
+            lastBackupDir: null,
+            lastStatus: 'pending_review',
+            lastError: null,
+            pendingProposal: proposalSummary,
+          },
+          isDreaming: false,
+        },
+      }),
+    );
+    const applyProposalSpy = vi.spyOn(api.bots, 'applyDreamProposal').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          status: 'completed',
+          botId: SAMPLE_BOT.botId,
+          trigger: 'manual',
+          summary: '已应用',
+          stats: proposalSummary.stats,
+          backupDir: '.bot/dream-backups/x',
+          ranAtMs: Date.now(),
+        },
+      }),
+    );
+    const dismissProposalSpy = vi.spyOn(api.bots, 'dismissDreamProposal').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          dismissed: true,
+          dreamState: {
+            lastDreamAtMs: Date.now() - 5_000,
+            lastTrigger: 'auto',
+            lastInputHash: 'abc',
+            lastSummary: '已驳回',
+            lastStats: proposalSummary.stats,
+            lastBackupDir: null,
+            lastStatus: 'skipped',
+            lastError: null,
+            pendingProposal: null,
+          },
+        },
+      }),
+    );
+    const listActivitySpy = vi.spyOn(api.bots, 'listActivity').mockImplementation(async (_botId, params) => {
+      const entries = [
+        {
+          id: 'act-title-1',
+          botId: SAMPLE_BOT.botId,
+          type: 'title_generation' as const,
+          status: 'completed' as const,
+          trigger: 'manual' as const,
+          atMs: Date.now() - 10_000,
+          durationMs: 420,
+          summary: '生成会话标题：修复构建缓存',
+          usage: { inputTokens: 120, outputTokens: 30, totalTokens: 150, costUsd: 0.004 },
+        },
+      ];
+      const filtered = params?.type ? entries.filter((e) => e.type === params.type) : entries;
+      return jsonResponse({
+        success: true,
+        data: {
+          entries: filtered,
+          total: filtered.length,
+          hasMore: false,
+          summary: {
+            windowDays: 7,
+            totalRuns: 5,
+            totalTokens: 1500,
+            totalCostUsd: 0.012,
+            byType: {},
+          },
+        },
+      });
+    });
+
+    render(<BotMemoryPanel botId={SAMPLE_BOT.botId} initialBot={SAMPLE_BOT} onClose={vi.fn()} />);
+
+    // Memory tab: source badges + Undo buttons on both active and invalidated cards + dream proposal card
+    fireEvent.click(screen.getByRole('tab', { name: /Memory/ }));
+    expect(await screen.findByText('Auto-consolidator')).toBeTruthy();
+    expect(screen.getByText('Direct edit')).toBeTruthy();
+    expect(screen.getByText('High-risk dreaming changes awaiting review')).toBeTruthy();
+    expect(screen.getByText('Deletes topic notes')).toBeTruthy();
+
+    const undoButtons = screen.getAllByRole('button', { name: 'Undo' });
+    expect(undoButtons.length).toBe(2);
+    fireEvent.click(undoButtons[0]!);
+    await waitFor(() => expect(undoSpy).toHaveBeenCalledWith(SAMPLE_BOT.botId, 'op-active-1'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
+    await waitFor(() => expect(applyProposalSpy).toHaveBeenCalledWith(SAMPLE_BOT.botId, 'prop-123'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    await waitFor(() => expect(dismissProposalSpy).toHaveBeenCalledWith(SAMPLE_BOT.botId, 'prop-123'));
+
+    // Activity tab: 7d rolling summary, token/cost badges, Auto Title filter pill
+    fireEvent.click(screen.getByRole('tab', { name: /Activity/ }));
+    expect(await screen.findByText(/7d: 5 runs · 1\.5k tok/)).toBeTruthy();
+    expect(screen.getByText('150 tok')).toBeTruthy();
+    expect(screen.getByText('$0.0040')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Auto Title' }));
+    await waitFor(() =>
+      expect(listActivitySpy).toHaveBeenCalledWith(
+        SAMPLE_BOT.botId,
+        expect.objectContaining({ type: 'title_generation' }),
       ),
     );
   });

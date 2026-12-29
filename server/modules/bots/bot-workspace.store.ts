@@ -6,6 +6,8 @@ import type {
   BotConsolidationFact,
   BotConsolidationPlan,
   BotConsolidationTrigger,
+  BotDreamProposal,
+  BotDreamProposalSummary,
   BotDreamState,
   BotKnowledgeNoteDetail,
   BotKnowledgeNoteSummary,
@@ -32,6 +34,7 @@ const EPISODES_DIR_NAME = 'episodes';
 const KNOWLEDGE_DIR_NAME = 'knowledge';
 const MEMORY_ARCHIVE_FILENAME = 'memory-archive.md';
 const DREAM_STATE_FILENAME = 'dream-state.json';
+const DREAM_PROPOSAL_FILENAME = 'dream-proposal.json';
 const DREAM_BACKUPS_DIR_NAME = 'dream-backups';
 const MAX_DREAM_BACKUPS = 5;
 const MEMORY_ARCHIVE_HINT_LINE = '> 更早的长期记忆已自动归档至 .bot/knowledge/memory-archive.md，对话时按语义自动召回。';
@@ -42,19 +45,139 @@ const VALID_PENDING_FACT_CATEGORIES: readonly string[] = ['observation', 'experi
 const MAX_ABS_EPOCH_MS = 8_640_000_000_000_000;
 
 /**
- * Resolves the absolute path to a Bot workspace's `AGENTS.md`.
+ * Resolves the absolute path to a Bot workspace's `.bot/AGENTS.md`.
  * Consumed by `bots.service.ts` and tests.
  */
 export function getBotAgentsFilePath(projectPath: string): string {
-  return path.join(projectPath, AGENTS_FILENAME);
+  return path.join(projectPath, BOT_DIR_NAME, AGENTS_FILENAME);
 }
 
 /**
- * Resolves the absolute path to a Bot workspace's `MEMORY.md`.
+ * Resolves the absolute path to a Bot workspace's `.bot/MEMORY.md`.
  * Consumed by `bots.service.ts` and tests.
  */
 export function getBotMemoryFilePath(projectPath: string): string {
+  return path.join(projectPath, BOT_DIR_NAME, MEMORY_FILENAME);
+}
+
+function getLegacyRootAgentsFilePath(projectPath: string): string {
+  return path.join(projectPath, AGENTS_FILENAME);
+}
+
+function getLegacyRootMemoryFilePath(projectPath: string): string {
   return path.join(projectPath, MEMORY_FILENAME);
+}
+
+function isLegacyCloudCliMemoryFile(raw: string): boolean {
+  return raw.includes('<!-- mem:')
+    || (/^# Memory — /m.test(raw) && raw.includes('> Core long-term memory:'));
+}
+
+/**
+ * Strips CloudCLI's managed persona marker block and default shell header lines
+ * from a legacy root `AGENTS.md`, preserving any user-authored project rules untouched.
+ */
+function stripLegacyManagedAgentsBlock(raw: string): string {
+  const startIdx = raw.indexOf(PERSONA_START_MARKER);
+  if (startIdx === -1) {
+    return raw;
+  }
+  const endIdx = raw.indexOf(PERSONA_END_MARKER, startIdx + PERSONA_START_MARKER.length);
+  if (endIdx === -1) {
+    return raw;
+  }
+
+  let withoutBlock = `${raw.slice(0, startIdx)}${raw.slice(endIdx + PERSONA_END_MARKER.length)}`;
+  const lineBreak = raw.includes('\r\n') ? '\r\n' : '\n';
+  const lines = withoutBlock.split(/\r?\n/).filter((line) => {
+    const trimmed = line.trim();
+    if (/^# [^\r\n]+ — Persona & Operating Rules$/.test(trimmed)) {
+      return false;
+    }
+    if (trimmed === '> Managed by CloudCLI Bot. You can refine this via chat proposals or edit this file directly.') {
+      return false;
+    }
+    return true;
+  });
+
+  // Collapse runs of 3+ blank lines introduced by block removal while keeping user spacing.
+  withoutBlock = lines.join(lineBreak).replace(/(\r?\n){3,}/g, `${lineBreak}${lineBreak}`).trim();
+  return withoutBlock ? `${withoutBlock}${lineBreak}` : '';
+}
+
+/**
+ * Idempotently migrates legacy root `AGENTS.md` (managed persona block only) and
+ * `MEMORY.md` into `<projectPath>/.bot/`. Root files are only modified or removed
+ * after the `.bot/` copy is atomically fsynced and verified; non-Bot root files
+ * are never deleted or modified.
+ */
+function migrateLegacyRootBotFiles(projectPath: string, botName: string): void {
+  const botDirStat = fs.lstatSync(path.join(projectPath, BOT_DIR_NAME), { throwIfNoEntry: false });
+  if (botDirStat?.isSymbolicLink()) {
+    console.warn('[BotWorkspaceStore] Skipping legacy root file migration because .bot is a symlink:', {
+      projectPath,
+    });
+    return;
+  }
+
+  const botMemoryPath = getBotMemoryFilePath(projectPath);
+  const legacyMemoryPath = getLegacyRootMemoryFilePath(projectPath);
+  if (!fs.existsSync(botMemoryPath)) {
+    const legacyMemStat = fs.lstatSync(legacyMemoryPath, { throwIfNoEntry: false });
+    if (legacyMemStat?.isFile() && !legacyMemStat.isSymbolicLink()) {
+      try {
+        const raw = fs.readFileSync(legacyMemoryPath, 'utf8');
+        const sourceSha = computeUtf8Sha256(raw);
+        atomicWriteUtf8(botMemoryPath, raw);
+        const copiedSha = computeUtf8Sha256(fs.readFileSync(botMemoryPath, 'utf8'));
+        if (copiedSha !== sourceSha) {
+          throw new Error('Migrated .bot/MEMORY.md SHA-256 mismatch');
+        }
+        if (isLegacyCloudCliMemoryFile(raw)) {
+          fs.unlinkSync(legacyMemoryPath);
+        } else {
+          console.info('[BotWorkspaceStore] Copied root MEMORY.md to .bot/MEMORY.md without deleting root file (no CloudCLI marker found):', {
+            projectPath,
+          });
+        }
+      } catch (error) {
+        console.warn('[BotWorkspaceStore] Failed to migrate root MEMORY.md; leaving root file intact:', {
+          projectPath,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+
+  const botAgentsPath = getBotAgentsFilePath(projectPath);
+  const legacyAgentsPath = getLegacyRootAgentsFilePath(projectPath);
+  if (!fs.existsSync(botAgentsPath)) {
+    const legacyAgentsStat = fs.lstatSync(legacyAgentsPath, { throwIfNoEntry: false });
+    if (legacyAgentsStat?.isFile() && !legacyAgentsStat.isSymbolicLink()) {
+      try {
+        const raw = fs.readFileSync(legacyAgentsPath, 'utf8');
+        const block = extractPersonaBlock(raw);
+        if (block.found) {
+          const nextBotAgents = buildInitialAgentsContent(botName, block.value);
+          atomicWriteUtf8(botAgentsPath, nextBotAgents);
+          if (!fs.existsSync(botAgentsPath) || computeUtf8Sha256(fs.readFileSync(botAgentsPath, 'utf8')) !== computeUtf8Sha256(nextBotAgents)) {
+            throw new Error('Migrated .bot/AGENTS.md verification failed');
+          }
+          const remaining = stripLegacyManagedAgentsBlock(raw);
+          if (remaining.trim()) {
+            atomicWriteUtf8(legacyAgentsPath, remaining);
+          } else {
+            fs.unlinkSync(legacyAgentsPath);
+          }
+        }
+      } catch (error) {
+        console.warn('[BotWorkspaceStore] Failed to migrate root AGENTS.md persona block; leaving root file intact:', {
+          projectPath,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
 }
 
 /**
@@ -132,6 +255,10 @@ function getKnowledgeDirPath(projectPath: string): string {
 
 function getBotDreamStateFilePath(projectPath: string): string {
   return checkedDreamPath(projectPath, BOT_DIR_NAME, DREAM_STATE_FILENAME);
+}
+
+function getBotDreamProposalFilePath(projectPath: string): string {
+  return checkedDreamPath(projectPath, BOT_DIR_NAME, DREAM_PROPOSAL_FILENAME);
 }
 
 function getBotDreamBackupsDirPath(projectPath: string): string {
@@ -351,9 +478,10 @@ function formatWorkingStateMarkdown(botName: string, state: BotWorkingState): st
   const wakeupSection = state.nextWakeupNote.trim() || STATE_EMPTY_PLACEHOLDER;
 
   return [
+    '<!-- AUTO-GENERATED by CloudCLI from auth.db (bot_agenda_items). Do NOT edit manually; edits will be overwritten. -->',
     `# Workbench State — ${botName}`,
     '',
-    '> Short-term working state auto-maintained by the Bot.',
+    '> Read-only snapshot exported from auth.db. Edit goals via the workbench UI or bot_agenda tool.',
     '',
     '## Active Goals',
     goalsSection,
@@ -735,80 +863,8 @@ function extractPersonaBlock(raw: string): { found: boolean; value: string } {
   return { found: true, value: stripHtmlComments(inner) };
 }
 
-function parseBulletItem(line: string): { text: string; completed: boolean } | null {
-  const trimmed = line.trim();
-  const checkboxMatch = trimmed.match(/^[-*]\s+\[([ xX])\]\s+(.+)$/);
-  if (checkboxMatch) {
-    return {
-      completed: checkboxMatch[1].toLowerCase() === 'x',
-      text: checkboxMatch[2].trim(),
-    };
-  }
-  const plainMatch = trimmed.match(/^[-*]\s+(.+)$/);
-  if (plainMatch) {
-    return {
-      completed: false,
-      text: plainMatch[1].trim(),
-    };
-  }
-  return null;
-}
-
 /**
- * Parses `.bot/STATE.md` into structured `BotWorkingState`.
- * Checked goal checkboxes (`- [x] ...`) are treated as completed and omitted from `activeGoals`.
- */
-function parseWorkingStateMarkdown(raw: string): BotWorkingState {
-  const activeGoals: string[] = [];
-  const blockers: string[] = [];
-  const wakeupLines: string[] = [];
-
-  let section: 'none' | 'goals' | 'blockers' | 'wakeup' = 'none';
-
-  for (const rawLine of raw.split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
-    if (/^##\s+/.test(trimmed)) {
-      const heading = trimmed.replace(/^##\s+/, '').trim().toLowerCase();
-      if (heading.includes('active goal') || heading.includes('主线目标')) {
-        section = 'goals';
-      } else if (heading.includes('blocker') || heading.includes('阻塞')) {
-        section = 'blockers';
-      } else if (heading.includes('wakeup') || heading.includes('唤醒')) {
-        section = 'wakeup';
-      } else {
-        section = 'none';
-      }
-      continue;
-    }
-
-    if (!trimmed || /^<!--[\s\S]*-->$/.test(trimmed)) {
-      continue;
-    }
-
-    if (section === 'goals') {
-      const item = parseBulletItem(trimmed);
-      if (item && !item.completed && item.text) {
-        activeGoals.push(item.text);
-      }
-    } else if (section === 'blockers') {
-      const item = parseBulletItem(trimmed);
-      if (item && !item.completed && item.text) {
-        blockers.push(item.text);
-      }
-    } else if (section === 'wakeup') {
-      wakeupLines.push(rawLine.trimEnd());
-    }
-  }
-
-  return {
-    activeGoals,
-    blockers,
-    nextWakeupNote: stripHtmlComments(wakeupLines.join('\n')),
-  };
-}
-
-/**
- * File-backed Markdown store for a Bot's exclusive workspace (`AGENTS.md`, `MEMORY.md`, `.bot/STATE.md`).
+ * File-backed Markdown store for a Bot's exclusive workspace (`.bot/AGENTS.md`, `.bot/MEMORY.md`, and read-only `.bot/STATE.md` export).
  *
  * All operations are idempotent and safely no-op when `projectPath` does not exist on disk
  * (e.g. unit tests registering virtual project paths).
@@ -818,10 +874,7 @@ function parseWorkingStateMarkdown(raw: string): BotWorkingState {
 export const botWorkspaceStore = {
   /** Validate roots before Dream reconciles ledger data or reads workspace content. */
   assertDreamPaths(projectPath: string): void {
-    for (const file of [AGENTS_FILENAME, MEMORY_FILENAME]) {
-      checkedDreamPath(projectPath, file);
-    }
-    for (const file of [LEDGER_FILENAME, 'index.db', EPISODES_DIR_NAME, DREAM_STATE_FILENAME, DREAM_BACKUPS_DIR_NAME]) {
+    for (const file of [AGENTS_FILENAME, MEMORY_FILENAME, LEDGER_FILENAME, 'index.db', EPISODES_DIR_NAME, DREAM_STATE_FILENAME, DREAM_PROPOSAL_FILENAME, DREAM_BACKUPS_DIR_NAME]) {
       checkedDreamPath(projectPath, BOT_DIR_NAME, file);
     }
     checkedDreamPath(projectPath, BOT_DIR_NAME, KNOWLEDGE_DIR_NAME, MEMORY_ARCHIVE_FILENAME);
@@ -835,8 +888,8 @@ export const botWorkspaceStore = {
   },
 
   /**
-   * Ensures `AGENTS.md`, `MEMORY.md`, and `.bot/STATE.md` exist in a Bot's workspace directory
-   * without overwriting any pre-existing user files.
+   * Ensures `.bot/AGENTS.md`, `.bot/MEMORY.md`, and `.bot/STATE.md` exist in a Bot's workspace
+   * directory, migrating any legacy root files safely without overwriting user project rules.
    */
   initializeWorkspace(input: {
     projectPath: string;
@@ -851,6 +904,8 @@ export const botWorkspaceStore = {
     ensureGitExcludeForBotDir(input.projectPath);
     fs.mkdirSync(path.join(input.projectPath, BOT_DIR_NAME, EPISODES_DIR_NAME), { recursive: true });
     fs.mkdirSync(path.join(input.projectPath, BOT_DIR_NAME, KNOWLEDGE_DIR_NAME), { recursive: true });
+
+    migrateLegacyRootBotFiles(input.projectPath, input.botName);
 
     const agentsPath = getBotAgentsFilePath(input.projectPath);
     if (!fs.existsSync(agentsPath)) {
@@ -878,8 +933,8 @@ export const botWorkspaceStore = {
   },
 
   /**
-   * Reads the Bot's persona from `<projectPath>/AGENTS.md` when present.
-   * Returns `null` when the workspace directory or `AGENTS.md` does not exist.
+   * Reads the Bot's persona from `<projectPath>/.bot/AGENTS.md` when present.
+   * Returns `null` when the workspace directory or `.bot/AGENTS.md` does not exist.
    */
   readPersona(projectPath: string, maxChars: number): string | null {
     if (!isExistingDirectory(projectPath)) {
@@ -895,7 +950,7 @@ export const botWorkspaceStore = {
       const text = extracted.found ? extracted.value : raw.trim();
       return text.length > maxChars ? text.slice(0, maxChars) : text;
     } catch (error) {
-      console.warn('[BotWorkspaceStore] Failed to read AGENTS.md:', {
+      console.warn('[BotWorkspaceStore] Failed to read .bot/AGENTS.md:', {
         agentsPath,
         error: error instanceof Error ? error.message : String(error),
       });
@@ -904,40 +959,60 @@ export const botWorkspaceStore = {
   },
 
   /**
-   * Reads the full `<projectPath>/AGENTS.md` text (including both project-level rules outside
-   * managed persona markers and the Bot persona block, with HTML comments stripped).
+   * Reads `<projectPath>/.bot/AGENTS.md` first and, when budget remains, read-only appends
+   * project root `<projectPath>/AGENTS.md` (with HTML comments stripped).
    * Consumed by `bots-mcp.routes.ts`, `bot-agent-extractor.service.ts`, and `bot-auto-consolidator.service.ts`
-   * so rules anywhere in `AGENTS.md` are never duplicated into `MEMORY.md`.
+   * so neither Bot persona nor project rules are duplicated into `.bot/MEMORY.md`.
    */
   readFullAgentsText(projectPath: string, maxChars = 8000): string | null {
     if (!isExistingDirectory(projectPath)) {
       return null;
     }
-    const agentsPath = getBotAgentsFilePath(projectPath);
-    if (!fs.existsSync(agentsPath)) {
-      return null;
-    }
-    try {
-      const cleaned = stripHtmlComments(fs.readFileSync(agentsPath, 'utf8')).trim();
-      if (!cleaned) {
-        return null;
+    const parts: string[] = [];
+    let usedChars = 0;
+
+    const readCandidate = (filePath: string, label: string): void => {
+      if (usedChars >= maxChars) {
+        return;
       }
-      return cleaned.length > maxChars ? cleaned.slice(0, maxChars) : cleaned;
-    } catch (error) {
-      console.warn('[BotWorkspace] Cannot read AGENTS.md:', agentsPath, error);
-      return null;
-    }
+      const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+      if (!stat?.isFile() || stat.isSymbolicLink()) {
+        return;
+      }
+      try {
+        const cleaned = stripHtmlComments(fs.readFileSync(filePath, 'utf8')).trim();
+        if (!cleaned) {
+          return;
+        }
+        const separatorLen = parts.length > 0 ? 2 : 0;
+        const remaining = maxChars - usedChars - separatorLen;
+        if (remaining <= 0) {
+          return;
+        }
+        const slice = cleaned.length > remaining ? cleaned.slice(0, remaining) : cleaned;
+        parts.push(slice);
+        usedChars += separatorLen + slice.length;
+      } catch (error) {
+        console.warn(`[BotWorkspace] Cannot read ${label}:`, filePath, error);
+      }
+    };
+
+    readCandidate(getBotAgentsFilePath(projectPath), '.bot/AGENTS.md');
+    readCandidate(getLegacyRootAgentsFilePath(projectPath), 'AGENTS.md');
+
+    return parts.length > 0 ? parts.join('\n\n') : null;
   },
 
   /**
-   * Persists the Bot's persona into `<projectPath>/AGENTS.md`, preserving any surrounding
-   * repository instructions outside the managed persona markers.
+   * Persists the Bot's persona into `<projectPath>/.bot/AGENTS.md`, never modifying
+   * repository root `AGENTS.md`.
    */
   writePersona(projectPath: string, botName: string, soulPrompt: string): boolean {
     if (!isExistingDirectory(projectPath)) {
       return false;
     }
 
+    ensureGitExcludeForBotDir(projectPath);
     const agentsPath = getBotAgentsFilePath(projectPath);
     if (!fs.existsSync(agentsPath)) {
       atomicWriteUtf8(agentsPath, buildInitialAgentsContent(botName, soulPrompt));
@@ -967,31 +1042,7 @@ export const botWorkspaceStore = {
   },
 
   /**
-   * Reads the Bot's short-term workbench state from `<projectPath>/.bot/STATE.md` when present.
-   * Returns `null` when the workspace directory or `.bot/STATE.md` does not exist.
-   */
-  readWorkingState(projectPath: string): BotWorkingState | null {
-    if (!isExistingDirectory(projectPath)) {
-      return null;
-    }
-    const statePath = getBotStateFilePath(projectPath);
-    if (!fs.existsSync(statePath)) {
-      return null;
-    }
-    try {
-      const raw = fs.readFileSync(statePath, 'utf8');
-      return parseWorkingStateMarkdown(raw);
-    } catch (error) {
-      console.warn('[BotWorkspaceStore] Failed to read .bot/STATE.md:', {
-        statePath,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return null;
-    }
-  },
-
-  /**
-   * Persists the Bot's short-term workbench state to `<projectPath>/.bot/STATE.md`.
+   * Exports the Bot's short-term workbench state to `<projectPath>/.bot/STATE.md` (one-way read-only snapshot).
    */
   writeWorkingState(projectPath: string, botName: string, state: BotWorkingState): boolean {
     if (!isExistingDirectory(projectPath)) {
@@ -1180,6 +1231,7 @@ export const botWorkspaceStore = {
       return 0;
     }
 
+    ensureGitExcludeForBotDir(projectPath);
     const memoryPath = getBotMemoryFilePath(projectPath);
     let content = fs.existsSync(memoryPath)
       ? fs.readFileSync(memoryPath, 'utf8')
@@ -1463,6 +1515,7 @@ export const botWorkspaceStore = {
     if (!isExistingDirectory(projectPath) || targetRecordIds.size === 0) {
       return { archivedCount: 0, sha256: this.readMemoryFileSha256(projectPath) };
     }
+    ensureGitExcludeForBotDir(projectPath);
     const memoryPath = getBotMemoryFilePath(projectPath);
     if (!fs.existsSync(memoryPath)) {
       return { archivedCount: 0, sha256: null };
@@ -1976,11 +2029,19 @@ export const botWorkspaceStore = {
           continue;
         }
         const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-        if (relPath === AGENTS_FILENAME || relPath === MEMORY_FILENAME) {
-          continue;
+        const fullPath = path.join(dirPath, entry.name);
+        if (relPath === MEMORY_FILENAME) {
+          try {
+            const rawLegacyMem = fs.readFileSync(fullPath, 'utf8');
+            if (rawLegacyMem.includes('<!-- mem:')) {
+              continue;
+            }
+          } catch (error) {
+            console.warn('[BotWorkspaceStore] Dream workspace operation failed:', error);
+            continue;
+          }
         }
         try {
-          const fullPath = path.join(dirPath, entry.name);
           const fd = fs.openSync(fullPath, 'r');
           try {
             const buf = Buffer.alloc(1024);
@@ -2046,7 +2107,11 @@ export const botWorkspaceStore = {
       const lastStatus = parsed.lastStatus === 'completed'
         || parsed.lastStatus === 'skipped'
         || parsed.lastStatus === 'failed'
+        || parsed.lastStatus === 'pending_review'
         ? parsed.lastStatus
+        : null;
+      const pendingProposal = parsed.pendingProposal && typeof parsed.pendingProposal === 'object' && !Array.isArray(parsed.pendingProposal)
+        ? (parsed.pendingProposal as BotDreamProposalSummary)
         : null;
       const pendingDeleteSlugs = Array.isArray(parsed.pendingDeleteSlugs)
         ? parsed.pendingDeleteSlugs
@@ -2070,6 +2135,7 @@ export const botWorkspaceStore = {
         lastBackupDir: typeof parsed.lastBackupDir === 'string' ? parsed.lastBackupDir : null,
         lastStatus,
         lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
+        ...(pendingProposal ? { pendingProposal } : {}),
         ...(pendingDeleteSlugs.length > 0 ? { pendingDeleteSlugs } : {}),
       };
     } catch (error) {
@@ -2088,15 +2154,68 @@ export const botWorkspaceStore = {
     atomicWriteUtf8(getBotDreamStateFilePath(projectPath), `${JSON.stringify(state, null, 2)}\n`);
   },
 
+  /** Reads pending high-risk dream proposal from `<projectPath>/.bot/dream-proposal.json`. */
+  readDreamProposal(projectPath: string): BotDreamProposal | null {
+    if (!isExistingDirectory(projectPath)) {
+      return null;
+    }
+    const proposalPath = getBotDreamProposalFilePath(projectPath);
+    if (!fs.existsSync(proposalPath)) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(proposalPath, 'utf8')) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return null;
+      }
+      const record = parsed as Partial<BotDreamProposal>;
+      if (typeof record.proposalId !== 'string' || !record.proposalId || !record.plan || typeof record.plan !== 'object') {
+        return null;
+      }
+      return record as BotDreamProposal;
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Failed to read .bot/dream-proposal.json:', {
+        proposalPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  },
+
+  /** Atomically writes a pending high-risk dream proposal to `<projectPath>/.bot/dream-proposal.json`. */
+  writeDreamProposal(projectPath: string, proposal: BotDreamProposal): void {
+    if (!isExistingDirectory(projectPath)) {
+      return;
+    }
+    ensureGitExcludeForBotDir(projectPath);
+    atomicWriteUtf8(getBotDreamProposalFilePath(projectPath), `${JSON.stringify(proposal, null, 2)}\n`);
+  },
+
+  /** Removes `<projectPath>/.bot/dream-proposal.json` if present. */
+  deleteDreamProposal(projectPath: string): void {
+    if (!isExistingDirectory(projectPath)) {
+      return;
+    }
+    const proposalPath = getBotDreamProposalFilePath(projectPath);
+    try {
+      fs.unlinkSync(proposalPath);
+    } catch (error) {
+      if (getErrorCode(error) !== 'ENOENT') {
+        throw error;
+      }
+    }
+  },
+
   /**
    * Creates a rolling pre-mutation snapshot under `<projectPath>/.bot/dream-backups/<stamp>/`
-   * containing `MEMORY.md` and any existing knowledge notes about to be updated/deleted,
-   * pruning older backup directories beyond `MAX_DREAM_BACKUPS` (5).
+   * containing `MEMORY.md`, any existing knowledge notes about to be updated/deleted, and
+   * any episode logs about to be cleaned, pruning older backup directories beyond `MAX_DREAM_BACKUPS` (5).
    */
   createDreamBackup(
     projectPath: string,
     targetKnowledgeSlugs: readonly string[],
     now: Date = new Date(),
+    targetEpisodeDateKeys: readonly string[] = [],
   ): string | null {
     if (!isExistingDirectory(projectPath)) {
       return null;
@@ -2133,6 +2252,29 @@ export const botWorkspaceStore = {
             createdKnowledgeDir = true;
           }
           fs.copyFileSync(src, path.join(backupKnowledgeDir, `${slug}.md`));
+        }
+      }
+    }
+
+    const uniqueEpisodeKeys = Array.from(new Set(targetEpisodeDateKeys)).filter(isRealEpisodeDateKey);
+    if (uniqueEpisodeKeys.length > 0) {
+      const episodesDir = getBotEpisodesDirPath(projectPath);
+      if (fs.existsSync(episodesDir)) {
+        const backupEpisodesDir = path.join(backupDir, EPISODES_DIR_NAME);
+        let createdEpisodesDir = false;
+        for (const dateKey of uniqueEpisodeKeys) {
+          const src = getBotEpisodeFilePath(projectPath, dateKey);
+          if (fs.existsSync(src)) {
+            const epStat = fs.lstatSync(src);
+            if (!epStat.isFile() || epStat.isSymbolicLink()) {
+              continue;
+            }
+            if (!createdEpisodesDir) {
+              fs.mkdirSync(backupEpisodesDir, { recursive: true });
+              createdEpisodesDir = true;
+            }
+            fs.copyFileSync(src, path.join(backupEpisodesDir, `${dateKey}.md`));
+          }
         }
       }
     }
@@ -2240,6 +2382,7 @@ export const botWorkspaceStore = {
     if (!isExistingDirectory(projectPath)) {
       return { written: false, sha256: null };
     }
+    ensureGitExcludeForBotDir(projectPath);
     const memoryPath = getBotMemoryFilePath(projectPath);
     if (!fs.existsSync(memoryPath)) {
       return { written: false, sha256: null };
@@ -2425,10 +2568,10 @@ export const botWorkspaceStore = {
   },
 
   /**
-   * Removes the `<projectPath>/.bot` metadata/cache directory (`STATE.md`, `episodes/`,
-   * `knowledge/`, `ledger.jsonl`, `index.db`, `consolidation-cursors.json`) while strictly
-   * preserving root `AGENTS.md` and `MEMORY.md` files. Returns `true` when `.bot` existed
-   * and was removed, `false` when the workspace exists but has no `.bot` directory, and
+   * Removes the `<projectPath>/.bot` metadata/cache directory (`AGENTS.md`, `MEMORY.md`, `STATE.md`,
+   * `episodes/`, `knowledge/`, `ledger.jsonl`, `index.db`, `consolidation-cursors.json`) while strictly
+   * leaving repository root files (including root `AGENTS.md`) untouched. Returns `true` when `.bot`
+   * existed and was removed, `false` when the workspace exists but has no `.bot` directory, and
    * throws if the workspace directory itself is offline/inaccessible so deletion surfaces
    * a clear warning instead of silently claiming cleanup succeeded.
    */

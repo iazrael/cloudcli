@@ -725,6 +725,9 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
         if (!handle.abortRequested) {
           handle.promptSend = this.sendUserMessage(handle, command, options, modelParams);
           await handle.promptSend;
+          if (handle.promptAcknowledged && typeof options.onUserInputPersisted === 'function') {
+            (options.onUserInputPersisted as (persisted: boolean) => void)(true);
+          }
         }
         settle = await runLifecycle.waitForSettle(handle, silenceTimeoutMs);
 

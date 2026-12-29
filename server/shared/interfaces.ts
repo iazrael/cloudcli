@@ -382,6 +382,15 @@ export interface IProviderSessions {
    * so a provider omitting this stops the upload sweep.
    */
   listStorageRoots?(): string[];
+  /**
+   * Directories owned by one provider-native session where that engine saves
+   * generated artifacts outside the project workspace.
+   *
+   * Implemented only by providers that write session-scoped output outside the
+   * working directory so downstream consumers (such as IM attachment delivery)
+   * can grant read-only access without hardcoding provider names.
+   */
+  listSessionArtifactDirs?(nativeSessionId: string): string[];
 
   /**
    * Reads the latest token-usage snapshot for one provider-native session.

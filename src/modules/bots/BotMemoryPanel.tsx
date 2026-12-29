@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Activity, AlertTriangle, Archive, Ban, BellRing, BookOpen, Bot, Check, CheckCircle2, ChevronDown, ChevronRight, Clock, ExternalLink, Info, Loader2, MessageSquareQuote, MoonStar, RefreshCw, Search, Target, X } from 'lucide-react';
+import { Activity, AlertTriangle, Archive, Ban, BellRing, BookOpen, Bot, Check, CheckCircle2, ChevronDown, ChevronRight, Clock, ExternalLink, Info, Loader2, MessageSquareQuote, MoonStar, RefreshCw, RotateCcw, Search, Target, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
@@ -29,6 +29,20 @@ type BotMemoryPanelProps = {
 };
 
 type PanelTab = 'workbench' | 'memory' | 'activity';
+
+function formatTokensCompact(tokens: number | null | undefined): string {
+  if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens <= 0) {
+    return '';
+  }
+  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : `${Math.round(tokens)}`;
+}
+
+function formatCostUsdCompact(costUsd: number | null | undefined): string {
+  if (typeof costUsd !== 'number' || !Number.isFinite(costUsd) || costUsd <= 0) {
+    return '';
+  }
+  return costUsd < 0.01 ? `$${costUsd.toFixed(4)}` : `$${costUsd.toFixed(2)}`;
+}
 
 function formatDurationCompact(durationMs: number | null | undefined): string {
   if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs <= 0) {
@@ -124,10 +138,12 @@ export function BotMemoryPanel({
     loadingMore,
     error: memoryError,
     invalidatingId,
+    undoingOpId,
     rebuilding,
     reload: reloadMemory,
     loadMore,
     invalidateRecord,
+    undoOp,
     rebuildIndex,
   } = useBotMemory({
     botId,
@@ -143,15 +159,19 @@ export function BotMemoryPanel({
     archiveNote,
     dreamState,
     dreaming,
+    proposalBusy,
     error: knowledgeError,
     openNote,
     loadingNoteSlug,
     selectNote,
     triggerDream,
+    applyProposal,
+    dismissProposal,
   } = useBotKnowledge(botId, Boolean(botId) && activeTab === 'memory');
 
   const {
     entries: activityEntries,
+    summary: activitySummary,
     total: activityTotal,
     hasMore: activityHasMore,
     loading: activityLoading,
@@ -173,6 +193,45 @@ export function BotMemoryPanel({
     const ok = await invalidateRecord(recordId);
     if (ok) {
       setMemoryNoticeEntry({ botId, text: t('notices.memoryInvalidatedHint') });
+    }
+  };
+
+  const handleUndoOp = async (opId: string) => {
+    if (isReadOnly || memoryLoading) {
+      return;
+    }
+    const result = await undoOp(opId);
+    if (result) {
+      setMemoryNoticeEntry({
+        botId,
+        text: result.action === 'invalidated_upsert'
+          ? t('notices.memoryUndoInvalidated')
+          : t('notices.memoryUndoRestored'),
+      });
+    }
+  };
+
+  const handleApplyDreamProposal = async (proposalId: string) => {
+    if (isReadOnly || proposalBusy) return;
+    const result = await applyProposal(proposalId);
+    if (result) {
+      await reloadMemory();
+      setMemoryNoticeEntry({
+        botId,
+        text: t('notices.dreamCompleted', {
+          summary: result.summary,
+          notes: result.stats.knowledgeUpserted,
+          retired: result.stats.coreRetired,
+        }),
+      });
+    }
+  };
+
+  const handleDismissDreamProposal = async (proposalId: string) => {
+    if (isReadOnly || proposalBusy) return;
+    const ok = await dismissProposal(proposalId);
+    if (ok) {
+      setMemoryNoticeEntry({ botId, text: t('notices.dreamProposalDismissed') });
     }
   };
 
@@ -201,6 +260,8 @@ export function BotMemoryPanel({
           retired: result.stats.coreRetired,
         }),
       });
+    } else if (result.status === 'pending_review') {
+      setMemoryNoticeEntry({ botId, text: t('notices.dreamPendingReview', { summary: result.summary }) });
     } else if (result.status === 'skipped') {
       setMemoryNoticeEntry({ botId, text: t('notices.dreamSkipped', { summary: result.summary }) });
     } else if (result.status === 'preempted') {
@@ -675,6 +736,63 @@ export function BotMemoryPanel({
               )}
             </div>
 
+            {/* Pending high-risk dream proposal review card */}
+            {dreamState?.pendingProposal && (
+              <div className="space-y-2 rounded-lg border border-amber-300/80 bg-amber-50/70 px-3 py-2.5 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-100">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 font-medium">
+                      <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span>{t('drawer.dreamProposalTitle')}</span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] leading-relaxed opacity-90">
+                      {dreamState.pendingProposal.summary}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1 text-[10px]">
+                  {dreamState.pendingProposal.riskReasons.map((reason) => (
+                    <span
+                      key={reason}
+                      className="rounded bg-amber-200/70 px-1.5 py-0.5 font-medium text-amber-900 dark:bg-amber-900/50 dark:text-amber-200"
+                    >
+                      {t(`drawer.dreamRisk_${reason}`)}
+                    </span>
+                  ))}
+                </div>
+                <div className="text-[11px] opacity-85">
+                  {t('drawer.dreamProposalStats', {
+                    upserted: dreamState.pendingProposal.stats.coreUpserted,
+                    retired: dreamState.pendingProposal.stats.coreRetired,
+                    deletedNotes: dreamState.pendingProposal.stats.knowledgeDeleted,
+                    cleanedEpisodes: dreamState.pendingProposal.stats.episodesCleaned,
+                  })}
+                </div>
+                {!isReadOnly && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={proposalBusy}
+                      onClick={() => void handleApplyDreamProposal(dreamState.pendingProposal!.proposalId)}
+                      className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-amber-700 disabled:opacity-50"
+                    >
+                      <Check className="h-3 w-3" />
+                      <span>{t('drawer.dreamProposalApply')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={proposalBusy}
+                      onClick={() => void handleDismissDreamProposal(dreamState.pendingProposal!.proposalId)}
+                      className="inline-flex items-center gap-1 rounded-md border border-amber-400/70 px-2.5 py-1 text-[11px] font-medium text-amber-900 transition-colors hover:bg-amber-100/70 disabled:opacity-50 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-900/40"
+                    >
+                      <X className="h-3 w-3" />
+                      <span>{t('drawer.dreamProposalDismiss')}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Topic knowledge notes (.bot/knowledge/*.md) & read-only cold archive */}
             {(knowledgeNotes.length > 0 || archiveNote) && (
               <details className="rounded-lg border border-border/70 bg-card/60 px-3 py-2 text-xs">
@@ -921,6 +1039,11 @@ export function BotMemoryPanel({
                           <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                             {t(`drawer.category${record.category[0].toUpperCase()}${record.category.slice(1)}`)}
                           </span>
+                          {record.sourceType && (
+                            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                              {t(`drawer.source_${record.sourceType}`)}
+                            </span>
+                          )}
                           <span className="text-[10px] text-muted-foreground">
                             {t('drawer.importance', { value: record.importance })}
                           </span>
@@ -973,17 +1096,30 @@ export function BotMemoryPanel({
                           <span />
                         )}
 
-                        {!record.invalidated && !isReadOnly && (
-                          <button
-                            type="button"
-                            disabled={isInvalidating || memoryLoading}
-                            onClick={() => void handleInvalidate(record.recordId)}
-                            className="inline-flex items-center gap-1 rounded border border-border/70 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-700 disabled:opacity-50 dark:hover:border-red-800 dark:hover:bg-red-950/40 dark:hover:text-red-300"
-                          >
-                            <Ban className="h-3 w-3" />
-                            <span>{isInvalidating ? t('drawer.invalidating') : t('drawer.invalidateAction')}</span>
-                          </button>
-                        )}
+                        <div className="flex items-center gap-1.5">
+                          {record.lastOpId && !isReadOnly && (
+                            <button
+                              type="button"
+                              disabled={undoingOpId === record.lastOpId || memoryLoading}
+                              onClick={() => void handleUndoOp(record.lastOpId as string)}
+                              className="inline-flex items-center gap-1 rounded border border-border/70 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-primary disabled:opacity-50"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              <span>{undoingOpId === record.lastOpId ? t('drawer.undoing') : t('drawer.undoAction')}</span>
+                            </button>
+                          )}
+                          {!record.invalidated && !isReadOnly && (
+                            <button
+                              type="button"
+                              disabled={isInvalidating || memoryLoading}
+                              onClick={() => void handleInvalidate(record.recordId)}
+                              className="inline-flex items-center gap-1 rounded border border-border/70 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-700 disabled:opacity-50 dark:hover:border-red-800 dark:hover:bg-red-950/40 dark:hover:text-red-300"
+                            >
+                              <Ban className="h-3 w-3" />
+                              <span>{isInvalidating ? t('drawer.invalidating') : t('drawer.invalidateAction')}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </article>
                   );
@@ -1015,6 +1151,7 @@ export function BotMemoryPanel({
                     { key: 'dream', label: t('activity.typeDream') },
                     { key: 'consolidation', label: t('activity.typeConsolidation') },
                     { key: 'agenda_check', label: t('activity.typeAgendaCheck') },
+                    { key: 'title_generation', label: t('activity.typeTitleGeneration') },
                     { key: 'scheduled_job', label: t('activity.typeScheduledJob') },
                     { key: 'archive', label: t('activity.typeArchive') },
                   ] as const
@@ -1054,8 +1191,19 @@ export function BotMemoryPanel({
               </div>
             )}
 
-            <div className="text-[11px] text-muted-foreground">
-              {t('activity.totalCount', { count: activityTotal })}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span>{t('activity.totalCount', { count: activityTotal })}</span>
+              {activitySummary && (
+                <span className="tabular-nums">
+                  {t('activity.summary7d', {
+                    runs: activitySummary.totalRuns,
+                    tokens: formatTokensCompact(activitySummary.totalTokens) || '0',
+                  })}
+                  {formatCostUsdCompact(activitySummary.totalCostUsd)
+                    ? ` · ${formatCostUsdCompact(activitySummary.totalCostUsd)}`
+                    : ''}
+                </span>
+              )}
             </div>
 
             {activityLoading && activityEntries.length === 0 ? (
@@ -1082,9 +1230,11 @@ export function BotMemoryPanel({
                       ? t('activity.typeConsolidation')
                       : entry.type === 'agenda_check'
                         ? t('activity.typeAgendaCheck')
-                        : entry.type === 'scheduled_job'
-                          ? t('activity.typeScheduledJob')
-                          : t('activity.typeArchive');
+                        : entry.type === 'title_generation'
+                          ? t('activity.typeTitleGeneration')
+                          : entry.type === 'scheduled_job'
+                            ? t('activity.typeScheduledJob')
+                            : t('activity.typeArchive');
                   const statusClass = entry.status === 'running'
                     ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
                     : entry.status === 'completed'
@@ -1104,6 +1254,8 @@ export function BotMemoryPanel({
                           ? t('activity.statusPreempted')
                           : t('activity.statusSkipped');
                   const durationText = formatDurationCompact(entry.durationMs);
+                  const tokensText = formatTokensCompact(entry.usage?.totalTokens);
+                  const costText = formatCostUsdCompact(entry.usage?.costUsd);
                   const details = entry.details;
                   const upsertedNotes = Array.isArray(details?.upsertedNotes)
                     ? details.upsertedNotes.filter((item): item is string => typeof item === 'string')
@@ -1136,6 +1288,16 @@ export function BotMemoryPanel({
                           {durationText && (
                             <span className="text-[10px] tabular-nums text-muted-foreground">
                               {durationText}
+                            </span>
+                          )}
+                          {tokensText && (
+                            <span className="rounded bg-muted px-1 py-0.5 text-[10px] tabular-nums text-muted-foreground">
+                              {tokensText} tok
+                            </span>
+                          )}
+                          {costText && (
+                            <span className="rounded bg-muted px-1 py-0.5 text-[10px] tabular-nums text-muted-foreground">
+                              {costText}
                             </span>
                           )}
                         </div>

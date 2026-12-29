@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, realpath, rename, rm, statfs } from 'node:fs/promises';
@@ -13,7 +13,6 @@ import { cacheName, defaultModel, modelBytes } from './model-manifest.js';
 const DEFAULT_MAX_RETRIES = 5;
 const DEFAULT_RETRY_DELAY_MS = 1000;
 const DEFAULT_STALL_TIMEOUT_MS = 30_000;
-const VALID_PROXY_HOST = /^[A-Za-z0-9.:[\]-]+$/;
 const RETRYABLE_CODES = new Set([
   'download-stalled',
   'ECONNRESET',
@@ -47,72 +46,20 @@ type DownloadOptions = {
 
 type WeightsGetter = (url: URL, signal: AbortSignal, rangeStart?: number) => Promise<Response>;
 
-/** Parse `scutil --proxy` output on macOS into standard HTTP(S)/NO_PROXY variables. Consumed by `resolveProxyEnv` and `native-model-cache.test.ts`. */
-export function parseMacSystemProxy(output: string): ProxyEnv {
-  const fields = new Map<string, string>();
-  const exceptions: string[] = [];
-  let inExceptions = false;
-  for (const rawLine of output.split('\n')) {
-    const line = rawLine.trim();
-    if (line.startsWith('ExceptionsList')) {
-      inExceptions = true;
-      continue;
-    }
-    if (inExceptions) {
-      if (line === '}') {
-        inExceptions = false;
-        continue;
-      }
-      const entry = line.match(/^\d+\s*:\s*(.+)$/)?.[1]?.trim();
-      if (entry && entry !== '<local>') exceptions.push(entry);
-      continue;
-    }
-    const match = line.match(/^([A-Za-z0-9]+)\s*:\s*(.+)$/);
-    if (match) fields.set(match[1], match[2].trim());
-  }
-  const toHttpProxyUrl = (enableKey: string, hostKey: string, portKey: string) => {
-    if (fields.get(enableKey) !== '1') return undefined;
-    const host = fields.get(hostKey);
-    const port = Number(fields.get(portKey));
-    if (!host || !VALID_PROXY_HOST.test(host) || !Number.isInteger(port) || port < 1 || port > 65535) return undefined;
-    return `http://${host}:${port}`;
-  };
-  const httpsProxy = toHttpProxyUrl('HTTPSEnable', 'HTTPSProxy', 'HTTPSPort');
-  const httpProxy = toHttpProxyUrl('HTTPEnable', 'HTTPProxy', 'HTTPPort');
-  if (!httpsProxy && !httpProxy) return {};
-  return {
-    HTTPS_PROXY: httpsProxy,
-    HTTP_PROXY: httpProxy,
-    NO_PROXY: exceptions.length ? exceptions.join(',') : undefined,
-  };
-}
-
-/** Prefer explicit proxy env vars; on macOS fall back to system proxy settings when unset. */
+/** Proxy vars for weight downloads come only from explicit env config; the OS-level proxy is never consulted. */
 function resolveProxyEnv(env: NodeJS.ProcessEnv = process.env): ProxyEnv {
-  const fromEnv: ProxyEnv = {
+  return {
     HTTPS_PROXY: env.https_proxy ?? env.HTTPS_PROXY,
     HTTP_PROXY: env.http_proxy ?? env.HTTP_PROXY,
     NO_PROXY: env.no_proxy ?? env.NO_PROXY,
   };
-  if (fromEnv.HTTPS_PROXY || fromEnv.HTTP_PROXY || process.platform !== 'darwin') return fromEnv;
-  try {
-    const output = execFileSync('/usr/sbin/scutil', ['--proxy'], {
-      encoding: 'utf8',
-      timeout: 2000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    return parseMacSystemProxy(output);
-  } catch (error) {
-    console.warn('[local-asr] system-proxy-read-failed', error instanceof Error ? error.name : 'error');
-    return fromEnv;
-  }
 }
 
 async function verifiedDirectory(dir: string) {
   if ((await realpath(dir)) !== dir || !(await lstat(dir)).isDirectory()) throw new Error('unsafe-cache');
 }
 
-// The host's HTTPS proxy is used only for explicitly requested weight downloads.
+// The proxy (explicit env vars only) is used for weight downloads.
 // Avoid modifying Node's global dispatcher or sending any CloudCLI credentials.
 async function getWeights(url: URL, signal: AbortSignal, rangeStart?: number): Promise<Response> {
   const proxyEnv = resolveProxyEnv();

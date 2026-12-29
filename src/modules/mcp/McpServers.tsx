@@ -71,7 +71,7 @@ const isManagedServer = (server: ProviderMcpServer): boolean => server.name.star
 const MANAGED_SERVER_INFO: Record<string, { descriptionKey: string; tools: readonly string[] }> = {
   'cloudcli-execution': {
     descriptionKey: 'mcpServers.managed.executionDescription',
-    tools: ['task_batch_seal', 'task_cancel', 'task_capabilities', 'task_cleanup', 'task_continue', 'task_dispatch', 'task_get', 'task_list', 'task_merge'],
+    tools: ['task_ack', 'task_batch_seal', 'task_cancel', 'task_capabilities', 'task_cleanup', 'task_continue', 'task_dispatch', 'task_get', 'task_list', 'task_merge'],
   },
   'cloudcli-scheduled-tasks': {
     descriptionKey: 'mcpServers.managed.scheduledTasksDescription',

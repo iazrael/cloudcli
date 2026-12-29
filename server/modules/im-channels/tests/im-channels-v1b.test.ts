@@ -30,7 +30,7 @@ import { setBotSessionTurnHook } from '@/modules/websocket/index.js';
 import type { AnyRecord, LLMProvider } from '@/shared/types.js';
 
 import { createImCommandRouter } from '../im-command-router.service.js';
-import { normalizeSlackBotSlashCommandText } from '../im-connection-manager.service.js';
+import { normalizeSlackBotSlashCommandText } from '../im-slack-transport.service.js';
 import type {
   ImOutboundEditInput,
   ImOutboundSendInput,
@@ -85,6 +85,19 @@ test('createImTurnTextAccumulator aggregates stream_delta across Codex, Claude, 
   agyAcc.appendStreamDelta('All done.');
   agyAcc.endStreamSegment();
   assert.equal(agyAcc.getAggregatedText(), 'Checking files...\n\nAll done.');
+
+  // 4. drainCommitted respects minChars, clears flushed segments, and ignores late updates for flushed rowKeys
+  const drainAcc = createImTurnTextAccumulator();
+  drainAcc.upsertFinalText('short-1', '好的');
+  drainAcc.markNonTextBarrier();
+  assert.equal(drainAcc.drainCommitted({ minChars: 20 }), null);
+  assert.equal(drainAcc.getAggregatedText(), '好的');
+  drainAcc.upsertFinalText('long-1', '我先检查一下日志文件和相关配置，确认具体原因。');
+  drainAcc.markNonTextBarrier();
+  assert.equal(drainAcc.drainCommitted({ minChars: 20 }), '好的\n\n我先检查一下日志文件和相关配置，确认具体原因。');
+  assert.equal(drainAcc.getAggregatedText(), '');
+  assert.equal(drainAcc.upsertFinalText('long-1', '迟到的重复更新'), false);
+  assert.equal(drainAcc.getAggregatedText(), '');
 });
 
 test('L4 custom Markdown command discovery, $ARGUMENTS/$1 expansion, and path-traversal guard', async () => {
@@ -456,6 +469,7 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
     imDatabasePath: ':memory:',
     skipRuntimeLock: true,
     previewThrottleMs: 20,
+    plainMessageDebounceMs: 0,
     commandRouterDeps: {
       listProviderSkills: async () => [],
       listCustomCommands: async () => [],

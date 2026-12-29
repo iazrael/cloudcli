@@ -21,10 +21,13 @@ import type { createExecutionKernel } from '../execution-kernel.service.js';
 import { createExecutionMcpRouter, createExecutionRestRouter } from '../execution.routes.js';
 import { updateExecutionSettings } from '../execution-settings.service.js';
 
-test('MCP requires valid transport token, rejects browser origins, exposes only 9 task tools, and has zero credential parameters', async () => {
+test('MCP requires valid transport token, rejects browser origins, exposes only the expected task tools, and has zero credential parameters', async () => {
   let calls = 0;
   const token = 'test-token-with-at-least-32-characters';
   const kernel = {
+    acknowledgeResults(results: unknown[]) {
+      return { results };
+    },
     async getCapabilities() {
       calls += 1;
       return { providers: [{
@@ -74,6 +77,7 @@ test('MCP requires valid transport token, rejects browser origins, exposes only 
     const { tools } = await client.listTools();
     const names = tools.map((tool) => tool.name).sort();
     assert.deepEqual(names, [
+      'task_ack',
       'task_batch_seal',
       'task_cancel',
       'task_capabilities',
@@ -94,6 +98,14 @@ test('MCP requires valid transport token, rejects browser origins, exposes only 
     const result = await client.callTool({ name: 'task_capabilities', arguments: {} });
     assert.equal(result.isError, undefined);
     assert.equal(calls, 1);
+    const ref = { taskId: 'task-a', runId: 'run-a' };
+    for (const args of [ref, { results: [ref] }]) {
+      const ack = await client.callTool({ name: 'task_ack', arguments: args });
+      assert.deepEqual(ack.structuredContent, { results: [ref] });
+    }
+    for (const args of [{ taskId: ref.taskId }, { results: [] }, { ...ref, results: [ref] }]) {
+      assert.equal((await client.callTool({ name: 'task_ack', arguments: args })).isError, true);
+    }
   } finally {
     await client.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));

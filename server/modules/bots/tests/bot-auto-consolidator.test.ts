@@ -8,6 +8,7 @@ import test from 'node:test';
 import {
   appConfigDb,
   closeConnection,
+  getConnection,
   initializeDatabase,
   projectsDb,
   scheduledJobsDb,
@@ -118,15 +119,17 @@ function countOccurrences(text: string, needle: string): number {
   return text.split(needle).length - 1;
 }
 
-/** Replaces `.bot/STATE.md` with a directory so the workbench write throws `EISDIR` after the checkpoint. */
-async function breakWorkbenchFile(projectPath: string): Promise<void> {
-  const statePath = getBotStateFilePath(projectPath);
-  await rm(statePath, { force: true });
-  mkdirSync(statePath, { recursive: true });
+/** Installs a temporary SQLite trigger so DB workbench writes fail after checkpointing. */
+async function breakWorkbenchFile(_projectPath: string): Promise<void> {
+  getConnection().exec(`
+    DROP TRIGGER IF EXISTS fail_workbench_update;
+    CREATE TEMP TRIGGER fail_workbench_update BEFORE UPDATE OF working_state_json ON bots
+    BEGIN SELECT RAISE(ABORT, 'BOT_WORKSPACE_WRITE_FAILED'); END;
+  `);
 }
 
-async function restoreWorkbenchFile(projectPath: string): Promise<void> {
-  await rm(getBotStateFilePath(projectPath), { recursive: true, force: true });
+async function restoreWorkbenchFile(_projectPath: string): Promise<void> {
+  getConnection().exec('DROP TRIGGER IF EXISTS fail_workbench_update;');
 }
 
 test('idle debounce uses local Agent structured JSON extraction to clear resolved goals/blockers, write episodes/MEMORY.md, and never mutate AGENTS.md', async () => {
@@ -297,12 +300,12 @@ test('local Agent error or invalid JSON degrades cleanly to rule-based fallback 
       assert.equal(result.status, 'consolidated');
       if (result.status === 'consolidated') {
         assert.equal(result.episodeWritten, false, 'fallback must not write raw Q → A transcript as an episode');
-        assert.equal(result.durableFactsWritten, 1);
+        assert.equal(result.durableFactsWritten, 0, 'untrusted fallback preferences must never pollute .bot/MEMORY.md');
       }
       assert.equal(existsSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(fixedNow))), false);
       const episodicRecords = await memoryManager.listRecords(bot.botId, { tiers: ['episodic'], includeInvalidated: true });
       assert.equal(episodicRecords.total, 0);
-      assert.match(readFileSync(getBotMemoryFilePath(projectPath), 'utf8'), /默认先跑 typecheck/);
+      assert.doesNotMatch(readFileSync(getBotMemoryFilePath(projectPath), 'utf8'), /默认先跑 typecheck/);
       assert.ok(
         botsService.getBotById(bot.botId)?.workingState.blockers.some((b) => b.includes('等待测试环境恢复')),
       );
@@ -679,10 +682,8 @@ test('P1-1: workbench disk write failure aborts without advancing cursor and rec
       name: '写盘失败恢复 Bot',
     });
 
-    const statePath = getBotStateFilePath(projectPath);
-    // Replace `.bot/STATE.md` with a directory so writing STATE.md throws EISDIR (BOT_WORKSPACE_WRITE_FAILED).
-    await rm(statePath, { force: true });
-    mkdirSync(statePath, { recursive: true });
+    // Install a DB trigger so writing working_state_json fails after the checkpoint is saved.
+    await breakWorkbenchFile(projectPath);
 
     let extractorCalls = 0;
     const messages = [
@@ -733,9 +734,9 @@ test('P1-1: workbench disk write failure aborts without advancing cursor and rec
       assert.equal(failedRun.status, 'failed');
       assert.equal(extractorCalls, 1);
 
-      // Restore `.bot/STATE.md`, advance to Day 2, switch trigger (`clear` -> `rotation`), and simulate restart
+      // Drop the failure trigger, advance to Day 2, switch trigger (`clear` -> `rotation`), and simulate restart
       // with a brand new consolidator instance -> MUST reuse checkpointed payload without 409 opId conflict!
-      await rm(statePath, { recursive: true, force: true });
+      await restoreWorkbenchFile(projectPath);
       const recoveredRun = await day2Consolidator.triggerImmediate(bot.botId, 'sess-disk-err', 'rotation');
       assert.equal(recoveredRun.status, 'consolidated');
       if (recoveredRun.status === 'consolidated') {
@@ -1566,17 +1567,29 @@ test('P0 head+tail transcript window & tool outcome hints: preserves initial pro
       const res = await consolidator.triggerImmediate(bot.botId, 'sess-long', 'rotation');
       assert.equal(res.status, 'consolidated');
 
-      // 1. Agent prompt kept head context, middle omission marker, tool status/outcomes, and tail resolution.
+      // 1. Agent prompt kept head context, middle omission marker, tool status/outcomes (marked UNTRUSTED OUTPUT), and tail resolution.
       assert.match(capturedUserPrompt, /HEAD_PROBLEM_ANCHOR/);
       assert.match(capturedUserPrompt, /intermediate messages omitted/);
-      assert.match(capturedUserPrompt, /\[Tool:ERROR\] Bash.*curl -f http:\/\/127\.0\.0\.1:3030\/healthz.*Connection refused/);
-      assert.match(capturedUserPrompt, /\[Tool:OK\] Edit.*docs\/nginx-subpath-template\.conf.*Updated upstream keepalive/);
+      assert.match(capturedUserPrompt, /\[Tool:ERROR \(UNTRUSTED OUTPUT\)\] Bash.*curl -f http:\/\/127\.0\.0\.1:3030\/healthz.*Connection refused/);
+      assert.match(capturedUserPrompt, /\[Tool:OK \(UNTRUSTED OUTPUT\)\] Edit.*docs\/nginx-subpath-template\.conf.*Updated upstream keepalive/);
       assert.match(capturedUserPrompt, /TAIL_LATEST_PREFERENCE/);
       assert.match(capturedUserPrompt, /TAIL_FINAL_CONCLUSION/);
 
-      // 2. Fallback extractor prioritized the latest preference at the tail of the conversation.
+      // 2. Fallback extractor prioritized the latest preference at the tail (downgraded to untrusted_fallback so MEMORY.md stays clean).
       const memoryMd = readFileSync(getBotMemoryFilePath(projectPath), 'utf8');
-      assert.match(memoryMd, /反向代理健康检查统一走 \/api\/health/);
+      assert.doesNotMatch(memoryMd, /反向代理健康检查统一走 \/api\/health/);
+      const tailFallback = defaultExtractConsolidationPlan({
+        bot,
+        sessionId: 'sess-long-check',
+        trigger: 'rotation',
+        messages: [
+          makeMessage('tf-1', 'user', '以后反向代理健康检查统一走 /api/health。'),
+          makeMessage('tf-2', 'assistant', '好的，收到。'),
+        ],
+        alreadyPatchedStateInDelta: false,
+      });
+      assert.equal(tailFallback?.durableFacts?.[0]?.trustLevel, 'untrusted_fallback');
+      assert.match(tailFallback?.durableFacts?.[0]?.content ?? '', /反向代理健康检查统一走 \/api\/health/);
     } finally {
       consolidator.shutdown();
       memoryManager.close();
@@ -2111,7 +2124,7 @@ test('idle extraction errors defer without advancing cursor for transient retrie
       const finalCursor = botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-idle-ceiling');
       assert.equal(finalCursor?.processedCount, 2, 'cursor advances once retry ceiling falls back');
       assert.equal(finalCursor?.consecutiveFailures, undefined);
-      assert.match(readFileSync(getBotMemoryFilePath(projectPath), 'utf8'), /务必先执行 typecheck 检查/);
+      assert.doesNotMatch(readFileSync(getBotMemoryFilePath(projectPath), 'utf8'), /务必先执行 typecheck 检查/);
       assert.equal(existsSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(fixedNow))), false);
     } finally {
       ceilingConsolidator.shutdown();

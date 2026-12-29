@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { botsDb } from '@/modules/database/index.js';
+import { botsDb, hasConnection } from '@/modules/database/index.js';
 import type {
   BotExternalDocumentReadResult,
   BotExternalMemoryProvider,
@@ -11,10 +11,13 @@ import type {
   BotMemoryInspectRecord,
   BotMemoryLedgerRecord,
   BotMemoryRecallHit,
+  BotMemorySourceType,
   BotMemoryTier,
+  BotMemoryTrustLevel,
   BotStatus,
   BotWorkspaceMarkdownIndex,
   TestBotExternalMemoryResult,
+  UndoBotMemoryOpResult,
 } from '@/shared/types.js';
 import { AppError, extractFirstMarkdownHeading, isExistingDirectory, isValidKnowledgeNoteSlug, normalizeMemoryFactBody } from '@/shared/utils.js';
 
@@ -33,17 +36,24 @@ import {
   botWorkspaceStore,
   getBotMemoryFilePath,
 } from './bot-workspace.store.js';
+import { recordBotMetric } from './bot-telemetry.service.js';
 import {
   createEnvExternalMemoryProvider,
   createWorkspaceMarkdownIndex,
   getBotKnowledgeDirPath,
   readEnvExternalHttpMemoryConfig,
 } from './markdown-hybrid-index.service.js';
-import {
-  createEnvQmdExternalMemoryProvider,
-  readEnvQmdExternalMemoryConfig,
-  resolveEnvQmdTimeoutMs,
-} from './qmd-external-memory.provider.js';
+
+function resolveUndoTelemetryKey(sourceType: BotMemorySourceType | undefined) {
+  if (sourceType === 'auto_consolidator') return 'memory.undo.auto_consolidator' as const;
+  if (sourceType === 'dream') return 'memory.undo.dream' as const;
+  if (sourceType === 'mcp_agent') return 'memory.undo.mcp_agent' as const;
+  return 'memory.undo.other' as const;
+}
+
+// Neutral default external recall sub-budget (< 1200ms interactive auto-recall cap).
+const DEFAULT_EXTERNAL_RECALL_TIMEOUT_MS = 600;
+let warnedDeprecatedQmdUrl = false;
 
 const MAX_MEMORY_CONTENT_CHARS = 4096;
 const MAX_MEMORY_TAGS = 16;
@@ -148,6 +158,10 @@ function foldAllSemanticInspectRecords(
         ...(record.sourceSessionId ? { sourceSessionId: record.sourceSessionId } : {}),
         ...(record.whenCondition ? { whenCondition: record.whenCondition } : {}),
         ...(record.evidenceNote ? { evidenceNote: record.evidenceNote } : {}),
+        ...(record.opId ? { lastOpId: record.opId } : {}),
+        ...(record.sourceType ? { sourceType: record.sourceType } : {}),
+        ...(record.principal ? { principal: record.principal } : {}),
+        ...(record.trustLevel ? { trustLevel: record.trustLevel } : {}),
         ...(record.supersedesRecordId ? { supersedesRecordId: record.supersedesRecordId } : {}),
         invalidated: invalidatedAtMs !== undefined,
         ...(invalidatedAtMs !== undefined ? { invalidatedAtMs } : {}),
@@ -217,6 +231,9 @@ export type RetainBotMemoryInput = {
   sourceSessionId?: string;
   whenCondition?: string;
   evidenceNote?: string;
+  sourceType?: BotMemorySourceType;
+  principal?: string;
+  trustLevel?: BotMemoryTrustLevel;
   supersedesRecordId?: string;
   opId?: string;
   recordId?: string;
@@ -238,7 +255,20 @@ export type InvalidateBotMemoryInput = {
   botId: string;
   targetRecordId: string;
   sourceSessionId?: string;
+  sourceType?: BotMemorySourceType;
+  principal?: string;
+  trustLevel?: BotMemoryTrustLevel;
+  evidenceNote?: string;
   opId?: string;
+  nowMs?: number;
+};
+
+/** Input for `BotMemoryManager.undoOp` (append-only compensating event by `opId`). */
+export type UndoBotMemoryOpInput = {
+  botId: string;
+  targetOpId: string;
+  undoOpId?: string;
+  principal?: string;
   nowMs?: number;
 };
 
@@ -308,6 +338,8 @@ export type BotMemoryManager = {
     targetRecordId: string;
     deduplicated: boolean;
   }>;
+  /** Appends an idempotent compensating ledger event reversing a committed `opId`. */
+  undoOp(input: UndoBotMemoryOpInput): Promise<UndoBotMemoryOpResult>;
   recall(input: RecallBotMemoryInput): Promise<BotMemoryRecallHit[]>;
   readExternalDocument(input: ReadBotExternalDocumentInput): Promise<BotExternalDocumentReadResult | null>;
   listRecords(
@@ -530,7 +562,8 @@ function normalizeHitFingerprint(content: string): string {
 
 function isDerivedMemoryMirrorChunkId(recordId: string): boolean {
   return (
-    recordId.startsWith('md:MEMORY.md#')
+    recordId.startsWith('md:.bot/MEMORY.md#')
+    || recordId.startsWith('md:MEMORY.md#')
     || recordId.startsWith('md:.bot/knowledge/memory-archive.md#')
   );
 }
@@ -657,6 +690,11 @@ export function createBotMemoryManager(options: {
         }
         return { projectPath: customPath, name: 'Bot', status: 'active' as BotStatus };
       }
+      // Skip lookup when no DB connection is open so delayed fire-and-forget
+      // memory reconciles after shutdown/test teardown never spin up auth.db.
+      if (!hasConnection()) {
+        return null;
+      }
       const row = botsDb.getById(botId);
       if (!row?.project_path) {
         return null;
@@ -668,13 +706,16 @@ export function createBotMemoryManager(options: {
     externalProviders.set(provider.id, provider);
   }
   if (options.externalProviders === undefined) {
+    if (!warnedDeprecatedQmdUrl && process.env.CLOUDCLI_BOT_QMD_URL?.trim()) {
+      warnedDeprecatedQmdUrl = true;
+      console.warn(
+        '[BotMemoryManager] CLOUDCLI_BOT_QMD_URL is deprecated and no longer loaded built-in. '
+        + 'Run the standalone bridge in scripts/qmd-memory-bridge/ and configure CLOUDCLI_BOT_EXTERNAL_MEMORY_URL instead.',
+      );
+    }
     const envExternal = createEnvExternalMemoryProvider();
     if (envExternal) {
       externalProviders.set(envExternal.id, envExternal);
-    }
-    const envQmd = createEnvQmdExternalMemoryProvider();
-    if (envQmd) {
-      externalProviders.set(envQmd.id, envQmd);
     }
   }
   const explicitExternalRecallTimeoutMs = options.externalRecallTimeoutMs !== undefined
@@ -682,17 +723,23 @@ export function createBotMemoryManager(options: {
     && options.externalRecallTimeoutMs > 0
     ? Math.max(50, Math.round(options.externalRecallTimeoutMs))
     : undefined;
-  const defaultExternalRecallTimeoutMs = resolveEnvQmdTimeoutMs();
+  const defaultExternalRecallTimeoutMs = DEFAULT_EXTERNAL_RECALL_TIMEOUT_MS;
   const lastExternalRecallWarnAtByProvider = new Map<string, number>();
   const queues = new Map<string, Promise<void>>();
   const deletingWorkspaces = new Map<string, number>();
+  const indexReadyByWorkspace = new Map<string, Promise<void>>();
+  const lastBgReconcileByBotId = new Map<string, number>();
+  const bgReconcileGenByBotId = new Map<string, number>();
+  let disposed = false;
+  const closedBotIds = new Set<string>();
   const lastKnownProjectPathByBotId = new Map<string, string>();
   const mirroredExternalOpsByBot = new Map<string, Set<string>>();
   const pendingExternalSyncNotificationByWorkspace = new Set<string>();
 
-  const resolveTarget = (botId: string): ResolvedWorkspaceTarget | null => {
+      const resolveTarget = (botId: string): ResolvedWorkspaceTarget | null => {
     const resolved = resolveWorkspaceTargetSafely(botMetaResolver, botId);
     if (resolved) {
+      closedBotIds.delete(botId);
       lastKnownProjectPathByBotId.set(botId, resolved.projectPath);
     }
     return resolved;
@@ -1481,6 +1528,9 @@ export function createBotMemoryManager(options: {
                 ? knownRecord.importance
                 : 4) as 1 | 2 | 3 | 4 | 5,
               tags: normalizeTags([...(knownRecord.tags ?? []), 'workspace-md-sync']),
+              sourceType: 'workspace_edit',
+              principal: 'workspace:md',
+              trustLevel: 'verified',
               supersedesRecordId: bullet.recordId,
               recordedAtMs: nowBaseMs + opSeq,
             });
@@ -1505,6 +1555,9 @@ export function createBotMemoryManager(options: {
             content: bullet.body.slice(0, MAX_MEMORY_CONTENT_CHARS),
             importance: 4,
             tags: ['workspace-md-sync'],
+            sourceType: 'workspace_edit',
+            principal: 'workspace:md',
+            trustLevel: 'verified',
             recordedAtMs: nowBaseMs + opSeq,
           });
           linePatches.set(bullet.lineIndex, { body: bullet.body, recordId: splitRecordId });
@@ -1526,6 +1579,9 @@ export function createBotMemoryManager(options: {
             content: bullet.body.slice(0, MAX_MEMORY_CONTENT_CHARS),
             importance: 4,
             tags: ['workspace-md-sync'],
+            sourceType: 'workspace_edit',
+            principal: 'workspace:md',
+            trustLevel: 'verified',
             recordedAtMs: nowBaseMs + opSeq,
           });
           linePatches.set(bullet.lineIndex, { body: bullet.body, recordId: restoredRecordId });
@@ -1562,6 +1618,9 @@ export function createBotMemoryManager(options: {
         content: bullet.body.slice(0, MAX_MEMORY_CONTENT_CHARS),
         importance: 4,
         tags: ['workspace-md-sync'],
+        sourceType: 'workspace_edit',
+        principal: 'workspace:md',
+        trustLevel: 'verified',
         recordedAtMs: nowBaseMs + opSeq,
       });
       linePatches.set(bullet.lineIndex, { body: bullet.body, recordId: freshRecordId });
@@ -1596,6 +1655,9 @@ export function createBotMemoryManager(options: {
           content: '',
           importance: 1,
           tags: [],
+          sourceType: 'workspace_edit',
+          principal: 'workspace:md',
+          trustLevel: 'verified',
           targetRecordId: activeRec.recordId,
           recordedAtMs: nowBaseMs + opSeq,
         });
@@ -1800,16 +1862,25 @@ export function createBotMemoryManager(options: {
 
     reconcileWorkspaceMemoryFile(botId: string, reconcileOptions?: { consumeNotification?: boolean }) {
       const safeId = assertNonEmptyBotId(botId);
+      const empty = {
+        changed: false,
+        retainedCount: 0,
+        supersededCount: 0,
+        invalidatedCount: 0,
+        anchorsRewritten: false,
+      };
+      if (disposed || closedBotIds.has(safeId)) {
+        return Promise.resolve(empty);
+      }
       return withOptionalWorkspaceQueue(
         safeId,
-        {
-          changed: false,
-          retainedCount: 0,
-          supersededCount: 0,
-          invalidatedCount: 0,
-          anchorsRewritten: false,
+        empty,
+        async (currentTarget) => {
+          if (disposed || closedBotIds.has(safeId)) {
+            return empty;
+          }
+          return reconcileWorkspaceMemoryFileUnlocked(safeId, currentTarget, reconcileOptions);
         },
-        (currentTarget) => reconcileWorkspaceMemoryFileUnlocked(safeId, currentTarget, reconcileOptions),
       );
     },
 
@@ -1969,6 +2040,9 @@ export function createBotMemoryManager(options: {
           ...(sourceSessionId ? { sourceSessionId } : {}),
           ...(whenCondition ? { whenCondition } : {}),
           ...(evidenceNote ? { evidenceNote } : {}),
+          ...(input.sourceType ? { sourceType: input.sourceType } : {}),
+          ...(input.principal ? { principal: input.principal } : {}),
+          ...(input.trustLevel ? { trustLevel: input.trustLevel } : {}),
           ...(supersedesRecordId ? { supersedesRecordId } : {}),
           recordedAtMs: input.nowMs ?? Date.now(),
         };
@@ -2058,6 +2132,10 @@ export function createBotMemoryManager(options: {
           importance: 1,
           tags: [],
           ...(sourceSessionId ? { sourceSessionId } : {}),
+          ...(input.sourceType ? { sourceType: input.sourceType } : {}),
+          ...(input.principal ? { principal: input.principal } : {}),
+          ...(input.trustLevel ? { trustLevel: input.trustLevel } : {}),
+          ...(input.evidenceNote ? { evidenceNote: normalizeOptionalNote(input.evidenceNote) } : {}),
           targetRecordId,
           recordedAtMs: input.nowMs ?? Date.now(),
         };
@@ -2091,27 +2169,254 @@ export function createBotMemoryManager(options: {
       });
     },
 
-    recall(input: RecallBotMemoryInput) {
+    async undoOp(input: UndoBotMemoryOpInput): Promise<UndoBotMemoryOpResult> {
+      const botId = assertNonEmptyBotId(input.botId);
+      const targetOpId = input.targetOpId.trim();
+      if (!targetOpId) {
+        throw new AppError('targetOpId is required.', {
+          code: 'INVALID_BOT_MEMORY_INPUT',
+          statusCode: 400,
+        });
+      }
+      const undoOpId = input.undoOpId?.trim() || `undo:${targetOpId}`;
+      const principal = input.principal?.trim() || 'user:unknown';
+      const nowMs = input.nowMs ?? Date.now();
+
+      return withRequiredWorkspaceQueue(botId, true, async (workspaceTarget) => {
+        await syncFromCursorUnlocked(workspaceTarget);
+
+        const existingUndo = await workspaceIndex.getAppliedOp(workspaceTarget.projectPath, undoOpId);
+        if (existingUndo) {
+          if (existingUndo.op === 'invalidate') {
+            return {
+              undoOpId: existingUndo.opId,
+              targetOpId,
+              action: 'invalidated_upsert',
+              invalidatedRecordId: existingUndo.targetRecordId ?? existingUndo.recordId,
+              deduplicated: true,
+            };
+          }
+          return {
+            undoOpId: existingUndo.opId,
+            targetOpId,
+            action: existingUndo.supersedesRecordId ? 'reverted_supersede' : 'restored_invalidated',
+            restoredRecordId: existingUndo.recordId,
+            ...(existingUndo.supersedesRecordId ? { invalidatedRecordId: existingUndo.supersedesRecordId } : {}),
+            deduplicated: true,
+          };
+        }
+
+        const targetOp = await workspaceIndex.getAppliedOp(workspaceTarget.projectPath, targetOpId);
+        if (!targetOp) {
+          throw new AppError(`Memory operation not found: ${targetOpId}`, {
+            code: 'BOT_MEMORY_OP_NOT_FOUND',
+            statusCode: 404,
+          });
+        }
+
+        if (targetOp.op === 'upsert' && !targetOp.supersedesRecordId) {
+          const compensation: BotMemoryLedgerRecord = {
+            opId: undoOpId,
+            recordId: randomUUID(),
+            botId,
+            op: 'invalidate',
+            tier: 'episodic',
+            category: 'observation',
+            content: '',
+            importance: 1,
+            tags: [],
+            sourceType: 'undo',
+            principal,
+            trustLevel: 'verified',
+            evidenceNote: `撤销操作 ${targetOpId}`,
+            targetRecordId: targetOp.recordId,
+            recordedAtMs: nowMs,
+          };
+          await appendLedgerRecord(workspaceTarget.projectPath, compensation, {
+            openAppendFile: options.openAppendFile,
+          });
+          await syncFromCursorUnlocked(workspaceTarget);
+          await syncInvalidatedToWorkspaceUnlocked(botId, workspaceTarget, targetOp.recordId);
+          await mirrorInvalidatedToExternalProvidersUnlocked(
+            botId,
+            workspaceTarget.projectPath,
+            targetOp.recordId,
+            undoOpId,
+          );
+          recordBotMetric(resolveUndoTelemetryKey(targetOp.sourceType), { botId });
+          return {
+            undoOpId,
+            targetOpId,
+            action: 'invalidated_upsert',
+            invalidatedRecordId: targetOp.recordId,
+            deduplicated: false,
+          };
+        }
+
+        const prevId = targetOp.op === 'upsert'
+          ? targetOp.supersedesRecordId!
+          : (targetOp.targetRecordId ?? targetOp.recordId);
+        const prevRecord = workspaceIndex.getRecordById
+          ? await workspaceIndex.getRecordById(workspaceTarget.projectPath, prevId)
+          : null;
+        if (!prevRecord) {
+          throw new AppError(
+            `Cannot undo memory operation "${targetOpId}": previous record "${prevId}" is unavailable.`,
+            {
+              code: 'BOT_MEMORY_UNDO_CONFLICT',
+              statusCode: 409,
+            },
+          );
+        }
+
+        const restoredRecordId = randomUUID();
+        const isSupersedeRevert = targetOp.op === 'upsert' && Boolean(targetOp.supersedesRecordId);
+        const compensation: BotMemoryLedgerRecord = {
+          opId: undoOpId,
+          recordId: restoredRecordId,
+          botId,
+          op: 'upsert',
+          tier: prevRecord.tier,
+          category: prevRecord.category,
+          content: prevRecord.content,
+          importance: Math.min(5, Math.max(1, Math.round(prevRecord.importance))) as 1 | 2 | 3 | 4 | 5,
+          tags: [...prevRecord.tags],
+          ...(prevRecord.sourceSessionId ? { sourceSessionId: prevRecord.sourceSessionId } : {}),
+          ...(prevRecord.whenCondition ? { whenCondition: prevRecord.whenCondition } : {}),
+          evidenceNote: `撤销操作 ${targetOpId}`,
+          sourceType: 'undo',
+          principal,
+          trustLevel: 'verified',
+          ...(isSupersedeRevert ? { supersedesRecordId: targetOp.recordId } : {}),
+          recordedAtMs: nowMs,
+        };
+        await appendLedgerRecord(workspaceTarget.projectPath, compensation, {
+          openAppendFile: options.openAppendFile,
+        });
+        await syncFromCursorUnlocked(workspaceTarget);
+        const committed = await workspaceIndex.getAppliedOp(workspaceTarget.projectPath, undoOpId);
+        if (committed) {
+          await syncRetainedSemanticToWorkspaceUnlocked(botId, workspaceTarget, committed);
+          await mirrorRetainedToExternalProvidersUnlocked(botId, workspaceTarget.projectPath, committed);
+          if (isSupersedeRevert) {
+            await mirrorInvalidatedToExternalProvidersUnlocked(
+              botId,
+              workspaceTarget.projectPath,
+              targetOp.recordId,
+              `${undoOpId}:supersede`,
+            );
+          }
+        }
+        recordBotMetric(resolveUndoTelemetryKey(targetOp.sourceType), { botId });
+        return {
+          undoOpId,
+          targetOpId,
+          action: isSupersedeRevert ? 'reverted_supersede' : 'restored_invalidated',
+          restoredRecordId,
+          ...(isSupersedeRevert ? { invalidatedRecordId: targetOp.recordId } : {}),
+          deduplicated: false,
+        };
+      });
+    },
+
+    async recall(input: RecallBotMemoryInput) {
       const botId = assertNonEmptyBotId(input.botId);
       if (input.signal?.aborted) {
-        return Promise.resolve([]);
+        return [];
       }
-      return withOptionalWorkspaceQueue(botId, [], async (currentTarget) => {
-        if (input.signal?.aborted) {
-          return [];
-        }
-        const nowMs = input.nowMs ?? Date.now();
-        const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 8)));
-        const { projectPath } = currentTarget;
+      const currentTarget = resolveTarget(botId);
+      if (!currentTarget) {
+        return [];
+      }
+      const workspaceKey = path.resolve(currentTarget.projectPath);
+      if (isWorkspaceDeleting(workspaceKey) || !isExistingDirectory(currentTarget.projectPath)) {
+        return [];
+      }
 
-        if (currentTarget.status === 'active') {
-          await reconcileWorkspaceMemoryFileUnlocked(botId, currentTarget);
+      const nowMs = input.nowMs ?? Date.now();
+      const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 8)));
+      const { projectPath } = currentTarget;
+
+      // Read-only hot path deliberately bypasses the serialized write queue so background
+      // consolidation or slow remote embeddings never block interactive recall. SQLite WAL
+      // handles concurrent readers safely; only first-time cold rebuilds wait on a single-flight init.
+      try {
+        if (await workspaceIndex.needsRebuild(projectPath)) {
+          let initPromise = indexReadyByWorkspace.get(workspaceKey);
+          if (!initPromise) {
+            initPromise = withOptionalWorkspaceQueue(botId, undefined, async (target) => {
+              if (target.status === 'active') {
+                await reconcileWorkspaceMemoryFileUnlocked(botId, target);
+              } else {
+                await syncFromCursorUnlocked(target);
+              }
+            }).finally(() => {
+              if (indexReadyByWorkspace.get(workspaceKey) === initPromise) {
+                indexReadyByWorkspace.delete(workspaceKey);
+              }
+            });
+            indexReadyByWorkspace.set(workspaceKey, initPromise);
+          }
+          await withAbortSignal(initPromise, input.signal);
         } else {
-          await syncFromCursorUnlocked(currentTarget);
+          // Fast lock-free ledger integrity check: catches corrupted complete lines immediately
+          // without waiting on the serialized write queue or slow remote embeddings.
+          const appliedOffset = await workspaceIndex.getAppliedOffset(projectPath);
+          const ledgerSize = await getLedgerSize(projectPath);
+          if (ledgerSize > appliedOffset) {
+            await readCommittedLedgerFromOffset(projectPath, appliedOffset, { truncateCorruptTail: false });
+          }
+
+          if (currentTarget.status === 'active' && !disposed && !closedBotIds.has(botId)) {
+            const lastBg = lastBgReconcileByBotId.get(botId) ?? 0;
+            if (nowMs - lastBg >= 5_000) {
+              lastBgReconcileByBotId.set(botId, nowMs);
+              const bgGen = bgReconcileGenByBotId.get(botId) ?? 0;
+              // Fire-and-forget best-effort reconciliation without stalling the reader.
+              void withOptionalWorkspaceQueue(botId, undefined, async (target) => {
+                if (
+                  disposed
+                  || closedBotIds.has(botId)
+                  || isWorkspaceDeleting(workspaceKey)
+                  || (bgReconcileGenByBotId.get(botId) ?? 0) !== bgGen
+                ) {
+                  return;
+                }
+                if (target.status === 'active') {
+                  await syncFromCursorUnlocked(target);
+                }
+              }).catch((error: unknown) => {
+                if (disposed || closedBotIds.has(botId) || isWorkspaceDeleting(workspaceKey)) {
+                  return;
+                }
+                console.warn('[BotMemoryManager] Background reconcile triggered from recall failed:', {
+                  botId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              });
+            }
+          }
         }
-        if (input.signal?.aborted) {
+      } catch (error) {
+        if (error instanceof AppError && error.code === 'BOT_LEDGER_CORRUPTED') {
+          throw error;
+        }
+        if (input.signal?.aborted || isWorkspaceDeleting(workspaceKey)) {
           return [];
         }
+        console.warn('[BotMemoryManager] Failed to prepare workspace index for recall (fail-open):', {
+          botId,
+          projectPath,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return [];
+      }
+
+      if (input.signal?.aborted || isWorkspaceDeleting(workspaceKey)) {
+        return [];
+      }
+
+      try {
 
         // Fan out external memory providers in parallel with local embedding/index lookup.
         // Each provider gets its own independent sub-timeout controller so a slow provider
@@ -2143,8 +2448,9 @@ export function createBotMemoryManager(options: {
                 }
               }
 
+              const extStartedAtMs = Date.now();
               try {
-                return await withAbortSignal(
+                const extHits = await withAbortSignal(
                   provider.recall(
                     {
                       botId,
@@ -2159,7 +2465,16 @@ export function createBotMemoryManager(options: {
                   ),
                   providerController.signal,
                 );
+                recordBotMetric('external_memory.http.recall', {
+                  botId,
+                  durationMs: Math.max(0, Date.now() - extStartedAtMs),
+                });
+                return extHits;
               } catch (error) {
+                recordBotMetric('external_memory.http.degraded', {
+                  botId,
+                  durationMs: Math.max(0, Date.now() - extStartedAtMs),
+                });
                 if (!input.signal?.aborted) {
                   const warnNow = Date.now();
                   const prevWarn = lastExternalRecallWarnAtByProvider.get(provider.id) ?? 0;
@@ -2246,7 +2561,17 @@ export function createBotMemoryManager(options: {
         return hitGroups.length === 1
           ? ledgerHits
           : mergeRecallHits(hitGroups, limit);
-      });
+      } catch (error) {
+        if (input.signal?.aborted || isWorkspaceDeleting(workspaceKey)) {
+          return [];
+        }
+        console.warn('[BotMemoryManager] Read-only recall failed (fail-open):', {
+          botId,
+          projectPath,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return [];
+      }
     },
 
     async readExternalDocument(input: ReadBotExternalDocumentInput) {
@@ -2262,14 +2587,14 @@ export function createBotMemoryManager(options: {
       const target = resolveTarget(botId);
       const projectPath = target?.projectPath ?? null;
 
-      // Support reading the Bot's own `MEMORY.md` and `.bot/knowledge/<slug>.md` (or `memory-archive.md`)
+      // Support reading the Bot's own `.bot/MEMORY.md` and `.bot/knowledge/<slug>.md` (or `memory-archive.md`)
       // directly without requiring an external QMD server.
       const normalizedLocal = uri.replace(/^bot:\/\//i, '').replace(/^\.\//, '');
+      const isLocalMemoryUri = normalizedLocal === '.bot/MEMORY.md' || normalizedLocal === 'MEMORY.md';
       const looksLikeLocalBotMemory = /^bot:\/\//i.test(uri)
-        || normalizedLocal === 'MEMORY.md'
+        || isLocalMemoryUri
         || normalizedLocal.startsWith('.bot/knowledge/')
         || normalizedLocal.startsWith('knowledge/');
-      const isLocalMemoryUri = normalizedLocal === 'MEMORY.md';
       const localKnowledgeMatch = /^(?:\.bot\/)?knowledge\/([a-z0-9][a-z0-9-]{0,47})\.md$/.exec(normalizedLocal);
       if (looksLikeLocalBotMemory && !isLocalMemoryUri && !localKnowledgeMatch) {
         throw new AppError('Invalid workspace memory path.', {
@@ -2285,7 +2610,7 @@ export function createBotMemoryManager(options: {
         let canonicalUri = uri;
         if (isLocalMemoryUri) {
           targetFilePath = getBotMemoryFilePath(projectPath);
-          canonicalUri = 'MEMORY.md';
+          canonicalUri = '.bot/MEMORY.md';
         } else if (localKnowledgeMatch?.[1]) {
           const slug = localKnowledgeMatch[1];
           if (slug !== 'memory-archive' && !isValidKnowledgeNoteSlug(slug)) {
@@ -2422,6 +2747,9 @@ export function createBotMemoryManager(options: {
 
     rebuildFromLedger(botId: string) {
       const safeId = assertNonEmptyBotId(botId);
+      // Cancel any queued fire-and-forget reconcile triggered by an earlier read-only recall()
+      // so it cannot invalidate ledger records from an intentionally wiped MEMORY.md.
+      bgReconcileGenByBotId.set(safeId, (bgReconcileGenByBotId.get(safeId) ?? 0) + 1);
       return withRequiredWorkspaceQueue(safeId, false, async (workspaceTarget) => {
         const existingDoc = botWorkspaceStore.parseMemoryDocument(workspaceTarget.projectPath);
         if (existingDoc && existingDoc.bullets.length > 0 && workspaceTarget.status === 'active') {
@@ -2480,6 +2808,7 @@ export function createBotMemoryManager(options: {
           || (botId ? resolveWorkspaceTargetSafely(botMetaResolver, botId)?.projectPath : undefined)
           || (botId ? lastKnownProjectPathByBotId.get(botId) : undefined);
         if (botId) {
+          closedBotIds.add(botId);
           mirroredExternalOpsByBot.delete(botId);
           lastKnownProjectPathByBotId.delete(botId);
           for (const provider of externalProviders.values()) {
@@ -2492,6 +2821,7 @@ export function createBotMemoryManager(options: {
         }
         return;
       }
+      disposed = true;
       mirroredExternalOpsByBot.clear();
       lastKnownProjectPathByBotId.clear();
       pendingExternalSyncNotificationByWorkspace.clear();
@@ -2526,24 +2856,14 @@ function sanitizeExternalUrlForDisplay(rawUrl: string | null): string | null {
 }
 
 /**
- * Returns a secret-masked read-only overview of external knowledge base providers
- * configured via environment variables (`CLOUDCLI_BOT_QMD_*` and `CLOUDCLI_BOT_EXTERNAL_MEMORY_*`).
+ * Returns a secret-masked read-only overview of the generic HTTP external memory bridge
+ * configured via `CLOUDCLI_BOT_EXTERNAL_MEMORY_*`.
  * Consumed by `bots.routes.ts` and tests.
  */
 export function getBotExternalMemoryStatus(): BotExternalMemoryStatusView {
-  const qmdCfg = readEnvQmdExternalMemoryConfig();
   const httpCfg = readEnvExternalHttpMemoryConfig();
 
   return {
-    qmd: {
-      configured: Boolean(qmdCfg.baseUrl),
-      url: sanitizeExternalUrlForDisplay(qmdCfg.baseUrl),
-      collections: qmdCfg.collections,
-      searchMode: qmdCfg.searchMode,
-      timeoutMs: qmdCfg.timeoutMs,
-      scoreDiscount: qmdCfg.scoreDiscount,
-      hasApiKey: qmdCfg.hasApiKey,
-    },
     httpBridge: {
       configured: Boolean(httpCfg.baseUrl),
       url: sanitizeExternalUrlForDisplay(httpCfg.baseUrl),
@@ -2554,41 +2874,11 @@ export function getBotExternalMemoryStatus(): BotExternalMemoryStatusView {
 }
 
 /**
- * Runs a lightweight live connectivity probe against the configured external knowledge base
- * (prioritizing QMD when enabled, falling back to the generic HTTP bridge).
+ * Runs a lightweight live connectivity probe against the configured generic HTTP memory bridge.
  * Consumed by `bots.routes.ts` and tests.
  */
 export async function testBotExternalMemoryConnection(): Promise<TestBotExternalMemoryResult> {
   const startedAt = Date.now();
-  const qmdProvider = createEnvQmdExternalMemoryProvider({ throwOnError: true });
-  if (qmdProvider) {
-    try {
-      const hits = await qmdProvider.recall({
-        botId: '__health_probe__',
-        projectPath: process.cwd(),
-        query: 'health check',
-        tiers: ['semantic'],
-        limit: 1,
-        nowMs: startedAt,
-      });
-      return {
-        ok: true,
-        provider: 'qmd',
-        latencyMs: Math.max(0, Date.now() - startedAt),
-        hitsCount: hits.length,
-      };
-    } catch (error) {
-      return {
-        ok: false,
-        provider: 'qmd',
-        latencyMs: Math.max(0, Date.now() - startedAt),
-        error: error instanceof Error ? error.message : String(error),
-      };
-    } finally {
-      qmdProvider.close?.();
-    }
-  }
-
   const httpProvider = createEnvExternalMemoryProvider();
   if (httpProvider) {
     try {
@@ -2622,6 +2912,6 @@ export async function testBotExternalMemoryConnection(): Promise<TestBotExternal
     ok: false,
     provider: 'none',
     latencyMs: 0,
-    error: '未配置外部知识库（QMD 或 HTTP 记忆桥环境变量为空）。',
+    error: '未配置外部知识库 HTTP 桥（CLOUDCLI_BOT_EXTERNAL_MEMORY_URL 为空）。',
   };
 }

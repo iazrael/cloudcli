@@ -29,7 +29,7 @@ function BotDeleteConfirmDialogBody({
   onPartialCleanupFailure,
 }: BotDeleteConfirmDialogBodyProps) {
   const { t } = useTranslation('bots');
-  // Opt-in checkbox to irreversibly delete `<workspace>/.bot/` memory directory (root AGENTS.md & MEMORY.md stay untouched).
+  // Opt-in checkbox to irreversibly delete `<workspace>/.bot/` (including `.bot/AGENTS.md`, `.bot/MEMORY.md`, and ledger). Project root files stay untouched.
   const [cleanWorkspaceMeta, setCleanWorkspaceMeta] = useState(false);
   // True while `DELETE /api/bots/:botId` is in flight.
   const [deleting, setDeleting] = useState(false);
@@ -110,7 +110,13 @@ function BotDeleteConfirmDialogBody({
             <li>• {t('deleteDialog.effectKeepMarkdown')}</li>
           </ul>
 
-          <label className="mt-3.5 flex cursor-pointer items-start gap-2 rounded-lg border border-border/70 px-3 py-2 text-xs text-foreground transition-colors hover:bg-accent/40">
+          <label
+            className={`mt-3.5 flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 text-xs text-foreground transition-colors ${
+              cleanWorkspaceMeta
+                ? 'border-destructive/60 bg-destructive/5'
+                : 'border-border/70 hover:bg-accent/40'
+            }`}
+          >
             <input
               type="checkbox"
               checked={cleanWorkspaceMeta}

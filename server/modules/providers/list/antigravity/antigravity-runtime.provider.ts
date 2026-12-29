@@ -621,11 +621,19 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
     let finishAgentTails: (() => Promise<void>) | undefined;
     let stopAbortedOutput: (() => Promise<void>) | undefined;
     let cleanupApprovalNotes: ((reason: 'cancelled' | 'ended') => void) | undefined;
+    let verifyAbortedInputPersisted: (() => Promise<boolean>) | undefined;
     let capturedSessionId = sessionId ?? null;
+    const reportUserInputPersisted = (persisted: boolean) => {
+      if (typeof options.onUserInputPersisted === 'function') {
+        (options.onUserInputPersisted as (value: boolean) => void)(persisted);
+      }
+    };
     const finishAborted = async () => {
       clearWatchdog();
       await stopAbortedOutput?.();
       cleanupApprovalNotes?.('cancelled');
+      const persisted = (await verifyAbortedInputPersisted?.()) ?? false;
+      reportUserInputPersisted(persisted);
       if (!completeSent) {
         completeSent = true;
         writer.send(createCompleteMessage({ provider: PROVIDER, sessionId: capturedSessionId, exitCode: 0, aborted: true }));
@@ -1521,9 +1529,29 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       // from here on, an unbound receipt can only be this run's own spawn.
       await seedBoundSpawnIds();
       cancellation.signal.throwIfAborted();
+      const targetNativeSessionId = handle.sessionId;
+      let preTurnUserCount = 0;
+      if (handle.continuity === 'resumed' || providerSessionId) {
+        try {
+          const priorHistory = await historyReader.fetchHistory(targetNativeSessionId, {});
+          preTurnUserCount = priorHistory.messages.filter((m) => m.kind === 'text' && m.role === 'user').length;
+        } catch {
+          preTurnUserCount = Number.MAX_SAFE_INTEGER;
+        }
+      }
+      cancellation.signal.throwIfAborted();
       notes.markTurnLoopActive(true);
       selection.verifyBeforePrompt();
       let promptPromise = sendPrompt(promptWithAttachments);
+      verifyAbortedInputPersisted = async () => {
+        try {
+          const currentHistory = await historyReader.fetchHistory(targetNativeSessionId, {});
+          const currentUserCount = currentHistory.messages.filter((m) => m.kind === 'text' && m.role === 'user').length;
+          return currentUserCount > preTurnUserCount;
+        } catch {
+          return false;
+        }
+      };
       // Start title generation only after the first prompt passed selection checks.
       enqueueSessionTitle();
 
@@ -1843,6 +1871,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       }
 
       if (wasCancelled || cancellation.signal.aborted) return await finishAborted();
+      reportUserInputPersisted(true);
       if (!completeSent) {
         completeSent = true;
         const completeMsg = createCompleteMessage({

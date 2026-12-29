@@ -2,7 +2,7 @@
 
 **English** · [简体中文](https://github.com/iazrael/cloudcli/blob/main/README.zh-CN.md) · [User Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md) · [Releases](https://github.com/iazrael/cloudcli/releases) · [npm](https://www.npmjs.com/package/@azrael/cloudcli)
 
-Self-hosted AI coding workbench supporting five coding engines across Web, mobile PWA, and Electron desktop — run parallel agents in isolated Git worktrees, maintain long-term project memory with workspace bots, and continue tasks from Slack DMs.
+Self-hosted AI coding workbench supporting six coding engines (five with multi-agent orchestration and workspace bots) across Web, mobile PWA, and Electron desktop — run parallel agents in isolated Git worktrees, maintain long-term project memory with workspace bots, continue tasks from Slack / WeChat DMs, and dictate turns with local streaming ASR.
 
 ![Multi-agent orchestration in CloudCLI](https://raw.githubusercontent.com/iazrael/cloudcli/main/docs/screenshots/orchestration.png)
 
@@ -49,13 +49,14 @@ npm run server
 
 - **Multi-Agent Orchestration**: Split a task across multiple engines in isolated Git worktrees, monitor progress in one bar, and review diffs before merging. ([Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#multi-agent-orchestration))
 - **Workspace Bots & Long-Term Memory**: Bind a maintainer bot per project (`AGENTS.md`, `MEMORY.md`, `.bot/`), schedule autonomous follow-ups, and search past decisions via local FTS or OpenAI-compatible embeddings. ([Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#workspace-bots--long-term-memory))
-- **Slack DM Integration**: Chat with your workspace bot over Slack Socket Mode using the same workspace and memory, with user allowlists and `!status` / `!stop` / `!new` commands. ([Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#slack-dm-integration))
+- **Slack & WeChat DM Integration**: Chat with your workspace bot over Slack Socket Mode or WeChat DMs (development preview) using the same workspace and memory, with file/media delivery, per-channel models, user allowlists, and `/` or `!` commands (`help` / `skills` / `status` / `stop` / `new` / `clear` / `compact` / `btw`). ([Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#slack-dm-integration))
+- **Local Streaming Voice Input**: Optional on-host Sherpa-ONNX recognition (default X-ASR 480ms, ZH/EN and Cantonese trilingual models plus optional punctuation) that merges existing drafts and attachments on release. ([Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#local-streaming-voice-input))
 - **Scheduled Tasks**: Run one-shot or Cron jobs with session reuse or clean-context runs and full execution history. ([Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#scheduled-tasks))
 - **Built-In Workbench & Mobile PWA**: Diff review, file editor, terminal, browser preview, and remote mobile approvals. ([Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#review-edit--mobile-pwa))
 
 ## Supported Engines
 
-All five engines support standalone interactive chat, multi-agent orchestration (coordinator & worker), and workspace bots. Install only the ones you use ([setup details](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#engine-setup)).
+Six engines are supported: the first five support standalone interactive chat, multi-agent orchestration (coordinator & worker), and workspace bots; Cursor supports standalone interactive chat. Install only the ones you use ([setup details](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#engine-setup)).
 
 | Engine | Coordinator | Worker | Bot |
 | --- | :---: | :---: | :---: |
@@ -64,6 +65,7 @@ All five engines support standalone interactive chat, multi-agent orchestration 
 | ZCode | ✓ | ✓ | ✓ |
 | Antigravity | ✓ | ✓ | ✓ |
 | OpenCode | ✓ | ✓ | ✓ |
+| Cursor | — | — | — |
 
 ## Documentation & License
 

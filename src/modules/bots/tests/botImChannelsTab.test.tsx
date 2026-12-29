@@ -138,7 +138,7 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
       credentialMask: 'bot:xoxb-…1234 | app:xapp-…5678',
       groupMode: 'disabled',
       allowedChannelIds: [],
-      remotePermissionMode: 'default',
+      remotePermissionMode: 'acceptEdits',
       approvalTimeoutMs: 600_000,
       maxQueueDepth: 5,
       inboxTtlMs: 900_000,
@@ -276,6 +276,10 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
     fireEvent.change(screen.getByLabelText('im.appTokenLabel'), { target: { value: 'xapp-111111-5678' } });
 
     // Test draft -> auto-fills Workspace ID
+    expect(screen.getByText('im.permissionAcceptEditsHint')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'im.permissionAcceptEdits' }).className).not.toContain('truncate');
+    expect(screen.getByRole('button', { name: 'im.permissionDefault' }).className).not.toContain('truncate');
+    expect(screen.getByText('im.codexAcceptEditsWarning')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'im.testConnection' }));
     await waitFor(() => {
       expect(testDraftSpy).toHaveBeenCalledTimes(1);
@@ -286,6 +290,10 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
     fireEvent.click(screen.getByRole('button', { name: 'im.saveConnection' }));
     await waitFor(() => {
       expect(createSpy).toHaveBeenCalledTimes(1);
+      expect(createSpy).toHaveBeenCalledWith(
+        MOCK_BOT.botId,
+        expect.objectContaining({ remotePermissionMode: 'acceptEdits' }),
+      );
       expect(screen.getByText('Team Slack DM')).toBeTruthy();
     });
 
@@ -333,7 +341,7 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
       credentialMask: 'bot:xoxb-…1234 | app:xapp-…5678',
       groupMode: 'disabled',
       allowedChannelIds: [],
-      remotePermissionMode: 'default',
+      remotePermissionMode: 'acceptEdits',
       approvalTimeoutMs: 600_000,
       maxQueueDepth: 5,
       inboxTtlMs: 900_000,
@@ -666,6 +674,57 @@ describe('owner WeChat QR flow from Bot IM settings', () => {
     await waitFor(() => expect(warn).toHaveBeenCalledWith('[IM] Could not cancel Weixin login challenge.'));
     expect(warn.mock.calls.flat().map(String).join(' ')).not.toContain('private challenge details');
     expect((screen.getByRole('button', { name: 'im.wxCancel' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  test('renders bypassPermissions notice and calls update when switching connection remotePermissionMode', async () => {
+    const conn: ImConnectionSummary = {
+      connectionId: 'conn-perm',
+      platform: 'slack',
+      displayName: 'Perm Slack',
+      externalInstallationId: 'T_PERM:cred_p',
+      workspaceId: 'T_PERM',
+      botId: MOCK_BOT.botId,
+      enabled: true,
+      status: 'connected',
+      lastError: null,
+      credentialRef: 'cred_p',
+      credentialMask: 'bot:xoxb-…1234',
+      groupMode: 'disabled',
+      allowedChannelIds: [],
+      remotePermissionMode: 'acceptEdits',
+      approvalTimeoutMs: 600_000,
+      maxQueueDepth: 5,
+      inboxTtlMs: 900_000,
+      configVersion: 1,
+      createdAt: '2026-12-24T00:00:00Z',
+      updatedAt: '2026-12-24T00:00:00Z',
+    };
+    vi.spyOn(api.imChannels, 'listByBot').mockResolvedValue(
+      jsonResponse({ connections: [conn], health: { status: 'ready', autoConnectEnabled: true } }),
+    );
+    vi.spyOn(api.imChannels, 'listBindings').mockResolvedValue(jsonResponse({ bindings: [] }));
+    vi.spyOn(api.imChannels, 'listConversations').mockResolvedValue(jsonResponse({ conversations: [] }));
+    vi.spyOn(api.imChannels, 'listIssues').mockResolvedValue(
+      jsonResponse({ reconciliationItems: [], failedOutboxItems: [] }),
+    );
+    const updateSpy = vi.spyOn(api.imChannels, 'update').mockResolvedValue(
+      jsonResponse({ connection: { ...conn, remotePermissionMode: 'default' } }),
+    );
+
+    render(<BotImChannelsTab bot={{ ...MOCK_BOT, permissionMode: 'bypassPermissions' }} />);
+    await waitFor(() => {
+      expect(screen.getByText('im.bypassCeilingNotice')).toBeTruthy();
+      expect(screen.getByText('im.permissionAcceptEditsHint')).toBeTruthy();
+      expect(screen.getByText('im.codexAcceptEditsWarning')).toBeTruthy();
+    });
+
+    const defaultPermBtn = screen.getByRole('button', { name: 'im.permissionDefault' });
+    expect(defaultPermBtn.className).not.toContain('truncate');
+    fireEvent.click(defaultPermBtn);
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith('conn-perm', { remotePermissionMode: 'default' });
+      expect(screen.getByText('im.permissionDefaultHint')).toBeTruthy();
+    });
   });
 
 });

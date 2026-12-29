@@ -31,7 +31,7 @@ async function waitForCondition(
   assert.fail(`Condition not met within ${timeoutMs}ms`);
 }
 
-test('BotWorkspaceWatcher emits debounced change notifications on AGENTS.md and .bot/STATE.md edits and auto-attaches when .bot appears later', async (t) => {
+test('BotWorkspaceWatcher emits debounced change notifications on AGENTS.md/MEMORY.md edits, ignores read-only .bot/STATE.md, and auto-attaches when .bot appears later', async (t) => {
   const watch = t.mock.method(fs, 'watch');
   const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-watch-'));
   const events: Array<{ botId: string; reason: string }> = [];
@@ -43,21 +43,30 @@ test('BotWorkspaceWatcher emits debounced change notifications on AGENTS.md and 
   });
 
   try {
-    // Initially `.bot/` does not exist yet — only root watcher attaches.
+    // Initially `.bot/` does not exist yet — only root watcher attaches (to detect `.bot/` creation).
     watcher.watchBot('bot-watch-1', tempDir);
 
-    writeFileSync(getBotAgentsFilePath(tempDir), '# Persona updated\n', 'utf8');
-    await waitForCondition(() => events.some((e) => e.botId === 'bot-watch-1'));
+    // Root `MEMORY.md` edits must be ignored (Bot files live under `.bot/`).
+    writeFileSync(path.join(tempDir, 'MEMORY.md'), '# Unrelated project doc\n', 'utf8');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(events.length, 0, 'root MEMORY.md edits must not trigger Bot watcher');
 
-    // Create `.bot/` after initial registration and then edit `.bot/STATE.md`.
+    // Create `.bot/` after initial registration and then edit `.bot/AGENTS.md` and `.bot/STATE.md`.
     mkdirSync(path.join(tempDir, '.bot'), { recursive: true });
-    // Observe actual registration so a delayed root event cannot race the state edit.
+    // Observe actual registration so a delayed root event cannot race the edits.
     await waitForCondition(() => watch.mock.calls.some((call) =>
       call.arguments[0] === path.join(tempDir, '.bot') && call.result !== undefined,
     ));
-    writeFileSync(getBotStateFilePath(tempDir), '# Workbench\n\n## Active Goals\n- [ ] Goal 1\n', 'utf8');
+    writeFileSync(getBotAgentsFilePath(tempDir), '# Persona updated\n', 'utf8');
+    await waitForCondition(() => events.some((e) => e.reason === 'workspace_file:.bot/AGENTS.md'));
 
-    await waitForCondition(() => events.some((e) => e.reason === 'workspace_file:STATE.md'));
+    writeFileSync(getBotStateFilePath(tempDir), '# Workbench\n\n## Active Goals\n- [ ] Goal 1\n', 'utf8');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(
+      events.some((e) => e.reason === 'workspace_file:.bot/STATE.md'),
+      false,
+      '.bot/STATE.md is a read-only export and must not trigger watcher broadcasts',
+    );
     assert.ok(events.every((e) => e.botId === 'bot-watch-1'));
   } finally {
     watcher.close();
@@ -105,8 +114,8 @@ test('BotWorkspaceWatcher closes its handles when watched directories are delete
     mkdirSync(botDir, { recursive: true });
     watcher.watchBot('bot-gone', workspaceDir);
     events.length = 0;
-    writeFileSync(getBotStateFilePath(workspaceDir), '# Workbench\n', 'utf8');
-    await waitForCondition(() => events.includes('workspace_file:STATE.md'));
+    writeFileSync(getBotAgentsFilePath(workspaceDir), '# Persona restored\n', 'utf8');
+    await waitForCondition(() => events.includes('workspace_file:.bot/AGENTS.md'));
   } finally {
     watcher.close();
     await rm(tempDir, { recursive: true, force: true });
@@ -155,13 +164,13 @@ test('P2: createBotsRuntime immediately watches newly created Bots before their 
       'expected .bot/ watcher to be attached immediately on createBot',
     );
 
-    // Give macOS FSEvents CFRunLoop a brief tick under parallel test load before mutating STATE.md.
+    // Give macOS FSEvents CFRunLoop a brief tick under parallel test load before mutating AGENTS.md.
     await new Promise((resolve) => setTimeout(resolve, 60));
 
-    // Directly edit `.bot/STATE.md` on disk -> watcher must already be active and fire immediately.
+    // Directly edit `.bot/AGENTS.md` on disk -> watcher must already be active and fire immediately.
     writeFileSync(
-      getBotStateFilePath(bot.projectPath),
-      '# Workbench\n\n## Active Goals\n- [ ] 新建后直接改盘\n',
+      getBotAgentsFilePath(bot.projectPath),
+      '# Persona updated after createBot\n',
       'utf8',
     );
     await waitForCondition(() => watchedEvents.some((e) => e.botId === bot.botId));
@@ -227,12 +236,12 @@ test('P1 watcher integration: editing MEMORY.md on disk reconciles into ledger &
 
     // Wait for reconciliation to backfill `<!-- mem:... -->` on disk and emit the broadcast.
     await waitForCondition(() => fs.readFileSync(memoryPath, 'utf8').includes('<!-- mem:'));
-    await waitForCondition(() => broadcasts.some((b) => b.botId === bot.botId && b.reason === 'workspace_file:MEMORY.md'));
+    await waitForCondition(() => broadcasts.some((b) => b.botId === bot.botId && b.reason === 'workspace_file:.bot/MEMORY.md'));
 
     // Wait several debounce intervals to ensure the anchor-backfill write did NOT trigger an echo loop.
     await new Promise((resolve) => setTimeout(resolve, 160));
     const memoryBroadcasts = broadcasts.filter(
-      (b) => b.botId === bot.botId && b.reason === 'workspace_file:MEMORY.md',
+      (b) => b.botId === bot.botId && b.reason === 'workspace_file:.bot/MEMORY.md',
     );
     assert.equal(memoryBroadcasts.length, 1, 'anchor backfill write must not emit a duplicate self-echo broadcast');
 
@@ -304,12 +313,12 @@ test('Review hardening (P1-3): read-path recall racing ahead of watcher debounce
 
     // When the watcher debounce fires afterwards, it MUST still emit the broadcast once!
     await waitForCondition(
-      () => broadcasts.some((b) => b.botId === bot.botId && b.reason === 'workspace_file:MEMORY.md'),
+      () => broadcasts.some((b) => b.botId === bot.botId && b.reason === 'workspace_file:.bot/MEMORY.md'),
       3_000,
     );
     await new Promise((resolve) => setTimeout(resolve, 180));
     const memoryBroadcasts = broadcasts.filter(
-      (b) => b.botId === bot.botId && b.reason === 'workspace_file:MEMORY.md',
+      (b) => b.botId === bot.botId && b.reason === 'workspace_file:.bot/MEMORY.md',
     );
     assert.equal(memoryBroadcasts.length, 1, 'watcher must emit exactly one broadcast even after read-path pre-reconcile');
   } finally {

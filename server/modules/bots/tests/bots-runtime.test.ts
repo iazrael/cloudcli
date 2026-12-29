@@ -46,10 +46,10 @@ import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import { createBotRunRegistry } from '../bot-run-registry.service.js';
 import { botWorkspaceStore, getBotLedgerPath, getBotMemoryFilePath } from '../bot-workspace.store.js';
 import { BOT_MCP_SERVER_NAME } from '../bots-mcp-forward.js';
-import { createBotsRuntime } from '../bots-runtime.service.js';
+import { createBotsRuntime, resolveImPermissionCeiling } from '../bots-runtime.service.js';
 import type { BotsRuntime } from '../bots-runtime.service.js';
 import { botsService, setBotDeactivationHook } from '../bots.service.js';
-import { createQmdExternalMemoryProvider } from '../qmd-external-memory.provider.js';
+import { createExternalHttpMemoryProvider } from '../markdown-hybrid-index.service.js';
 
 type RecordedRun = {
     provider: LLMProvider;
@@ -731,8 +731,8 @@ test('E2E vertical loop: two ZCode Bots stay isolated across interactive first t
         assert.ok(Array.isArray(injectedMcp) && injectedMcp.length === 1);
         assert.equal(injectedMcp[0].name, BOT_MCP_SERVER_NAME);
         assert.match(firstBotRun.command, /\[CloudCLI Bot Context /);
-        assert.doesNotMatch(firstBotRun.command, /你是发布检查 Bot/);
-        assert.match(firstBotRun.command, /AGENTS\.md/);
+        assert.match(firstBotRun.command, /<bot_persona source="\.bot\/AGENTS\.md">[\s\S]*你是发布检查 Bot/);
+        assert.match(firstBotRun.command, /\.bot\/AGENTS\.md/);
         assert.equal(firstBotRun.command.includes('RELEASE_BLOCKER_ONLY'), true, 'interactive first turn includes own Bot warm workbench');
         assert.equal(firstBotRun.command.includes('RELEASE_MEMORY_FACT'), true, 'interactive first turn includes own Bot core memory');
         assert.equal(firstBotRun.command.includes('PATROL_SECRET_BLOCKER'), false, 'interactive first turn must stay strictly isolated from other Bots');
@@ -1492,7 +1492,7 @@ test('first turn, scheduled checks and callbacks share bounded fresh memory with
                 });
                 assert.ok(turn.allowed);
                 turn.release({ successful: false });
-                assert.doesNotMatch(turn.command, /PRIVATE_PERSONA/);
+                assert.match(turn.command, /<bot_persona source="\.bot\/AGENTS\.md">[\s\S]*PRIVATE_PERSONA/);
                 assert.match(turn.command, /last 3 days/);
                 assert.equal(turn.command.match(/HANDOFF_/g)?.length, 5);
                 assert.match(turn.command, /Auto-maintenance rule/);
@@ -1670,7 +1670,7 @@ test('Batch 2b multi-engine routing: Claude, Codex & OpenCode carry native L0 bo
         assert.match(runs[0].command, /MUTABLE_L1_GOAL_SHOULD_NOT_BE_IN_L0/);
         assert.match(runs[0].command, /CLAUDE_MEMORY_FACT/);
         assert.match(runs[0].command, /请评审模块边界$/);
-        assert.doesNotMatch(String(runs[0].options.botSystemPrompt ?? ''), /CLAUDE_L0_SOUL/);
+        assert.match(String(runs[0].options.botSystemPrompt ?? ''), /<bot_persona source="\.bot\/AGENTS\.md">[\s\S]*CLAUDE_L0_SOUL/);
         assert.equal(String(runs[0].options.botSystemPrompt ?? '').includes('MUTABLE_L1_GOAL_SHOULD_NOT_BE_IN_L0'), false);
         assert.equal(String(runs[0].options.botSystemPrompt ?? '').includes('CLAUDE_MEMORY_FACT'), false);
         assert.equal(runs[1].command, '补充看下依赖方向');
@@ -1705,7 +1705,7 @@ test('Batch 2b multi-engine routing: Claude, Codex & OpenCode carry native L0 bo
             { runtime: fakeRuntime },
         );
         assert.equal(runs[3].command, '整理测试覆盖率');
-        assert.doesNotMatch(String(runs[3].options.botSystemPrompt ?? ''), /CODEX_L0_SOUL/);
+        assert.match(String(runs[3].options.botSystemPrompt ?? ''), /<bot_persona source="\.bot\/AGENTS\.md">[\s\S]*CODEX_L0_SOUL/);
         assert.equal((runs[3].options.sessionMcpServers as SessionDynamicMcpServer[]).length, 1);
 
         // 4) Antigravity interactive first turn uses [CloudCLI Bot Context] L0 envelope without botSystemPrompt + cloudcli-bot MCP.
@@ -1714,7 +1714,7 @@ test('Batch 2b multi-engine routing: Claude, Codex & OpenCode carry native L0 bo
             { runtime: fakeRuntime },
         );
         assert.match(runs[4].command, /\[CloudCLI Bot Context /);
-        assert.doesNotMatch(runs[4].command, /AGY_L0_SOUL/);
+        assert.match(runs[4].command, /<bot_persona source="\.bot\/AGENTS\.md">[\s\S]*AGY_L0_SOUL/);
         assert.equal(runs[4].options.botSystemPrompt, undefined);
         assert.equal((runs[4].options.sessionMcpServers as SessionDynamicMcpServer[]).length, 1);
 
@@ -1924,7 +1924,7 @@ test('P2 L0 session snapshot: Claude and Codex freeze first-turn L0 per session 
             { runtime: fakeRuntime },
         );
         const claudeV2 = String(runs[4].options.botSystemPrompt ?? '');
-        assert.doesNotMatch(claudeV2, /CLAUDE_SOUL_V2/);
+        assert.match(claudeV2, /<bot_persona source="\.bot\/AGENTS\.md">[\s\S]*CLAUDE_SOUL_V2/);
         assert.equal(claudeV2.includes('Bootstrap note'), false);
         assert.equal(sessionsDb.getSessionById(freshClaudeSession)?.bot_l0_snapshot, claudeV2);
 
@@ -1946,9 +1946,9 @@ test('P2 L0 session snapshot: Claude and Codex freeze first-turn L0 per session 
             { sessionId: codexSession, userId, content: 'clear 后首轮 Codex' },
             { runtime: fakeRuntime },
         );
-        assert.doesNotMatch(String(runs[5].options.botSystemPrompt ?? ''), /CLAUDE_SOUL_V2/);
+        assert.match(String(runs[5].options.botSystemPrompt ?? ''), /<bot_persona source="\.bot\/AGENTS\.md">[\s\S]*CLAUDE_SOUL_V2/);
         assert.doesNotMatch(String(runs[5].options.botSystemPrompt ?? ''), /Bootstrap note/);
-        assert.doesNotMatch(String(runs[6].options.botSystemPrompt ?? ''), /CODEX_SOUL_V2/);
+        assert.match(String(runs[6].options.botSystemPrompt ?? ''), /<bot_persona source="\.bot\/AGENTS\.md">[\s\S]*CODEX_SOUL_V2/);
         assert.doesNotMatch(String(runs[6].options.botSystemPrompt ?? ''), /Bootstrap note/);
         assert.equal(sessionsDb.getSessionById(claudeSession)?.bot_l0_snapshot, runs[5].options.botSystemPrompt);
         assert.equal(sessionsDb.getSessionById(codexSession)?.bot_l0_snapshot, runs[6].options.botSystemPrompt);
@@ -2268,7 +2268,10 @@ test('P0 warm memory snapshot: injects MEMORY.md, STATE.md, recent episodes, and
         assert.match(runs[8].command, /AGY_RECENT_EPISODE_MUST_SURVIVE/);
         assert.match(runs[8].command, /Snapshot note:/);
 
+        await botsRuntime.memoryManager.runWorkspaceExclusive(projectPath, () => undefined);
+        await botsRuntime.memoryManager.runWorkspaceExclusive(agyProjectPath, () => undefined);
         botsRuntime.shutdown();
+        botsRuntime.memoryManager.close();
     });
 });
 
@@ -2847,27 +2850,30 @@ test('QMD external recall under buildInteractiveAutoRecallCommand: slow 1500ms e
             assert.match(wrapped, /LOCAL_GRPC_KEEPALIVE/);
             assert.doesNotMatch(wrapped, /DELAYED_EXTERNAL_FACT/);
 
-            // Register a fast QMD provider and verify external-ref + qmd:// source annotation in mode=recall.
+            // Register a fast external HTTP bridge provider returning qmd:// hits and verify external-ref annotation in mode=recall.
             memoryManager.unregisterExternalProvider('slow-1500ms-external');
-            const qmdProvider = createQmdExternalMemoryProvider({
-                baseUrl: 'http://127.0.0.1:8181',
-                collections: ['ingest-kb'],
-                searchMode: 'lex',
+            const externalHttpProvider = createExternalHttpMemoryProvider({
+                id: 'test-external-http',
+                baseUrl: 'http://127.0.0.1:18182',
                 fetchImpl: (async () => new Response(
                     JSON.stringify({
-                        results: [
+                        hits: [
                             {
-                                file: 'qmd://ingest-kb/runbooks/sqlite-wal.md',
-                                title: 'SQLite WAL 锁排查',
-                                snippet: '开启 busy_timeout 并避免长事务持锁。',
-                                score: 0.9,
+                                recordId: 'qmd:ingest-kb:runbooks/sqlite-wal.md#12345678',
+                                tier: 'semantic',
+                                category: 'experience',
+                                content: '[SQLite WAL 锁排查] 开启 busy_timeout 并避免长事务持锁。',
+                                importance: 4,
+                                score: 0.77,
+                                evidenceNote: 'qmd://ingest-kb/runbooks/sqlite-wal.md',
+                                recordedAtMs: Date.now(),
                             },
                         ],
                     }),
                     { status: 200, headers: { 'content-type': 'application/json' } },
                 )) as typeof fetch,
             });
-            memoryManager.registerExternalProvider(qmdProvider);
+            memoryManager.registerExternalProvider(externalHttpProvider);
 
             const qmdWrapped = await buildInteractiveAutoRecallCommand(
                 bot,
@@ -2972,7 +2978,7 @@ test('IM Bot source clamps permission ceiling, gates slash passthrough, creates 
             assert.equal(turnAllowedSlash.command, '/compact');
             turnAllowedSlash.release();
 
-            // 5) source='im' without an explicit permissionCeiling inherits the Bot's configured permissionMode
+            // 5) source='im' without an explicit permissionCeiling is still hard-capped at acceptEdits
             const turnInherited = await botsRuntime.prepareSessionTurn({
                 sessionId: created.sessionId,
                 provider: 'zcode',
@@ -2986,8 +2992,35 @@ test('IM Bot source clamps permission ceiling, gates slash passthrough, creates 
             if (!turnInherited.allowed) {
                 return;
             }
-            assert.equal(turnInherited.permissionMode, 'bypassPermissions');
+            assert.equal(turnInherited.permissionMode, 'acceptEdits');
             turnInherited.release();
+
+            // 6) IM permission ceiling matrix: never elevates bypassPermissions/auto, never promotes plan
+            assert.equal(resolveImPermissionCeiling('bypassPermissions', undefined), 'acceptEdits');
+            assert.equal(resolveImPermissionCeiling('bypassPermissions', 'acceptEdits'), 'acceptEdits');
+            assert.equal(resolveImPermissionCeiling('bypassPermissions', 'bypassPermissions'), 'acceptEdits');
+            assert.equal(resolveImPermissionCeiling('bypassPermissions', 'auto'), 'acceptEdits');
+            assert.equal(resolveImPermissionCeiling('bypassPermissions', 'default'), 'default');
+            assert.equal(resolveImPermissionCeiling('plan', 'acceptEdits'), 'plan');
+            assert.equal(resolveImPermissionCeiling('default', 'acceptEdits'), 'default');
+            assert.equal(resolveImPermissionCeiling('unknown_mode', 'acceptEdits'), 'default');
+
+            // 7) Non-IM interactive turn still honours bypassPermissions without regression
+            const interactiveTurn = await botsRuntime.prepareSessionTurn({
+                sessionId: created.sessionId,
+                provider: 'zcode',
+                botId: bot.botId,
+                providerSessionId: null,
+                command: 'run tests',
+                source: 'interactive',
+                permissionMode: 'bypassPermissions',
+            });
+            assert.equal(interactiveTurn.allowed, true);
+            if (!interactiveTurn.allowed) {
+                return;
+            }
+            assert.equal(interactiveTurn.permissionMode, 'bypassPermissions');
+            interactiveTurn.release();
             offReleased();
         } finally {
             botsRuntime.shutdown();
