@@ -83,6 +83,7 @@ async function withHarness(run: (harness: Harness, dir: string) => Promise<void>
   const harness: Harness = {
     service: createSessionsStorageCleanupService({
       listProviders: () => ['claude', 'zcode'],
+      historicalStorageRoots: () => ['/legacy/cursor/chats'],
       resolveSessions: (provider) => sessionsFor(provider) as IProviderSessions,
       runtime: {
         hasSessionWork: (id) => busy.has(id),
@@ -371,13 +372,18 @@ test('a failed row delete after the engine purge is reported, not hidden', async
   });
 });
 
-test('uploads are swept after purge, across every provider root and auth.db', async () => {
+test('uploads sweep includes read-only Cursor roots without making old sessions purgeable', async () => {
   await withHarness(async (harness, dir) => {
     addSession('a');
+    addSession('historic', { provider: 'cursor' });
+    const historicalRow = sessionsDb.getSessionById('historic');
+    assert.equal(historicalRow?.provider, 'cursor');
     enablePurge(harness);
     await harness.service.run({ confirmPurge: true });
+    assert.deepEqual(sessionsDb.getSessionById('historic'), historicalRow);
+    assert.deepEqual(harness.deleted, ['a']);
     assert.equal(harness.uploadSweeps.length, 1);
-    assert.deepEqual([...harness.uploadSweeps[0]].sort(), ['/roots/claude', '/roots/zcode', path.join(dir, 'auth.db'), path.join(dir, 'auth.db-wal')].sort());
+    assert.deepEqual([...harness.uploadSweeps[0]].sort(), ['/roots/claude', '/roots/zcode', '/legacy/cursor/chats', path.join(dir, 'auth.db'), path.join(dir, 'auth.db-wal')].sort());
   });
 });
 

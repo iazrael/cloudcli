@@ -6,6 +6,12 @@ import type { ScheduledMessageRow, ScheduledMessageWithContextRow } from '@/shar
 const COLUMNS =
   'id, user_id, session_id, content, options, scheduled_for, status, failure_reason, created_at, updated_at';
 
+// Skip retired sessions before claiming: their original time, content and pending state
+// must survive restarts. A missing session still follows the normal failure path.
+const NOT_RETIRED_SESSION = `NOT EXISTS (
+  SELECT 1 FROM sessions s WHERE s.session_id = scheduled_messages.session_id AND s.provider = 'cursor'
+)`;
+
 /**
  * Persistence operations for `scheduled_messages`.
  *
@@ -88,7 +94,7 @@ export const scheduledMessagesDb = {
       const due = db
         .prepare(
           `SELECT ${COLUMNS} FROM scheduled_messages
-           WHERE status = 'pending' AND scheduled_for <= ?
+           WHERE status = 'pending' AND scheduled_for <= ? AND ${NOT_RETIRED_SESSION}
            ORDER BY scheduled_for ASC, rowid ASC`
         )
         .all(nowIso) as ScheduledMessageRow[];
@@ -124,7 +130,7 @@ export const scheduledMessagesDb = {
       const row = db
         .prepare(
           `SELECT ${COLUMNS} FROM scheduled_messages
-           WHERE session_id = ? AND status = 'pending' AND scheduled_for <= ?
+           WHERE session_id = ? AND status = 'pending' AND scheduled_for <= ? AND ${NOT_RETIRED_SESSION}
            ORDER BY scheduled_for ASC, rowid ASC
            LIMIT 1`
         )

@@ -100,6 +100,12 @@ test('dispatch target validation checks active owner, accessible directories, pr
   const readyRuntime = { hasRuntime: () => true, hasBackgroundWork: () => false };
   try {
     assert.deepEqual(await validateTaskContinuationTarget({ ...base, runtime: readyRuntime }), { outcome: 'ready' });
+    const retired = await validateTaskContinuationTarget({ ...base, provider: 'cursor', runtime: {
+      hasRuntime: () => assert.fail('must not look up a retired runtime'),
+      hasBackgroundWork: () => assert.fail('must not contact a retired runtime'),
+    } });
+    assert.equal(retired.outcome, 'invalid');
+    assert.match('reason' in retired ? retired.reason ?? '' : '', /PROVIDER_RETIRED/);
     assert.equal((await validateTaskContinuationTarget({
       ...base, runtime: { hasRuntime: () => true, hasBackgroundWork: () => true },
     })).outcome, 'busy');

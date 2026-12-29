@@ -607,7 +607,7 @@
     "apiDocsLink": "API 文件",
     "documentation": {
       "title": "外部 API 文件",
-      "description": "了解如何使用外部 API 從您的應用程式觸發 Claude/Cursor 工作階段。",
+      "description": "了解如何使用外部 API 從您的應用程式觸發 Claude 工作階段。",
       "viewLink": "查看 API 文件 →"
     },
     "loading": "載入中...",
@@ -635,9 +635,6 @@
     "account": {
       "claude": {
         "description": "Anthropic Claude AI 助手"
-      },
-      "cursor": {
-        "description": "Cursor AI 驅動的程式碼編輯器"
       },
       "codex": {
         "description": "OpenAI Codex AI 助手"
@@ -690,7 +687,6 @@
     "title": "權限設定",
     "skipPermissions": {
       "label": "略過權限提示（請謹慎使用）",
-      "cursorDescription": "等同於 Cursor CLI 中的 -f 旗標",
       "claudeDescription": "等同於 --dangerously-skip-permissions 旗標"
     },
     "allowedTools": {
@@ -725,32 +721,12 @@
       "loadFailed": "無法載入 Claude 設定檔中的規則。",
       "projectNote": "專案本身的 .claude/settings.json 與 .claude/settings.local.json 也會套用於該專案中的聊天。在該資料夾受信任之前，Claude CLI 會忽略 .claude/settings.json 中的允許規則：請在該資料夾中以互動模式執行一次 Claude Code，並接受信任對話框。"
     },
-    "allowedCommands": {
-      "title": "允許的 Shell 指令",
-      "description": "無需權限提示即可自動執行的 Shell 指令",
-      "placeholder": "例如：\"Shell(ls)\" 或 \"Shell(git status)\"",
-      "quickAdd": "快速新增常用指令：",
-      "empty": "未設定允許的指令"
-    },
-    "blockedCommands": {
-      "title": "封鎖的 Shell 指令",
-      "description": "自動封鎖的 Shell 指令",
-      "placeholder": "例如：\"Shell(rm -rf)\" 或 \"Shell(sudo)\"",
-      "empty": "未設定封鎖的指令"
-    },
     "toolExamples": {
       "title": "工具模式範例：",
       "bashGitLog": "- 允許所有 git log 指令",
       "bashGitDiff": "- 允許所有 git diff 指令",
       "write": "- 允許所有 Write 工具使用",
       "bashRm": "- 封鎖所有 rm 指令（危險）"
-    },
-    "shellExamples": {
-      "title": "Shell 指令範例：",
-      "ls": "- 允許 ls 指令",
-      "gitStatus": "- 允許 git status",
-      "npmInstall": "- 允許 npm install",
-      "rmRf": "- 封鎖遞迴刪除"
     },
     "codex": {
       "permissionMode": "權限模式",
@@ -785,7 +761,6 @@
     "title": "MCP 伺服器",
     "description": {
       "claude": "Model Context Protocol 伺服器為 Claude 提供額外的工具和資料來源",
-      "cursor": "Model Context Protocol 伺服器為 Cursor 提供額外的工具和資料來源",
       "codex": "Model Context Protocol 伺服器為 Codex 提供額外的工具和資料來源"
     },
     "addButton": "新增 MCP 伺服器",

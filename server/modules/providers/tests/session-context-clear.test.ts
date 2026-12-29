@@ -6,6 +6,7 @@ import test from 'node:test';
 
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { ClaudeSessionSynchronizer } from '@/modules/providers/list/claude/claude-session-synchronizer.provider.js';
+import { createProviderRuntimeService } from '@/modules/providers/services/provider-runtime.service.js';
 import { providerTokenUsageService } from '@/modules/providers/services/provider-token-usage.service.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 import { chatRunRegistry } from '@/modules/websocket/index.js';
@@ -177,16 +178,28 @@ test('clearing context is refused while the session is working', { concurrency: 
   });
 });
 
-test('clearing context is refused for a provider that cannot do it, and for an unknown session', { concurrency: false }, async () => {
+test('clearing context is refused for a retired provider, and for an unknown session', { concurrency: false }, async () => {
   await withIsolatedSessions(async () => {
     sessionsDb.createAppSession('cursor-session', 'cursor', PROJECT_PATH);
     sessionsDb.assignProviderSessionId('cursor-session', 'cursor-thread');
 
     await assert.rejects(
       sessionsService.clearSessionContext('cursor-session'),
-      isAppError('CONTEXT_CLEAR_NOT_SUPPORTED', 409),
+      isAppError('PROVIDER_RETIRED', 410),
     );
     assert.equal(sessionsDb.getSessionById('cursor-session')?.provider_session_id, 'cursor-thread');
+
+    // Real stored owner wins over a caller naming Claude, even for a native ID.
+    const runtime = createProviderRuntimeService({
+      resolveProvider: () => assert.fail('a historical run must not resolve a live runtime'),
+    });
+    for (const sessionId of ['cursor-session', 'cursor-thread']) {
+      await assert.rejects(
+        runtime.getRunner('claude')('resume', { sessionId }, { send() {} }),
+        isAppError('PROVIDER_RETIRED', 410),
+      );
+    }
+
 
     await assert.rejects(sessionsService.clearSessionContext('missing'), isAppError('SESSION_NOT_FOUND', 404));
   });

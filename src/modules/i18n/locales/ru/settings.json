@@ -376,7 +376,7 @@
     "apiDocsLink": "Документация API",
     "documentation": {
       "title": "Документация внешнего API",
-      "description": "Узнайте, как использовать внешний API для запуска сеансов Claude/Cursor из ваших приложений.",
+      "description": "Узнайте, как использовать внешний API для запуска сеансов Claude из ваших приложений.",
       "viewLink": "Просмотр документации API →"
     },
     "loading": "Загрузка...",
@@ -397,9 +397,6 @@
     "account": {
       "claude": {
         "description": "AI-ассистент Anthropic Claude"
-      },
-      "cursor": {
-        "description": "Редактор кода с AI Cursor"
       },
       "codex": {
         "description": "AI-ассистент OpenAI Codex"
@@ -452,8 +449,7 @@
     "title": "Настройки разрешений",
     "skipPermissions": {
       "label": "Пропускать запросы разрешений (используйте с осторожностью)",
-      "claudeDescription": "Эквивалентно флагу --dangerously-skip-permissions",
-      "cursorDescription": "Эквивалентно флагу -f в Cursor CLI"
+      "claudeDescription": "Эквивалентно флагу --dangerously-skip-permissions"
     },
     "allowedTools": {
       "title": "Разрешенные инструменты",
@@ -487,32 +483,12 @@
       "loadFailed": "Не удалось загрузить правила из файлов настроек Claude.",
       "projectNote": "Собственные файлы проекта .claude/settings.json и .claude/settings.local.json также применяются к чатам в этом проекте. Разрешающие правила из .claude/settings.json Claude CLI игнорирует, пока папка не станет доверенной: один раз запустите в ней Claude Code в интерактивном режиме и подтвердите диалог доверия."
     },
-    "allowedCommands": {
-      "title": "Разрешенные команды оболочки",
-      "description": "Команды оболочки, которые автоматически разрешены без запроса",
-      "placeholder": "например, \"Shell(ls)\" или \"Shell(git status)\"",
-      "quickAdd": "Быстро добавить общие команды:",
-      "empty": "Разрешенные команды не настроены"
-    },
-    "blockedCommands": {
-      "title": "Заблокированные команды оболочки",
-      "description": "Команды оболочки, которые автоматически блокируются",
-      "placeholder": "например, \"Shell(rm -rf)\" или \"Shell(sudo)\"",
-      "empty": "Заблокированные команды не настроены"
-    },
     "toolExamples": {
       "title": "Примеры шаблонов инструментов:",
       "bashGitLog": "- Разрешить все команды git log",
       "bashGitDiff": "- Разрешить все команды git diff",
       "write": "- Разрешить все использование инструмента Write",
       "bashRm": "- Заблокировать все команды rm (опасно)"
-    },
-    "shellExamples": {
-      "title": "Примеры команд оболочки:",
-      "ls": "- Разрешить команду ls",
-      "gitStatus": "- Разрешить git status",
-      "npmInstall": "- Разрешить npm install",
-      "rmRf": "- Заблокировать рекурсивное удаление"
     },
     "codex": {
       "permissionMode": "Режим разрешений",
@@ -545,7 +521,6 @@
     "title": "MCP серверы",
     "description": {
       "claude": "Серверы Model Context Protocol предоставляют дополнительные инструменты и источники данных для Claude",
-      "cursor": "Серверы Model Context Protocol предоставляют дополнительные инструменты и источники данных для Cursor",
       "codex": "Серверы Model Context Protocol предоставляют дополнительные инструменты и источники данных для Codex"
     },
     "addButton": "Добавить MCP сервер",

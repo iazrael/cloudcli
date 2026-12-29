@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { closeConnection } from '@/modules/database/connection.js';
+import { closeConnection, getConnection } from '@/modules/database/connection.js';
 import { initializeDatabase } from '@/modules/database/init-db.js';
 import { sessionsDb } from '@/modules/database/repositories/sessions.db.js';
 
@@ -168,5 +168,25 @@ test('legacy provider-keyed rows stay resolvable through both lookups', async ()
 
     assert.equal(sessionsDb.getSessionById('legacy-1')?.provider, 'opencode');
     assert.equal(sessionsDb.getSessionByProviderSessionId('legacy-1')?.session_id, 'legacy-1');
+  });
+});
+
+
+test('real pre-mapping rows are upgraded once; newer drafts keep NULL across restarts', async () => {
+  await withIsolatedDatabase(async () => {
+    sessionsDb.createSession('native-before-migration', 'cursor', '/repo');
+    getConnection().exec('DROP INDEX idx_sessions_provider_session_id; ALTER TABLE sessions DROP COLUMN provider_session_id');
+    closeConnection();
+    await initializeDatabase();
+    assert.equal(sessionsDb.getSessionByProviderSessionId('native-before-migration')?.provider, 'cursor');
+    for (const provider of ['cursor', 'codex'] as const) {
+      sessionsDb.createAppSession(`draft-${provider}`, provider, '/repo', 'Not sent');
+    }
+    closeConnection();
+    await initializeDatabase();
+    for (const provider of ['cursor', 'codex'] as const) {
+      assert.equal(sessionsDb.getSessionById(`draft-${provider}`)?.provider_session_id, null);
+    }
+    assert.equal(sessionsDb.getSessionByProviderSessionId('native-before-migration')?.session_id, 'native-before-migration');
   });
 });

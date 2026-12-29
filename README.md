@@ -56,7 +56,7 @@ npm run server
 
 ## Supported Engines
 
-Six engines are supported: the first five support standalone interactive chat, multi-agent orchestration (coordinator & worker), and workspace bots; Cursor supports standalone interactive chat. Install only the ones you use ([setup details](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#engine-setup)).
+Five engines support standalone interactive chat, multi-agent orchestration (coordinator & worker), and workspace bots. Install only the ones you use ([setup details](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#engine-setup)).
 
 | Engine | Coordinator | Worker | Bot |
 | --- | :---: | :---: | :---: |
@@ -65,7 +65,8 @@ Six engines are supported: the first five support standalone interactive chat, m
 | ZCode | ✓ | ✓ | ✓ |
 | Antigravity | ✓ | ✓ | ✓ |
 | OpenCode | ✓ | ✓ | ✓ |
-| Cursor | — | — | — |
+
+Existing Cursor Agent conversations are read-only. Cursor Agent and the desktop Cursor editor integration have both been removed; existing transcript files remain untouched.
 
 ## Documentation & License
 

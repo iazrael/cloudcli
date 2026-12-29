@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { before, after, afterEach, test } from 'node:test';
 
-import { initializeDatabase, closeConnection, sessionsDb, userDb } from '@/modules/database/index.js';
+import { initializeDatabase, closeConnection, executionsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { providerModelsService, providerRuntimeService } from '@/modules/providers/index.js';
 import { chatRunRegistry } from '@/modules/websocket/index.js';
+import { ACTIVE_LLM_PROVIDERS } from '@/shared/index.js';
 import type { LLMProvider, ProviderRuntimeWriter } from '@/shared/types.js';
 
 import { buildExternalPrincipalKey } from '../execution-auth.service.js';
@@ -20,7 +21,7 @@ process.env.DATABASE_PATH = join(directory, 'auth.db');
 writeFileSync(process.env.DATABASE_PATH, '', { flag: 'wx' });
 process.env.CLOUDCLI_EXECUTION_ROOTS = JSON.stringify([directory]);
 process.env.CLOUDCLI_EXECUTION_TOKEN = testToken;
-const providers: LLMProvider[] = ['claude', 'codex', 'cursor', 'opencode', 'zcode', 'antigravity'];
+const providers = ACTIVE_LLM_PROVIDERS;
 let serial = 0;
 
 const caller = {
@@ -105,8 +106,116 @@ test('every registered provider shares dispatch, model, permission and original-
     assert.equal(next.task.workerSessionId, first.workerSessionId!);
     assert.equal(execution.getTask({ runId: next.run.runId }, caller).stopConfirmed, true);
   }
-  assert.equal(seen.length, 12);
+  assert.equal(seen.length, 2 * providers.length);
   assert.ok(seen.every((entry) => (entry as { skipPermissions: boolean }).skipPermissions === false));
+});
+
+test('dispatching a retired provider fails before creating a worker or running a CLI', async () => {
+  const execution = service(async () => { assert.fail('must not launch any engine'); });
+  await assert.rejects(execution.dispatchTask(request('cursor', 'retired'), caller), { code: 'PROVIDER_RETIRED' });
+});
+
+test('continuing a persisted Cursor task leaves its ownership and attempts untouched', async () => {
+  let launches = 0;
+  const execution = service(async (_provider, _prompt, _options, writer) => {
+    launches++;
+    writer.setSessionId?.('native-worker');
+    writer.send({ kind: 'complete', exitCode: 0 });
+    return { success: true };
+  });
+  const task = await execution.dispatchTask(request('codex', 'legacy-task'), caller);
+  await waitForSettlement(execution, task.currentRunId!);
+  // This synthetic terminal task represents an existing pre-upgrade row.
+  executionsDb.updateTask(task.taskId, { provider: 'cursor' });
+  const before = executionsDb.getTaskById(task.taskId);
+  const attempts = executionsDb.listRunsByTaskId(task.taskId);
+  await assert.rejects(execution.continueTask({
+    taskId: task.taskId, requestId: 'continue-legacy', prompt: 'run',
+  }, caller), { code: 'PROVIDER_RETIRED' });
+  assert.equal(launches, 1);
+  assert.deepEqual(executionsDb.getTaskById(task.taskId), before);
+  assert.deepEqual(executionsDb.listRunsByTaskId(task.taskId), attempts);
+});
+
+test('restart parks retired work and receipts, without blocking an active engine on the same coordinator', async () => {
+  const launches: string[] = [];
+  const execution = service(async (provider, _prompt, options, writer) => {
+    launches.push(provider);
+    writer.setSessionId?.(`native-${options.sessionId}`);
+    writer.send({ kind: 'complete', exitCode: 0 });
+    return { success: true };
+  });
+  const simulateOldTask = async (id: string, provider: LLMProvider, state: 'queued' | 'running') => {
+    const task = await execution.dispatchTask(request('codex', id), caller);
+    await waitForSettlement(execution, task.currentRunId!);
+    executionsDb.updateTask(task.taskId, { provider, state });
+    executionsDb.updateRun(task.currentRunId!, { state });
+    return task.taskId;
+  };
+  const retired = [
+    await simulateOldTask('archived-queued', 'cursor', 'queued'),
+    await simulateOldTask('archived-running', 'cursor', 'running'),
+  ];
+  const active = await simulateOldTask('still-active', 'codex', 'queued');
+  const snapshot = () => retired.map(id => [executionsDb.getTaskById(id), executionsDb.listRunsByTaskId(id)]);
+  const coordinator = 'archive-mixed-coordinator';
+  sessionsDb.createAppSession(coordinator, 'codex', directory, 'Mixed receipts');
+  const oldCoordinator = 'retired-coordinator-with-active-worker';
+  sessionsDb.createAppSession(oldCoordinator, 'cursor', directory, 'Read only');
+  for (const [id, task, owner, state] of [
+    ['old-ready', retired[0], coordinator, 'pending'],
+    ['old-claimed', retired[1], coordinator, 'claimed'],
+    ['old-owner', active, oldCoordinator, 'sending'],
+    ['active-ready', active, coordinator, 'pending'],
+  ] as const) {
+    executionsDb.insertCallback({
+      callback_id: id, task_id: task, run_id: null, batch_id: null,
+      coordinator_session_id: owner, payload_json: '{}', status: state, attempts: 0,
+      lease_owner: null, lease_expires_at_ms: 1, coalesced_into_id: null, host_run_id: null, last_error: null,
+    });
+  }
+  for (const [batchId, rows] of [['only-retired-batch', [retired[0]]], ['mixed-retired-batch', [retired[1], active]]] as const) {
+    executionsDb.ensureBatch({ batchId, coordinatorSessionId: coordinator, principalKey: caller.principalKey, sealed: true });
+    executionsDb.markBatchCallbackEmitted(batchId);
+    for (const id of rows) executionsDb.updateTask(id, { batch_id: batchId, coordinator_session_id: coordinator });
+  }
+  const aggregate = (taskId: string, provider: string) => ({ taskId, provider, runId: executionsDb.getTaskById(taskId)?.current_run_id });
+  const aggregateRows = [
+    ['old-batch-pending', 'only-retired-batch', 'pending', [aggregate(retired[0], 'cursor')]],
+    ['old-batch-claimed', 'mixed-retired-batch', 'claimed', [aggregate(retired[1], 'cursor'), aggregate(active, 'codex')]],
+    ['old-batch-sending', 'mixed-retired-batch', 'sending', [aggregate(retired[1], 'cursor'), aggregate(active, 'codex')]],
+    ['old-batch-mixed-pending', 'mixed-retired-batch', 'pending', [aggregate(retired[1], 'cursor'), aggregate(active, 'codex')]],
+    ['old-batch-missing-provider', 'mixed-retired-batch', 'pending', [{ taskId: retired[1] }]],
+    ['old-batch-no-items', 'only-retired-batch', 'pending', []],
+    ['active-batch-only', 'mixed-retired-batch', 'pending', [aggregate(active, 'codex')]],
+  ] as const;
+  for (const [callbackId, batchId, status, tasks] of aggregateRows) executionsDb.insertCallback({
+      callback_id: callbackId, task_id: null, run_id: null, batch_id: batchId,
+      coordinator_session_id: coordinator, payload_json: JSON.stringify({ type: 'batch_completed', tasks }),
+      status, attempts: 0, lease_owner: null, lease_expires_at_ms: 1, coalesced_into_id: null, host_run_id: null, last_error: null,
+  });
+  const before = snapshot();
+  const snapshotCallbacks = () => ['old-ready', 'old-claimed', 'old-owner', ...aggregateRows.filter(row =>
+    row[0].startsWith('old-')).map(row => row[0])].map(id => executionsDb.getCallbackById(id));
+  const oldCallbacks = snapshotCallbacks();
+  executionsDb.recoverAfterRestart(() => { throw new Error('unexpected restart notification'); });
+  assert.deepEqual(snapshot(), before);
+  assert.equal(executionsDb.getTaskById(active)?.state, 'cancelled');
+  assert.deepEqual(executionsDb.listPendingCallbacksReady(Date.now(), '9999').filter(row =>
+    [coordinator, oldCoordinator].includes(row.coordinator_session_id)).map(row => row.callback_id).sort(), ['active-batch-only', 'active-ready']);
+  assert.deepEqual(executionsDb.claimPendingCallbacksForCoordinator(coordinator, 'dispatcher', Date.now() + 1000)
+    .map(row => row.callback_id).sort(), ['active-batch-only', 'active-ready']);
+  // Normal reads/acknowledgment of live results must never trim an older mixed aggregate.
+  const activeTask = executionsDb.getTaskById(active)!;
+  executionsDb.acknowledgeResult(activeTask, activeTask.current_run_id!);
+  assert.deepEqual(snapshotCallbacks(), oldCallbacks);
+  const capacity = await execution.getCapabilities();
+  assert.equal(capacity.globalActive, 0);
+  assert.equal(capacity.globalQueued, 0);
+  const next = await execution.dispatchTask(request('codex', 'after-legacy-restart'), caller);
+  await waitForSettlement(execution, next.currentRunId!);
+  assert.equal(execution.getTask({ taskId: next.taskId }, caller).state, 'succeeded');
+  assert.deepEqual(launches, ['codex', 'codex', 'codex', 'codex']);
 });
 
 test('runtime rejection after dispatch is not proof of stop', async () => {

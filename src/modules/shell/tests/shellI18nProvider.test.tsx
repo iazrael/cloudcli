@@ -103,4 +103,23 @@ describe('Shell i18n provider interpolation', () => {
     expect(descriptionElement.textContent).not.toContain('{{provider}}');
     expect(descriptionElement.textContent).toContain('Claude');
   });
+
+  it('does not auto-connect a retired Agent, but leaves the ordinary terminal available', () => {
+    mockedUseShellRuntime.mockReturnValue({
+      terminalContainerRef: { current: null }, terminalRef: { current: null }, wsRef: { current: null },
+      isConnected: false, isInitialized: true, isConnecting: false, isClaudeThemeOutdated: false,
+      connectToShell: vi.fn(), disconnectFromShell: vi.fn(),
+    });
+    const old = { id: 'old', provider: 'cursor' as const };
+    const { rerender } = render(<I18nextProvider i18n={testI18n}>
+      <Shell selectedProject={testProject} selectedSession={old} mode="agent" autoConnect />
+    </I18nextProvider>);
+    expect(screen.getByText(zhChat.retired.history)).toBeTruthy();
+    expect(mockedUseShellRuntime.mock.lastCall?.[0].autoConnect).toBe(false);
+    rerender(<I18nextProvider i18n={testI18n}>
+      <Shell selectedProject={testProject} selectedSession={old} mode="interactive" autoConnect />
+    </I18nextProvider>);
+    expect(screen.queryByText(zhChat.retired.history)).toBeNull();
+    expect(mockedUseShellRuntime.mock.lastCall?.[0].autoConnect).toBe(true);
+  });
 });

@@ -52,7 +52,6 @@ const MAX_SKILL_FOLDER_BYTES = 30 * 1024 * 1024;
 const PROVIDER_NAMES: Record<SkillsProvider, string> = {
   claude: 'Claude',
   codex: 'Codex',
-  cursor: 'Cursor',
   opencode: 'OpenCode',
   zcode: 'ZCode',
   antigravity: 'Antigravity',
@@ -61,7 +60,6 @@ const PROVIDER_NAMES: Record<SkillsProvider, string> = {
 const PROVIDER_SKILL_PATHS: Record<SkillsProvider, string> = {
   claude: '~/.claude/skills/<skill-name>/SKILL.md',
   codex: '~/.agents/skills/<skill-name>/SKILL.md',
-  cursor: '~/.cursor/skills/<skill-name>/SKILL.md',
   // OpenCode uploads land in its own canonical user skill directory; it also
   // reads the shared .claude/.agents skill folders (see opencode-skills.provider).
   opencode: '~/.config/opencode/skills/<skill-name>/SKILL.md',

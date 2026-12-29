@@ -47,7 +47,7 @@ const TOOLBAR_PRESS_GRACE_MS = 400;
 type QuoteSelectionMenuProps = {
   /** The transcript's scroll container: only text selected inside it can be quoted. */
   containerRef: RefObject<HTMLElement>;
-  onQuoteInReply: (selectedText: string) => void;
+  onQuoteInReply?: (selectedText: string) => void;
   /** Absent when a new session cannot be started from here, which hides that item. */
   onQuoteInNewSession?: (selectedText: string) => void;
 };
@@ -513,12 +513,12 @@ export default function QuoteSelectionMenu({
   };
 
   const quoteActions: MenuAction[] = [
-    {
+    ...(onQuoteInReply ? [{
       key: 'reply',
       label: t('quote.reply'),
       icon: TextQuoteIcon,
       onSelect: quoteAndClearSelection(onQuoteInReply),
-    },
+    }] : []),
     ...(onQuoteInNewSession ? [{
       key: 'newSession',
       label: t('quote.replyInNewSession'),

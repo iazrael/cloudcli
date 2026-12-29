@@ -13,6 +13,7 @@
  * Consumers: `bots-runtime.service.ts`, `server/modules/bots/index.ts`, and Phase 2 tests.
  */
 
+import { isRetiredProvider } from '@/shared/index.js';
 import { createHash } from 'node:crypto';
 
 import { scheduledJobsDb } from '@/modules/database/index.js';
@@ -795,7 +796,7 @@ export function createBotAutoConsolidator(
     }
 
     const bot = botsService.getBotById(botId);
-    if (!bot || bot.status !== 'active' || isProjectForceDeleting(bot.projectPath)) {
+    if (!bot || bot.status !== 'active' || isRetiredProvider(bot.defaultProvider) || isProjectForceDeleting(bot.projectPath)) {
       const skipped: BotConsolidationResult = {
         status: 'skipped',
         botId,

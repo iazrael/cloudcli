@@ -4,7 +4,7 @@ import path from 'node:path';
 import { parseFilesInputTag, parseImagesInputTag } from '@/shared/image-attachments.js';
 import type { IProviderSessions } from '@/shared/interfaces.js';
 import type { AnyRecord, FetchHistoryOptions, FetchHistoryResult, NormalizedMessage } from '@/shared/types.js';
-import { ProviderDisplayAssetError, compactProviderPayload, createNormalizedMessage, generateMessageId, normalizeProjectPath, readObjectRecord, removePathIfExists, sanitizeLeafDirectoryName, sliceTailPage } from '@/shared/utils.js';
+import { AppError, ProviderDisplayAssetError, compactProviderPayload, createNormalizedMessage, generateMessageId, sanitizeLeafDirectoryName, sliceTailPage } from '@/shared/utils.js';
 
 import { getCursorDataDir } from './cursor-data-root.js';
 
@@ -219,7 +219,8 @@ function normalizeCursorToolInput(toolName: string, rawInput: unknown): unknown 
   return normalized;
 }
 
-export class CursorSessionsProvider implements IProviderSessions {
+/** Read-only access to already indexed native transcripts; never imports, starts or configures Cursor Agent. */
+export class CursorSessionsProvider implements Pick<IProviderSessions, 'fetchHistory' | 'listStorageRoots'> {
   /**
    * Loads Cursor's SQLite blob DAG and returns message blobs in conversation
    * order. Cursor history is stored as content-addressed blobs rather than JSONL.
@@ -258,7 +259,7 @@ export class CursorSessionsProvider implements IProviderSessions {
             const parsed = compactProviderPayload(JSON.parse(blob.data.toString('utf8'))) as AnyRecord;
             jsonBlobs.push({ id: blob.id, rowid: blob.rowid, parsed });
           } catch (error) {
-      if (error instanceof ProviderDisplayAssetError) throw error;
+            if (error instanceof ProviderDisplayAssetError) throw error;
             if (!(error instanceof SyntaxError)) throw error;
           }
           continue;
@@ -338,33 +339,6 @@ export class CursorSessionsProvider implements IProviderSessions {
   }
 
   /**
-   * Normalizes live Cursor CLI NDJSON events. Persisted Cursor history is
-   * normalized from SQLite blobs in fetchHistory().
-   */
-  normalizeMessage(rawMessage: unknown, sessionId: string | null): NormalizedMessage[] {
-    const raw = readObjectRecord(compactProviderPayload(rawMessage));
-    if (raw?.type === 'assistant' && raw.message?.content?.[0]?.text) {
-      return [createNormalizedMessage({
-        kind: 'stream_delta',
-        content: raw.message.content[0].text,
-        sessionId,
-        provider: PROVIDER,
-      })];
-    }
-
-    if (typeof rawMessage === 'string' && rawMessage.trim()) {
-      return [createNormalizedMessage({
-        kind: 'stream_delta',
-        content: rawMessage,
-        sessionId,
-        provider: PROVIDER,
-      })];
-    }
-
-    return [];
-  }
-
-  /**
    * Fetches and paginates Cursor session history from its project-scoped store.db.
    *
    * Pagination follows the shared tail contract (`sliceTailPage`): offset 0 is
@@ -395,9 +369,10 @@ export class CursorSessionsProvider implements IProviderSessions {
       };
     } catch (error) {
       if (error instanceof ProviderDisplayAssetError) throw error;
-      const message = error instanceof Error ? error.message : String(error);
-      console.warn(`[CursorProvider] Failed to load session ${sessionId}:`, message);
-      return { messages: [], total: 0, hasMore: false, offset: 0, limit: null };
+      throw new AppError('The archived Cursor conversation could not be read from its native store.', {
+        code: 'CURSOR_HISTORY_UNAVAILABLE',
+        statusCode: 422,
+      });
     }
   }
 
@@ -624,47 +599,8 @@ export class CursorSessionsProvider implements IProviderSessions {
     return messages;
   }
 
-  /**
-   * Cleans up Cursor native storage (JSONL file and subagent directory).
-   */
+  /** Keep uploaded files referenced by old transcripts out of the unreferenced-upload sweep. */
   listStorageRoots(): string[] {
     return ['chats', 'projects'].map((directory) => path.join(getCursorDataDir(), directory));
-  }
-
-  async cleanupSession(nativeSessionId: string, jsonlPath?: string | null): Promise<boolean> {
-    let removed = false;
-    if (jsonlPath) {
-      if (await removePathIfExists(jsonlPath)) {
-        removed = true;
-      }
-      if (nativeSessionId) {
-        try {
-          const safeLeaf = sanitizeLeafDirectoryName(nativeSessionId, 'native session id');
-          const subagentsDir = path.join(path.dirname(jsonlPath), safeLeaf);
-          if (await removePathIfExists(subagentsDir)) {
-            removed = true;
-          }
-        } catch {
-          // Skip if safeLeaf is invalid
-        }
-      }
-    }
-    return removed;
-  }
-
-  /**
-   * Cleans up Cursor project storage (~/.cursor/projects/<encodedPath>).
-   */
-  async cleanupProjectStorage(projectPath: string): Promise<void> {
-    const normalizedPath = normalizeProjectPath(projectPath);
-    if (!normalizedPath || normalizedPath === path.parse(normalizedPath).root) {
-      return;
-    }
-    const cursorProjectsRoot = path.join(getCursorDataDir(), 'projects');
-    const encodedCandidate = normalizedPath.replace(/[^a-zA-Z0-9_-]/g, '-');
-    if (encodedCandidate && encodedCandidate !== '-') {
-      const cursorProjectDir = path.join(cursorProjectsRoot, encodedCandidate);
-      await removePathIfExists(cursorProjectDir);
-    }
   }
 }

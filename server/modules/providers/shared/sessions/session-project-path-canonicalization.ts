@@ -25,7 +25,7 @@
  * would silently move both.
  *
  * Every session synchronizer — the SQLite skeleton (antigravity, zcode,
- * opencode) and the file-scanning indexers (claude, codex, cursor) — asks
+ * opencode) and the file-scanning indexers (claude, codex) — asks
  * this right after parsing the session directory, so one rule covers all
  * engines instead of each indexer growing its own workaround.
  *

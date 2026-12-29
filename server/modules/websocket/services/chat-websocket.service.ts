@@ -29,7 +29,7 @@ import type {
   SideQuestionRequest,
   SideQuestionSink } from '@/shared/types.js';
 import { createNormalizedMessage, parseIncomingJsonObject, readObjectRecord, SIDE_QUESTION_ID_PATTERN } from '@/shared/utils.js';
-import { AppError, resolveCodexExecutionPolicy } from '@/shared/index.js';
+import { AppError, isRetiredProvider, PROVIDER_RETIRED_MESSAGE, resolveCodexExecutionPolicy } from '@/shared/index.js';
 import { notifyRunFailed } from '@/modules/notifications/index.js';
 
 import { isValidReplaySeq, isValidStreamEpoch } from '../../../../shared/protocol/frameNarrowing.js';
@@ -630,6 +630,9 @@ function findSendTarget(
     return { code: 'SESSION_NOT_FOUND', reason: `Session "${sessionId}" was not found. Create it via POST /api/providers/sessions first.`, sessionId };
   }
   const provider = session.provider as LLMProvider;
+  if (isRetiredProvider(provider)) {
+    return { code: 'PROVIDER_RETIRED', reason: PROVIDER_RETIRED_MESSAGE, sessionId };
+  }
   if (!dependencies.runtime.hasRuntime(provider)) {
     return { code: 'UNSUPPORTED_PROVIDER', reason: `Provider "${provider}" is not available.`, sessionId };
   }
@@ -1701,10 +1704,14 @@ async function handleChatAbort(
   }
 
   const run = chatRunRegistry.getRun(sessionId);
+  const session = run?.status === 'running' ? null : sessionsDb.getSessionById(sessionId);
+  if (isRetiredProvider(run?.provider) || isRetiredProvider(session?.provider)) {
+    sendProtocolError(ws, 'PROVIDER_RETIRED', PROVIDER_RETIRED_MESSAGE, sessionId);
+    return;
+  }
   if (!run || run.status !== 'running') {
     // A turn's complete does not end the held process that relays background
     // results. There is no task id during that reply, so stop the runtime.
-    const session = sessionsDb.getSessionById(sessionId);
     if (session && dependencies.runtime.hasBackgroundWork(sessionId)) {
       const success = await dependencies.runtime.abort(session.provider as LLMProvider, sessionId);
       if (!success) {
@@ -1764,6 +1771,10 @@ async function handleChatStopTask(
     return;
   }
 
+  if (isRetiredProvider(session.provider)) {
+    sendProtocolError(ws, 'PROVIDER_RETIRED', PROVIDER_RETIRED_MESSAGE, sessionId);
+    return;
+  }
   const stopped = await dependencies.runtime.stopBackgroundTask(
     session.provider as LLMProvider,
     sessionId,
@@ -1782,7 +1793,7 @@ async function handleChatStopTask(
 /** Whether the session's provider holds a new message back while background work runs; true when unknown. */
 function readBackgroundWorkQueuesInput(sessionId: string, dependencies: ChatWebSocketDependencies): boolean {
   const provider = sessionsDb.getSessionById(sessionId)?.provider;
-  if (!provider || !dependencies.runtime.backgroundWorkQueuesInput) {
+  if (!provider || isRetiredProvider(provider) || !dependencies.runtime.backgroundWorkQueuesInput) {
     return true;
   }
   return dependencies.runtime.backgroundWorkQueuesInput(provider as LLMProvider, sessionId);
@@ -2024,6 +2035,9 @@ export async function runDetachedChatTurn(
   }
 
   const provider = session.provider as LLMProvider;
+  if (isRetiredProvider(provider)) {
+    return { started: false, error: PROVIDER_RETIRED_MESSAGE };
+  }
   if (!dependencies.runtime.hasRuntime(provider)) {
     return { started: false, error: `Provider "${provider}" is not available.` };
   }

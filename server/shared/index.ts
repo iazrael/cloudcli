@@ -1,3 +1,5 @@
+export { ACTIVE_LLM_PROVIDERS, isRetiredProvider } from '../../shared/protocol/chatEvents.js';
+export { assertProviderNotRetired, PROVIDER_RETIRED_MESSAGE } from './utils.js';
 export { appendFilesInputTag, buildCodexInputItems, normalizeImageDescriptors, parseFilesInputTag } from './image-attachments.js';
 export {
   atomicWriteUtf8,

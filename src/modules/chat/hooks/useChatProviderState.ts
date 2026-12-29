@@ -1,3 +1,4 @@
+import { isRetiredProvider } from '@shared/protocol/chatEvents';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { api, authenticatedFetch } from '@/shared/api';
@@ -16,6 +17,7 @@ import { findCatalogModelOption } from '@/shared/utils';
 import { readProviderToolsSettings } from '@/modules/chat/utils/chatStorage';
 import { PROVIDER_FALLBACK_CATALOG, PROVIDER_FALLBACK_ORDER } from '@/shared/providerCatalogFallback';
 import { subscribeToUserPreferences } from '@/shared/userSettings';
+import { readSelectedProvider } from '@/shared/selectedProvider';
 
 // Typed views over the shared fallback catalog (whose literal file must stay
 // import-free for the cross-tree parity test to compile it from the server
@@ -29,14 +31,6 @@ const FALLBACK_PERMISSION_MODES = Object.fromEntries(
 ) as Record<LLMProvider, PermissionMode[]>;
 
 const PROVIDERS: LLMProvider[] = [...PROVIDER_FALLBACK_ORDER];
-
-const readStoredProvider = (): LLMProvider => {
-  const storedProvider = localStorage.getItem('selected-provider');
-  return PROVIDERS.includes(storedProvider as LLMProvider)
-    ? storedProvider as LLMProvider
-    : 'claude';
-};
-
 
 type UseChatProviderStateArgs = {
   selectedSession: ProjectSession | null;
@@ -103,7 +97,18 @@ export function useChatProviderState({
     mode: string;
   } | null>(null);
   const [pendingPermissionRequests, setPendingPermissionRequests] = useState<PendingPermissionRequest[]>([]);
-  const [provider, setProvider] = useState<LLMProvider>(readStoredProvider);
+  const [provider, setCurrentProvider] = useState<LLMProvider>(() => {
+    const preference = readSelectedProvider();
+    if (isRetiredProvider(preference)) return preference;
+
+    // Keep the active engine this browser last used for chat across reloads.
+    const lastChatProvider = localStorage.getItem('selected-provider');
+    return PROVIDERS.find(id => id === lastChatProvider) ?? preference;
+  });
+  const setProvider = useCallback((nextProvider: LLMProvider) => {
+    setCurrentProvider(nextProvider);
+    if (!isRetiredProvider(nextProvider)) localStorage.setItem('selected-provider', nextProvider);
+  }, []);
   // One map for the per-provider default model, mirroring the upstream
   // providerModels API. Each provider keeps its own `<provider>-model`
   // storage key so selections made before the merge still resolve.
@@ -422,13 +427,13 @@ export function useChatProviderState({
   }), [getConfiguredPermissionModeForProvider, provider, selectedSession?.id]);
 
   useEffect(() => {
-    if (!selectedSession?.__provider || selectedSession.__provider === provider) {
+    const owner = selectedSession?.__provider ?? selectedSession?.provider;
+    if (!owner || owner === provider) {
       return;
     }
 
-    setProvider(selectedSession.__provider);
-    localStorage.setItem('selected-provider', selectedSession.__provider);
-  }, [provider, selectedSession]);
+    setProvider(owner);
+  }, [provider, selectedSession, setProvider]);
 
   // Permission prompts belong to a session, not to the transient provider
   // selection that is synchronized after navigation.
@@ -439,11 +444,12 @@ export function useChatProviderState({
   }, [selectedSession?.id]);
 
   const selectPermissionMode = useCallback((nextMode: PermissionMode) => {
+    if (isRetiredProvider(selectedSession?.__provider ?? selectedSession?.provider ?? provider)) return;
     setPermissionMode(nextMode);
 
     if (selectedSession?.id) {
       const targetSessionId = selectedSession.id;
-      const targetProvider = selectedSession.__provider ?? provider;
+      const targetProvider = selectedSession.__provider ?? selectedSession.provider ?? provider;
       localStorage.setItem(`permissionMode-${targetSessionId}`, nextMode);
       setServerSessionPermissionMode({ sessionId: targetSessionId, mode: nextMode });
       // Persist immediately to `sessions.permission_mode` so switching devices before
@@ -458,7 +464,7 @@ export function useChatProviderState({
     }
 
     draftPermissionModesRef.current[provider] = nextMode;
-  }, [provider, selectedSession?.__provider, selectedSession?.id]);
+  }, [provider, selectedSession?.__provider, selectedSession?.provider, selectedSession?.id]);
 
   const persistPermissionModeForSession = useCallback((sessionId: string) => {
     localStorage.setItem(`permissionMode-${sessionId}`, permissionMode);
@@ -491,7 +497,7 @@ export function useChatProviderState({
   /** Model and reasoning effort recorded for the open session by the backend. */
   const [sessionSelection, setSessionSelection] = useState<SessionProviderSelection | null>(null);
   const selectedSessionId = selectedSession?.id?.trim() || null;
-  const selectedSessionProvider = selectedSession?.__provider ?? provider;
+  const selectedSessionProvider = selectedSession?.__provider ?? selectedSession?.provider ?? provider;
   const selectedSessionKey = selectedSessionId
     ? getSessionSelectionKey(selectedSessionProvider, selectedSessionId)
     : null;
@@ -538,7 +544,7 @@ export function useChatProviderState({
     const requestId = sessionSelectionLoadRequestIdRef.current + 1;
     sessionSelectionLoadRequestIdRef.current = requestId;
 
-    if (!selectedSessionId) {
+    if (!selectedSessionId || isRetiredProvider(selectedSessionProvider)) {
       setSessionSelection(null);
       setServerSessionPermissionMode(null);
       return;

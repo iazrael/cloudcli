@@ -20,12 +20,6 @@ export const MCP_FALLBACK_CAPABILITIES = {
     supportsWorkingDirectory: false,
     supportsEnvVarIndirection: false,
   },
-  cursor: {
-    scopes: ['user', 'project'],
-    transports: ['stdio', 'http'],
-    supportsWorkingDirectory: true,
-    supportsEnvVarIndirection: false,
-  },
   codex: {
     scopes: ['user', 'project'],
     transports: ['stdio', 'http'],

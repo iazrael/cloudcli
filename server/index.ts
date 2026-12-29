@@ -168,18 +168,15 @@ const app = express();
 const server = http.createServer(app);
 configureHttpTimeouts(server);
 const queryClaude = providerRuntimeService.getRunner('claude');
-const queryCursor = providerRuntimeService.getRunner('cursor');
 const queryCodex = providerRuntimeService.getRunner('codex');
 const queryOpenCode = providerRuntimeService.getRunner('opencode');
 const queryZCode = providerRuntimeService.getRunner('zcode');
 const queryAntigravity = providerRuntimeService.getRunner('antigravity');
 const gitRoutes = createGitModule({
     queryClaude,
-    queryCursor,
 });
 const agentRoutes = createAgentModule({
     queryClaude,
-    queryCursor,
     queryCodex,
     queryOpenCode,
     queryZCode,
@@ -259,7 +256,8 @@ createWebSocketServer(server, {
         runtime: providerRuntimeService,
     },
     shell: {
-        resolveProviderSessionId: (sessionId, provider) => {
+        isRetiredSessionIdentity: sessionId => sessionsDb.hasRetiredSessionIdentity(sessionId),
+        resolveProviderSessionId: (sessionId) => {
             const dbSession = sessionsDb.getSessionById(sessionId);
             if (dbSession) {
                 return dbSession.provider_session_id ?? null;

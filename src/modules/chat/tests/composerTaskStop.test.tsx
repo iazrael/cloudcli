@@ -261,3 +261,16 @@ test('agents that settle right after the turn completes end the background phase
   expect(result.current.activities.has(session.id)).toBe(false);
   expect(result.current.isProcessing).toBe(false);
 });
+
+test('a retired conversation refuses queued sends and voice/session creation even if the composer still holds the former active provider', async () => {
+  const { result, rerender, sendMessage } = await mountComposer([]);
+  rerender({ selectedSession: { ...session, __provider: 'cursor' } });
+  const event = { preventDefault() {} } as Parameters<typeof result.current.handleSubmit>[0];
+  let sent: boolean | undefined;
+  await act(async () => {
+    sent = await result.current.handleSubmit(event, { content: 'do not send', attachments: [], uploadedAttachments: [] }, true);
+  });
+  expect(sent).toBe(false);
+  await expect(result.current.ensureSessionForComposer()).rejects.toThrow('PROVIDER_RETIRED');
+  expect(sendMessage).not.toHaveBeenCalled();
+});

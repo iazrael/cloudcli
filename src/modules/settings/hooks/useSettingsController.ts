@@ -10,16 +10,12 @@ import {
   writeCodeEditorSettings,
 } from '@/shared/codeEditorSettings';
 import { readUserPreference, writeUserPreference } from '@/shared/userSettings';
-import {
-  DEFAULT_CURSOR_PERMISSIONS,
-} from '@/modules/settings/constants/constants';
 import type {
   AgentProvider,
   AntigravityPermissionMode,
   ClaudePermissionsState,
   CodeEditorSettingsState,
   CodexPermissionMode,
-  CursorPermissionsState,
   NotificationPreferencesState,
   OpencodePermissionMode,
   ProjectSortOrder,
@@ -80,10 +76,6 @@ const createEmptyClaudePermissions = (): ClaudePermissionsState => ({
   disallowedTools: [],
 });
 
-const createEmptyCursorPermissions = (): CursorPermissionsState => ({
-  ...DEFAULT_CURSOR_PERMISSIONS,
-});
-
 const createDefaultNotificationPreferences = (): NotificationPreferencesState => ({
   channels: {
     inApp: true,
@@ -132,9 +124,6 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
   const [claudePermissions, setClaudePermissions] = useState<ClaudePermissionsState>(() => (
     createEmptyClaudePermissions()
   ));
-  const [cursorPermissions, setCursorPermissions] = useState<CursorPermissionsState>(() => (
-    createEmptyCursorPermissions()
-  ));
   const [notificationPreferences, setNotificationPreferences] = useState<NotificationPreferencesState>(() => (
     createDefaultNotificationPreferences()
   ));
@@ -165,11 +154,6 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
   const handleSetClaudePermissions = useCallback((value: SetStateAction<ClaudePermissionsState>) => {
     isDirtyRef.current = true;
     setClaudePermissions(value);
-  }, []);
-
-  const handleSetCursorPermissions = useCallback((value: SetStateAction<CursorPermissionsState>) => {
-    isDirtyRef.current = true;
-    setCursorPermissions(value);
   }, []);
 
   const handleSetNotificationPreferences = useCallback((value: SetStateAction<NotificationPreferencesState>) => {
@@ -214,17 +198,6 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
       });
       setProjectSortOrder(readUserPreference<ProjectSortOrder>('projectSortOrder', 'name'));
 
-      const storedCursorPermissions = readUserPreference<Partial<CursorPermissionsState>>('cursorPermissions', {});
-      setCursorPermissions({
-        allowedCommands: Array.isArray(storedCursorPermissions.allowedCommands)
-          ? storedCursorPermissions.allowedCommands
-          : [],
-        disallowedCommands: Array.isArray(storedCursorPermissions.disallowedCommands)
-          ? storedCursorPermissions.disallowedCommands
-          : [],
-        skipPermissions: Boolean(storedCursorPermissions.skipPermissions),
-      });
-
       const storedCodexSettings = readProviderToolsSettings('codex');
       setCodexPermissionMode(toCodexPermissionMode(storedCodexSettings.permissionMode));
 
@@ -256,7 +229,6 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     } catch (error) {
       console.error('Error loading settings:', error);
       setClaudePermissions(createEmptyClaudePermissions());
-      setCursorPermissions(createEmptyCursorPermissions());
       setNotificationPreferences(createDefaultNotificationPreferences());
       setCodexPermissionMode('default');
       setAntigravityPermissionMode('default');
@@ -303,12 +275,6 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
       });
       writeUserPreference('projectSortOrder', projectSortOrder);
 
-      writeUserPreference('cursorPermissions', {
-        allowedCommands: cursorPermissions.allowedCommands,
-        disallowedCommands: cursorPermissions.disallowedCommands,
-        skipPermissions: cursorPermissions.skipPermissions,
-      });
-
       writeUserPreference('codexPermissions', { permissionMode: codexPermissionMode });
 
       writeUserPreference('antigravityPermissions', { permissionMode: antigravityPermissionMode });
@@ -336,9 +302,6 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     claudePermissions.permissionMode,
     claudePermissions.disallowedTools,
     codexPermissionMode,
-    cursorPermissions.allowedCommands,
-    cursorPermissions.disallowedCommands,
-    cursorPermissions.skipPermissions,
     notificationPreferences,
     opencodePermissionMode,
     projectSortOrder,
@@ -441,8 +404,6 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     updateCodeEditorSetting,
     claudePermissions,
     setClaudePermissions: handleSetClaudePermissions,
-    cursorPermissions,
-    setCursorPermissions: handleSetCursorPermissions,
     notificationPreferences,
     setNotificationPreferences: handleSetNotificationPreferences,
     codexPermissionMode,

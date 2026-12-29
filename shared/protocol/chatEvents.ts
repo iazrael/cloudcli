@@ -17,12 +17,20 @@
  */
 
 /**
- * Providers supported by the unified server runtime.
+ * Provider identities that may appear in persisted sessions and historical chat events.
  *
  * Use this as the source of truth whenever a function or payload needs to identify
  * a specific LLM integration.
  */
-export type LLMProvider = 'claude' | 'codex' | 'cursor' | 'opencode' | 'zcode' | 'antigravity';
+export const ACTIVE_LLM_PROVIDERS = ['claude', 'codex', 'opencode', 'zcode', 'antigravity'] as const;
+/** Providers which may execute new turns. Historical identities must never be silently remapped. */
+export type ActiveLLMProvider = typeof ACTIVE_LLM_PROVIDERS[number];
+export type LLMProvider = ActiveLLMProvider | 'cursor';
+
+/** Shared by composer and server gateways to distinguish read-only Cursor history. */
+export function isRetiredProvider(value: unknown): value is 'cursor' {
+  return value === 'cursor';
+}
 
 /**
  * Message/event variants emitted by provider adapters and normalized transports.

@@ -36,7 +36,7 @@ export const TIMED_OUT_PROBE_TTL_MS = 10_000;
 /**
  * Configuration for one provider's installation probe.
  *
- * Consumers: cursor/claude/codex/opencode auth providers (one module-level
+ * Consumers: claude/codex/opencode auth providers (one module-level
  * probe instance each).
  */
 export type CliInstallationProbeConfig = {
@@ -60,7 +60,7 @@ export type CliInstallationProbeConfig = {
 /**
  * The probe surface consumed by auth providers' `getStatus()`.
  *
- * Consumers: cursor/claude/codex/opencode auth providers.
+ * Consumers: claude/codex/opencode auth providers.
  */
 export type CliInstallationProbe = {
   isInstalled(): Promise<boolean>;
@@ -168,7 +168,7 @@ const probeSpawnAsync: ProbeSpawn = (command, args, { timeoutMs }) =>
 /**
  * Creates a cached, asynchronous installation probe for one CLI.
  *
- * Consumers: cursor/claude/codex/opencode auth providers. Caching rules:
+ * Consumers: claude/codex/opencode auth providers. Caching rules:
  * "installed" is cached for the process lifetime (CLIs are not uninstalled
  * mid-use); "not installed" is cached for `negativeTtlMs` so the status
  * endpoint stops spawning a subprocess per request while still self-healing

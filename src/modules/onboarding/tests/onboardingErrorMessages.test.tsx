@@ -19,7 +19,6 @@ const { updateGitConfig, providerAuth } = vi.hoisted(() => {
     providerAuth: {
       providerAuthStatus: {
         claude: idleProvider,
-        cursor: idleProvider,
         codex: idleProvider,
         opencode: idleProvider,
       },
@@ -64,6 +63,7 @@ describe('Onboarding surfaces server errors as text', () => {
     fireEvent.click(screen.getByRole('button', { name: /Skip/ }));
 
     expect(updateGitConfig).not.toHaveBeenCalled();
+    expect(screen.queryByText('Cursor')).toBeNull();
     expect(await screen.findByRole('button', { name: /Complete Setup/ })).toBeTruthy();
   });
 });

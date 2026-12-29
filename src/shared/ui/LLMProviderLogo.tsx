@@ -1,8 +1,9 @@
+import { Archive } from 'lucide-react';
+
 import type { LLMProvider } from '@/shared/types';
 import AntigravityLogo from '@/shared/ui/AntigravityLogo';
 import ClaudeLogo from '@/shared/ui/ClaudeLogo';
 import CodexLogo from '@/shared/ui/CodexLogo';
-import CursorLogo from '@/shared/ui/CursorLogo';
 import OpenCodeLogo from '@/shared/ui/OpenCodeLogo';
 import ZCodeLogo from '@/shared/ui/ZCodeLogo';
 
@@ -17,7 +18,7 @@ export function LLMProviderLogo({
   className = 'w-5 h-5',
 }: LLMProviderLogoProps) {
   if (provider === 'cursor') {
-    return <CursorLogo className={className} />;
+    return <Archive className={className} aria-hidden="true" />;
   }
 
   if (provider === 'codex') {

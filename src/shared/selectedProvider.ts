@@ -1,3 +1,4 @@
+import { isRetiredProvider } from '@shared/protocol/chatEvents';
 import { PROVIDER_FALLBACK_ORDER } from '@/shared/providerCatalogFallback';
 import type { LLMProvider } from '@/shared/types';
 import { readUserPreference, writeUserPreference } from '@/shared/userSettings';
@@ -23,10 +24,12 @@ const PROVIDERS: LLMProvider[] = [...PROVIDER_FALLBACK_ORDER];
 const DEFAULT_PROVIDER: LLMProvider = 'claude';
 
 export function readSelectedProvider(): LLMProvider {
-  const stored = readUserPreference<string | null>('selectedProvider', null);
+  const stored = readUserPreference<string | null>('selectedProvider', null) ?? localStorage.getItem('selected-provider');
+  // Sticky retired IDs must not silently launch an unrelated provider.
+  if (isRetiredProvider(stored)) return stored;
   return PROVIDERS.includes(stored as LLMProvider) ? (stored as LLMProvider) : DEFAULT_PROVIDER;
 }
 
 export function writeSelectedProvider(provider: LLMProvider): void {
-  writeUserPreference('selectedProvider', provider);
+  if (!isRetiredProvider(provider)) writeUserPreference('selectedProvider', provider);
 }

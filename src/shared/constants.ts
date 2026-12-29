@@ -163,7 +163,6 @@ export const FILE_STATUS_GROUPS: GitStatusGroupEntry[] = [
 /** Display name for each provider that can host MCP servers, used in headings and buttons. */
 export const MCP_PROVIDER_NAMES: Record<McpProvider, string> = {
   claude: 'Claude',
-  cursor: 'Cursor',
   codex: 'Codex',
   opencode: 'OpenCode',
   zcode: 'ZCode',
@@ -249,9 +248,8 @@ export const CODE_EDITOR_DEFAULTS = {
  * without the entry the lookup would hit Claude's key and OpenCode sessions
  * would silently inherit Claude's `skipPermissions`.
  */
-export const PROVIDER_PERMISSION_PREFERENCE_KEYS: Record<LLMProvider, UserPreferenceKey> = {
+export const PROVIDER_PERMISSION_PREFERENCE_KEYS: Partial<Record<LLMProvider, UserPreferenceKey>> = {
   claude: 'claudePermissions',
-  cursor: 'cursorPermissions',
   codex: 'codexPermissions',
   opencode: 'opencodePermissions',
   zcode: 'zcodePermissions',

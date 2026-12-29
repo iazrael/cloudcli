@@ -1,3 +1,4 @@
+import { isRetiredProvider } from '@shared/protocol/chatEvents';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowLeft, ChevronDown, Folder, Loader2 } from 'lucide-react';
@@ -236,6 +237,10 @@ export function ScheduledJobForm({
   const sessionBinding = isReuseMode ? { sessionId: trimmedSessionId || null } : {};
 
   const submit = () => {
+    if (isRetiredProvider(effectiveProvider)) {
+      setValidationError(t('chat:retired.task'));
+      return;
+    }
     const trimmedName = name.trim();
     const trimmedPrompt = prompt.trim();
     if (!trimmedName || !trimmedPrompt) {
@@ -535,7 +540,7 @@ export function ScheduledJobForm({
                         ? `${baseLabel} (${getProviderDisplayName(sessionProvider)})`
                         : baseLabel;
                       return (
-                        <option key={candidate.id} value={candidate.id}>
+                        <option key={candidate.id} disabled={isRetiredProvider(sessionProvider)} value={candidate.id}>
                           {label}
                         </option>
                       );

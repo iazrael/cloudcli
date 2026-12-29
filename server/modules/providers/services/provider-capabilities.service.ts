@@ -1,4 +1,5 @@
-import type { LLMProvider, ProviderCapabilities, ProviderMcpCapabilities } from '@/shared/types.js';
+import { assertProviderNotRetired } from '@/shared/utils.js';
+import type { ActiveLLMProvider, LLMProvider, ProviderCapabilities, ProviderMcpCapabilities } from '@/shared/types.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 
 import { PROVIDER_CATALOG } from './provider-capabilities.catalog.js';
@@ -38,6 +39,7 @@ function deriveCapabilities(providerId: LLMProvider, provider: {
   sessions?: { resolveEditAnchor?: unknown; getTokenUsage?: unknown };
   mcp: { capabilities: ProviderMcpCapabilities };
 }): ProviderCapabilities {
+  assertProviderNotRetired(providerId);
   const catalog = PROVIDER_CATALOG[providerId];
   return {
     provider: providerId,
@@ -71,6 +73,7 @@ function deriveCapabilities(providerId: LLMProvider, provider: {
  */
 export const providerCapabilitiesService = {
   getProviderCapabilities(provider: LLMProvider): ProviderCapabilities {
+    assertProviderNotRetired(provider);
     return DERIVED_CAPABILITIES[provider];
   },
 
@@ -79,9 +82,9 @@ export const providerCapabilitiesService = {
   },
 };
 
-const DERIVED_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = Object.fromEntries(
+const DERIVED_CAPABILITIES: Record<ActiveLLMProvider, ProviderCapabilities> = Object.fromEntries(
   providerRegistry.listProviders().map((provider) => [
     provider.id,
     deriveCapabilities(provider.id, provider),
   ]),
-) as Record<LLMProvider, ProviderCapabilities>;
+) as Record<ActiveLLMProvider, ProviderCapabilities>;

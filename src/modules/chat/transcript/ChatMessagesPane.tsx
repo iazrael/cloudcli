@@ -69,7 +69,7 @@ type ChatMessagesPaneProps = {
   /** The turn anchor whose fork request is in flight; its Fork row renders pending and disabled. */
   forkingAnchorId?: string | null;
   /** Puts text selected in a reply into the composer as a quote. */
-  onQuoteInReply: (selectedText: string) => void;
+  onQuoteInReply?: (selectedText: string) => void;
   /** Starts a new session with the selected text quoted in its composer; absent when one cannot be started from here. */
   onQuoteInNewSession?: (selectedText: string) => void;
   /** Goes to the reply a quote in a sent message was taken from. */

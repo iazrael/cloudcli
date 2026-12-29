@@ -131,6 +131,7 @@ export function createProviderTokenUsageService(
         };
       }
 
+      if (session.provider === 'cursor') return createUnsupportedTokenUsage(session.provider);
       const provider = dependencies.resolveProvider(session.provider);
       if (!provider.sessions.getTokenUsage) {
         return createUnsupportedTokenUsage(session.provider);

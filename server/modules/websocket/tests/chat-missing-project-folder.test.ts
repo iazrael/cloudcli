@@ -173,7 +173,7 @@ test('a send for a session whose project folder is missing names the folder inst
 });
 
 test('every provider gets the same check, not just Claude', async () => {
-  await withSession({ pickProjectPath: missingFolder, provider: 'cursor' }, async () => {
+  await withSession({ pickProjectPath: missingFolder, provider: 'opencode' }, async () => {
     const { runs, error } = await send();
 
     assert.equal(runs.length, 0);
@@ -305,7 +305,7 @@ const directoryCases: Array<{
   {
     name: 'an empty options.cwd falls back to the project path, as the runtimes do',
     pickProjectPath: missingFolder,
-    provider: 'cursor',
+    provider: 'opencode',
     options: () => ({ cwd: '' }),
     blocked: true,
   },

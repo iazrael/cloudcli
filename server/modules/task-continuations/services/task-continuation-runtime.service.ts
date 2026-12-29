@@ -1,3 +1,4 @@
+import { isRetiredProvider, PROVIDER_RETIRED_MESSAGE } from '@/shared/index.js';
 import { access, constants, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -19,6 +20,9 @@ export async function validateTaskContinuationTarget(input: {
 }): Promise<TaskContinuationTargetCheck> {
   if (!userDb.getUserById(input.userId)) {
     return { outcome: 'invalid', reason: 'The task owner is no longer active.' };
+  }
+  if (isRetiredProvider(input.provider)) {
+    return { outcome: 'invalid', reason: `PROVIDER_RETIRED: ${PROVIDER_RETIRED_MESSAGE}` };
   }
   if (!input.runtime.hasRuntime(input.provider)) {
     return { outcome: 'invalid', reason: `Provider "${input.provider}" is no longer available.` };

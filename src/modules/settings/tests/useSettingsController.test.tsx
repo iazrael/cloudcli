@@ -130,6 +130,9 @@ test('a stale legacy localStorage blob no longer feeds the dialog', async () => 
 
 test('auto-save writes the preference store and leaves legacy keys untouched', async () => {
   const { useSettingsController, userSettings } = await load();
+  const oldPermissions = JSON.stringify({ allowedCommands: ['Shell(ls)'], skipPermissions: true });
+  localStorage.setItem('cursor-settings', oldPermissions);
+  const writes = vi.spyOn(userSettings, 'writeUserPreference');
 
   const { result } = renderHook(() => useSettingsController({ isOpen: true, initialTab: 'agents' }));
   await waitFor(() => assert.equal(result.current.projectSortOrder, 'name'));
@@ -164,6 +167,9 @@ test('auto-save writes the preference store and leaves legacy keys untouched', a
   assert.equal(localStorage.getItem('claude-settings'), null);
   assert.equal(localStorage.getItem('codex-settings'), null);
   assert.equal(localStorage.getItem('opencode-settings'), null);
+  assert.equal(localStorage.getItem('cursor-settings'), oldPermissions);
+  assert.ok(!writes.mock.calls.some(([key]) => String(key) === 'cursorPermissions'));
+  writes.mockRestore();
 });
 
 test('editor setting changes land in the preference store, not legacy keys', async () => {

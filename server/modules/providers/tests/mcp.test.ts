@@ -257,44 +257,6 @@ test('providerMcpService handles opencode MCP config and capability validation',
 });
 
 /**
- * This test covers Cursor MCP JSON format and user/project scope persistence.
- */
-test('providerMcpService handles cursor MCP JSON config formats', { concurrency: false }, async () => {
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'llm-mcp-gc-'));
-  const workspacePath = path.join(tempRoot, 'workspace');
-  await fs.mkdir(workspacePath, { recursive: true });
-
-  const restoreHomeDir = patchHomeDir(tempRoot);
-  try {
-    await providerMcpService.upsertProviderMcpServer('cursor', {
-      name: 'cursor-stdio',
-      scope: 'project',
-      transport: 'stdio',
-      command: 'npx',
-      args: ['-y', 'mcp-server'],
-      env: { API_KEY: 'value' },
-      workspacePath,
-    });
-
-    await providerMcpService.upsertProviderMcpServer('cursor', {
-      name: 'cursor-http',
-      scope: 'user',
-      transport: 'http',
-      url: 'http://localhost:3333/mcp',
-      headers: { API_KEY: 'value' },
-    });
-
-    const cursorUserConfig = await readJson(path.join(tempRoot, '.cursor', 'mcp.json'));
-    const cursorHttpServer = (cursorUserConfig.mcpServers as Record<string, unknown>)['cursor-http'] as Record<string, unknown>;
-    assert.equal(cursorHttpServer.url, 'http://localhost:3333/mcp');
-    assert.equal(cursorHttpServer.type, undefined);
-  } finally {
-    restoreHomeDir();
-    await fs.rm(tempRoot, { recursive: true, force: true });
-  }
-});
-
-/**
  * This test covers the global MCP adder requirement: only http/stdio are allowed and
  * one payload is written to all providers.
  */
@@ -305,6 +267,10 @@ test('providerMcpService global adder writes to all providers and rejects unsupp
 
   const restoreHomeDir = patchHomeDir(tempRoot);
   try {
+    const oldConfig = path.join(workspacePath, '.cursor', 'mcp.json');
+    await fs.mkdir(path.dirname(oldConfig), { recursive: true });
+    const existing = '{"mcpServers":{"keep":{"command":"keep"}}}';
+    await fs.writeFile(oldConfig, existing);
     const globalResult = await providerMcpService.addMcpServerToAllProviders({
       name: 'global-http',
       scope: 'project',
@@ -313,7 +279,7 @@ test('providerMcpService global adder writes to all providers and rejects unsupp
       workspacePath,
     });
 
-    assert.equal(globalResult.length, 6);
+    assert.equal(globalResult.length, 5);
     assert.ok(globalResult.every((entry) => entry.created === true));
 
     const claudeProject = await readJson(path.join(workspacePath, '.mcp.json'));
@@ -325,8 +291,7 @@ test('providerMcpService global adder writes to all providers and rejects unsupp
     const opencodeProject = await readJson(path.join(workspacePath, 'opencode.json'));
     assert.ok((opencodeProject.mcp as Record<string, unknown>)['global-http']);
 
-    const cursorProject = await readJson(path.join(workspacePath, '.cursor', 'mcp.json'));
-    assert.ok((cursorProject.mcpServers as Record<string, unknown>)['global-http']);
+    assert.equal(await fs.readFile(oldConfig, 'utf8'), existing);
 
     const zcodeProject = await readJson(path.join(workspacePath, 'zcode.json'));
     assert.ok(((zcodeProject.mcp as Record<string, unknown>).servers as Record<string, unknown>)['global-http']);
@@ -363,7 +328,7 @@ test('providerMcpService blocks directory traversal on project scope writes acro
     const maliciousPaths = ['/etc', path.join(workspacePath, '..', 'outside')];
 
     // For each provider, assert that attempting to write outside the workspace root is rejected
-    const providers = ['claude', 'codex', 'cursor', 'opencode', 'zcode', 'antigravity'] as const;
+    const providers = ['claude', 'codex', 'opencode', 'zcode', 'antigravity'] as const;
 
     for (const provider of providers) {
       // Create symlink pointing outside workspace

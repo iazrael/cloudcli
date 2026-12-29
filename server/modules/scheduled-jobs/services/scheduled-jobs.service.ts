@@ -1,3 +1,4 @@
+import { assertProviderNotRetired, isRetiredProvider } from '@/shared/index.js';
 import { Cron } from 'croner';
 
 import { botsDb, projectsDb, scheduledJobsDb, sessionsDb } from '@/modules/database/index.js';
@@ -262,6 +263,7 @@ export function computeScheduledJobNextRun(
 }
 
 function assertKnownProvider(provider: string): LLMProvider {
+  assertProviderNotRetired(provider);
   if (!providerRuntimeService.hasRuntime(provider)) {
     throw new AppError(`Provider "${provider}" is not available.`, {
       code: 'PROVIDER_NOT_AVAILABLE',
@@ -405,6 +407,7 @@ export const scheduledJobsService = {
     /** Optional owning project Bot id (`new` jobs bind directly; `reuse` jobs validate against the bound session). */
     botId?: unknown;
   }): ScheduledJob {
+    assertProviderNotRetired(typeof input.provider === 'string' ? input.provider.trim() : input.provider);
     const name = readRequiredText(input.name, 'name', MAX_NAME_LENGTH);
     const prompt = readRequiredText(input.prompt, 'prompt', MAX_PROMPT_LENGTH);
     const timezone = readRequiredText(input.timezone, 'timezone', 100);
@@ -560,6 +563,7 @@ export const scheduledJobsService = {
       });
     }
 
+    assertProviderNotRetired(existing.provider);
     const update: ScheduledJobUpdate = {};
 
     if (patch.name !== undefined) {
@@ -791,6 +795,7 @@ export const scheduledJobsService = {
         statusCode: 404,
       });
     }
+    assertProviderNotRetired(job.provider);
     if (isProjectForceDeleting(job.project_path)) {
       throw new AppError('This project is currently being permanently deleted.', {
         code: 'PROJECT_FORCE_DELETING',
@@ -812,7 +817,7 @@ export const scheduledJobsService = {
       graceMs: SCHEDULED_JOB_MISSED_GRACE_MS,
       nextRunAtFor: (job) => computeScheduledJobNextRun(job.cron_expression, job.timezone, now),
       shouldSkipJob: (job) => {
-        if (isProjectForceDeleting(job.project_path)) {
+        if (isRetiredProvider(job.provider) || isProjectForceDeleting(job.project_path)) {
           return true;
         }
         if (job.bot_id) {

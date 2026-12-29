@@ -100,6 +100,11 @@ try {
   }
   for (const file of [pkg.bin.cloudcli, 'dist/index.html', 'dist-server/server/index.js'])
     assert(paths.has(file), 'missing in consumer tarball: ' + file);
+  // A read-only transcript reader is the only Cursor adapter shipped to consumers.
+  const cursorDir = 'dist-server/server/modules/providers/list/cursor/';
+  assert.deepEqual([...paths].filter(file => file.startsWith(cursorDir) && file.endsWith('.js')).sort(),
+    ['cursor-data-root.js', 'cursor-sessions.provider.js'].map(name => cursorDir + name));
+  assert(![...paths].some(file => /(?:^|\/)icons\/cursor(?:-white)?\.svg$/.test(file)), 'removed Cursor branding must not be shipped');
   // Re-root the existing lock at the consumer. npm installs the real tarball with
   // its own integrity; its transitives must still match the reviewed versions.
   const archive = 'file:../' + tar.filename;
@@ -138,6 +143,14 @@ try {
     const self = await req(base, fixture.protectedRoute, { headers: { authorization: 'Bearer ' + token } });
     assert.equal(self.status, 200);
     contract.userFields = Object.keys(await self.json()).sort();
+    const authHeaders = { authorization: 'Bearer ' + token };
+    const caps = await req(base, '/api/providers/capabilities', { headers: authHeaders });
+    assert.equal(caps.status, 200);
+    assert.deepEqual((await caps.json()).data.providers.map(row => row.provider).sort(),
+      ['antigravity', 'claude', 'codex', 'opencode', 'zcode']);
+    const retired = await req(base, '/api/providers/cursor/cli', { headers: authHeaders });
+    assert.equal(retired.status, 410);
+    assert.equal((await retired.json()).error.code, 'PROVIDER_RETIRED');
     await socket(base, token); contract.websocket = 'accepted';
   });
   await withServer(async base => {

@@ -676,7 +676,10 @@ export const scheduledJobsDb = {
 
     return db.transaction(() => {
       const stranded = db
-        .prepare("SELECT id, job_id FROM scheduled_job_runs WHERE status = 'running'")
+        .prepare(`SELECT r.id, r.job_id FROM scheduled_job_runs r
+                  WHERE r.status = 'running' AND NOT EXISTS (
+                    SELECT 1 FROM scheduled_jobs j WHERE j.id = r.job_id AND j.provider = 'cursor'
+                  )`)
         .all() as Array<{ id: string; job_id: string }>;
 
       for (const run of stranded) {

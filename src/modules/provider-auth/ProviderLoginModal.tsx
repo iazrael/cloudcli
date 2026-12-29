@@ -1,9 +1,10 @@
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 
+import { ACTIVE_LLM_PROVIDERS } from '@shared/protocol/chatEvents';
 import { StandaloneShell } from '@/modules/standalone-shell';
 import { IS_PLATFORM } from '@/shared/utils';
-import type { LLMProvider } from '@/shared/types';
+import type { ActiveLLMProvider } from '@/shared/types';
 
 /**
  * For empty shell instances where no project is provided,
@@ -24,7 +25,7 @@ const DEFAULT_PROJECT_FOR_EMPTY_SHELL = {
 type ProviderLoginModalProps = {
   isOpen: boolean;
   onClose: () => void;
-  provider?: LLMProvider;
+  provider?: ActiveLLMProvider;
   onComplete?: (exitCode: number) => void;
   customCommand?: string;
   isAuthenticated?: boolean;
@@ -35,7 +36,7 @@ const getProviderCommand = ({
   customCommand,
   isAuthenticated: _isAuthenticated,
 }: {
-  provider: LLMProvider;
+  provider: ActiveLLMProvider;
   customCommand?: string;
   isAuthenticated: boolean;
 }) => {
@@ -45,10 +46,6 @@ const getProviderCommand = ({
 
   if (provider === 'claude') {
     return 'claude --dangerously-skip-permissions /login';
-  }
-
-  if (provider === 'cursor') {
-    return 'cursor-agent login';
   }
 
   if (provider === 'codex') {
@@ -70,9 +67,8 @@ const getProviderCommand = ({
   return 'claude --dangerously-skip-permissions /login';
 };
 
-const getProviderTitle = (provider: LLMProvider) => {
+const getProviderTitle = (provider: ActiveLLMProvider) => {
   if (provider === 'claude') return 'Claude CLI Login';
-  if (provider === 'cursor') return 'Cursor CLI Login';
   if (provider === 'codex') return 'Codex CLI Login';
   if (provider === 'opencode') return 'OpenCode CLI Login';
   if (provider === 'zcode') return 'ZCode CLI Login';
@@ -90,7 +86,7 @@ export default function ProviderLoginModal({
   isAuthenticated = false,
 }: ProviderLoginModalProps) {
   const { t } = useTranslation();
-  if (!isOpen) {
+  if (!isOpen || !ACTIVE_LLM_PROVIDERS.includes(provider)) {
     return null;
   }
 

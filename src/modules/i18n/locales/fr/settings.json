@@ -381,7 +381,7 @@
     "apiDocsLink": "Documentation API",
     "documentation": {
       "title": "Documentation de l'API externe",
-      "description": "Apprenez à utiliser l'API externe pour déclencher des sessions Claude/Cursor depuis vos applications.",
+      "description": "Apprenez à utiliser l'API externe pour déclencher des sessions Claude depuis vos applications.",
       "viewLink": "Voir la documentation API →"
     },
     "loading": "Chargement...",
@@ -402,9 +402,6 @@
     "account": {
       "claude": {
         "description": "Assistant IA Claude d'Anthropic"
-      },
-      "cursor": {
-        "description": "Éditeur de code IA Cursor"
       },
       "codex": {
         "description": "Assistant IA Codex d'OpenAI"
@@ -460,8 +457,7 @@
     "title": "Paramètres de permission",
     "skipPermissions": {
       "label": "Ignorer les invites de permission (à utiliser avec précaution)",
-      "claudeDescription": "Équivalent au flag --dangerously-skip-permissions",
-      "cursorDescription": "Équivalent au flag -f dans le CLI Cursor"
+      "claudeDescription": "Équivalent au flag --dangerously-skip-permissions"
     },
     "allowedTools": {
       "title": "Outils autorisés",
@@ -495,32 +491,12 @@
       "loadFailed": "Impossible de charger les règles des fichiers de paramètres Claude.",
       "projectNote": "Les fichiers .claude/settings.json et .claude/settings.local.json d'un projet s'appliquent aussi aux discussions de ce projet. La CLI Claude ignore les règles d'autorisation de .claude/settings.json tant que le dossier n'est pas approuvé : lancez une fois Claude Code en mode interactif dans ce dossier et acceptez la boîte de dialogue de confiance."
     },
-    "allowedCommands": {
-      "title": "Commandes shell autorisées",
-      "description": "Commandes shell automatiquement autorisées sans demande",
-      "placeholder": "ex. : \"Shell(ls)\" ou \"Shell(git status)\"",
-      "quickAdd": "Ajout rapide de commandes courantes :",
-      "empty": "Aucune commande autorisée configurée"
-    },
-    "blockedCommands": {
-      "title": "Commandes shell bloquées",
-      "description": "Commandes shell automatiquement bloquées",
-      "placeholder": "ex. : \"Shell(rm -rf)\" ou \"Shell(sudo)\"",
-      "empty": "Aucune commande bloquée configurée"
-    },
     "toolExamples": {
       "title": "Exemples de motifs d'outils :",
       "bashGitLog": "- Autoriser toutes les commandes git log",
       "bashGitDiff": "- Autoriser toutes les commandes git diff",
       "write": "- Autoriser toutes les utilisations de l'outil Write",
       "bashRm": "- Bloquer toutes les commandes rm (dangereux)"
-    },
-    "shellExamples": {
-      "title": "Exemples de commandes shell :",
-      "ls": "- Autoriser la commande ls",
-      "gitStatus": "- Autoriser git status",
-      "npmInstall": "- Autoriser npm install",
-      "rmRf": "- Bloquer la suppression récursive"
     },
     "codex": {
       "permissionMode": "Mode de permission",
@@ -553,7 +529,6 @@
     "title": "Serveurs MCP",
     "description": {
       "claude": "Les serveurs Model Context Protocol fournissent des outils et sources de données supplémentaires à Claude",
-      "cursor": "Les serveurs Model Context Protocol fournissent des outils et sources de données supplémentaires à Cursor",
       "codex": "Les serveurs Model Context Protocol fournissent des outils et sources de données supplémentaires à Codex",
       "opencode": "Les serveurs Model Context Protocol fournissent des outils et sources de données supplémentaires à OpenCode"
     },

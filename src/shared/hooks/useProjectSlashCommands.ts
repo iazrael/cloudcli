@@ -1,3 +1,4 @@
+import { isRetiredProvider } from '@shared/protocol/chatEvents';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -125,7 +126,7 @@ export function useProjectSlashCommands(
     let cancelled = false;
 
     const fetchCommands = async () => {
-      if (!selectedProject) {
+      if (!selectedProject || isRetiredProvider(provider)) {
         setCommands([]);
         setIsLoading(false);
         setError(false);
@@ -190,6 +191,7 @@ export function useProjectSlashCommands(
   // Engine commands sit right after the built-ins. A command of the same name
   // the project or user defined keeps the name, as it did before.
   const commandsWithEngine = useMemo(() => {
+    if (isRetiredProvider(provider)) return [];
     let result = supportsContextClearing
       ? commands
       : commands.filter((command) => command.type !== 'built-in' || command.name !== '/clear');
@@ -209,7 +211,7 @@ export function useProjectSlashCommands(
         ...result.slice(builtInCount)];
     }
     return result;
-  }, [commands, supportsContextClearing, supportsCompaction, supportsSideQuestions, t]);
+  }, [commands, provider, supportsContextClearing, supportsCompaction, supportsSideQuestions, t]);
 
   return { commands: commandsWithEngine, isLoading, error };
 }

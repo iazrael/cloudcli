@@ -488,10 +488,9 @@ async function getEnvironmentCredentials(environment) {
   return credentials;
 }
 
-async function openEnvironmentInIde(environment, ide) {
+async function openEnvironmentInVSCode(environment) {
   const credentials = await getEnvironmentCredentials(environment);
-  const scheme = ide === 'cursor' ? 'cursor' : 'vscode';
-  const remoteUri = `${scheme}://vscode-remote/ssh-remote+${getSafeSshUsername(credentials)}@${getSafeSshHost(credentials)}/workspace/${getProjectFolder(environment)}?windowId=_blank`;
+  const remoteUri = `vscode://vscode-remote/ssh-remote+${getSafeSshUsername(credentials)}@${getSafeSshHost(credentials)}/workspace/${getProjectFolder(environment)}?windowId=_blank`;
   await shell.openExternal(remoteUri);
   return getDesktopState();
 }
@@ -552,9 +551,7 @@ async function runActiveEnvironmentAction(action) {
     case 'web':
       return openEnvironmentInBrowser(environment);
     case 'vscode':
-      return openEnvironmentInIde(environment, 'vscode');
-    case 'cursor':
-      return openEnvironmentInIde(environment, 'cursor');
+      return openEnvironmentInVSCode(environment);
     case 'ssh':
       return openEnvironmentInSsh(environment);
     case 'mobile':
@@ -916,7 +913,7 @@ async function createDesktopWindow() {
       getEnvironmentUrl: (environment) => cloud.getEnvironmentUrl(environment),
       openEnvironmentInBrowser,
       openEnvironmentInDesktop,
-      openEnvironmentInIde,
+      openEnvironmentInVSCode,
       openEnvironmentInSsh,
       openLocalInDesktop,
       openLocalWebUi,

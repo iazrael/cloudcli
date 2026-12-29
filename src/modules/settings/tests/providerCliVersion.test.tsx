@@ -219,27 +219,26 @@ describe('ProviderCliVersion', () => {
     expect(await screen.findByText('Already up to date (v2.1.300).')).toBeTruthy();
     unmount();
 
-    // Cursor has no npm release to compare with.
+    // A registry lookup can be unavailable even when the native updater works.
     responses.status = [claudeStatus({
-      provider: 'cursor',
-      installedVersion: '2026.07.20-8cc9c0b',
+      installedVersion: '2.1.299',
       latestVersion: null,
       updateAvailable: false,
-      updateCommand: 'cursor-agent update',
+      updateCommand: 'claude update',
     })];
     responses.update = () => json({
       success: true,
       data: updateResult({
-        command: 'cursor-agent update',
-        previousVersion: '2026.07.20-8cc9c0b',
-        installedVersion: '2026.07.20-8cc9c0b',
+        command: 'claude update',
+        previousVersion: '2.1.299',
+        installedVersion: '2.1.299',
         output: 'Already up to date',
       }),
     });
-    renderRow('2026.07.20-8cc9c0b');
+    renderRow('2.1.299');
     fireEvent.click(await screen.findByRole('button', { name: 'Run updater' }));
     expect(await screen.findByText(
-      'The updater finished and the version is still v2026.07.20-8cc9c0b. Its output below says why.',
+      'The updater finished and the version is still v2.1.299. Its output below says why.',
     )).toBeTruthy();
   });
 

@@ -19,6 +19,7 @@
  * `bot-context.service.ts`, and `server/modules/bots/tests/`.
  */
 
+import { assertProviderNotRetired } from '@/shared/index.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import { z } from 'zod';
@@ -1003,6 +1004,7 @@ export function getBotDreamAutomationConfig(botId: string): BotDreamAutomationFi
   const existing = getConnection()
     .prepare('SELECT * FROM bot_agenda_settings WHERE bot_id = ?')
     .get(botId) as AgendaSettingsRow | undefined;
+  if (existing?.dream_model_mode === 'custom') assertProviderNotRetired(existing.dream_provider);
   return mapRowToDreamAutomationFields(existing);
 }
 

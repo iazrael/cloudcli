@@ -6,6 +6,7 @@ import test from 'node:test';
 
 import {
   closeConnection,
+  getConnection,
   initializeDatabase,
   scheduledJobsDb,
   sessionsDb,
@@ -1407,5 +1408,30 @@ test('getScheduledJobSessionIds maps reuse-bound sessions and per-run sessions t
     assert.equal(map.get(SESSION_ID), reuseJob.id, 'a reuse job answers for its bound session');
     assert.equal(map.get('run-created-session'), newJob.id, 'a run row answers for the fresh session it created');
     assert.equal(map.has('unrelated-session'), false);
+  });
+});
+
+test('retired provider jobs survive restart unchanged and cannot run, rebind or schedule again', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const retired = { code: 'PROVIDER_RETIRED', statusCode: 410 };
+    const legacy = createReuseJob(userId);
+    getConnection().prepare("UPDATE sessions SET provider = 'cursor' WHERE session_id = ?").run(SESSION_ID);
+    getConnection().prepare("UPDATE scheduled_jobs SET provider = 'cursor', next_run_at = ? WHERE id = ?")
+      .run(new Date(0).toISOString(), legacy.id);
+    const stranded = scheduledJobsDb.insertRun({ jobId: legacy.id, sessionId: SESSION_ID, trigger: 'manual', status: 'running' });
+    const original = scheduledJobsDb.getById(userId, legacy.id);
+    closeConnection();
+    await initializeDatabase();
+
+    assert.throws(() => createReuseJob(userId), retired);
+    assert.throws(() => scheduledJobsService.requestManualRun(userId, legacy.id), retired);
+    assert.throws(() => scheduledJobsService.update(userId, legacy.id, { enabled: true }), retired);
+    const runs: RunCall[] = [];
+    assert.equal(await dispatchDueScheduledJobs(createRuntime(runs)), 0);
+    assert.deepEqual(scheduledJobsDb.getById(userId, legacy.id), original);
+    assert.equal(scheduledJobsDb.sweepRunningRuns('restart'), 0);
+    assert.deepEqual(scheduledJobsDb.getRunById(stranded.id), stranded);
+    assert.equal(scheduledJobsService.listRuns(userId, legacy.id).length, 1);
+    assert.deepEqual(runs, []);
   });
 });

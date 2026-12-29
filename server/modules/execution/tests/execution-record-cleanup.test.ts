@@ -308,3 +308,69 @@ test('a worktree directory that vanished from disk no longer blocks record remov
     teardownTestEnv(env.root, env.repoDir);
   }
 });
+
+
+test('retired task records and review callbacks are immutable, while active cleanup and review still work', async () => {
+  const env = setupTestEnv();
+  const ui: ExecutionCaller = { callerType: 'ui', principalKey: `ui:${env.userId}`, userId: env.userId };
+  try {
+    const kernel = createKernel(env.execDir, env.repoDir, env.userId);
+    sessionsDb.createAppSession('retired-worker', 'cursor', env.repoDir, 'Archived worker');
+    sessionsDb.createAppSession('retired-coord', 'cursor', env.repoDir, 'Archived coordinator');
+    const makeTask = async (requestId: string) => {
+      const id = await dispatchSucceededTask(kernel, ui, env.repoDir, requestId);
+      executionsDb.updateTask(id, { coordinator_session_id: 'coord-record', worktree_cleaned_at: new Date().toISOString() });
+      return id;
+    };
+    const retiredProvider = await makeTask('retired-provider');
+    const retiredWorker = await makeTask('retired-bound-worker');
+    const retiredCoordinator = await makeTask('retired-bound-coordinator');
+    const active = await makeTask('active-review-and-cleanup');
+    // Preserve the original row binding. A stale task label must not mask the actual Cursor owner.
+    executionsDb.updateTask(retiredProvider, { provider: 'cursor' });
+    executionsDb.updateTask(retiredWorker, { worker_session_id: 'retired-worker' });
+    executionsDb.updateTask(retiredCoordinator, { coordinator_session_id: 'retired-coord' });
+    for (const [id, owner] of [
+      [retiredProvider, 'coord-record'], [retiredWorker, 'coord-record'], [retiredCoordinator, 'retired-coord'], [active, 'coord-record'],
+    ]) {
+      executionsDb.insertCallback({
+        callback_id: id, task_id: id, run_id: null, batch_id: null,
+        coordinator_session_id: owner, payload_json: '{}', status: 'needs_review',
+        attempts: 2, lease_owner: null, lease_expires_at_ms: null, coalesced_into_id: null,
+        host_run_id: null, last_error: 'historical delivery',
+      });
+    }
+    const archivedIds = [retiredProvider, retiredWorker, retiredCoordinator];
+    const snapshot = () => archivedIds.map(id => ({
+      task: executionsDb.getTaskById(id),
+      runs: executionsDb.listRunsByTaskId(id),
+      callback: executionsDb.getCallbackById(id),
+    }));
+    const prior = snapshot();
+    for (const id of archivedIds) {
+      assert.throws(() => kernel.retryCallback(id, env.userId), { code: 'PROVIDER_RETIRED' });
+      assert.throws(() => kernel.dismissCallback(id, env.userId), { code: 'PROVIDER_RETIRED' });
+      assert.throws(() => kernel.retryCallback(id, env.userId + 1), { code: 'CALLBACK_NOT_FOUND' });
+      assert.equal(executionsDb.updateCallbackStatus([id], 'pending', {}, 'needs_review'), 0);
+      await assert.rejects(kernel.deleteTaskRecord({ taskId: id }, ui), { code: 'PROVIDER_RETIRED' });
+      await assert.rejects(kernel.cleanupTask({ taskId: id, force: true, deleteBranch: true }, ui), { code: 'PROVIDER_RETIRED' });
+      await assert.rejects(kernel.mergeTask({ taskId: id }, ui), { code: 'PROVIDER_RETIRED' });
+      await assert.rejects(kernel.cancelTask({ taskId: id }, ui), { code: 'PROVIDER_RETIRED' });
+      const task = executionsDb.getTaskById(id)!;
+      await assert.rejects(kernel.cancelTask({ requestId: task.request_id }, ui), { code: 'PROVIDER_RETIRED' });
+      assert.equal(executionsDb.hasCancellationTombstone(ui.principalKey, task.request_id), false);
+      assert.throws(() => kernel.acknowledgeResults([{ taskId: id, runId: task.current_run_id! }], ui), { code: 'PROVIDER_RETIRED' });
+
+    }
+    assert.equal(kernel.retryCallback(active, env.userId)?.status, 'pending');
+    assert.equal(executionsDb.updateCallbackStatus([active], 'needs_review'), 1);
+    assert.equal(kernel.dismissCallback(active, env.userId)?.status, 'cancelled');
+    const bulk = await kernel.deleteTerminalTaskRecords(ui);
+    assert.deepEqual(bulk, { removed: 1, failed: 0, skipped: 3 });
+    assert.equal(executionsDb.getTaskById(active), null);
+    assert.deepEqual(snapshot(), prior);
+    for (const row of prior) assert.ok(existsSync(path.join(env.execDir, row.task!.current_run_id!)));
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});

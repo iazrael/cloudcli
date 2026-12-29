@@ -9,6 +9,7 @@ import test, { type TestContext } from 'node:test';
 
 import { WebSocket } from 'ws';
 
+import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { handleShellConnection, isLoginShellCommand } from '@/modules/websocket/services/shell-websocket.service.js';
 
 function createFakeSocket() {
@@ -123,6 +124,50 @@ test('shell output detects and normalizes a wrapped authentication URL', () => {
   pty.emitExit();
 });
 
+test('Cursor agent cannot open or reattach a PTY; a plain shell still opens in the same workspace', async (context) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-cursor-owner-'));
+  const prior = process.env.DATABASE_PATH;
+  process.env.DATABASE_PATH = path.join(root, 'auth.db');
+  fs.writeFileSync(process.env.DATABASE_PATH, '', { flag: 'wx' });
+  context.after(() => {
+    closeConnection();
+    if (prior === undefined) delete process.env.DATABASE_PATH; else process.env.DATABASE_PATH = prior;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  await initializeDatabase();
+  sessionsDb.createAppSession('old-app-id', 'cursor', root, 'Retired');
+  sessionsDb.assignProviderSessionId('old-app-id', 'old-native-id');
+  sessionsDb.markProviderSessionSuperseded({ providerSessionId: 'superseded-native-id', provider: 'cursor', sessionId: 'old-app-id', jsonlPath: null });
+  sessionsDb.createAppSession('active-app-id', 'codex', root, 'Active');
+  sessionsDb.assignProviderSessionId('active-app-id', 'active-native-id');
+  const socket = createFakeSocket();
+  const pty = createFakePty();
+  let spawns = 0;
+  handleShellConnection(socket as never, {
+    isRetiredSessionIdentity: id => sessionsDb.hasRetiredSessionIdentity(id),
+    resolveProviderSessionId: () => 'native-id',
+    spawnPty: () => { spawns++; return pty as never; },
+  });
+  const init = (extra: Record<string, unknown>) => socket.emit('message', JSON.stringify({
+    type: 'init', mode: 'agent', projectPath: process.cwd(), ...extra,
+  }));
+  for (const args of [{ provider: 'cursor' }, { provider: 'claude', sessionId: 'old-app-id', hasSession: true },
+    { provider: 'codex', sessionId: 'old-native-id', hasSession: true },
+    { provider: 'opencode', sessionId: 'superseded-native-id', hasSession: true },
+    { mode: 'command', provider: 'cursor', initialCommand: 'cursor-agent login' },
+    { mode: 'command', initialCommand: 'cursor-agent login' }]) {
+    init(args);
+    assert.equal(JSON.parse(socket.frames.at(-1)!).code, 'PROVIDER_RETIRED');
+    assert.equal(spawns, 0);
+  }
+  init({ mode: 'interactive', provider: 'cursor', sessionId: 'old-app-id' });
+  assert.equal(spawns, 1);
+  pty.emitExit();
+  init({ provider: 'codex', sessionId: 'active-app-id', hasSession: true });
+  assert.equal(spawns, 2);
+  pty.emitExit();
+});
+
 test('shell init launches the selected provider CLI and resumes via provider-native ids', () => {
   const spawned: Array<{ file: string; args: string[] }> = [];
   const pty = createFakePty();
@@ -148,7 +193,6 @@ test('shell init launches the selected provider CLI and resumes via provider-nat
     { sessionId: `claude-resume-${Date.now()}`, provider: 'claude', hasSession: true, expected: () => (process.platform === 'win32'
       ? 'claude --resume "claude-resume-id"; if ($LASTEXITCODE -ne 0) { claude }'
       : 'claude --resume "claude-resume-id" || claude'), expectedBanner: 'Claude' },
-    { sessionId: `cursor-resume-${Date.now()}`, provider: 'cursor', hasSession: true, expected: () => 'cursor-agent --resume="cursor-resume-id"', expectedBanner: 'Cursor' },
   ] as const;
 
   for (const scenario of scenarios) {
@@ -158,7 +202,6 @@ test('shell init launches the selected provider CLI and resumes via provider-nat
       resolveProviderSessionId: (sessionId: string, provider: string) => {
         if (provider === 'antigravity') return `agy-conv-for-${sessionId}`;
         if (scenario.expected('').includes('claude --resume')) return 'claude-resume-id';
-        if (scenario.expected('').includes('cursor-agent')) return 'cursor-resume-id';
         return null;
       },
     });
@@ -200,7 +243,6 @@ test('isLoginShellCommand recognizes every provider login command', () => {
     'codex login',
     'codex login --device-auth',
     'zcode login',
-    'cursor-agent login',
     'opencode auth login',
     'claude setup-token',
   ];
