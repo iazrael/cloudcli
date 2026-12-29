@@ -419,12 +419,15 @@ test('phase-aware auto-interrupt supersedes thinking turns silently and queues a
       posted,
       edited,
       runtimeCalls,
-      onRun: async (_sessionId, _command, _opts, emit, signal) => {
+      onRun: async (_sessionId, _command, runtimeOptions, emit, signal) => {
         const idx = runStates.length;
         runStates.push(signal);
         runEmits.push(emit);
         if (idx === 0) {
-          // Turn 0 stays in thinking phase (no tool_use) until superseded by Turn 1.
+          // Turn 0 has already persisted its prompt and entered thinking/streaming (no tool_use)
+          // before Turn 1 supersedes it, so Turn 0 marks `superseded` without re-sending old text.
+          emit({ kind: 'session_created', provider: 'zcode', sessionId: 'zcode-native-p1', newSessionId: 'zcode-native-p1' });
+          (runtimeOptions.onUserInputPersisted as ((persisted: boolean) => void) | undefined)?.(true);
           emit({ kind: 'stream_delta', provider: 'zcode', content: '正在思考登录页' });
           await new Promise<void>((resolve) => {
             resolvers.push(resolve);
@@ -1869,6 +1872,225 @@ test('generic im_inbox awaiting_instruction stages uninstructed files across pla
   } finally {
     chatRunRegistry.clearAll();
     closeConnection();
+    if (prevDb === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = prevDb;
+    if (prevImDb === undefined) delete process.env.IM_DATABASE_PATH;
+    else process.env.IM_DATABASE_PATH = prevImDb;
+    if (prevDisableIm === undefined) delete process.env.CLOUDCLI_DISABLE_IM;
+    else process.env.CLOUDCLI_DISABLE_IM = prevDisableIm;
+    if (fs.existsSync(tempDir)) await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('unpersisted superseded turn requeues and coalesces original text, attachments, and rolled-back first-turn Bot warm snapshot without loss', async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'im-unpersisted-supersede-'));
+  const prevDb = process.env.DATABASE_PATH;
+  const prevImDb = process.env.IM_DATABASE_PATH;
+  const prevDisableIm = process.env.CLOUDCLI_DISABLE_IM;
+  const prevDataDir = process.env.CLOUDCLI_DATA_DIR;
+  process.env.DATABASE_PATH = ':memory:';
+  process.env.CLOUDCLI_DATA_DIR = tempDir;
+  delete process.env.IM_DATABASE_PATH;
+  delete process.env.CLOUDCLI_DISABLE_IM;
+  closeConnection();
+  chatRunRegistry.clearAll();
+
+  const posted: ImOutboundSendInput[] = [];
+  const edited: ImOutboundEditInput[] = [];
+  const runtimeCalls: Array<{ sessionId: string; command: string; options: AnyRecord }> = [];
+  const resolvers: Array<() => void> = [];
+  const runStates: Array<{ aborted: boolean }> = [];
+
+  try {
+    await initializeDatabase();
+    const userId = Number(
+      getConnection()
+        .prepare("INSERT INTO users (username, password_hash, is_active) VALUES ('im_unpersisted_owner', 'hash', 1)")
+        .run().lastInsertRowid,
+    );
+    projectsDb.createProjectPath(tempDir, 'Unpersisted Workspace');
+    const { getGlobalImageAssetsDir } = await import('@/shared/image-attachments.js');
+    const assetsDir = getGlobalImageAssetsDir();
+    fs.mkdirSync(assetsDir, { recursive: true });
+    const file1 = path.join(assetsDir, 'draft-spec.md');
+    const file2 = path.join(assetsDir, 'risk-notes.md');
+    fs.writeFileSync(file1, '# Draft');
+    fs.writeFileSync(file2, '# Risks');
+
+    const bot = botsService.createBot({
+      name: 'ZeroLoss Bot',
+      projectPath: tempDir,
+      defaultProvider: 'zcode',
+      permissionMode: 'default',
+      soulPrompt: '严格核对每一份附件。',
+    });
+    fs.writeFileSync(
+      path.join(tempDir, 'MEMORY.md'),
+      '# 长期记忆\n\n- 核心架构约束：绝不丢失首轮附件与上下文 <!-- mem:rec_arch_1 -->\n',
+      'utf8',
+    );
+
+    const { botsRuntime, fakeRuntime } = createFakeBotHarnessDeps({
+      tempDir,
+      posted,
+      edited,
+      runtimeCalls,
+      onRun: async (_sessionId, _command, runtimeOptions, emit, signal) => {
+        const idx = runStates.length;
+        runStates.push(signal);
+        if (idx === 0) {
+          // Simulate ZCode allocating `provider_session_id` during `session/create`,
+          // then getting superseded during `waitForSessionMcpReady` BEFORE `sendUserMessage`
+          // (`onUserInputPersisted` is NEVER called on Turn 0).
+          emit({
+            kind: 'session_created',
+            provider: 'zcode',
+            sessionId: 'zcode-cold-empty-1',
+            newSessionId: 'zcode-cold-empty-1',
+          });
+          await new Promise<void>((resolve) => {
+            resolvers.push(resolve);
+            if (signal.aborted) resolve();
+          });
+          return { terminalStatus: 'interrupted' };
+        }
+        (runtimeOptions.onUserInputPersisted as ((persisted: boolean) => void) | undefined)?.(true);
+        emit({ kind: 'text', provider: 'zcode', role: 'assistant', id: 'm-merged', content: '已合并处理两份文件' });
+        return { terminalStatus: 'completed' };
+      },
+    });
+    const originalAbort = fakeRuntime.abort.bind(fakeRuntime);
+    fakeRuntime.abort = async (provider, sessionId) => {
+      const ok = await originalAbort(provider, sessionId);
+      resolvers[0]?.();
+      return ok;
+    };
+
+    const imModule = createImChannelsModule({
+      botsRuntime,
+      runtime: fakeRuntime,
+      installMode: 'npm',
+      imDatabasePath: ':memory:',
+      skipRuntimeLock: true,
+      previewThrottleMs: 0,
+      plainMessageDebounceMs: 0,
+      interruptCooldownMs: 20,
+      maxAutoInterrupts: 3,
+      commandRouterDeps: {
+        listProviderSkills: async () => [],
+        listCustomCommands: async () => [],
+        getProviderCapabilities: () => ({
+          supportsCompaction: true,
+          supportsContextClearing: true,
+          supportsSideQuestions: true,
+        }),
+      },
+      transportFactory: () => ({
+        async start() {},
+        async stop() {},
+        async postMessage(input) {
+          posted.push(input);
+          return { ok: true, messageTs: `msg-${posted.length}` };
+        },
+        async editMessage(input) {
+          edited.push(input);
+          return { ok: true, messageTs: input.messageTs };
+        },
+      }),
+    });
+    assert.equal((await imModule.startup()).ok, true);
+    const savedCreds = imModule.credentials.saveSlackCredentials({
+      botToken: 'xoxb-unpersisted-fixture',
+      appToken: 'xapp-unpersisted-fixture',
+    });
+    const conn = imModule.db.createConnection({
+      platform: 'slack',
+      displayName: 'ZeroLoss Slack',
+      externalInstallationId: 'T_ZL:A_ZL',
+      workspaceId: 'T_ZL',
+      botId: bot.botId,
+      credentialRef: savedCreds.credentialRef,
+      credentialMask: savedCreds.credentialMask,
+    });
+    imModule.db.createBinding({
+      connectionId: conn.connection_id,
+      workspaceId: 'T_ZL',
+      externalUserId: 'U_ZL',
+      principalUserId: userId,
+      scope: 'dm_only',
+    });
+    await imModule.connectionManager.startConnection(conn.connection_id);
+
+    imModule.db.saveInboundMediaSnapshot(conn.connection_id, 'ts-u1', JSON.stringify({
+      attachments: [{ path: file1, name: 'draft-spec.md', mimeType: 'text/markdown', size: 7 }],
+    }));
+    const first = await imModule.conversationRouter.handleInboundEvent({
+      connectionId: conn.connection_id,
+      platform: 'slack',
+      workspaceId: 'T_ZL',
+      channelId: 'D_ZL',
+      messageTs: 'ts-u1',
+      replyThreadTs: null,
+      eventId: 'ev-u1',
+      externalUserId: 'U_ZL',
+      text: '分析这份架构草稿\n[文件 1]',
+      attachmentCount: 1,
+      isDM: true,
+      isSelf: false,
+      isSystemChange: false,
+    });
+    await waitUntil(() => runtimeCalls.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    // Supplement arrives with a second attachment while Turn 0 is still unpersisted.
+    imModule.db.saveInboundMediaSnapshot(conn.connection_id, 'ts-u2', JSON.stringify({
+      attachments: [{ path: file2, name: 'risk-notes.md', mimeType: 'text/markdown', size: 7 }],
+    }));
+    const second = await imModule.conversationRouter.handleInboundEvent({
+      connectionId: conn.connection_id,
+      platform: 'slack',
+      workspaceId: 'T_ZL',
+      channelId: 'D_ZL',
+      messageTs: 'ts-u2',
+      replyThreadTs: null,
+      eventId: 'ev-u2',
+      externalUserId: 'U_ZL',
+      text: '还要附上风险评估\n[文件 1]',
+      attachmentCount: 1,
+      isDM: true,
+      isSelf: false,
+      isSystemChange: false,
+    });
+
+    await waitUntil(() => runtimeCalls.length === 2);
+    await waitUntil(() => posted.some((m) => m.markdown.includes('已合并处理两份文件')));
+
+    assert.equal(runStates[0]?.aborted, true);
+    assert.equal(posted.some((m) => m.markdown.includes('当前回合已中止')), false);
+    // Lead row was requeued, coalesced with `second`, and completed cleanly!
+    assert.equal(imModule.db.getInboxById(first.inboxId!)?.status, 'completed');
+    assert.equal(imModule.db.getInboxById(second.inboxId!)?.status, 'merged');
+
+    // Coalesced Turn 1 carries:
+    // 1) Rolled-back first-turn `[CloudCLI Bot Context]` warm snapshot (including MEMORY.md)
+    //    even though `zcode-cold-empty-1` was already assigned during Turn 0's `session/create`!
+    // 2) Both user prompts AND renumbered `[文件 1]` / `[文件 2]` placeholders!
+    // 3) Both attachments in order!
+    const mergedCall = runtimeCalls[1]!;
+    assert.match(mergedCall.command, /\[CloudCLI Bot Context/);
+    assert.match(mergedCall.command, /绝不丢失首轮附件与上下文/);
+    assert.match(mergedCall.command, /分析这份架构草稿\n\[文件 1\]\n还要附上风险评估\n\[文件 2\]/);
+    assert.deepEqual(
+      (mergedCall.options.files as Array<{ path: string }>).map((f) => f.path),
+      [file1, file2],
+    );
+
+    await imModule.shutdown();
+  } finally {
+    chatRunRegistry.clearAll();
+    closeConnection();
+    if (prevDataDir === undefined) delete process.env.CLOUDCLI_DATA_DIR;
+    else process.env.CLOUDCLI_DATA_DIR = prevDataDir;
     if (prevDb === undefined) delete process.env.DATABASE_PATH;
     else process.env.DATABASE_PATH = prevDb;
     if (prevImDb === undefined) delete process.env.IM_DATABASE_PATH;

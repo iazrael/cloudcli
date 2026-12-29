@@ -120,10 +120,11 @@ type ActiveImTurn = {
      - 将该 `im_inbox` 行标记为 `status = 'superseded'`（`error_code = 'SUPERSEDED_BY_NEW_MESSAGE'`）。
      - Slack 端若已发出流式预览 `previewMessageTs`，尝试将其更新为 `_（收到新补充，正在重新思考…）_`；编辑失败仅记日志。
      - 释放租约后由既有 `runRegistry.onReleased` 立即唤醒 `drainBot`，拉取排队的新补充（以及同时期其他排队消息）起下一轮。
-5. **上下文去重策略（落地前须按实测结论锁定）**：
-   - **场景 A（确认引擎 abort 会丢弃本轮输入）**：把被 `superseded` 旧行的正文和附件拼回下一轮 `lead` 的输入前部。
-   - **场景 B（确认引擎 abort 后旧消息已留在 transcript）**：下一轮**只发新补充正文和附件**，避免上下文重复两份相同用户消息。
-   - 在实测结论出来之前，代码默认按**更保守的场景 B** 实现（仅对 `engine_launched === 0` 的未启动行回拼旧正文；对 `engine_launched === 1` 的已启动行只发新补充），并给每个引擎补一条最小验证记录后再决定是否启用场景 A。
+5. **上下文去重与未落盘回队契约（五家引擎已全部核实并落地）**：
+   - 五家引擎在 `engine_launched = 1` 后均存在一段启动/排队期窗口（Claude CLI 冷启动与 MCP 建连、Codex `thread/queue/delete` 撤回或建连期中止、ZCode `waitForSessionMcpReady` 期间跳过 `sendUserMessage`、OpenCode `eventStream.connected()` 前中止、Antigravity `session/prompt` 前或未写库前 `session/cancel`），此时 `abort()` 返回 `true` 但用户消息与附件尚未写入持久化 transcript。
+   - 各 Provider 统一通过网关保留回调 `onUserInputPersisted` 上报确定性落盘状态，且 `dispatchRun` 硬校验 `sessions.provider_session_id` 已绑定后输出 `turnResult.userInputPersisted`：
+     - **`userInputPersisted === true`**：旧正文与附件已保存在引擎会话历史中，旧行置 `status = 'superseded'`，下一轮**只发新补充正文与附件**，避免上下文重复。
+     - **`userInputPersisted === false`**：旧正文与附件未落盘，`im-dispatcher` 调 `requeueSupersededInbox` 将旧行无损退回 `queued`（重置 `engine_launched = 0, run_id = NULL`，若因批次长度上限不可与后文合并则自动置 `coalesce_barrier = 2` 防重复打断），下一轮自动与排队新补充合并正文、重排附件序号并回滚 `bots-runtime` 未持久化的首轮热快照与记忆去重键。
 
 ## 数据库变更（`im.db` schema `v5` → `v7`）
 
@@ -167,8 +168,8 @@ ALTER TABLE im_inbox ADD COLUMN merged_source_keys_json TEXT;
 
 - [x] 设计定稿
 - [x] 实施代码与自动化测试（`im-database` v5→v7 迁移与合批屏障、`im-weixin-transport` 3000ms 防抖、`im-conversation-router` 与 `im-dispatcher` 阶段感知打断、`abortDetachedChatTurn` `superseded` 传播、`in-media` 与 `awaiting_instruction` 跨平台收口）
-- [x] 评估是否改用既有 `ProviderRuntimeGateway.steer` 实现无中断插话：**已核实不可作为通用方案**——全仓仅 `codex-runtime.provider.ts` 实现了 `steer()`（`claude`、`zcode`、`opencode`、`antigravity`、`cursor` 均未实现），维持基于 `abortDetachedChatTurn` 的阶段感知打断。
-- [ ] 实测各家引擎 `abort` 后 user message 是否已写入 session transcript（当前代码与自动化测试按保守方案 B 兜底：仅对 `engine_launched = 0` 回拼旧文，`engine_launched = 1` 只发新补充；尚未完成 5 家真实引擎进程逐一实测）
+- [x] 评估是否改用既有 `ProviderRuntimeGateway.steer` 实现无中断插话：**已核实不可作为通用方案**——仅 `claude` 与 `codex` 实现了 `steer()`（且均只在下一工具调用边界读取、Codex `steer` 不支持附件，纯文本回合无法及时打断思考），维持基于 `abortDetachedChatTurn` 的阶段感知打断。
+- [x] 核实五家引擎 `abort` 后 user message 落盘边界并落地确定性 `userInputPersisted` 契约：已逐一核对 Claude / Codex / ZCode / OpenCode / Antigravity 源码与竞态窗口，补齐启动期中止拦截、`onUserInputPersisted` 落盘确认、`requeueSupersededInbox` 未落盘无损回队合批与 `bots-runtime` 首轮热快照回滚。
 - [ ] 真机微信/Slack 验收后归档至 `docs/archive/`（仓库目前仅见离线端到端测试记录，尚未见微信扫码/Slack 真机验收记录）
 
 ## 验证计划

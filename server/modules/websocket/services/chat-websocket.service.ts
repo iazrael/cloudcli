@@ -146,7 +146,7 @@ export type BotSessionTurnPreparation =
       botSystemPrompt?: string;
       sessionMcpServers: SessionDynamicMcpServer[];
       permissionMode?: string;
-      release(outcome?: { compacted?: boolean; successful?: boolean }): void;
+      release(outcome?: { compacted?: boolean; successful?: boolean; userInputPersisted?: boolean }): void;
     }
   | {
       allowed: false;
@@ -191,6 +191,7 @@ const CLIENT_RESERVED_RUNTIME_OPTIONS = new Set([
   'toolOutput',
   'onInputAccepted',
   'onBeforeInputAccepted',
+  'onUserInputPersisted',
   'taskContinuation',
   'taskExecutionContext',
   'taskContinuationContext',
@@ -975,6 +976,7 @@ async function dispatchRun(
   engineTurnId?: string;
   terminalStatus?: 'completed' | 'failed' | 'interrupted' | 'unknown';
   endReason?: RunOutcomeReason | null;
+  userInputPersisted?: boolean;
 }> {
   const provider = session.provider as LLMProvider;
 
@@ -996,7 +998,7 @@ async function dispatchRun(
   let botSystemPrompt: string | undefined;
   let botSessionMcpServers: SessionDynamicMcpServer[] = [];
   let botPermissionModeOverride: string | undefined;
-  let releaseBotTurn: ((outcome?: { compacted?: boolean; successful?: boolean }) => void) | null = null;
+  let releaseBotTurn: ((outcome?: { compacted?: boolean; successful?: boolean; userInputPersisted?: boolean }) => void) | null = null;
 
   if (session.bot_id && botSessionTurnHook) {
     const rawSource = extraRuntimeOptions.botRunSource;
@@ -1176,6 +1178,8 @@ async function dispatchRun(
   };
   let deferred = false;
   let launchRevoked = false;
+  let runtimeReportedInputPersisted = false;
+  let userInputPersisted = false;
   let failure: string | null = null;
   let runtimeOutcome: unknown;
   let taskRunToken: string | null = null;
@@ -1300,6 +1304,10 @@ async function dispatchRun(
     delete runtimeOptions.onOutboundEvent;
     delete runtimeOptions.permissionCeiling;
     delete runtimeOptions.allowSlashPassthrough;
+
+    runtimeOptions.onUserInputPersisted = (persisted = true) => {
+      runtimeReportedInputPersisted = Boolean(persisted);
+    };
 
     if (typeof onInputAccepted === 'function') {
       runtimeOptions.onInputAccepted = () => {
@@ -1468,7 +1476,17 @@ async function dispatchRun(
         && !runAborted
         && outcomeRecord?.success !== false
         && outcomeRecord?.terminalStatus !== 'failed';
-      releaseBotTurn?.({ compacted: compactedInTurn && successful, successful });
+      const hasPersistedProviderSession = Boolean(sessionsDb.getSessionById(sessionId)?.provider_session_id?.trim());
+      userInputPersisted = !deferred
+        && !launchRevoked
+        && inputAccepted
+        && hasPersistedProviderSession
+        && (runtimeReportedInputPersisted || successful);
+      releaseBotTurn?.({
+        compacted: compactedInTurn && successful,
+        successful,
+        userInputPersisted,
+      });
     }
     sessionsDb.touchSession(sessionId);
     if (executionLease) {
@@ -1510,6 +1528,7 @@ async function dispatchRun(
       ? { terminalStatus }
       : {}),
     endReason: run.endReason,
+    userInputPersisted,
   };
 }
 
@@ -1937,6 +1956,7 @@ export async function runDetachedChatTurn(
   engineTurnId?: string;
   terminalStatus?: 'completed' | 'failed' | 'interrupted' | 'unknown';
   endReason?: RunOutcomeReason | null;
+  userInputPersisted?: boolean;
 }> {
   const session = sessionsDb.getSessionById(input.sessionId);
   if (!session) {

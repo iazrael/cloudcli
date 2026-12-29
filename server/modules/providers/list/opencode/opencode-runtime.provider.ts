@@ -509,12 +509,17 @@ export function createOpenCodeRuntime(dependencies: RuntimeDependencies = {}): I
     await eventStream.connected();
 
     try {
-      if (compactCommand) {
-        await activeClient.compact(providerSessionId);
-      } else {
-        await activeClient.prompt(providerSessionId, { text, files });
+      if (!activeRun.aborted) {
+        if (compactCommand) {
+          await activeClient.compact(providerSessionId);
+        } else {
+          await activeClient.prompt(providerSessionId, { text, files });
+        }
+        activeRun.promptAccepted = true;
+        if (typeof options.onUserInputPersisted === 'function') {
+          (options.onUserInputPersisted as (persisted: boolean) => void)(true);
+        }
       }
-      activeRun.promptAccepted = true;
     } catch (error) {
       bridge.cancelSession(appSessionId, 'The message was rejected by the OpenCode service.', backgroundCardSessions(appSessionId));
       runs.release(activeRun);

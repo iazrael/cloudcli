@@ -1979,6 +1979,29 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         .run(Date.now(), inboxId);
     },
 
+    requeueSupersededInbox(
+      inboxId: string,
+      options: { sealBarrier?: boolean; minRemainingTtlMs?: number } = {},
+    ): boolean {
+      const now = Date.now();
+      const minExpiresAt = now + Math.max(0, options.minRemainingTtlMs ?? 60_000);
+      const result = ensureOpen()
+        .prepare(
+          `UPDATE im_inbox
+           SET status = 'queued',
+               engine_launched = 0,
+               run_id = NULL,
+               dispatch_after = 0,
+               lease_expires_at = NULL,
+               coalesce_barrier = CASE WHEN ? = 1 AND coalesce_barrier = 0 THEN 2 ELSE coalesce_barrier END,
+               expires_at = CASE WHEN expires_at < ? THEN ? ELSE expires_at END,
+               updated_at = ?
+           WHERE inbox_id = ? AND status IN ('dispatching', 'running')`,
+        )
+        .run(options.sealBarrier ? 1 : 0, minExpiresAt, minExpiresAt, now, inboxId);
+      return result.changes > 0;
+    },
+
     setInboxSessionId(inboxId: string, sessionId: string): void {
       ensureOpen()
         .prepare('UPDATE im_inbox SET session_id = ?, updated_at = ? WHERE inbox_id = ?')

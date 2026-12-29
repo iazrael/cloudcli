@@ -21,6 +21,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { ElicitationRequest, ElicitationResult, EffortLevel, Options, PermissionMode, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import { createBackgroundWorkTracker, endsTaskWithoutReply } from '@/modules/providers/list/claude/claude-background-work.js';
+import { getClaudeConfigDir } from '@/modules/providers/list/claude/claude-data-root.js';
 import { createSubagentOriginTracker } from '@/modules/providers/list/claude/claude-subagent-origin.js';
 import {
   appendFilesInputTag,
@@ -288,6 +289,8 @@ type ClaudeRunOptions = {
   onBeforeInputAccepted?: () => boolean;
   /** 网关提供的可信确认回调，表示 SDK 已消费本轮输入。 */
   onInputAccepted?: () => void;
+  /** 网关保留的落盘确认回调，仅在本轮用户输入已写入持久化会话转录时上报 true。 */
+  onUserInputPersisted?: (persisted?: boolean) => void;
   /** Internal: start a fresh process even when a held one could take the turn. */
   skipHeldProcess?: boolean;
   /** The caller drives this session's later turns through this runtime (the chat gateway). */
@@ -564,6 +567,63 @@ async function transcriptWrittenByAnother(transcriptPath: string, offset: number
     }
     if (entry?.type === 'continued-in') return true;
     if ((entry?.type === 'user' || entry?.type === 'assistant') && !ownUuids.has(entry.uuid)) return true;
+  }
+  return false;
+}
+
+function resolveCandidateClaudeTranscriptPath(
+  context: ProviderRuntimeContext,
+  appSessionId: string | undefined,
+  nativeSessionId: string | null,
+  cwd: string | undefined,
+): string | null {
+  const indexed = appSessionId ? context.resolveTranscriptPath?.(appSessionId) : null;
+  if (indexed) {
+    return indexed;
+  }
+  if (!nativeSessionId || !cwd || !/^[a-zA-Z0-9_-]+$/.test(nativeSessionId)) {
+    return null;
+  }
+  const encodedProjectPath = cwd.replace(/[^a-zA-Z0-9-]/g, '-');
+  return path.join(getClaudeConfigDir(), 'projects', encodedProjectPath, `${nativeSessionId}.jsonl`);
+}
+
+function readClaudeTranscriptByteLength(transcriptPath: string | null): number {
+  if (!transcriptPath) return 0;
+  try {
+    return statSync(transcriptPath).size;
+  } catch {
+    return 0;
+  }
+}
+
+async function hasClaudeUserTurnAfterOffset(transcriptPath: string, offset: number): Promise<boolean> {
+  let content = '';
+  try {
+    const handle = await fs.open(transcriptPath, 'r');
+    try {
+      const { size } = await handle.stat();
+      if (size <= offset) return false;
+      const buffer = Buffer.alloc(size - offset);
+      await handle.read(buffer, 0, buffer.length, offset);
+      content = buffer.toString('utf8');
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return false;
+  }
+  for (const line of content.split('\n')) {
+    if (!line.trim()) continue;
+    let entry: Record<string, unknown> | null = null;
+    try {
+      entry = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (entry?.type === 'user' && entry.isMeta !== true) {
+      return true;
+    }
   }
   return false;
 }
@@ -1781,6 +1841,35 @@ async function runClaudeProcess(
   let inputReleased = false;
   let cliTurnActive = false;
   let pendingTurn: PendingHeldTurn | null = null;
+  let turnSawInputEcho = false;
+  let turnPersistedReported = false;
+  let turnBaselineTranscriptOffset = readClaudeTranscriptByteLength(
+    resolveCandidateClaudeTranscriptPath(context, sessionId, providerSessionId, options.cwd || options.projectPath),
+  );
+  const reportTurnInputPersisted = async (): Promise<void> => {
+    if (turnPersistedReported) return;
+    turnPersistedReported = true;
+    if (typeof options.onUserInputPersisted !== 'function') return;
+    if (!capturedSessionId) {
+      options.onUserInputPersisted(false);
+      return;
+    }
+    const candidatePath = resolveCandidateClaudeTranscriptPath(
+      context,
+      sessionId,
+      capturedSessionId,
+      options.cwd || options.projectPath,
+    );
+    if (candidatePath && await hasClaudeUserTurnAfterOffset(candidatePath, turnBaselineTranscriptOffset)) {
+      options.onUserInputPersisted(true);
+      return;
+    }
+    if (context.createQuery && (!candidatePath || readClaudeTranscriptByteLength(candidatePath) === 0)) {
+      options.onUserInputPersisted(turnSawInputEcho);
+      return;
+    }
+    options.onUserInputPersisted(false);
+  };
   const turnResolvers: TurnResolve[] = [];
   const resolveTurns = () => {
     for (const resolveTurn of turnResolvers.splice(0)) resolveTurn();
@@ -2452,6 +2541,11 @@ async function runClaudeProcess(
       turnToolUseCount = 0;
       pendingIdleResend = false;
       heldForBackgroundWork = false;
+      turnSawInputEcho = false;
+      turnPersistedReported = false;
+      turnBaselineTranscriptOffset = readClaudeTranscriptByteLength(
+        resolveCandidateClaudeTranscriptPath(context, sessionId, capturedSessionId, options.cwd || options.projectPath),
+      );
       if (idleReleaseTimer) {
         clearTimeout(idleReleaseTimer);
         idleReleaseTimer = null;
@@ -2648,6 +2742,8 @@ async function runClaudeProcess(
             delete steered.transcriptAnchorId;
             ws.send(steered);
           }
+        } else {
+          turnSawInputEcho = true;
         }
         continue;
       }
@@ -2722,6 +2818,7 @@ async function runClaudeProcess(
       // set) is reported through the main thread's own tool calls, which are
       // counted there.
       if (message.type === 'assistant' && !message.parent_tool_use_id) {
+        turnSawInputEcho = true;
         const content = message.message?.content;
         if (Array.isArray(content)) {
           for (const block of content) {
@@ -2767,6 +2864,8 @@ async function runClaudeProcess(
 
       if (message.type === 'result') {
         cliTurnActive = false;
+        turnSawInputEcho = true;
+        await reportTurnInputPersisted();
         // The turn the user stopped ends here. The abort already told the
         // client it was over, so from now on this run is in its post-turn
         // hold like any other, and later results are background replies.
@@ -3000,6 +3099,7 @@ async function runClaudeProcess(
     }
   } finally {
     streamLoopEnded = true;
+    await reportTurnInputPersisted();
     // Always close stdin — otherwise an aborted or failed run leaves the CLI
     // process (and its MCP servers) alive until the server exits.
     if (idleReleaseTimer) {

@@ -1659,7 +1659,6 @@ export function createImDispatcher(dependencies: {
       const failed = Boolean(turnResult.error) || turnResult.terminalStatus === 'failed';
 
       if (wasSuperseded) {
-        transitionReaction(null);
         if (previewMessageTs && platformCaps?.streamingPreview) {
           await dependencies.connectionManager
             .editMessage(connection.connection_id, {
@@ -1670,6 +1669,29 @@ export function createImDispatcher(dependencies: {
             })
             .catch(() => console.warn('[IM] Could not update superseded streaming preview.'));
         }
+        if (!turnResult.userInputPersisted) {
+          const canCoalesceWithNext = Boolean(
+            dependencies.db.hasLaterQueuedPlainMessage(
+              claimed.connection_id,
+              claimed.canonical_thread_key,
+              claimed.inbox_id,
+              claimed.principal_user_id,
+              claimed.config_version_at_accept,
+              Date.now(),
+              { forBatchCoalesce: true },
+            ),
+          );
+          if (
+            dependencies.db.requeueSupersededInbox(claimed.inbox_id, {
+              sealBarrier: !canCoalesceWithNext,
+            })
+          ) {
+            transitionReaction('eyes');
+            dependencies.db.clearPendingDispatchAfter(claimed.connection_id, claimed.canonical_thread_key);
+            return true;
+          }
+        }
+        transitionReaction(null);
         dependencies.db.markInboxTerminal(
           claimed.inbox_id,
           'superseded',
