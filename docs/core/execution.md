@@ -42,6 +42,8 @@
 
 - **SQLite 五表（`auth.db`）**：`execution_batches`、`execution_tasks`（`UNIQUE(principal_key, request_id)` 主体隔离幂等）、`execution_runs`、`execution_cancellation_tombstones`、`execution_callbacks`。
 - **事件流**：`~/.cloudcli/executions/<runId>/events.jsonl`，支持 O(1) 字节游标分页。
+
+事件日志普通 JSON 消息复用首次序列化结果写入，保持 JSONL 原消息与 64,000 字节截断门槛；截断仍保留前 8000 个 UTF-16 码元作为预览。
 - **权限与派发**：批量派发整批校验、事务入库、提交后调度；Worker 继承总控权限，独立派发默认 `acceptEdits`（支持 `default` / `acceptEdits` / `bypassPermissions`）；聊天发起的合并和清理需用户批准（免审批权限除外）；`postCreate` 脚本仅校验全局 `allowWorktreePostCreate`、`realpath` 与未变更。
 - **工作树与合并**：Git 面板与编排统一在主仓 `.worktrees/` 创建链接工作树（写入本地 `.git/info/exclude`，子目录项目保留相对路径）。`task_merge` 按 `realpath(repositoryRoot)` 串行加锁，校验固化 `base_branch` / 源分支 / `expectedHeadSha` 并透传 `deleteBranch`；清理支持预期分支校验。
 - **手动续聊与停机确认**：组合根通过 `setExecutionSessionHook`（含可选 `requestedPermissionMode`）把用户进入 Worker 会话的手动续聊纳管为 `manual_chat` run，与合并/清理共享 `taskId` 互斥锁，采纳合法 `permissionMode` 并持久化到会话行。编排派发/续跑启动 Worker 回合前立即向 Worker 会话广播实时用户提示词帧（`id: local_exec_<runId>`，仅非空白 prompt）与活动状态帧（`id: vol_exec_status_<runId>`，`status/activity_state`，`{ queued: false, reporting: false }`），无需等待引擎回显或重新 `chat_subscribed`。停止请求最多等 5 秒确认；引擎明确拒绝取消时不提前释放槽位；`aborted` 终帧已证明停止时按已确认取消结算；超时且无终帧证明则释放槽位、保留现场并禁止续跑；静止后的 `interrupted` 任务可通过 `task_cancel` 了结为已确认取消。任务摘要和轮次预览统一保留末尾 8192 字符。

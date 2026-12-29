@@ -1926,3 +1926,47 @@ test('task_ack consumes only handled runs, including unsealed batch members', as
     teardownTestEnv(env.root, env.repoDir);
   }
 });
+
+test('JSONL execution journal preserves exact UTF-8 event bytes and truncation', async () => {
+  const env = setupTestEnv();
+  try {
+    const events = [
+      { kind: 'permission_request', requestId: 'fixture' },
+      { kind: 'permission_resolved', requestId: 'fixture' },
+      { kind: 'stream_delta', role: 'assistant', content: '测试🙂\n' },
+      { kind: 'stream_delta', role: 'assistant', content: '' },
+      { kind: 'stream_delta', role: 'assistant', content: '' },
+      { kind: 'stream_delta', role: 'assistant', content: '雨🙂'.repeat(10000) },
+      { kind: 'complete', exitCode: 0 },
+    ];
+    const overhead = Buffer.byteLength(JSON.stringify(events[3]));
+    events[3].content = 'a'.repeat(64000 - overhead);
+    events[4].content = 'a'.repeat(64001 - overhead);
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId, {
+      launchImpl: (input, onEvent) => {
+        sessionsDb.assignProviderSessionId(input.workerSessionId, `native-${input.workerSessionId}`);
+        for (const event of events) onEvent(event);
+        return { done: Promise.resolve({ success: true, stopped: true }), cancel: async () => true };
+      },
+    });
+    const caller: ExecutionCaller = {
+      principalKey: 'session:coord-a', callerType: 'session', userId: env.userId,
+      coordinatorSessionId: 'coord-a', coordinatorPermissionMode: 'bypassPermissions',
+      projectPath: env.repoDir, depth: 0,
+    };
+    const task = await kernel.dispatchTask({
+      requestId: 'exact-jsonl', provider: 'zcode', prompt: 'fixture', workspaceMode: 'inplace',
+    }, caller);
+    await waitUntil(() => kernel.getTask({ taskId: task.taskId }, caller).state === 'succeeded');
+    const view = kernel.getTask({ taskId: task.taskId, includeEvents: true }, caller);
+    const expected = events.map(event => {
+      const json = JSON.stringify(event);
+      return Buffer.byteLength(json) <= 64000 ? json : JSON.stringify({
+        kind: event.kind, truncated: true, preview: json.slice(0, 8000),
+      });
+    }).join('\n') + '\n';
+    assert.equal(readFileSync(path.join(env.execDir, view.currentRunId!, 'events.jsonl'), 'utf8'), expected);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
