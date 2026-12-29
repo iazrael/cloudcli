@@ -133,6 +133,9 @@ describe('BotMemorySettingsTab', () => {
     );
 
     render(<BotMemorySettingsTab />);
+    const tablist = screen.getByRole('tablist');
+    expect(tablist.getAttribute('aria-label')).toBe('mainTabs.bots');
+    expect(tablist.getAttribute('aria-label')).not.toBe('tabs.bots');
     fireEvent.click(screen.getByRole('tab', { name: /botsSubTabs\.retrieval/i }));
 
     const modelInput = (await screen.findByLabelText(/botMemory\.modelLabel/i)) as HTMLInputElement;
@@ -203,6 +206,9 @@ describe('BotMemorySettingsTab', () => {
     );
 
     render(<BotMemorySettingsTab />);
+    const tablist = screen.getByRole('tablist');
+    expect(tablist.getAttribute('aria-label')).toBe('mainTabs.bots');
+    expect(tablist.getAttribute('aria-label')).not.toBe('tabs.bots');
     fireEvent.click(screen.getByRole('tab', { name: /botsSubTabs\.retrieval/i }));
     const ollamaBtn = await screen.findByRole('button', { name: /botMemory\.presetOllama/i });
     fireEvent.click(ollamaBtn);
@@ -423,6 +429,9 @@ describe('BotMemorySettingsTab', () => {
     );
 
     render(<BotMemorySettingsTab />);
+    const tablist = screen.getByRole('tablist');
+    expect(tablist.getAttribute('aria-label')).toBe('mainTabs.bots');
+    expect(tablist.getAttribute('aria-label')).not.toBe('tabs.bots');
     fireEvent.click(screen.getByRole('tab', { name: /botsSubTabs\.retrieval/i }));
 
     expect(await screen.findByText('http://127.0.0.1:8182')).toBeTruthy();

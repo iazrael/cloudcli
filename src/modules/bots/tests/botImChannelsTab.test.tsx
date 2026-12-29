@@ -276,6 +276,9 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
     fireEvent.change(screen.getByLabelText('im.appTokenLabel'), { target: { value: 'xapp-111111-5678' } });
 
     // Test draft -> auto-fills Workspace ID
+    expect(screen.getByText('im.permissionAcceptEditsHint')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'im.permissionAcceptEdits' }).className).not.toContain('truncate');
+    expect(screen.getByRole('button', { name: 'im.permissionDefault' }).className).not.toContain('truncate');
     expect(screen.getByText('im.codexAcceptEditsWarning')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'im.testConnection' }));
     await waitFor(() => {
@@ -711,12 +714,16 @@ describe('owner WeChat QR flow from Bot IM settings', () => {
     render(<BotImChannelsTab bot={{ ...MOCK_BOT, permissionMode: 'bypassPermissions' }} />);
     await waitFor(() => {
       expect(screen.getByText('im.bypassCeilingNotice')).toBeTruthy();
+      expect(screen.getByText('im.permissionAcceptEditsHint')).toBeTruthy();
       expect(screen.getByText('im.codexAcceptEditsWarning')).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'im.permissionDefault' }));
+    const defaultPermBtn = screen.getByRole('button', { name: 'im.permissionDefault' });
+    expect(defaultPermBtn.className).not.toContain('truncate');
+    fireEvent.click(defaultPermBtn);
     await waitFor(() => {
       expect(updateSpy).toHaveBeenCalledWith('conn-perm', { remotePermissionMode: 'default' });
+      expect(screen.getByText('im.permissionDefaultHint')).toBeTruthy();
     });
   });
 

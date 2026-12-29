@@ -10,6 +10,12 @@ import SettingsSection from '@/modules/settings/SettingsSection';
 
 type WindowKey = '1h' | '24h';
 
+const KNOWN_HEALTH_STATUS_KEYS: Record<string, string> = {
+  ready: 'imOpsMetrics.healthStatus.ready',
+  disabled_by_env: 'imOpsMetrics.healthStatus.disabled_by_env',
+  disabled_error: 'imOpsMetrics.healthStatus.disabled_error',
+};
+
 function formatRate(value: number | null): string {
   if (value === null || !Number.isFinite(value)) {
     return '—';
@@ -64,6 +70,27 @@ export default function ImOpsMetricsCard() {
   }, [load]);
 
   const metrics = payload?.metrics ?? null;
+  const healthStatus = payload?.health.status;
+  const healthReason = payload?.health.reason;
+  const healthBadgeClass = healthStatus === 'ready'
+    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+    : healthStatus === 'disabled_by_env'
+      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+      : healthStatus === 'disabled_error'
+        ? 'bg-destructive/12 text-destructive'
+        : 'bg-muted text-muted-foreground';
+  const healthDotClass = healthStatus === 'ready'
+    ? 'bg-emerald-500'
+    : healthStatus === 'disabled_by_env'
+      ? 'bg-amber-500'
+      : healthStatus === 'disabled_error'
+        ? 'bg-destructive'
+        : 'bg-muted-foreground/50';
+  const healthStatusLabel = !healthStatus
+    ? '—'
+    : Object.prototype.hasOwnProperty.call(KNOWN_HEALTH_STATUS_KEYS, healthStatus)
+      ? t(KNOWN_HEALTH_STATUS_KEYS[healthStatus])
+      : healthStatus;
   const activeWindow = metrics?.windows[windowKey] ?? null;
   const connections = metrics?.realtime.byConnection ?? [];
   const hasAttentionBacklog = Boolean(
@@ -80,18 +107,11 @@ export default function ImOpsMetricsCard() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium ${
-                payload?.health.status === 'ok'
-                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-muted text-muted-foreground'
-              }`}
+              title={healthReason || undefined}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium ${healthBadgeClass}`}
             >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  payload?.health.status === 'ok' ? 'bg-emerald-500' : 'bg-muted-foreground/50'
-                }`}
-              />
-              {payload?.health.status ?? '—'}
+              <span className={`h-1.5 w-1.5 rounded-full ${healthDotClass}`} />
+              {healthStatusLabel}
             </span>
             {hasAttentionBacklog && (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-medium text-amber-700 dark:text-amber-300">

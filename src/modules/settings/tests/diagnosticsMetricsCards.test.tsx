@@ -93,9 +93,12 @@ function makeBotMetrics(overrides: Partial<BotMetricsResponse> = {}): BotMetrics
   };
 }
 
-function makeImHealth(empty = false): ImHealthStatusResponse {
+function makeImHealth(
+  empty = false,
+  healthOverrides: Partial<ImHealthStatusResponse['health']> = {},
+): ImHealthStatusResponse {
   return {
-    health: { status: 'ok', autoConnectEnabled: true },
+    health: { status: 'ready', autoConnectEnabled: true, ...healthOverrides },
     metrics: {
       generatedAt: '2026-12-29T12:00:00.000Z',
       realtime: {
@@ -202,6 +205,8 @@ describe('DiagnosticsSettingsTab metrics cards', () => {
     render(<DiagnosticsSettingsTab />);
 
     expect(await screen.findByText('Ops Slack')).toBeTruthy();
+    expect(screen.getByText('imOpsMetrics.healthStatus.ready')).toBeTruthy();
+    expect(screen.queryByText('ready')).toBeNull();
     expect(screen.getByText('imOpsMetrics.backlogAlert')).toBeTruthy();
     expect(screen.getByText('120ms / 420ms / 600ms (n=8)')).toBeTruthy();
 
@@ -225,5 +230,54 @@ describe('DiagnosticsSettingsTab metrics cards', () => {
 
     expect(await screen.findByText('imOpsMetrics.emptyConnections')).toBeTruthy();
     expect(await screen.findByText('botTelemetry.loadErrorDetail')).toBeTruthy();
+  });
+
+  it('maps disabled_by_env and disabled_error health statuses to i18n labels with reason titles', async () => {
+    vi.spyOn(api.bots, 'getMetrics').mockResolvedValue(
+      jsonResponse({ success: true, data: { metrics: makeBotMetrics() } }),
+    );
+    vi.spyOn(api.imChannels, 'health').mockResolvedValue(
+      jsonResponse(makeImHealth(true, {
+        status: 'disabled_by_env',
+        reason: 'Local git dev mode disables IM auto-connect by default.',
+        autoConnectEnabled: false,
+      })),
+    );
+
+    const { unmount } = render(<DiagnosticsSettingsTab />);
+
+    const envBadge = await screen.findByText('imOpsMetrics.healthStatus.disabled_by_env');
+    expect(envBadge.getAttribute('title')).toBe('Local git dev mode disables IM auto-connect by default.');
+    expect(screen.queryByText('disabled_by_env')).toBeNull();
+    unmount();
+
+    vi.spyOn(api.imChannels, 'health').mockResolvedValue(
+      jsonResponse(makeImHealth(true, {
+        status: 'disabled_error',
+        reason: 'SQLITE_CORRUPT',
+        autoConnectEnabled: false,
+      })),
+    );
+    render(<DiagnosticsSettingsTab />);
+
+    const errBadge = await screen.findByText('imOpsMetrics.healthStatus.disabled_error');
+    expect(errBadge.getAttribute('title')).toBe('SQLITE_CORRUPT');
+    expect(screen.queryByText('disabled_error')).toBeNull();
+  });
+
+  it('falls back to raw health status text for unknown enum values', async () => {
+    vi.spyOn(api.bots, 'getMetrics').mockResolvedValue(
+      jsonResponse({ success: true, data: { metrics: makeBotMetrics() } }),
+    );
+    vi.spyOn(api.imChannels, 'health').mockResolvedValue(
+      jsonResponse(makeImHealth(true, {
+        status: 'custom_unknown_state',
+        autoConnectEnabled: false,
+      })),
+    );
+
+    render(<DiagnosticsSettingsTab />);
+
+    expect(await screen.findByText('custom_unknown_state')).toBeTruthy();
   });
 });

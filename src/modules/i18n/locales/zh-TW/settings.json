@@ -932,7 +932,12 @@
     "outboxRates": "出件限流與重試",
     "retryShort": "重試",
     "fairnessSkipped": "忙跳過（公平排程）",
-    "lastDisconnected": "最近斷線：{{time}}"
+    "lastDisconnected": "最近斷線：{{time}}",
+    "healthStatus": {
+      "ready": "就緒",
+      "disabled_by_env": "環境設定已停用",
+      "disabled_error": "異常已停用"
+    }
   },
   "botTelemetry": {
     "title": "Bot 功能使用遙測",

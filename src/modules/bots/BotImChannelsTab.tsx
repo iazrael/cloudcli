@@ -801,7 +801,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
               <ShieldCheck className="h-3.5 w-3.5 text-primary" />
               <span>{t('im.permissionCeilingLabel')}</span>
             </div>
-            <div className="grid grid-cols-1 gap-1 rounded-lg border border-border/75 bg-muted/40 p-1 sm:grid-cols-2">
+            <div className="grid grid-cols-2 gap-1 rounded-lg border border-border/75 bg-muted/40 p-1">
               {(
                 [
                   { value: 'acceptEdits', label: t('im.permissionAcceptEdits') },
@@ -817,7 +817,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                     aria-pressed={selected}
                     onClick={() => setDraftPermissionMode(option.value)}
                     className={cn(
-                      'min-w-0 truncate rounded-md px-2 py-1.5 text-center text-xs font-medium transition-colors disabled:opacity-60',
+                      'rounded-md px-2 py-1.5 text-center text-xs font-medium transition-colors disabled:opacity-60',
                       selected
                         ? 'bg-background text-primary shadow-xs ring-1 ring-border/70'
                         : 'text-muted-foreground hover:text-foreground',
@@ -828,6 +828,11 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                 );
               })}
             </div>
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              {draftPermissionMode === 'acceptEdits'
+                ? t('im.permissionAcceptEditsHint')
+                : t('im.permissionDefaultHint')}
+            </p>
             {(draftModelMode === 'custom' ? draftCustomProvider : bot.defaultProvider) === 'codex'
               && draftPermissionMode === 'acceptEdits' && (
                 <div className="flex items-start gap-1.5 rounded-md border border-amber-300/70 bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
@@ -1257,7 +1262,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                     </div>
                     {permissionBusy && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
                   </div>
-                  <div className="grid grid-cols-1 gap-1 rounded-lg border border-border/75 bg-muted/40 p-1 sm:grid-cols-2">
+                  <div className="grid grid-cols-2 gap-1 rounded-lg border border-border/75 bg-muted/40 p-1">
                     {(
                       [
                         { value: 'acceptEdits', label: t('im.permissionAcceptEdits') },
@@ -1276,7 +1281,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                             void handleUpdateConnectionPermission(conn.connectionId, option.value);
                           }}
                           className={cn(
-                            'min-w-0 truncate rounded-md px-2 py-1.5 text-center text-xs font-medium transition-colors disabled:opacity-60',
+                            'rounded-md px-2 py-1.5 text-center text-xs font-medium transition-colors disabled:opacity-60',
                             selected
                               ? 'bg-background text-primary shadow-xs ring-1 ring-border/70'
                               : 'text-muted-foreground hover:text-foreground',
@@ -1287,6 +1292,11 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                       );
                     })}
                   </div>
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {conn.remotePermissionMode === 'acceptEdits'
+                      ? t('im.permissionAcceptEditsHint')
+                      : t('im.permissionDefaultHint')}
+                  </p>
                   {effectiveConnProvider === 'codex' && conn.remotePermissionMode === 'acceptEdits' && (
                     <div className="flex items-start gap-1.5 rounded-md border border-amber-300/70 bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
                       <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />

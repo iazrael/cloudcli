@@ -1190,7 +1190,12 @@
     "outboxRates": "出件限流与重试",
     "retryShort": "重试",
     "fairnessSkipped": "忙跳过（公平调度）",
-    "lastDisconnected": "最近断线：{{time}}"
+    "lastDisconnected": "最近断线：{{time}}",
+    "healthStatus": {
+      "ready": "就绪",
+      "disabled_by_env": "环境配置已禁用",
+      "disabled_error": "异常已禁用"
+    }
   },
   "botTelemetry": {
     "title": "Bot 功能使用遥测",

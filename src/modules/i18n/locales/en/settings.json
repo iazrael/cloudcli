@@ -1371,7 +1371,12 @@
     "outboxRates": "Outbox limits",
     "retryShort": "retry",
     "fairnessSkipped": "Fairness skipped",
-    "lastDisconnected": "Last disconnected: {{time}}"
+    "lastDisconnected": "Last disconnected: {{time}}",
+    "healthStatus": {
+      "ready": "Ready",
+      "disabled_by_env": "Disabled by env",
+      "disabled_error": "Disabled (DB error)"
+    }
   },
   "botTelemetry": {
     "title": "Bot Feature Telemetry",
