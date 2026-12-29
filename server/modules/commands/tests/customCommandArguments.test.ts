@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import * as fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
@@ -108,4 +111,39 @@ test('custom command $1..$n use the raw text tokens when a client sends rawArgs 
   const blank = await executeCustomCommand('All: [$ARGUMENTS] | $1', { rawArgs: '' });
 
   assert.equal(blank.content, 'All: [] | $1');
+});
+
+test('HTTP lists both copies of a nested Markdown command and executes the chosen file', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'commands-http-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  for (const scope of ['project', 'user']) {
+    const dir = path.join(root, scope, '.claude/commands/nested');
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, 'echo.md'), `---\ndescription: ${scope}\n---\n${scope}: $ARGUMENTS`);
+  }
+  const router = createCommandsRouter({
+    fileSystem: fs, homeDirectory: () => path.join(root, 'user'), appRoot: root,
+    models: {} as never, runtime: process,
+  });
+  const server = express().use(express.json()).use('/api/commands', router).listen(0, '127.0.0.1');
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  await once(server, 'listening');
+  const post = (route: string, body: unknown) => fetch(
+    `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/commands/${route}`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+  );
+  const projectPath = path.join(root, 'project');
+  const list = await post('list', { projectPath });
+  assert.equal(list.status, 200);
+  const { custom } = await list.json() as { custom: Array<{ name: string; path: string; description: string; namespace: string }> };
+  assert.deepEqual(custom.map(({ name, namespace, description }) => [name, namespace, description]),
+    [['/nested/echo', 'project', 'project'], ['/nested/echo', 'user', 'user']]);
+  for (const item of custom) {
+    const response = await post('execute', {
+      commandName: item.name, commandPath: item.path, rawArgs: 'a\n$1', context: { projectPath },
+    });
+    assert.equal(response.status, 200);
+    const payload = await response.json() as { content: string };
+    assert.equal(payload.content, `${item.namespace}: a\n$1`);
+  }
 });

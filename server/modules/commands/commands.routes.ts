@@ -23,23 +23,6 @@ type CommandsRouterDependencies = {
 };
 
 /**
- * Fills a custom command's `$ARGUMENTS` with `argumentsText` and `$1`, `$2`, …
- * with the matching `args` token; a `$N` with no token is left as written.
- * One pass with a replacer function, so the user's text is inserted literally:
- * `$&`/`$$` in it are not replacement patterns, and a `$1` it contains is not
- * substituted again.
- */
-function substituteCommandArguments(template: string, argumentsText: string, args: unknown[]): string {
-  return template.replace(/\$ARGUMENTS|\$([1-9]\d*)\b/g, (placeholder, position?: string) => {
-    if (position === undefined) {
-      return argumentsText;
-    }
-    const value = args[Number(position) - 1];
-    return value === undefined ? placeholder : String(value);
-  });
-}
-
-/**
  * The session-wide spend block a live frame or a provider snapshot carries.
  *
  * Providers report it under `cumulative` (the normalized shape); older live
@@ -61,7 +44,6 @@ function readCumulativeBlock(tokenUsage) {
 /** Creates Commands routes around explicit filesystem, model-catalog, and runtime adapters. */
 export function createCommandsRouter(dependencies: CommandsRouterDependencies): express.Router {
 const fs = dependencies.fileSystem;
-const os = { homedir: dependencies.homeDirectory };
 const commandsService = dependencies.commandsService ?? createCommandsService({
   fileSystem: dependencies.fileSystem,
   homeDirectory: dependencies.homeDirectory,
@@ -139,76 +121,6 @@ const executeModelsCommand = async (args, context, modelsService) => {
     },
   };
 };
-
-/**
- * Recursively scan directory for command files (.md)
- * @param {string} dir - Directory to scan
- * @param {string} baseDir - Base directory for relative paths
- * @param {string} namespace - Namespace for commands (e.g., 'project', 'user')
- * @returns {Promise<Array>} Array of command objects
- */
-async function scanCommandsDirectory(dir, baseDir, namespace) {
-  const commands = [];
-
-  try {
-    // Check if directory exists
-    await fs.access(dir);
-
-    const entries = await fs.readdir(dir, { withFileTypes: true });
-
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name);
-
-      if (entry.isDirectory()) {
-        // Recursively scan subdirectories
-        const subCommands = await scanCommandsDirectory(
-          fullPath,
-          baseDir,
-          namespace,
-        );
-        commands.push(...subCommands);
-      } else if (entry.isFile() && entry.name.endsWith(".md")) {
-        // Parse markdown file for metadata
-        try {
-          const content = await fs.readFile(fullPath, "utf8");
-          const { data: frontmatter, content: commandContent } =
-            parseFrontMatter(content);
-
-          // Calculate relative path from baseDir for command name
-          const relativePath = path.relative(baseDir, fullPath);
-          // Remove .md extension and convert to command name
-          const commandName =
-            "/" + relativePath.replace(/\.md$/, "").replace(/\\/g, "/");
-
-          // Extract description from frontmatter or first line of content
-          let description = frontmatter.description || "";
-          if (!description) {
-            const firstLine = commandContent.trim().split("\n")[0];
-            description = firstLine.replace(/^#+\s*/, "").trim();
-          }
-
-          commands.push({
-            name: commandName,
-            path: fullPath,
-            relativePath,
-            description,
-            namespace,
-            metadata: frontmatter,
-          });
-        } catch (err) {
-          console.error(`Error parsing command file ${fullPath}:`, err.message);
-        }
-      }
-    }
-  } catch (err) {
-    // Directory doesn't exist or can't be accessed - this is okay
-    if (err.code !== "ENOENT" && err.code !== "EACCES") {
-      console.error(`Error scanning directory ${dir}:`, err.message);
-    }
-  }
-
-  return commands;
-}
 
 /**
  * Built-in commands that are always available
