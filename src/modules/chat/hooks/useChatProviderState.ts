@@ -97,7 +97,18 @@ export function useChatProviderState({
     mode: string;
   } | null>(null);
   const [pendingPermissionRequests, setPendingPermissionRequests] = useState<PendingPermissionRequest[]>([]);
-  const [provider, setProvider] = useState<LLMProvider>(readSelectedProvider);
+  const [provider, setCurrentProvider] = useState<LLMProvider>(() => {
+    const preference = readSelectedProvider();
+    if (isRetiredProvider(preference)) return preference;
+
+    // Keep the active engine this browser last used for chat across reloads.
+    const lastChatProvider = localStorage.getItem('selected-provider');
+    return PROVIDERS.find(id => id === lastChatProvider) ?? preference;
+  });
+  const setProvider = useCallback((nextProvider: LLMProvider) => {
+    setCurrentProvider(nextProvider);
+    if (!isRetiredProvider(nextProvider)) localStorage.setItem('selected-provider', nextProvider);
+  }, []);
   // One map for the per-provider default model, mirroring the upstream
   // providerModels API. Each provider keeps its own `<provider>-model`
   // storage key so selections made before the merge still resolve.
@@ -422,8 +433,7 @@ export function useChatProviderState({
     }
 
     setProvider(owner);
-    if (!isRetiredProvider(owner)) localStorage.setItem('selected-provider', owner);
-  }, [provider, selectedSession]);
+  }, [provider, selectedSession, setProvider]);
 
   // Permission prompts belong to a session, not to the transient provider
   // selection that is synchronized after navigation.
