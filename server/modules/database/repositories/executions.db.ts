@@ -31,7 +31,13 @@ type ExecutionBatchRow = {
 const RUNNABLE_CALLBACK = `NOT EXISTS (
   SELECT 1 FROM sessions s WHERE s.session_id = execution_callbacks.coordinator_session_id AND s.provider = 'cursor'
 ) AND NOT EXISTS (
-  SELECT 1 FROM execution_tasks t WHERE t.task_id = execution_callbacks.task_id AND t.provider = 'cursor'
+  SELECT 1 FROM execution_tasks t
+  WHERE t.task_id = execution_callbacks.task_id AND (
+    t.provider = 'cursor' OR EXISTS (
+      SELECT 1 FROM sessions s WHERE s.provider = 'cursor'
+        AND s.session_id IN (t.worker_session_id, t.coordinator_session_id)
+    )
+  )
 ) AND (
   execution_callbacks.task_id IS NOT NULL OR execution_callbacks.batch_id IS NULL OR (
     -- Preserve a historical mixed aggregate as a whole, rather than editing its
@@ -41,7 +47,10 @@ const RUNNABLE_CALLBACK = `NOT EXISTS (
       FROM json_each(CASE WHEN json_valid(execution_callbacks.payload_json)
                            THEN execution_callbacks.payload_json ELSE '{}' END, '$.tasks') item
       LEFT JOIN execution_tasks t ON t.task_id = (CASE WHEN item.type = 'object' THEN item.value ELSE '{}' END) ->> '$.taskId'
-      WHERE (CASE WHEN item.type = 'object' THEN item.value ELSE '{}' END) ->> '$.provider' = 'cursor' OR t.provider = 'cursor'
+      WHERE (CASE WHEN item.type = 'object' THEN item.value ELSE '{}' END) ->> '$.provider' = 'cursor' OR t.provider = 'cursor' OR EXISTS (
+        SELECT 1 FROM sessions s WHERE s.provider = 'cursor'
+          AND s.session_id IN (t.worker_session_id, t.coordinator_session_id)
+      )
     ) AND NOT EXISTS (
       SELECT 1 FROM execution_batches b
       JOIN execution_tasks t ON t.batch_id = b.batch_id AND t.principal_key = b.principal_key
@@ -557,6 +566,12 @@ export const executionsDb = {
     return (db.prepare('SELECT * FROM execution_callbacks WHERE callback_id = ?').get(callbackId) as ExecutionCallbackRow | undefined) ?? null;
   },
 
+  isRunnableCallback(callbackId: string): boolean {
+    return Boolean(getConnection().prepare(
+      `SELECT 1 FROM execution_callbacks WHERE callback_id = ? AND ${RUNNABLE_CALLBACK}`
+    ).get(callbackId));
+  },
+
   listCallbacks(filters: {
     callbackId?: string;
     status?: ExecutionCallbackStatus;
@@ -652,8 +667,9 @@ export const executionsDb = {
       hostRunId?: string | null;
       lastError?: string | null;
     } = {},
-  ): void {
-    if (callbackIds.length === 0) return;
+    expectedStatus?: ExecutionCallbackStatus,
+  ): number {
+    if (callbackIds.length === 0) return 0;
     const db = getConnection();
     const now = new Date().toISOString();
     const stmt = db.prepare(
@@ -665,11 +681,12 @@ export const executionsDb = {
            host_run_id = COALESCE(?, host_run_id),
            last_error = ?,
            updated_at = ?
-       WHERE callback_id = ?`,
+       WHERE callback_id = ? AND ${RUNNABLE_CALLBACK} ${expectedStatus === undefined ? '' : 'AND status = ?'}`,
     );
     const tx = db.transaction(() => {
+      let updated = 0;
       for (const id of callbackIds) {
-        stmt.run(
+        updated += stmt.run(
           status,
           extra.leaseOwner ?? null,
           extra.leaseExpiresAtMs ?? null,
@@ -678,10 +695,12 @@ export const executionsDb = {
           extra.lastError ?? null,
           now,
           id,
-        );
+          ...(expectedStatus === undefined ? [] : [expectedStatus]),
+        ).changes;
       }
+      return updated;
     });
-    tx();
+    return tx();
   },
 
   // ---------------- Startup Crash Recovery ----------------

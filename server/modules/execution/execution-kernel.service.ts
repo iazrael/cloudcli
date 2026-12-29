@@ -414,7 +414,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
   };
 
   const decideApproval = (taskId: string, id: string, approved: boolean, caller: ExecutionCaller) => {
-    assertTaskOwnership(executionsDb.getTaskById(taskId), caller);
+    assertTaskNotRetired(assertTaskOwnership(executionsDb.getTaskById(taskId), caller));
     const pending = approvals.get(taskId);
     if (caller.callerType !== 'ui' || !pending || pending.id !== id) {
       throw new AppError('审批已过期', { code: 'APPROVAL_EXPIRED', statusCode: 409 });
@@ -563,11 +563,22 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     return task;
   };
 
+  const isTaskRetired = (task: ExecutionTaskRow): boolean =>
+    isRetiredProvider(task.provider)
+    || [task.coordinator_session_id, task.worker_session_id].some(
+      id => id != null && isRetiredProvider(dependencies.getSession(id)?.provider)
+    );
+
+  const assertTaskNotRetired = (task: ExecutionTaskRow): void => {
+    if (isTaskRetired(task)) assertProviderNotRetired('cursor');
+  };
+
   const acknowledgeResults = (results: { taskId: string; runId: string }[], caller: ExecutionCaller) => {
     initialize();
     return getConnection().transaction(() => ({
       results: results.map(({ taskId, runId }) => {
         const task = assertTaskOwnership(executionsDb.getTaskById(taskId), caller);
+        assertTaskNotRetired(task);
         const run = executionsDb.getRunById(runId);
         if (!run || run.task_id !== taskId) {
           throw new AppError('任务轮次不存在', { code: 'RUN_NOT_FOUND', statusCode: 404 });
@@ -581,6 +592,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
   };
 
   const assertTaskIdleForMutation = (task: ExecutionTaskRow, manualTurn = false) => {
+    assertTaskNotRetired(task);
     if (!isExecutionTerminalState(task.state) || task.stop_confirmed !== 1) {
       throw new AppError('任务仍在运行或尚未确认停止', { code: 'TASK_STOP_UNCONFIRMED', statusCode: 409 });
     }
@@ -762,7 +774,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     try {
       let task = executionsDb.getTaskById(taskId);
       if (!task) return;
-      assertProviderNotRetired(task.provider);
+      assertTaskNotRetired(task);
       if (task.worker_session_id) assertProviderNotRetired(dependencies.getSession(task.worker_session_id)?.provider);
       task = executionsDb.updateTask(taskId, { permission_mode: taskPermission(task) })!;
 
@@ -1289,7 +1301,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     const initial = assertTaskOwnership(executionsDb.getTaskById(input.taskId), caller);
     return withTaskLock(initial.task_id, async () => {
       const task = assertTaskOwnership(executionsDb.getTaskById(input.taskId), caller);
-      assertProviderNotRetired(task.provider);
+      assertTaskNotRetired(task);
       const fingerprint = createHash('sha256').update(JSON.stringify({
         taskId: input.taskId,
         prompt: input.prompt,
@@ -1418,7 +1430,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     return withTaskLock(initial.task_id, async () => {
       const task = executionsDb.getTaskById(initial.task_id);
       if (!task) return null;
-      assertProviderNotRetired(task.provider);
+      assertTaskNotRetired(task);
       assertProviderNotRetired(dependencies.getSession(workerSessionId)?.provider);
       assertTaskIdleForMutation(task, true);
       if (task.workspace_mode === 'worktree' && (task.worktree_cleaned_at || !task.worktree_path || !existsSync(task.worktree_path))) {
@@ -1572,13 +1584,14 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     }
 
     if (input.requestId) {
+      const byReq = executionsDb.getRunByPrincipalRequest(caller.principalKey, input.requestId);
+      if (byReq) assertTaskNotRetired(assertTaskOwnership(executionsDb.getTaskById(byReq.task_id), caller));
       executionsDb.putCancellationTombstone({
         principalKey: caller.principalKey,
         requestId: input.requestId,
         userId: caller.userId,
         reason: input.reason ?? 'cancelled_via_request_id',
       });
-      const byReq = executionsDb.getRunByPrincipalRequest(caller.principalKey, input.requestId);
       if (!byReq) {
         return { requestId: input.requestId, state: 'cancelled' as const, stopConfirmed: true };
       }
@@ -1593,6 +1606,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       taskRow = executionsDb.getTaskById(input.taskId);
     }
     const task = assertTaskOwnership(taskRow, caller);
+    assertTaskNotRetired(task);
 
     if (input.runId && input.runId !== task.current_run_id) {
       throw new AppError('该轮次已结束，不能取消后续轮次', { code: 'STALE_RUN', statusCode: 409 });
@@ -1859,6 +1873,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       const task = caller
         ? assertTaskOwnership(executionsDb.getTaskById(taskId), caller)
         : executionsDb.getTaskById(taskId);
+      if (task) assertTaskNotRetired(task);
       if (!task || !isTaskRecordDisposable(task)) {
         throw new AppError('只能移除已结束、已确认停机且工作树已清理的任务记录', { code: 'TASK_RECORD_NOT_DISPOSABLE', statusCode: 409 });
       }
@@ -1895,7 +1910,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     let failed = 0;
     let skipped = 0;
     for (const task of rows) {
-      if (!isTaskRecordDisposable(task) || executionsDb.listActiveCallbacksByTaskId(task.task_id).length > 0) {
+      if (isTaskRetired(task) || !isTaskRecordDisposable(task) || executionsDb.listActiveCallbacksByTaskId(task.task_id).length > 0) {
         skipped += 1;
         continue;
       }
@@ -1931,20 +1946,27 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     initialize();
     const [row] = executionsDb.listCallbacks({ callbackId, userId });
     if (!row) throw new AppError('回调记录不存在', { code: 'CALLBACK_NOT_FOUND', statusCode: 404 });
+    if (!executionsDb.isRunnableCallback(callbackId)) assertProviderNotRetired('cursor');
     if (row.status !== 'needs_review') throw new AppError('回调不在待确认状态', { code: 'CALLBACK_STATE', statusCode: 409 });
     return row;
   };
 
   const retryCallback = (callbackId: string, userId: number) => {
     const row = requireReviewCallback(callbackId, userId);
-    executionsDb.updateCallbackStatus([callbackId], 'pending', { leaseOwner: null, leaseExpiresAtMs: null, lastError: null });
+    if (!executionsDb.updateCallbackStatus([callbackId], 'pending', { leaseOwner: null, leaseExpiresAtMs: null, lastError: null }, 'needs_review')) {
+      requireReviewCallback(callbackId, userId);
+      throw new AppError('回调状态已变化', { code: 'CALLBACK_STATE', statusCode: 409 });
+    }
     dependencies.onCallbackEnqueued?.(row.coordinator_session_id);
     return executionsDb.getCallbackById(callbackId);
   };
 
   const dismissCallback = (callbackId: string, userId: number) => {
     requireReviewCallback(callbackId, userId);
-    executionsDb.updateCallbackStatus([callbackId], 'cancelled', { leaseOwner: null, leaseExpiresAtMs: null });
+    if (!executionsDb.updateCallbackStatus([callbackId], 'cancelled', { leaseOwner: null, leaseExpiresAtMs: null }, 'needs_review')) {
+      requireReviewCallback(callbackId, userId);
+      throw new AppError('回调状态已变化', { code: 'CALLBACK_STATE', statusCode: 409 });
+    }
     return executionsDb.getCallbackById(callbackId);
   };
 
