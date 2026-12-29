@@ -104,7 +104,7 @@ Bot 会在会话空闲、上下文压缩等时机自动整理记忆，你也可�
 - **ZCode**：可使用桌面应用或独立 CLI。
 - **Antigravity / OpenCode**：在运行 CloudCLI 的机器上安装并登录 `agy` 或 `opencode` v2。
 
-**以前用过 Cursor Agent？** 已入库会话可从原入口只读查看，原生记录需仍在磁盘上。不再支持用 Cursor 新建或继续聊天；需要继续工作时请另选引擎新建会话，旧对话不会自动转换。普通 Shell、桌面端「用 Cursor 编辑器打开」不受影响。
+**以前用过 Cursor Agent？** 已入库会话可从原入口只读查看，原生记录需仍在磁盘上。不再支持用 Cursor 新建或继续聊天；需要继续工作时请另选引擎新建会话，旧对话不会自动转换。桌面端 Cursor 编辑器入口也已移除；普通 Shell 和 VS Code 入口继续保留。
 
 <details>
 <summary>查看模型选择、权限设置和单引擎对话截图</summary>

@@ -304,7 +304,6 @@
     "providerInfo": {
       "anthropic": "由 Anthropic 提供",
       "openai": "由 OpenAI 提供",
-      "cursorEditor": "AI 程式碼編輯器",
       "google": "由 Google 提供"
     },
     "readyPrompt": {

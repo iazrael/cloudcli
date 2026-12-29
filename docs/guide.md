@@ -104,7 +104,7 @@ Reverse-proxy the main domain to the server port and the preview domain to loopb
 - **ZCode**: works with the ZCode desktop app or standalone CLI.
 - **Antigravity / OpenCode**: install and sign in with `agy` or `opencode` v2 on the host machine.
 
-**Upgrading from a version with Cursor Agent?** Existing indexed sessions open read-only; their native transcripts must still be on disk. New chats and resuming via Cursor Agent are unavailable. Select another engine for a new conversation; CloudCLI does not convert old sessions. The regular Shell and the desktop **Open in Cursor** editor command are unrelated and still work.
+**Upgrading from a version with Cursor Agent?** Existing indexed sessions open read-only; their native transcripts must still be on disk. New chats and resuming via Cursor Agent are unavailable. Select another engine for a new conversation; CloudCLI does not convert old sessions. The desktop Cursor editor integration has also been removed. The regular Shell and VS Code integration remain available.
 
 <details>
 <summary>Model picker, permissions, and single-engine chat screenshots</summary>

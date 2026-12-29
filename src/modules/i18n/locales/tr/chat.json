@@ -224,7 +224,6 @@
     "providerInfo": {
       "anthropic": "Anthropic tarafından",
       "openai": "OpenAI tarafından",
-      "cursorEditor": "AI Kod Editörü",
       "google": "Google tarafından"
     },
     "readyPrompt": {

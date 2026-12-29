@@ -177,7 +177,6 @@
     "providerInfo": {
       "anthropic": "מאת Anthropic",
       "openai": "מאת OpenAI",
-      "cursorEditor": "עורך קוד AI",
       "google": "מאת Google"
     },
     "readyPrompt": {

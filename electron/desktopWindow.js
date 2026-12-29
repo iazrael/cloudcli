@@ -362,13 +362,8 @@ export class DesktopWindowManager {
     });
     items.push({
       label: 'Open in VS Code',
-      click: () => void this.actions.openEnvironmentInIde(environment, 'vscode')
+      click: () => void this.actions.openEnvironmentInVSCode(environment)
         .catch((error) => this.actions.showError('Could not open environment in VS Code', error)),
-    });
-    items.push({
-      label: 'Open in Cursor',
-      click: () => void this.actions.openEnvironmentInIde(environment, 'cursor')
-        .catch((error) => this.actions.showError('Could not open environment in Cursor', error)),
     });
     items.push({
       label: 'Open SSH Terminal',

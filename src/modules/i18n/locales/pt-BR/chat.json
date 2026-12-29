@@ -199,7 +199,6 @@
     "providerInfo": {
       "anthropic": "da Anthropic",
       "openai": "da OpenAI",
-      "cursorEditor": "Editor de código IA",
       "google": "do Google"
     },
     "readyPrompt": {

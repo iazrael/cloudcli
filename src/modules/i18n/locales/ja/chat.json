@@ -216,7 +216,6 @@
     "providerInfo": {
       "anthropic": "by Anthropic",
       "openai": "by OpenAI",
-      "cursorEditor": "AIコードエディタ",
       "google": "by Google"
     },
     "readyPrompt": {

@@ -66,7 +66,7 @@ npm run server
 | Antigravity | ✓ | ✓ | ✓ |
 | OpenCode | ✓ | ✓ | ✓ |
 
-已有的 Cursor Agent 对话仍可只读查看。不会删除原生记录，也不影响桌面端「用 Cursor 编辑器打开」。
+已有的 Cursor Agent 对话仍可只读查看。Cursor Agent 和桌面端 Cursor 编辑器入口已移除，不会删除原生记录。
 
 ## 文档与许可
 

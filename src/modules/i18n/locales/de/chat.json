@@ -162,7 +162,6 @@
     "providerInfo": {
       "anthropic": "von Anthropic",
       "openai": "von OpenAI",
-      "cursorEditor": "KI-Code-Editor",
       "google": "von Google"
     },
     "readyPrompt": {

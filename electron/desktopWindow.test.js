@@ -101,3 +101,25 @@ describe('DesktopWindowManager permissions', () => {
     }
   });
 });
+
+
+describe('DesktopWindowManager remote environment menu', () => {
+  it('opens only supported remote destinations, including VS Code', async () => {
+    const launches = [];
+    const environment = { id: 'example', status: 'running', name: 'Example' };
+    const manager = new DesktopWindowManager({
+      appName: 'CloudCLI',
+      actions: {
+        openEnvironmentInVSCode: async (target) => { launches.push(target); },
+        showError(error) { assert.fail(error); },
+      },
+    });
+    const menu = manager.buildEnvironmentActionsSubmenu(environment);
+    assert.deepEqual(menu.map(({label}) => label), [
+      'Open Environment', 'Open in Browser', 'Open in VS Code',
+      'Open SSH Terminal', 'Copy Mobile/Web URL', 'Stop',
+    ]);
+    menu.find(item => item.label === 'Open in VS Code').click();
+    assert.deepEqual(launches, [environment]);
+  });
+});

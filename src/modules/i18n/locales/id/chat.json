@@ -187,7 +187,6 @@
     "providerInfo": {
       "anthropic": "oleh Anthropic",
       "openai": "oleh OpenAI",
-      "cursorEditor": "Editor Kode AI",
       "google": "oleh Google"
     },
     "readyPrompt": {

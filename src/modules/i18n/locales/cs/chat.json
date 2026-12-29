@@ -213,7 +213,6 @@
     "providerInfo": {
       "anthropic": "od společnosti Anthropic",
       "openai": "od společnosti OpenAI",
-      "cursorEditor": "AI editor kódu",
       "google": "od společnosti Google"
     },
     "readyPrompt": {

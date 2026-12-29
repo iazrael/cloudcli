@@ -66,7 +66,7 @@ Five engines support standalone interactive chat, multi-agent orchestration (coo
 | Antigravity | ✓ | ✓ | ✓ |
 | OpenCode | ✓ | ✓ | ✓ |
 
-Existing Cursor Agent conversations are read-only. Removing the agent does not remove its transcripts or the desktop **Open in Cursor** editor action.
+Existing Cursor Agent conversations are read-only. Cursor Agent and the desktop Cursor editor integration have both been removed; existing transcript files remain untouched.
 
 ## Documentation & License
 

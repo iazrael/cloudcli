@@ -155,7 +155,6 @@
     "providerInfo": {
       "anthropic": "di Anthropic",
       "openai": "di OpenAI",
-      "cursorEditor": "Editor codice AI",
       "google": "di Google"
     },
     "readyPrompt": {
