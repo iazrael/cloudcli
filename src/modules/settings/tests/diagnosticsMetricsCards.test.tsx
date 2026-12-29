@@ -79,8 +79,8 @@ function makeBotMetrics(overrides: Partial<BotMetricsResponse> = {}): BotMetrics
         batchDegradedCount: 0,
       },
       externalMemory: {
-        httpBridgeConfigured: true,
-        http: {
+        configured: true,
+        recall: {
           count: 4,
           degradedCount: 1,
           degradedRate: 0.25,

@@ -17,76 +17,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export type BridgeMemoryTier = 'semantic' | 'episodic';
-export type BridgeMemoryCategory = 'observation' | 'experience' | 'decision' | 'preference';
-
-export type BridgeRecallHit = {
-  recordId: string;
-  tier: BridgeMemoryTier;
-  category: BridgeMemoryCategory;
-  content: string;
-  importance: number;
-  score: number;
-  sourceSessionId?: string;
-  whenCondition?: string;
-  evidenceNote?: string;
-  recordedAtMs: number;
-};
-
-export type BridgeDocumentReadResult = {
-  uri: string;
-  title?: string;
-  content: string;
-  fromLine: number;
-  returnedLines: number;
-  truncated: boolean;
-};
-
-export type BridgeRecallProvider = {
-  readonly id: string;
-  readonly recallTimeoutMs?: number;
-  recall(
-    input: {
-      botId: string;
-      projectPath: string | null;
-      query: string;
-      tiers?: BridgeMemoryTier[];
-      categories?: BridgeMemoryCategory[];
-      limit: number;
-      nowMs: number;
-    },
-    signal?: AbortSignal,
-  ): Promise<BridgeRecallHit[]>;
-  readDocument?(
-    input: {
-      uri: string;
-      projectPath: string | null;
-      fromLine?: number;
-      maxLines?: number;
-      maxChars?: number;
-    },
-    signal?: AbortSignal,
-  ): Promise<BridgeDocumentReadResult | null>;
-  close?(): void;
-};
-
-export class BridgeError extends Error {
-  readonly code: string;
-  readonly statusCode: number;
-
-  constructor(message: string, options: { code: string; statusCode: number }) {
-    super(message);
-    this.name = 'BridgeError';
-    this.code = options.code;
-    this.statusCode = options.statusCode;
-  }
-}
-
-type BotMemoryCategory = BridgeMemoryCategory;
-type BotMemoryRecallHit = BridgeRecallHit;
-type BotExternalDocumentReadResult = BridgeDocumentReadResult;
-type BotExternalMemoryProvider = BridgeRecallProvider;
-const AppError = BridgeError;
+import type {
+  BotExternalDocumentReadResult,
+  BotExternalMemoryProvider,
+  BotMemoryCategory,
+  BotMemoryRecallHit,
+} from '@/shared/types.js';
+import { AppError } from '@/shared/utils.js';
 
 /** Search tier forwarded to `qmd` `POST /query`. Consumed by `qmd-external-memory.provider.ts` and tests. */
 type QmdSearchMode = 'lex' | 'hybrid' | 'deep';
@@ -106,16 +43,16 @@ type QmdExternalMemoryProviderConfig = {
 };
 
 /** Default per-request timeout (ms) for QMD and external recall sub-budgets (< 1200ms auto-recall cap). */
-export const DEFAULT_QMD_TIMEOUT_MS = 600;
+const DEFAULT_QMD_TIMEOUT_MS = 600;
 
 /** Default score multiplier applied to external QMD hits so workspace-local facts stay prioritized. */
-export const DEFAULT_QMD_SCORE_DISCOUNT = 0.85;
+const DEFAULT_QMD_SCORE_DISCOUNT = 0.85;
 
 /** Hard upper bound for calibrated QMD scores so cross-repo references never outrank imp=5 local rules. */
-export const MAX_QMD_DISCOUNTED_SCORE = 0.88;
+const MAX_QMD_DISCOUNTED_SCORE = 0.88;
 
 /** Maximum content length (chars) kept per mapped QMD recall hit. */
-export const MAX_QMD_CONTENT_CHARS = 220;
+const MAX_QMD_CONTENT_CHARS = 220;
 
 const WARNING_THROTTLE_MS = 60_000;
 const MAX_QMD_QUERY_CHARS = 400;
@@ -1012,9 +949,8 @@ function deriveStableQmdRecordId(
 /**
  * Resolves the external QMD / sub-timeout recall budget from `CLOUDCLI_BOT_QMD_TIMEOUT_MS`,
  * defaulting to `600ms` so slow external lookups never exhaust the `1200ms` auto-recall cap.
- * Consumed by `bot-memory-manager.service.ts` and `qmd-external-memory.provider.ts`.
  */
-export function resolveEnvQmdTimeoutMs(): number {
+function resolveEnvQmdTimeoutMs(): number {
   return Math.min(MAX_RECALL_TIMEOUT_MS, parsePositiveTimeoutMs(process.env.CLOUDCLI_BOT_QMD_TIMEOUT_MS, DEFAULT_QMD_TIMEOUT_MS));
 }
 
@@ -1022,7 +958,7 @@ export function resolveEnvQmdTimeoutMs(): number {
  * Creates a strictly read-only `BotExternalMemoryProvider` talking to a local `qmd` HTTP daemon's
  * `POST /query` (search) and stateless `POST /mcp` (`get`, document read / lead-body backfill)
  * endpoints. Never exposes `retain` or `invalidate`.
- * Consumed by `bot-memory-manager.service.ts`, `markdown-hybrid-index.service.ts`, and tests.
+ * Used by the environment factory and Bots tests to construct the read-only QMD provider.
  */
 export function createQmdExternalMemoryProvider(
   config: QmdExternalMemoryProviderConfig,
@@ -1041,13 +977,13 @@ export function createQmdExternalMemoryProvider(
   let mcpRequestId = 0;
   const leadBodyCache = new Map<string, { body: string; expiresAtMs: number }>();
 
-  const warnThrottled = (message: string, details: Record<string, unknown>): void => {
+  const warnThrottled = (message: string, details?: Record<string, unknown>): void => {
     const now = Date.now();
     if (now - lastWarningAtMs < WARNING_THROTTLE_MS) {
       return;
     }
     lastWarningAtMs = now;
-    console.warn(`[QmdExternalMemoryProvider] ${message}`, details);
+    console.warn(`[QmdExternalMemoryProvider] ${message}`, ...(details ? [details] : []));
   };
 
   const fetchQmdMcpGet = async (
@@ -1122,11 +1058,9 @@ export function createQmdExternalMemoryProvider(
       }
       leadBodyCache.set(uri, { body: leadBody, expiresAtMs: now + LEAD_BODY_CACHE_TTL_MS });
       return leadBody;
-    } catch (error) {
+    } catch {
       if (!signal.aborted) {
-        warnThrottled('QMD lead-body lookup failed; keeping the original snippet.', {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        warnThrottled('QMD lead-body lookup failed; keeping the original snippet.');
       }
       return '';
     }
@@ -1182,11 +1116,10 @@ export function createQmdExternalMemoryProvider(
         });
         if (!response.ok) {
           if (throwOnError) {
-            throw new Error(`QMD /query returned HTTP ${response.status}`);
+            throw new AppError(`QMD /query returned HTTP ${response.status}`, { code: 'QMD_QUERY_FAILED' });
           }
           warnThrottled('QMD /query returned non-OK HTTP status; degrading to empty hits.', {
             status: response.status,
-            baseUrl,
           });
           return [];
         }
@@ -1195,11 +1128,9 @@ export function createQmdExternalMemoryProvider(
         const rawItems = extractQmdRawItems(payload);
         if (!rawItems) {
           if (throwOnError) {
-            throw new Error('QMD /query returned an unrecognized response payload.');
+            throw new AppError('QMD /query returned an unrecognized response payload.', { code: 'QMD_QUERY_FAILED' });
           }
-          warnThrottled('QMD /query returned an unrecognized payload shape; degrading to empty hits.', {
-            baseUrl,
-          });
+          warnThrottled('QMD /query returned an unrecognized payload shape; degrading to empty hits.');
           return [];
         }
 
@@ -1347,19 +1278,25 @@ export function createQmdExternalMemoryProvider(
           .slice(0, input.limit);
       } catch (error) {
         if (throwOnError) {
-          throw error;
+          if (error instanceof AppError && error.code === 'QMD_QUERY_FAILED') {
+            throw error;
+          }
+          // Fetch errors can include the configured URL and its credentials.
+          throw new AppError(querySignal.aborted ? 'QMD /query timed out.' : 'QMD /query failed.', {
+            code: 'QMD_QUERY_FAILED',
+          });
         }
         if (!signal?.aborted) {
-          warnThrottled('QMD /query failed; degrading to local-only recall.', {
-            baseUrl,
-            error: error instanceof Error ? error.message : String(error),
-          });
+          warnThrottled('QMD /query failed; degrading to local-only recall.');
         }
         return [];
       }
     },
 
     async readDocument(input, signal): Promise<BotExternalDocumentReadResult | null> {
+      if (!/^qmd:/i.test(input.uri.trim())) {
+        return null;
+      }
       const parsed = parseStrictQmdDocumentUri(input.uri, collections);
       const fromLine = typeof input.fromLine === 'number' && Number.isFinite(input.fromLine) && input.fromLine >= 1
         ? Math.floor(input.fromLine)
@@ -1409,12 +1346,10 @@ export function createQmdExternalMemoryProvider(
           returnedLines: keptLines.length,
           truncated,
         };
-      } catch (error) {
+      } catch {
         if (!signal?.aborted) {
           warnThrottled('QMD /mcp get failed while reading external document.', {
-            baseUrl,
             uri: parsed.canonicalUri,
-            error: error instanceof Error ? error.message : String(error),
           });
         }
         return null;
@@ -1429,8 +1364,7 @@ export function createQmdExternalMemoryProvider(
 
 /**
  * Parsed environment configuration for the read-only QMD external knowledge base.
- * Single source of truth shared between provider construction and status reporting.
- * Consumed by `bot-memory-manager.service.ts` and `qmd-external-memory.provider.ts`.
+ * Used by the provider factory and bot-memory-manager.service.ts status reporting.
  */
 export function readEnvQmdExternalMemoryConfig(): {
   baseUrl: string | null;

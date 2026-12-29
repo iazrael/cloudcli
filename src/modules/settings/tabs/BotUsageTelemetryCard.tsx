@@ -186,7 +186,7 @@ export default function BotUsageTelemetryCard() {
               </div>
             </div>
 
-            {/* Retrieval: Embedding & generic HTTP bridge */}
+            {/* Retrieval: Embedding & external knowledge base */}
             <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/15 p-3">
               <div className="font-medium text-foreground">{t('botTelemetry.retrievalSection')}</div>
               <div className="grid grid-cols-2 gap-1 text-muted-foreground">
@@ -200,15 +200,15 @@ export default function BotUsageTelemetryCard() {
                 <span className="text-right font-medium text-foreground">
                   {formatPercent(metrics.retrieval.embedding.queryDegradedRate)} · {formatMs(metrics.retrieval.embedding.queryAvgMs)}
                 </span>
-                <span>{t('botTelemetry.httpBridgeStatus')}</span>
+                <span>{t('botTelemetry.externalMemoryStatus')}</span>
                 <span className="text-right font-medium text-foreground">
-                  {metrics.retrieval.externalMemory.httpBridgeConfigured
+                  {metrics.retrieval.externalMemory.configured
                     ? t('botTelemetry.configured')
                     : t('botTelemetry.notConfigured')}
                 </span>
-                <span>{t('botTelemetry.httpBridgeDegraded')}</span>
+                <span>{t('botTelemetry.externalMemoryDegraded')}</span>
                 <span className="text-right font-medium text-foreground">
-                  {formatPercent(metrics.retrieval.externalMemory.http.degradedRate)} · {formatMs(metrics.retrieval.externalMemory.http.avgMs)}
+                  {formatPercent(metrics.retrieval.externalMemory.recall.degradedRate)} · {formatMs(metrics.retrieval.externalMemory.recall.avgMs)}
                 </span>
                 <span>{t('botTelemetry.manualInvalidates')}</span>
                 <span className="text-right font-medium text-foreground">

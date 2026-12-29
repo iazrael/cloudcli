@@ -230,6 +230,8 @@ ZCode 的 `SendMessage` 能把已结束的 agent 复活到后台。引擎把这�
 
 ## IProvider 七切面
 
+Bot 的外部知识库使用 `server/shared/types.ts` 中的 `BotExternalMemoryProvider` 契约，URI 归属规则和接入方式见 [外部知识库](./bots.md#外部知识库)。
+
 契约在 `server/shared/interfaces.ts`，基类在 `server/modules/providers/shared/base/abstract.provider.ts`：
 
 | 切面 | 职责 | 关键成员 / 消费服务 |

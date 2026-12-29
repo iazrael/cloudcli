@@ -49,7 +49,6 @@ import { BOT_MCP_SERVER_NAME } from '../bots-mcp-forward.js';
 import { createBotsRuntime, resolveImPermissionCeiling } from '../bots-runtime.service.js';
 import type { BotsRuntime } from '../bots-runtime.service.js';
 import { botsService, setBotDeactivationHook } from '../bots.service.js';
-import { createExternalHttpMemoryProvider } from '../markdown-hybrid-index.service.js';
 
 type RecordedRun = {
     provider: LLMProvider;
@@ -2850,30 +2849,20 @@ test('QMD external recall under buildInteractiveAutoRecallCommand: slow 1500ms e
             assert.match(wrapped, /LOCAL_GRPC_KEEPALIVE/);
             assert.doesNotMatch(wrapped, /DELAYED_EXTERNAL_FACT/);
 
-            // Register a fast external HTTP bridge provider returning qmd:// hits and verify external-ref annotation in mode=recall.
             memoryManager.unregisterExternalProvider('slow-1500ms-external');
-            const externalHttpProvider = createExternalHttpMemoryProvider({
-                id: 'test-external-http',
-                baseUrl: 'http://127.0.0.1:18182',
-                fetchImpl: (async () => new Response(
-                    JSON.stringify({
-                        hits: [
-                            {
-                                recordId: 'qmd:ingest-kb:runbooks/sqlite-wal.md#12345678',
-                                tier: 'semantic',
-                                category: 'experience',
-                                content: '[SQLite WAL 锁排查] 开启 busy_timeout 并避免长事务持锁。',
-                                importance: 4,
-                                score: 0.77,
-                                evidenceNote: 'qmd://ingest-kb/runbooks/sqlite-wal.md',
-                                recordedAtMs: Date.now(),
-                            },
-                        ],
-                    }),
-                    { status: 200, headers: { 'content-type': 'application/json' } },
-                )) as typeof fetch,
+            memoryManager.registerExternalProvider({
+                id: 'test-external',
+                recall: async () => [{
+                    recordId: 'qmd:ingest-kb:runbooks/sqlite-wal.md#12345678',
+                    tier: 'semantic',
+                    category: 'experience',
+                    content: '[SQLite WAL 锁排查] 开启 busy_timeout 并避免长事务持锁。',
+                    importance: 4,
+                    score: 0.77,
+                    evidenceNote: 'qmd://ingest-kb/runbooks/sqlite-wal.md',
+                    recordedAtMs: Date.now(),
+                }],
             });
-            memoryManager.registerExternalProvider(externalHttpProvider);
 
             const qmdWrapped = await buildInteractiveAutoRecallCommand(
                 bot,

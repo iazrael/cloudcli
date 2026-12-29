@@ -1,6 +1,6 @@
 /**
  * Workspace Markdown chunking & hybrid retrieval index (`<workspace>/.bot/index.db`)
- * plus pluggable Embedding and External Memory Provider contracts (Phase 3):
+ * with optional Embedding support:
  *
  * - Incrementally chunks `<workspace>/MEMORY.md`, `.bot/episodes/YYYY-MM-DD.md`,
  *   and `.bot/knowledge/**\/*.md` by H1/H2/H3 heading boundaries with mtime + SHA-256 tracking.
@@ -10,8 +10,6 @@
  *   Reciprocal Rank Fusion (RRF), degrading gracefully to pure FTS5 if the endpoint is unavailable.
  * - Crash-safe & rebuildable: deleting `.bot/index.db` triggers transparent full reconstruction
  *   from workspace Markdown files; explicit `rebuildWorkspace` uses atomic temp-DB + rename.
- * - External memory adapter slot (`BotExternalMemoryProvider`): lets Mem0 / OpenMemory / custom
- *   providers participate in recall & retain mirroring while local Markdown remains authoritative.
  *
  * Consumers: `bot-memory-manager.service.ts`, `server/modules/bots/index.ts`, and Phase 3 tests.
  */
@@ -24,8 +22,6 @@ import Database from 'better-sqlite3';
 
 import type {
   BotEmbeddingProvider,
-  BotExternalDocumentReadResult,
-  BotExternalMemoryProvider,
   BotMemoryCategory,
   BotMemoryInspectRecord,
   BotMemoryLedgerRecord,
@@ -53,7 +49,6 @@ const RRF_K = 60;
 const DEFAULT_MIN_VECTOR_ONLY_COSINE = 0.3;
 const DEFAULT_EMBEDDING_BATCH_SIZE = 32;
 const DEFAULT_EMBEDDING_TIMEOUT_MS = 8_000;
-const DEFAULT_EXTERNAL_MEMORY_TIMEOUT_MS = 3_000;
 
 const BOT_META_DIR_NAME = '.bot';
 const KNOWLEDGE_DIR_NAME = 'knowledge';
@@ -2288,218 +2283,5 @@ export function createEnvEmbeddingProvider(): BotEmbeddingProvider | null {
     model,
     ...(apiKey ? { apiKey } : {}),
     ...(Number.isFinite(rawTimeout) && rawTimeout > 0 ? { timeoutMs: rawTimeout } : {}),
-  });
-}
-
-/**
- * Creates a fail-open HTTP external memory provider bridge (e.g. Mem0 / OpenMemory / QMD bridge).
- * Expected endpoints:
- * - `POST <baseUrl>/recall` -> `{ hits: BotMemoryRecallHit[] }`
- * - `POST <baseUrl>/read` -> `BotExternalDocumentReadResult` (optional; `404`/`501` degrades to `null`)
- * - `POST <baseUrl>/retain` -> `2xx` (optional best-effort mirror; `404`/`501` ignored)
- * - `POST <baseUrl>/invalidate` -> `2xx` (optional best-effort mirror; `404`/`501` ignored)
- */
-export function createExternalHttpMemoryProvider(config: {
-  id?: string;
-  baseUrl: string;
-  apiKey?: string;
-  timeoutMs?: number;
-  fetchImpl?: typeof fetch;
-}): BotExternalMemoryProvider {
-  const id = config.id?.trim() || 'external-http';
-  const baseUrl = config.baseUrl.trim().replace(/\/+$/, '');
-  const apiKey = config.apiKey?.trim() || '';
-  const explicitRecallTimeoutMs = config.timeoutMs !== undefined
-    && Number.isFinite(config.timeoutMs)
-    && config.timeoutMs > 0
-    ? Math.max(50, Math.round(config.timeoutMs))
-    : undefined;
-  const timeoutMs = explicitRecallTimeoutMs ?? DEFAULT_EXTERNAL_MEMORY_TIMEOUT_MS;
-  const fetchImpl = config.fetchImpl ?? fetch;
-
-  const postJson = async (pathname: string, payload: unknown, signal?: AbortSignal): Promise<Response> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const onExternalAbort = () => controller.abort();
-    if (signal) {
-      if (signal.aborted) {
-        controller.abort();
-      } else {
-        signal.addEventListener('abort', onExternalAbort, { once: true });
-      }
-    }
-    try {
-      const headers: Record<string, string> = { 'content-type': 'application/json' };
-      if (apiKey) {
-        headers.authorization = `Bearer ${apiKey}`;
-      }
-      return await fetchImpl(`${baseUrl}${pathname}`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onExternalAbort);
-    }
-  };
-
-  return {
-    id,
-    ...(explicitRecallTimeoutMs !== undefined ? { recallTimeoutMs: explicitRecallTimeoutMs } : {}),
-    async recall(input, signal): Promise<BotMemoryRecallHit[]> {
-      const response = await postJson('/recall', input, signal);
-      if (!response.ok) {
-        throw new Error(`External memory recall HTTP ${response.status}`);
-      }
-      const body = (await response.json()) as { hits?: unknown };
-      if (!Array.isArray(body.hits)) {
-        return [];
-      }
-      const normalized: BotMemoryRecallHit[] = [];
-      for (const raw of body.hits) {
-        if (!raw || typeof raw !== 'object') {
-          continue;
-        }
-        const item = raw as Record<string, unknown>;
-        const content = typeof item.content === 'string' ? item.content.trim() : '';
-        if (!content) {
-          continue;
-        }
-        const tier: BotMemoryTier = item.tier === 'episodic' ? 'episodic' : 'semantic';
-        const category: BotMemoryCategory =
-          item.category === 'observation'
-          || item.category === 'experience'
-          || item.category === 'decision'
-          || item.category === 'preference'
-            ? item.category
-            : 'experience';
-        normalized.push({
-          recordId: typeof item.recordId === 'string' && item.recordId.trim()
-            ? item.recordId.trim()
-            : `ext:${id}:${randomUUID()}`,
-          tier,
-          category,
-          content,
-          importance: typeof item.importance === 'number' && Number.isFinite(item.importance)
-            ? Math.max(1, Math.min(5, Math.round(item.importance)))
-            : 3,
-          score: typeof item.score === 'number' && Number.isFinite(item.score)
-            ? Math.max(0, Math.min(1, item.score))
-            : 0.5,
-          ...(typeof item.evidenceNote === 'string' && item.evidenceNote.trim()
-            ? { evidenceNote: item.evidenceNote.trim() }
-            : { evidenceNote: `external:${id}` }),
-          recordedAtMs: typeof item.recordedAtMs === 'number' && Number.isFinite(item.recordedAtMs)
-            ? item.recordedAtMs
-            : input.nowMs,
-        });
-      }
-      return normalized.slice(0, input.limit);
-    },
-
-    async readDocument(input, signal): Promise<BotExternalDocumentReadResult | null> {
-      const response = await postJson(
-        '/read',
-        {
-          uri: input.uri,
-          projectPath: input.projectPath,
-          ...(input.fromLine !== undefined ? { fromLine: input.fromLine } : {}),
-          ...(input.maxLines !== undefined ? { maxLines: input.maxLines } : {}),
-          ...(input.maxChars !== undefined ? { maxChars: input.maxChars } : {}),
-        },
-        signal,
-      );
-      if (response.status === 404 || response.status === 501) {
-        // Bridges that only implement `/recall` return null cleanly.
-        return null;
-      }
-      if (!response.ok) {
-        throw new Error(`External memory read HTTP ${response.status}`);
-      }
-      const body = (await response.json()) as Record<string, unknown>;
-      const raw = body.doc && typeof body.doc === 'object'
-        ? (body.doc as Record<string, unknown>)
-        : body;
-      if (typeof raw.content !== 'string') {
-        return null;
-      }
-      const uri = typeof raw.uri === 'string' && raw.uri.trim() ? raw.uri.trim() : input.uri;
-      const fromLine = typeof raw.fromLine === 'number' && Number.isFinite(raw.fromLine)
-        ? Math.max(1, Math.floor(raw.fromLine))
-        : Math.max(1, Math.floor(input.fromLine ?? 1));
-      const returnedLines = typeof raw.returnedLines === 'number' && Number.isFinite(raw.returnedLines)
-        ? Math.max(0, Math.floor(raw.returnedLines))
-        : raw.content.length > 0
-          ? raw.content.split(/\r?\n/).length
-          : 0;
-      return {
-        uri,
-        ...(typeof raw.title === 'string' && raw.title.trim() ? { title: raw.title.trim() } : {}),
-        content: raw.content,
-        fromLine,
-        returnedLines,
-        truncated: Boolean(raw.truncated),
-      };
-    },
-
-    async retain(input, signal): Promise<void> {
-      const response = await postJson('/retain', input, signal);
-      if (response.status === 404 || response.status === 501) {
-        // Read-only external bridges that only expose `/recall` remain compatible.
-        return;
-      }
-      if (!response.ok) {
-        throw new Error(`External memory retain HTTP ${response.status}`);
-      }
-    },
-
-    async invalidate(input, signal): Promise<void> {
-      const response = await postJson('/invalidate', input, signal);
-      if (response.status === 404 || response.status === 501) {
-        // Lightweight external bridges that only expose `/recall` and `/retain` remain compatible.
-        return;
-      }
-      if (!response.ok) {
-        throw new Error(`External memory invalidate HTTP ${response.status}`);
-      }
-    },
-  };
-}
-
-/**
- * Parsed environment configuration for the optional generic HTTP external memory bridge.
- * Single source of truth shared between provider construction and status reporting.
- * Consumed by `bot-memory-manager.service.ts` and `markdown-hybrid-index.service.ts`.
- */
-export function readEnvExternalHttpMemoryConfig(): {
-  baseUrl: string | null;
-  timeoutMs: number;
-  hasApiKey: boolean;
-} {
-  const baseUrl = process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL?.trim() || null;
-  const rawTimeout = Number(process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_TIMEOUT_MS);
-  const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0
-    ? Math.max(50, Math.round(rawTimeout))
-    : DEFAULT_EXTERNAL_MEMORY_TIMEOUT_MS;
-  const hasApiKey = Boolean(process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_API_KEY?.trim());
-  return { baseUrl, timeoutMs, hasApiKey };
-}
-
-/**
- * Instantiates an optional external memory HTTP provider from `CLOUDCLI_BOT_EXTERNAL_MEMORY_URL`,
- * returning `null` when unconfigured.
- */
-export function createEnvExternalMemoryProvider(): BotExternalMemoryProvider | null {
-  const envCfg = readEnvExternalHttpMemoryConfig();
-  if (!envCfg.baseUrl) {
-    return null;
-  }
-  const apiKey = process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_API_KEY?.trim();
-  return createExternalHttpMemoryProvider({
-    baseUrl: envCfg.baseUrl,
-    ...(apiKey ? { apiKey } : {}),
-    timeoutMs: envCfg.timeoutMs,
   });
 }

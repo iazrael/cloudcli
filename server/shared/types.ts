@@ -2646,7 +2646,7 @@ export type BotExternalDocumentReadResult = {
 };
 
 /**
- * Pluggable third-party memory backend contract (e.g. Mem0, OpenMemory, custom MCP/HTTP bridge).
+ * Pluggable third-party memory backend contract (e.g. QMD).
  * Local Markdown files and ledger always remain the primary source of truth.
  */
 export type BotExternalMemoryProvider = {
@@ -2665,7 +2665,10 @@ export type BotExternalMemoryProvider = {
     },
     signal?: AbortSignal,
   ): Promise<BotMemoryRecallHit[]>;
-  /** Optional read-only document fetch by external URI (e.g. `qmd://<collection>/<relPath>`). */
+  /**
+   * Optionally reads a document identified by an external URI (e.g. `qmd://<collection>/<relPath>`).
+   * Return null for URIs owned by another provider or for missing documents. Validate owned URIs before reading.
+   */
   readDocument?(
     input: {
       uri: string;
@@ -3126,13 +3129,15 @@ export type BotActivityListResponse = {
 };
 
 /**
- * Read-only, secret-masked status view of the configured generic HTTP external memory bridge
+ * Read-only, secret-masked status view of the configured QMD provider
  * returned by `GET /api/bots/settings/external-memory`.
  */
 export type BotExternalMemoryStatusView = {
-  httpBridge: {
+  qmd: {
     configured: boolean;
     url: string | null;
+    collections: string[];
+    searchMode: 'lex' | 'hybrid' | 'deep';
     timeoutMs: number;
     hasApiKey: boolean;
   };
@@ -3141,7 +3146,7 @@ export type BotExternalMemoryStatusView = {
 /** Result of `POST /api/bots/settings/external-memory/test`. */
 export type TestBotExternalMemoryResult = {
   ok: boolean;
-  provider: 'http' | 'none';
+  provider: 'qmd' | 'none';
   latencyMs: number;
   hitsCount?: number;
   error?: string;
@@ -3998,8 +4003,8 @@ export type BotMetricsResponse = {
       batchDegradedCount: number;
     };
     externalMemory: {
-      httpBridgeConfigured: boolean;
-      http: {
+      configured: boolean;
+      recall: {
         count: number;
         degradedCount: number;
         degradedRate: number | null;
