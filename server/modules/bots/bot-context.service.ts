@@ -400,10 +400,10 @@ export function buildInteractiveBotContextBody(bot: BotRecord): string {
 /**
  * Builds the first-turn interactive command for a Bot session (on brand-new sessions and
  * on the first turn after `/clear`):
- * - Envelope providers (`includeL0Guidance: true`, ZCode / Antigravity) receive L0 guidance
+ * - Envelope providers (`includeL0Guidance: true`, ZCode) receive L0 guidance
  *   plus any non-empty warm memory snapshot inside `[CloudCLI Bot Context ... mode=interactive]`.
- * - Native system-prompt providers (`includeL0Guidance: false`, Claude / Codex) carry L0
- *   via `botSystemPrompt`, so they bypass wrapping for leading `/` slash commands and for
+ * - Native system-prompt providers (`includeL0Guidance: false`, Claude / Codex / OpenCode / Antigravity)
+ *   carry L0 via `botSystemPrompt`, so they bypass wrapping for leading `/` slash commands and for
  *   empty Bots with zero warm memory, wrapping only when warm memory sections are non-empty.
  *
  * Consumers: `bots-runtime.service.ts` and Bot runtime tests.

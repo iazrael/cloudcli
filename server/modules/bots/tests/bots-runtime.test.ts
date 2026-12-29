@@ -1591,7 +1591,7 @@ test('scheduled engine failure skips consolidation and a later job preserves pri
     });
 });
 
-test('Batch 2b multi-engine routing: Claude, Codex & OpenCode carry native L0 botSystemPrompt without prompt envelope while Antigravity uses first-turn envelope, and token stays stable across turns', async () => {
+test('Batch 2b multi-engine routing: Claude, Codex, Antigravity & OpenCode carry native L0 botSystemPrompt without prompt envelope while token stays stable across turns', async () => {
     await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId }) => {
         const botsRuntime = wireBotsRuntime();
         const codexProjectPath = path.join(tempDir, 'workspace-codex');
@@ -1707,14 +1707,14 @@ test('Batch 2b multi-engine routing: Claude, Codex & OpenCode carry native L0 bo
         assert.match(String(runs[3].options.botSystemPrompt ?? ''), /<bot_persona source="\.bot\/AGENTS\.md">[\s\S]*CODEX_L0_SOUL/);
         assert.equal((runs[3].options.sessionMcpServers as SessionDynamicMcpServer[]).length, 1);
 
-        // 4) Antigravity interactive first turn uses [CloudCLI Bot Context] L0 envelope without botSystemPrompt + cloudcli-bot MCP.
+        // 4) Antigravity interactive turn uses native botSystemPrompt & clean command + cloudcli-bot MCP.
         await runDetachedChatTurn(
             { sessionId: agySession, userId, content: '开始端到端巡检' },
             { runtime: fakeRuntime },
         );
-        assert.match(runs[4].command, /\[CloudCLI Bot Context /);
-        assert.match(runs[4].command, /<bot_persona source="\.bot\/AGENTS\.md">[\s\S]*AGY_L0_SOUL/);
-        assert.equal(runs[4].options.botSystemPrompt, undefined);
+        assert.equal(runs[4].command, '开始端到端巡检');
+        assert.match(String(runs[4].options.botSystemPrompt ?? ''), /<bot_persona source="\.bot\/AGENTS\.md">[\s\S]*AGY_L0_SOUL/);
+        assert.equal(sessionsDb.getSessionById(agySession)?.bot_l0_snapshot, runs[4].options.botSystemPrompt);
         assert.equal((runs[4].options.sessionMcpServers as SessionDynamicMcpServer[]).length, 1);
 
         for (const run of [runs[3], runs[4]]) {
@@ -2183,7 +2183,7 @@ test('P0 warm memory snapshot: injects MEMORY.md, STATE.md, recent episodes, and
         assert.match(runs[3].command, /清屏后的新主线目标/);
         assert.match(runs[3].command, /POST_CLEAR_FACT: 提交前必须跑 oxlint/);
 
-        // 4) Envelope provider (Antigravity) first turn includes both L0 guidance and warm snapshot.
+        // 4) Native system-prompt provider (Antigravity) carries L0 guidance in botSystemPrompt and warm snapshot in Turn 1 envelope.
         const agySession = 'sess-warm-agy';
         sessionsDb.createAppSession(agySession, 'antigravity', agyProjectPath, 'Untitled Session');
         sessionsDb.setSessionBotId(agySession, agyBot.botId);
@@ -2191,8 +2191,8 @@ test('P0 warm memory snapshot: injects MEMORY.md, STATE.md, recent episodes, and
             { sessionId: agySession, userId, content: '开始巡检页面' },
             { runtime: fakeRuntime },
         );
-        assert.match(runs[4].command, /AGENTS\.md/);
-        assert.doesNotMatch(runs[4].command, /bot_memory_invalidate/);
+        assert.match(String(runs[4].options.botSystemPrompt ?? ''), /AGENTS\.md/);
+        assert.doesNotMatch(String(runs[4].options.botSystemPrompt ?? ''), /bot_memory_invalidate/);
         assert.match(runs[4].command, /AGY 首轮携带工作台/);
         assert.match(runs[4].command, /AGY_CORE_DECISION: 优先验证移动端视口/);
 
@@ -2255,13 +2255,14 @@ test('P0 warm memory snapshot: injects MEMORY.md, STATE.md, recent episodes, and
             'utf8',
         );
 
-        const agyRichSession = 'sess-warm-agy-rich';
-        sessionsDb.createAppSession(agyRichSession, 'antigravity', agyProjectPath, 'Untitled Session');
-        sessionsDb.setSessionBotId(agyRichSession, agyBot.botId);
+        const zcodeRichSession = 'sess-warm-zcode-rich';
+        sessionsDb.createAppSession(zcodeRichSession, 'zcode', agyProjectPath, 'Untitled Session');
+        sessionsDb.setSessionBotId(zcodeRichSession, agyBot.botId);
         await runDetachedChatTurn(
-            { sessionId: agyRichSession, userId, content: '核对预算隔离' },
+            { sessionId: zcodeRichSession, userId, content: '核对预算隔离' },
             { runtime: fakeRuntime },
         );
+        assert.match(runs[8].command, /AGENTS\.md/);
         assert.doesNotMatch(runs[8].command, /CODE_FENCE_EXAMPLE_MUST_NOT_LEAK/);
         assert.match(runs[8].command, /AGY_HAND_DECISION_1/);
         assert.match(runs[8].command, /AGY_RECENT_EPISODE_MUST_SURVIVE/);

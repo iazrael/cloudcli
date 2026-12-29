@@ -80,8 +80,8 @@
 - 首轮交互、工作台复查、定时任务和执行回调共用工作台、核心长期记忆、近期交接和与当前输入相关的长期记忆；召回时排除已出现在核心记忆中的内容。
 - 交互续轮按需召回，复查、定时执行与回调每次刷新。
 - 人设来自 `.bot/AGENTS.md` 并以 `<bot_persona source=".bot/AGENTS.md">` 内联注入；项目根 `AGENTS.md` 只读参与查重与梦境防抄录，不被 Bot 改写。
-- 原生系统提示引擎（Claude `systemPrompt` append、Codex `developerInstructions`、OpenCode `cloudcli-bot` 指令条目）经 `options.botSystemPrompt` 冻结纯静态 L0 于 `sessions.bot_l0_snapshot`（`/clear` 后刷新）。
-- ZCode 与 Antigravity 交互首轮、各引擎续轮联想（`mode=recall`：`1200ms` 硬超时、去重、`score >= 0.50`）与定时/回调唤醒（`mode=wakeup`）附加 `[CloudCLI Bot Context]` 信封。
+- 原生系统提示引擎（Claude `systemPrompt` append、Codex `developerInstructions`、Antigravity ACP `_meta.antigravity.systemPrompt.append`、OpenCode `cloudcli-bot` 指令条目）经 `options.botSystemPrompt` 冻结纯静态 L0 于 `sessions.bot_l0_snapshot`（`/clear` 后刷新）。
+- ZCode 交互首轮、各引擎续轮联想（`mode=recall`：`1200ms` 硬超时、去重、`score >= 0.50`）与定时/回调唤醒（`mode=wakeup`）附加 `[CloudCLI Bot Context]` 信封。
 - `.bot/MEMORY.md` 采用渐进加载（≤1200 字全量，超出切为章节大纲）并附 `.bot/knowledge/*.md` 目录；`server/shared/bot-context-envelope.ts` 在出站、历史读取与标题提取边界统一剥离为 `NormalizedMessage.botContextBadge`。
 - 后台整理仅使用增量对话及相关记忆，不把旧交接再次当作新事实。
 

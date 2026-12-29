@@ -92,13 +92,13 @@ function resolveAgendaCheckPermissionMode(provider: LLMProvider): string {
 
 const ENVELOPE_INTERACTIVE_PROVIDERS: ReadonlySet<LLMProvider> = new Set([
     'zcode',
-    'antigravity',
 ]);
 
 const NATIVE_SYSTEM_PROMPT_PROVIDERS: ReadonlySet<LLMProvider> = new Set([
     'claude',
     'codex',
     'opencode',
+    'antigravity',
 ]);
 
 const SEGMENT_PREFIXED_CLEAR_PROVIDERS: ReadonlySet<LLMProvider> = new Set([
@@ -490,7 +490,8 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             }
 
             let command = input.command;
-            // Claude (`systemPrompt.append`), Codex (`developerInstructions`) and OpenCode
+            // Claude (`systemPrompt.append`), Codex (`developerInstructions`), Antigravity
+            // (ACP `_meta.antigravity.systemPrompt.append`) and OpenCode
             // (a session instruction entry) carry a
             // session-frozen L0 snapshot stored on `sessions.bot_l0_snapshot` on first use
             // so later Bot L0 edits only take effect on new sessions or after `/clear`

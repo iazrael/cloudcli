@@ -385,3 +385,50 @@ test('disableMcp spawns ACP without default customizations, dynamic MCPs, or exe
     await manager.destroyAll();
   }
 });
+
+test('botSystemPrompt forwards _meta.antigravity.systemPrompt.append on session/new and session/load, reuses matching resident, and recycles on change', async () => {
+  const manager = buildManager('bot-system-prompt');
+  const conversations = path.join(fakeHome, '.gemini', 'antigravity-cli', 'conversations');
+  fs.mkdirSync(conversations, { recursive: true });
+  try {
+    const first = await manager.acquire('app-bot-prompt', {
+      cwd: stubDir,
+      botSystemPrompt: 'L0_PERSONA_V1',
+    });
+    assert.equal(first.continuity, 'started');
+    fs.writeFileSync(path.join(conversations, `${first.sessionId}.db`), 'stub conversation');
+    await manager.release('app-bot-prompt', first);
+
+    // Same botSystemPrompt reuses the resident process without spawning a new ACP session.
+    const reused = await manager.acquire('app-bot-prompt', {
+      cwd: stubDir,
+      botSystemPrompt: 'L0_PERSONA_V1',
+    });
+    assert.equal(reused.client, first.client);
+    assert.equal(reused.continuity, 'reused');
+    await manager.release('app-bot-prompt', reused);
+
+    // Changing botSystemPrompt recycles the resident and sends the updated append via session/load.
+    const reloaded = await manager.acquire('app-bot-prompt', {
+      cwd: stubDir,
+      botSystemPrompt: 'L0_PERSONA_V2',
+    });
+    assert.notEqual(reloaded.client, first.client);
+    assert.equal(reloaded.continuity, 'resumed');
+    await manager.release('app-bot-prompt', reloaded, { residentBetweenTurns: false });
+
+    const logged = fs.readFileSync(framesLog, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as {
+        method: string;
+        params?: { _meta?: { antigravity?: { systemPrompt?: { append?: string } } } };
+      });
+    const sessionNew = logged.find((entry) => entry.method === 'session/new');
+    const sessionLoad = logged.find((entry) => entry.method === 'session/load');
+    assert.equal(sessionNew?.params?._meta?.antigravity?.systemPrompt?.append, 'L0_PERSONA_V1');
+    assert.equal(sessionLoad?.params?._meta?.antigravity?.systemPrompt?.append, 'L0_PERSONA_V2');
+  } finally {
+    await manager.destroyAll();
+  }
+});

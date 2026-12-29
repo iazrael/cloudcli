@@ -195,6 +195,8 @@ type AcpAcquireOptions = {
   disableMcp?: boolean;
   /** Per-session dynamic MCP servers injected into ACP `session/new` and `session/load`. */
   sessionMcpServers?: SessionDynamicMcpServer[];
+  /** Fixed L0-only Bot system prompt appended via ACP `_meta.antigravity.systemPrompt.append`. */
+  botSystemPrompt?: string;
 };
 
 /**
@@ -290,6 +292,7 @@ type ManagedSession = {
   skipPermissions: boolean;
   disableMcp: boolean;
   dynamicMcpFingerprint: string;
+  botSystemPromptFingerprint: string;
   handle?: AcpSessionHandle;
   busy: boolean;
   backgroundCommands: Set<string>;
@@ -328,12 +331,17 @@ export class AntigravityAcpSessionManager {
     const { mcpServers, fingerprint: dynamicMcpFingerprint } = disableMcp
       ? { mcpServers: [], fingerprint: '' }
       : buildAntigravitySessionMcpPayload(options.sessionMcpServers);
+    const botSystemPrompt = readOptionalString(options.botSystemPrompt) ?? null;
+    const botSystemPromptFingerprint = botSystemPrompt
+      ? createHash('sha256').update(botSystemPrompt).digest('hex')
+      : '';
     const resumeId = existing?.handle?.sessionId ?? options.resumeProviderSessionId;
     if (existing && !existing.client.isClosed()) {
       const matching = existing.cwd === options.cwd
         && existing.skipPermissions === skipPermissions
         && existing.disableMcp === disableMcp
-        && existing.dynamicMcpFingerprint === dynamicMcpFingerprint;
+        && existing.dynamicMcpFingerprint === dynamicMcpFingerprint
+        && existing.botSystemPromptFingerprint === botSystemPromptFingerprint;
 
       if (this.events.hasPendingCards?.(appSessionId)) {
         throw new Error('Antigravity is waiting for a pending card. Answer it before sending another message.');
@@ -384,7 +392,7 @@ export class AntigravityAcpSessionManager {
         env,
         onDiagnostic: (line) => console.debug(`[AntigravityAcp] ${line}`),
       });
-      const session: ManagedSession = { client, cwd: options.cwd, skipPermissions, disableMcp, dynamicMcpFingerprint, busy: true, backgroundCommands: new Set(), lastUsedAt: Date.now() };
+      const session: ManagedSession = { client, cwd: options.cwd, skipPermissions, disableMcp, dynamicMcpFingerprint, botSystemPromptFingerprint, busy: true, backgroundCommands: new Set(), lastUsedAt: Date.now() };
       this.sessions.set(appSessionId, session);
       void client.whenExit().then((info) => {
         if (this.sessions.get(appSessionId) !== session) return;
@@ -399,7 +407,10 @@ export class AntigravityAcpSessionManager {
         protocolVersion: 1,
         clientCapabilities: { fs: { readTextFile: true, writeTextFile: true } },
       });
-      const workspace = { cwd: options.cwd, mcpServers };
+      const workspace: Record<string, unknown> = { cwd: options.cwd, mcpServers };
+      if (botSystemPrompt) {
+        workspace._meta = { antigravity: { systemPrompt: { append: botSystemPrompt } } };
+      }
       // A native handle must own notifications immediately after the result
       // frame, even when stdout delivers result + update in the same chunk.
       // Pre-response updates cannot override the later handshake snapshot.

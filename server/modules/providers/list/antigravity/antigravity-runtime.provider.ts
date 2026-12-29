@@ -530,6 +530,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
     const sessionMcpServers = Array.isArray(options.sessionMcpServers)
       ? (options.sessionMcpServers as SessionDynamicMcpServer[])
       : undefined;
+    const botSystemPrompt = readOptionalString(options.botSystemPrompt);
     if (strictResume && !providerSessionId) {
       throw new AppError(`Antigravity strict resume failed: no native conversation is bound to "${sessionId ?? 'unknown'}".`, {
         code: 'PROVIDER_SESSION_LOST',
@@ -662,6 +663,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         skipPermissions: permissionMode === 'bypassPermissions',
         ...(disableMcp ? { disableMcp: true } : {}),
         ...(!disableMcp && sessionMcpServers && sessionMcpServers.length > 0 ? { sessionMcpServers } : {}),
+        ...(botSystemPrompt ? { botSystemPrompt } : {}),
       });
       release = () => manager.release(sessionKey, handle, { residentBetweenTurns });
       capturedSessionId = handle.sessionId;
