@@ -476,6 +476,8 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             const injectedMemoryKeys = isInteractiveLike
                 ? getOrCreateSessionInjectedKeys(input.sessionId)
                 : undefined;
+            const memoryKeysBeforeTurn = injectedMemoryKeys ? new Set(injectedMemoryKeys) : null;
+            let builtFirstTurnWarmSnapshot = false;
             let performedAsyncContextAssembly = false;
             // Autonomous agenda checks share the scheduled source but own a dedicated session.
             const isScheduledJob = input.source === 'scheduled' && !getConnection()
@@ -499,6 +501,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                     deferredWarmSnapshotSessions.add(input.sessionId);
                 } else {
                     deferredWarmSnapshotSessions.delete(input.sessionId);
+                    builtFirstTurnWarmSnapshot = true;
                 }
             } else if (
                 ((!input.providerSessionId && shouldFreezeL0Snapshot) || wasDeferredWarmTurn)
@@ -515,6 +518,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                     deferredWarmSnapshotSessions.add(input.sessionId);
                 } else {
                     deferredWarmSnapshotSessions.delete(input.sessionId);
+                    builtFirstTurnWarmSnapshot = true;
                 }
             } else if (isInteractiveLike) {
                 command = await buildInteractiveAutoRecallCommand(bot, input.command, {
@@ -626,6 +630,18 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 permissionMode: effectivePermissionMode,
                 release(outcome) {
                     ownedLease?.release();
+                    if (!outcome?.successful && outcome?.userInputPersisted === false) {
+                        if (injectedMemoryKeys && memoryKeysBeforeTurn) {
+                            for (const key of [...injectedMemoryKeys]) {
+                                if (!memoryKeysBeforeTurn.has(key)) {
+                                    injectedMemoryKeys.delete(key);
+                                }
+                            }
+                        }
+                        if (builtFirstTurnWarmSnapshot) {
+                            deferredWarmSnapshotSessions.add(input.sessionId);
+                        }
+                    }
                     if (outcome?.successful && notices.length) {
                         try {
                             for (const { proposalId } of notices) {

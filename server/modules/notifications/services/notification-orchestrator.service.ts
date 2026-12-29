@@ -229,16 +229,17 @@ function normalizeNotificationSession<T extends NotificationEventInput>(event: T
 }
 
 function resolveSessionName(event: NotificationEventInput): string | null {
-  const explicitSessionName = normalizeSessionName(event.meta?.sessionName);
-  if (explicitSessionName) {
-    return explicitSessionName;
+  // Prefer the database title over event.meta.sessionName because callers
+  // snapshot sessionSummary when a turn starts, which goes stale after a rename
+  // or automatic title update during the run.
+  if (event.sessionId && event.provider && event.provider !== 'system') {
+    const storedSessionName = normalizeSessionName(sessionsDb.getSessionName(event.sessionId, event.provider));
+    if (storedSessionName) {
+      return storedSessionName;
+    }
   }
 
-  if (!event.sessionId || !event.provider) {
-    return null;
-  }
-
-  return normalizeSessionName(sessionsDb.getSessionName(event.sessionId, event.provider));
+  return normalizeSessionName(event.meta?.sessionName);
 }
 
 /** Final-body cap for reply snippets: roughly what an iOS lock screen shows. */

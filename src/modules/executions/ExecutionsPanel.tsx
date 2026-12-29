@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { GitBranch, GitMerge, X, RefreshCw, Square, Trash2 } from 'lucide-react';
+import { ChevronRight, GitBranch, GitMerge, X, RefreshCw, Square, Trash2 } from 'lucide-react';
 
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
 import { api } from '@/shared/api';
-import { formatAnyEffortLabel, useConfirmDialog } from '@/shared/ui';
+import { formatAnyEffortLabel, LLMProviderLogo, useConfirmDialog } from '@/shared/ui';
 import { formatWorkspaceProjectLabel } from '@/shared/utils';
 import type { ExecutionTaskView, Project } from '@/shared/types';
 
@@ -95,6 +95,8 @@ export function ExecutionTaskPanel({
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   // True while the bulk finished-record sweep is in flight; disables the button until it settles.
   const [busyRecordSweep, setBusyRecordSweep] = useState(false);
+  // Tracks which task cards have their git diff stat list expanded; collapsed by default.
+  const [expandedDiffs, setExpandedDiffs] = useState<Record<string, boolean>>({});
 
   // The pending-callback retry/dismiss buttons are fire-and-forget; a failed
   // request reaches the operator through the same feedback line as task actions.
@@ -341,8 +343,12 @@ export function ExecutionTaskPanel({
                     )}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase" title={task.model}>
-                          {task.provider} · {task.model}{task.effort ? ` · ${formatAnyEffortLabel(tChat, task.effort)}` : ''}
+                        <span
+                          className="inline-flex items-center gap-1.5 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase"
+                          title={`${task.provider} · ${task.model}`}
+                        >
+                          <LLMProviderLogo provider={task.provider} className="h-3.5 w-3.5 shrink-0" />
+                          <span>{task.model}{task.effort ? ` · ${formatAnyEffortLabel(tChat, task.effort)}` : ''}</span>
                         </span>
                         {/* stopConfirmed is an internal safety gate, not copy: only signal it visually when a
                             finished task was never verified (server restarted mid-run, orphan process risk). */}
@@ -465,18 +471,42 @@ export function ExecutionTaskPanel({
                         </button>
                       </form>
                     )}
-                    {task.summary && (
-                      <div className="mt-2 space-y-1 rounded-lg bg-muted/40 p-2 font-mono text-[11px] text-muted-foreground">
-                        <div>
+                    {task.summary && (() => {
+                      const diffStat = task.summary.diffStat?.trim();
+                      const isExpanded = Boolean(expandedDiffs[task.taskId]);
+                      const summaryLine = (
+                        <>
                           HEAD: {task.summary.headCommitSha?.slice(0, 8) ?? '-'}
                           {' · '}{t('execution.commits')} {task.summary.commitsAhead == null ? '—' : `+${task.summary.commitsAhead}`}
                           {' · '}{t('execution.changes')} {task.summary.uncommittedFilesCount ?? '—'}
+                        </>
+                      );
+                      if (!diffStat) {
+                        return (
+                          <div className="mt-2 rounded-lg bg-muted/40 p-2 font-mono text-[11px] text-muted-foreground">
+                            {summaryLine}
+                          </div>
+                        );
+                      }
+                      return (
+                        <div className="mt-2 rounded-lg border border-border/50 bg-muted/40 font-mono text-[11px] text-muted-foreground">
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            onClick={() => setExpandedDiffs((previous) => ({ ...previous, [task.taskId]: !previous[task.taskId] }))}
+                            className="flex w-full items-center gap-1.5 rounded-lg p-2 text-left transition-colors hover:text-foreground"
+                          >
+                            <ChevronRight className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${isExpanded ? 'rotate-90' : ''}`} />
+                            <span className="min-w-0 truncate">{summaryLine}</span>
+                          </button>
+                          {isExpanded && (
+                            <pre className="max-h-40 overflow-auto whitespace-pre-wrap border-t border-border/50 px-2 py-1.5">
+                              {task.summary.diffStat}
+                            </pre>
+                          )}
                         </div>
-                        {task.summary.diffStat && (
-                          <pre className="max-h-24 overflow-auto whitespace-pre-wrap">{task.summary.diffStat}</pre>
-                        )}
-                      </div>
-                    )}
+                      );
+                    })()}
                     {task.error && (
                       <p className="mt-2 text-[11px] text-destructive">{task.error}</p>
                     )}

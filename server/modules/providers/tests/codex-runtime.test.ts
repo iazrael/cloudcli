@@ -2338,3 +2338,64 @@ test('a spawn announcement that later names more children creates only final chi
   await codexRuntime.run('go', { sessionId: 'growing-session', cwd: process.cwd() }, { isWebSocketWriter: true, send: (message) => messages.push(message) }, runtimeContext(true));
   assert.deepEqual(messages.filter((m) => m.type === 'tool_use' && m.toolName === 'Agent').map((m) => m.toolCallId), ['growing-spawn:growing-a', 'growing-spawn:growing-b']);
 });
+
+test('onUserInputPersisted skips turn/start when aborted during thread setup and reports true only once turn/started binds a turnId', async (t) => {
+  // 1. Aborted while `thread/start` is still in flight -> never calls `turn/start`, reports false.
+  let releaseThreadStart!: () => void;
+  const fakePre = installFakeAppServer(t, () => {});
+  const origOpen = codexAppServerTransport.open.bind(codexAppServerTransport);
+  t.mock.method(
+    codexAppServerTransport,
+    'open',
+    async (handlers: CodexAppServerHandlers, openOpts?: { env?: NodeJS.ProcessEnv; inheritEnv?: boolean }) => {
+      const conn = await origOpen(handlers, openOpts);
+      const origCall = conn.call.bind(conn);
+      return {
+        ...conn,
+        async call(method: string, params: unknown, options?: Parameters<typeof origCall>[2]) {
+          if (method === 'thread/start') {
+            await new Promise<void>((resolve) => { releaseThreadStart = resolve; });
+          }
+          return origCall(method, params, options);
+        },
+      };
+    },
+  );
+
+  let prePersisted: boolean | undefined;
+  const preRun = codexRuntime.run(
+    'aborted during setup',
+    {
+      sessionId: 'codex-pre-abort',
+      cwd: process.cwd(),
+      onUserInputPersisted: (persisted: boolean) => { prePersisted = persisted; },
+    },
+    { isWebSocketWriter: true, send: () => {} },
+    runtimeContext(false),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(await codexRuntime.abort('codex-pre-abort'), true);
+  releaseThreadStart();
+  const preOutcome = await preRun;
+  assert.equal(preOutcome.terminalStatus, 'interrupted');
+  assert.equal(prePersisted, false);
+  assert.equal(fakePre.calls.some((c) => c.method === 'turn/start'), false);
+
+  // 2. Once `turn/start` binds TURN_ID, `onUserInputPersisted` reports true even if interrupted mid-thinking.
+  let startedPersisted: boolean | undefined;
+  installFakeAppServer(t, (fake) => {
+    fake.handlers.onNotification?.('turn/started', { threadId: THREAD_ID, turn: { id: TURN_ID, status: 'inProgress' } });
+    fake.handlers.onNotification?.('turn/completed', { threadId: THREAD_ID, turn: { id: TURN_ID, status: 'interrupted' } });
+  });
+  await codexRuntime.run(
+    'persisted turn',
+    {
+      sessionId: 'codex-post-start',
+      cwd: process.cwd(),
+      onUserInputPersisted: (persisted: boolean) => { startedPersisted = persisted; },
+    },
+    { isWebSocketWriter: true, send: () => {} },
+    runtimeContext(true),
+  );
+  assert.equal(startedPersisted, true);
+});

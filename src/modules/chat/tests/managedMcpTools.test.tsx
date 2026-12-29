@@ -54,6 +54,7 @@ describe('managedMcpTools presentation & PermissionRequestsBanner', () => {
     expect(botInvalidate.title).toBe('作废 Bot 记忆');
     expect(botInvalidate.inputSummary).toBe('rec-outdated-001');
 
+    expect(formatToolDisplayName('mcp__cloudcli-execution__task_ack', t)).toBe('确认任务结果');
     expect(formatToolDisplayName('mcp__cloudcli-execution__task_dispatch', t)).toBe('派发编排任务');
     expect(formatToolDisplayName('mcp__cloudcli-scheduled-tasks__create_scheduled_task', t)).toBe('创建定时任务');
     expect(formatToolDisplayName('mcp__cloudcli-browser__browser_navigate', t)).toBe('打开网页');

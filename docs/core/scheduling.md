@@ -1,5 +1,5 @@
 # 延时消息与定时任务
-> 基准：fe5a4f6b7 / 2026-12-27
+> 基准：f6b5a525a / 2026-12-29
 
 ## 选择发送方式
 
@@ -12,7 +12,7 @@
 
 ## 延时消息
 
-`server/modules/scheduled-messages/` 保存会话、内容、发送选项和计划时间。调度器领取到期消息，同一会话的多条到期消息依次处理，避免打断正在运行的回合。会话内查询仅返回该会话的消息，跨会话待发送列表按登录用户查询，关联会话读取工作区、Provider 和标题。
+`server/modules/scheduled-messages/` 保存会话、内容、发送选项和计划时间。调度器领取到期消息，同一会话的多条到期消息按顺序处理；对在途普通回合显式传入 `interruptActiveRun: true` 抢断，仅当引擎为保护后台工作返回 `result.busy && !result.started` 时才 `releaseClaimed` 退回 `pending` 等下轮重试。会话内查询仅返回该会话的消息，跨会话待发送列表按登录用户查询，关联会话读取工作区、Provider 和标题。空会话发起定时发送时统一复用 `ensureSessionForComposer` 先建会话再入队，提交时核验目标 `sessionId` 防止跨会话串发，`cancel` 校验 HTTP 响应状态。
 
 任务中心汇总各工作区，工作区页只显示当前项目。待发送消息排在任务前，角标按相同范围计数。未命名会话显示会话 ID 的前八个字符，过长时加省略号。点击行跳转到对应会话，单击取消后刷新列表和计数。消息取消无需任务删除的二次确认。并发刷新见[前端架构](frontend.md#跨会话延时消息)。
 
@@ -23,3 +23,18 @@
 `scheduled-jobs-agent.service.ts` 根据调用上下文决定身份。显式指定目标会话时使用该会话。请求每次新建会话时，只有调用引擎能唯一确定活跃调用者、调用者绑定 Bot 且指定工作目录与其一致，才继承该 Bot。目标路径不能用来从多个并发调用者中猜选一个。任务可以选用不同的执行引擎，工具参数不能直接指定 Bot 身份。
 
 `scheduled-job-dispatcher.service.ts` 在运行前检查 Bot 是否允许执行，同一 Bot 通过运行租约避免并发执行。每次运行都刷新[Bot 会话上下文](bots.md#会话上下文)。任务中心同时展示的多代理编排由[执行模块](execution.md)管理。
+
+## 接口、存储与关键默认值
+
+- **REST 路由**：
+  - `scheduled-messages`（`/api/scheduled-messages`）：`GET /`（按 `sessionId` 或全局待发送）、`POST /`、`DELETE /:id`
+  - `scheduled-jobs`（`/api/scheduled-jobs`）：`GET/PUT /settings`、`GET /status`、`POST /mcp/sync`、`GET/POST /`（支持 `projectPath`/`sessionId`/`botId` 过滤，创建含 `rotateAfterDays`/`runAt`/`botId`）、`PATCH/DELETE /:id`、`POST /:id/run`、`GET /:id/runs`
+  - MCP 桥：`POST /tools/:toolName`（`scheduled-jobs-mcp.routes.ts`）
+- **受管 MCP 工具（6 个）**：`create_scheduled_task`（默认 `permissionMode: 'bypassPermissions'`，`cron`/`runAt` 二选一，`rotateAfterDays` 范围 `1–365`、`0` 关闭）、`list_scheduled_tasks`、`update_scheduled_task`、`delete_scheduled_task`、`run_scheduled_task_now`、`get_scheduled_task_runs`。
+- **数据表（`auth.db`）**：
+  - `scheduled_messages`：`status`（`pending|sent|failed|cancelled`）、`failure_reason`、`options`、`scheduled_for`
+  - `scheduled_jobs`：`session_mode`（`reuse|new`）、`rotate_after_days`、`run_at`、`enabled`、`next_run_at`、`last_run_at`、`last_status`、`bot_id`
+  - `scheduled_job_runs`：`trigger`（`schedule|manual`）、`status`（`running|succeeded|failed|skipped|missed`）、`launched_at`（可撤销启动许可）
+- **默认常量**：
+  - 延时/排队消息：到期轮询 `30s`、排队轮询 `2s`、排队失败重试 `60s`、最长提前 `365 天`、正文上限 `100_000` 字符。
+  - 定时任务：轮询 `30s`、错过宽限 `10 分钟`、历史保留上限 `50 条`、无人值守审批超时默认 `2 分钟`（`CLOUDCLI_SCHEDULED_APPROVAL_TIMEOUT_MS` 可覆盖）。

@@ -1288,3 +1288,27 @@ for (const confirmed of [true, false]) {
     });
   });
 }
+
+test('onUserInputPersisted fires true only after OpenCode accepts the prompt', async () => {
+  await withRuntime(async ({ service, runtime }) => {
+    const { writer } = makeWriter();
+    let persisted = false;
+    const running = runtime.run(
+      'persisted opencode prompt',
+      {
+        sessionId: 'app-persist-oc',
+        projectPath: '/tmp/p',
+        suppressNotifications: true,
+        onUserInputPersisted: (value: boolean) => { persisted = value; },
+      },
+      writer,
+      makeContext('ses_new'),
+    );
+    await service.waitForRequest((request) => request.path.endsWith('/prompt'));
+    runtime.abort('app-persist-oc');
+    await service.waitForRequest((request) => request.path.endsWith('/interrupt'));
+    service.emit(session('session.execution.interrupted', { reason: 'user' }));
+    await running;
+    assert.equal(persisted, true);
+  });
+});

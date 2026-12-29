@@ -13,18 +13,27 @@ import type { BotsRuntime } from '@/modules/bots/index.js';
 import { projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
-import type { BotRecord, ImConnectionRow, ImInboundEvent, LLMProvider } from '@/shared/types.js';
+import type { BotRecord, ImConnectionRow, ImInboundEvent, ImInboxRow, LLMProvider } from '@/shared/types.js';
 import { resolveImConnectionModelTarget } from '@/shared/utils.js';
 
 import type { ImCommandRouter } from './im-command-router.service.js';
 import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
-import { SLACK_SEGMENT_LIMITS } from './im-dispatcher.service.js';
+import { IM_DEFAULT_SEGMENT_LIMITS } from './im-dispatcher.service.js';
 import { splitReadableMessage } from './im-message-segments.js';
+import { getImPlatformDriver } from './im-platform-registry.service.js';
+
+const DEFAULT_PLAIN_MESSAGE_DEBOUNCE_MS = 3000;
+const DEFAULT_PLAIN_MESSAGE_MAX_WAIT_MS = 8000;
+const AWAITING_INSTRUCTION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const AWAITING_INSTRUCTION_REMINDER_MS = 5 * 60 * 1000;
+const MAX_AWAITING_INSTRUCTION_BATCHES = 20;
 
 export type ImConversationRouterDispatcherBridge = {
   poke(botId: string): void;
   pokeOutbox(): void;
+  onPlainMessageAccepted(row: ImInboxRow): void;
+  onAwaitingInstructionAccepted(row: ImInboxRow): void;
   handleStopCommand(input: {
     connection: ImConnectionRow;
     canonicalThreadKey: string;
@@ -54,7 +63,13 @@ export function createImConversationRouter(dependencies: {
   botsRuntime: BotsRuntime;
   runtime?: ProviderRuntimeGateway;
   dispatcher: ImConversationRouterDispatcherBridge;
+  /** Debounce window (ms) for plain messages on platforms using inbox debounce (default 3000; 0 disables). */
+  plainMessageDebounceMs?: number;
+  /** Hard cap (ms) from the first message in a plain debounce group (default 8000). */
+  plainMessageMaxWaitMs?: number;
 }) {
+  const plainMessageDebounceMs = dependencies.plainMessageDebounceMs ?? DEFAULT_PLAIN_MESSAGE_DEBOUNCE_MS;
+  const plainMessageMaxWaitMs = dependencies.plainMessageMaxWaitMs ?? DEFAULT_PLAIN_MESSAGE_MAX_WAIT_MS;
   const isStillAuthorized = (
     connectionId: string,
     workspaceId: string,
@@ -76,7 +91,8 @@ export function createImConversationRouter(dependencies: {
   };
 
   const reactReceivedBestEffort = (connectionId: string, event: ImInboundEvent): void => {
-    if (event.platform === 'weixin' || !event.messageTs || event.eventId?.startsWith('slash:')) {
+    const caps = getImPlatformDriver(event.platform)?.capabilities;
+    if (!caps?.reactions || !event.messageTs || event.eventId?.startsWith('slash:')) {
       return;
     }
     void dependencies.connectionManager
@@ -89,11 +105,11 @@ export function createImConversationRouter(dependencies: {
       .then((res) => {
         if (!res.ok && /missing_scope/i.test(res.error ?? '')) {
           console.warn(
-            '[ImConversationRouter] Could not add eyes reaction (missing Slack Bot Token Scope `reactions:write`).',
+            '[ImConversationRouter] Could not add eyes reaction (missing reaction write scope).',
           );
         }
       })
-      .catch(() => console.warn('[IM] Could not update Slack reaction.'));
+      .catch(() => console.warn('[IM] Could not update message reaction.'));
   };
 
   const resolveActiveBot = (botId: string): BotRecord | null => {
@@ -118,7 +134,7 @@ export function createImConversationRouter(dependencies: {
     ]);
     const caps = dependencies.commandRouter.getCapabilities(provider);
     const lines = [
-      `**${bot.name}** 可用指令（私聊可用 \`/指令\` 或 \`!指令\`，指令前可加空格；Slack 另支持 \`/bot 指令\`）：`,
+      `**${bot.name}** 可用指令（私聊可用 \`/指令\` 或 \`!指令\`，指令前可加空格）：`,
       '- `help`：查看本帮助',
       '- `skills`：列出当前工作区可用 Skills 与自定义命令',
       '- `status`：查看当前绑定会话、引擎与排队状态',
@@ -219,15 +235,20 @@ export function createImConversationRouter(dependencies: {
         return { accepted: false, reason: 'bot_inactive' };
       }
 
+      const platformDriver = getImPlatformDriver(event.platform);
+      const caps = platformDriver?.capabilities;
+      if (!platformDriver || !caps) {
+        return { accepted: false, reason: 'unsupported_platform' };
+      }
       const canonicalThreadKey = buildDmThreadKey(
         event.workspaceId,
         event.channelId,
         event.externalUserId,
       );
       const idempotencyKey = buildIdempotencyKey(event);
-      if (event.platform === 'weixin') {
-        const committed = dependencies.db.getInboxByEvent(event.connectionId,idempotencyKey);
-        if (committed) return {accepted:false,reason:'duplicate_event',inboxId:committed.inbox_id};
+      if (caps?.inboundBackpressure === 'throw_to_retry') {
+        const committed = dependencies.db.getInboxByEvent(event.connectionId, idempotencyKey);
+        if (committed) return { accepted: false, reason: 'duplicate_event', inboxId: committed.inbox_id };
       }
       const replyThreadTs = event.replyThreadTs;
       // Bind every control reply to the original caller, including retries after rate limits.
@@ -254,30 +275,41 @@ export function createImConversationRouter(dependencies: {
         dependencies.dispatcher.pokeOutbox();
       };
 
-      const existingConv = dependencies.db.getConversationByKey(
-        connection.connection_id,
-        canonicalThreadKey,
-      );
-      const activeSession = existingConv && existingConv.status === 'active'
-        ? sessionsDb.getSessionById(existingConv.session_id)
-        : null;
       const targetModel = resolveImConnectionModelTarget(bot, connection);
-      const validBoundSession = activeSession && !activeSession.isArchived && activeSession.bot_id === bot.botId
-        ? activeSession
-        : null;
-      const matchingActiveSession = validBoundSession && validBoundSession.provider === targetModel.provider
-        ? validBoundSession
-        : null;
       const effectiveProvider: LLMProvider = targetModel.provider;
+      const readConversationSessionState = () => {
+        const existingConv = dependencies.db.getConversationByKey(
+          connection.connection_id,
+          canonicalThreadKey,
+        );
+        const activeSession = existingConv && existingConv.status === 'active'
+          ? sessionsDb.getSessionById(existingConv.session_id)
+          : null;
+        const validBoundSession = activeSession && !activeSession.isArchived && activeSession.bot_id === bot.botId
+          ? activeSession
+          : null;
+        const matchingActiveSession = validBoundSession && validBoundSession.provider === targetModel.provider
+          ? validBoundSession
+          : null;
+        return { existingConv, validBoundSession, matchingActiveSession };
+      };
+      const flushConversationDebounceBarrier = (): void => {
+        if (dependencies.db.sealConversationCoalesceBarrier(connection.connection_id, canonicalThreadKey) > 0) {
+          dependencies.dispatcher.poke(bot.botId);
+        }
+      };
 
-      const routed = await dependencies.commandRouter.route({
-        rawText: event.text,
-        provider: effectiveProvider,
-        workspacePath: bot.projectPath,
-        stripLeadingMention: !event.isDM,
-      });
+      const routed = event.hasInstruction === false
+        ? { kind: 'plain_prompt' as const, promptText: event.text }
+        : await dependencies.commandRouter.route({
+            rawText: event.text,
+            provider: effectiveProvider,
+            workspacePath: bot.projectPath,
+            stripLeadingMention: !event.isDM,
+          });
 
       if (routed.kind === 'web_only' || routed.kind === 'unknown_command') {
+        flushConversationDebounceBarrier();
         await sendDirectFeedback(routed.replyText);
         return { accepted: true, reason: routed.kind };
       }
@@ -286,6 +318,8 @@ export function createImConversationRouter(dependencies: {
         if (!dependencies.db.claimControlIdempotency(connection.connection_id, idempotencyKey)) {
           return { accepted: false, reason: 'duplicate_event' };
         }
+        flushConversationDebounceBarrier();
+        const { validBoundSession, matchingActiveSession } = readConversationSessionState();
         if (!validBoundSession) {
           await sendDirectFeedback('当前还没有活跃会话可供 `/btw` 旁问，请先发送一条普通消息建立会话。');
           return { accepted: true, reason: 'side_question_no_session' };
@@ -301,8 +335,7 @@ export function createImConversationRouter(dependencies: {
         const askSideQuestion = dependencies.runtime.askSideQuestion;
         const targetSessionId = matchingActiveSession.session_id;
         const targetProviderSessionId = matchingActiveSession.provider_session_id || matchingActiveSession.session_id;
-        // Weixin has no reactions (same reason `reactReceivedBestEffort` skips it).
-        const canReact = Boolean(event.platform !== 'weixin' && event.messageTs && !event.eventId?.startsWith('slash:'));
+        const canReact = Boolean(caps?.reactions && event.messageTs && !event.eventId?.startsWith('slash:'));
         const swapBtwReaction = async (fromEmoji: string | null, toEmoji: string | null): Promise<void> => {
           if (!canReact) return;
           if (!isStillAuthorized(connection.connection_id, event.workspaceId, event.externalUserId, binding.principal_user_id)) {
@@ -316,7 +349,7 @@ export function createImConversationRouter(dependencies: {
                 messageTs: event.messageTs,
                 emoji: fromEmoji,
               })
-              .catch(() => console.warn('[IM] Could not update Slack reaction.'));
+              .catch(() => console.warn('[IM] Could not update message reaction.'));
           }
           if (toEmoji) {
             await dependencies.connectionManager
@@ -326,7 +359,7 @@ export function createImConversationRouter(dependencies: {
                 messageTs: event.messageTs,
                 emoji: toEmoji,
               })
-              .catch(() => console.warn('[IM] Could not update Slack reaction.'));
+              .catch(() => console.warn('[IM] Could not update message reaction.'));
           }
         };
         void (async () => {
@@ -350,7 +383,7 @@ export function createImConversationRouter(dependencies: {
               return;
             }
             if (outcome.status === 'done' && outcome.answer.trim()) {
-              const chunks = splitReadableMessage(outcome.answer.trim(), SLACK_SEGMENT_LIMITS);
+              const chunks = splitReadableMessage(outcome.answer.trim(), IM_DEFAULT_SEGMENT_LIMITS);
               for (const chunk of chunks) {
                 await sendDirectFeedback(chunk);
               }
@@ -374,17 +407,25 @@ export function createImConversationRouter(dependencies: {
 
       if (routed.kind === 'control') {
         if (routed.command === 'help') {
+          flushConversationDebounceBarrier();
           const text = await formatHelpReply(bot, effectiveProvider);
           await sendDirectFeedback(text);
           return { accepted: true, reason: 'control_help' };
         }
         if (routed.command === 'skills') {
+          flushConversationDebounceBarrier();
           const text = await formatSkillsReply(bot, effectiveProvider);
           await sendDirectFeedback(text);
           return { accepted: true, reason: 'control_skills' };
         }
         if (routed.command === 'status') {
+          flushConversationDebounceBarrier();
+          const { validBoundSession, matchingActiveSession } = readConversationSessionState();
           const queuedCount = dependencies.db.countPendingInboxForBot(bot.botId);
+          const awaitingCount = dependencies.db.countAwaitingInstructionForConversation(
+            connection.connection_id,
+            canonicalThreadKey,
+          );
           const running = dependencies.botsRuntime.runRegistry.getActiveRun(bot.botId);
           const sessionDesc = matchingActiveSession
             ? matchingActiveSession.custom_name || matchingActiveSession.session_id
@@ -401,6 +442,7 @@ export function createImConversationRouter(dependencies: {
             `- 权限模式：\`${bot.permissionMode}\``,
             `- 运行状态：${running ? `运行中（来源: ${running.source}）` : '空闲'}`,
             `- 排队消息数：${queuedCount}`,
+            ...(awaitingCount > 0 ? [`- 待补充说明文件批次：${awaitingCount}`] : []),
           ].join('\n');
           await sendDirectFeedback(text);
           return { accepted: true, reason: 'control_status' };
@@ -424,15 +466,21 @@ export function createImConversationRouter(dependencies: {
           if (!dependencies.db.claimControlIdempotency(connection.connection_id, idempotencyKey)) {
             return { accepted: false, reason: 'duplicate_event' };
           }
-          const activeInbox = dependencies.db.findActiveRunningInbox(
-            connection.connection_id,
-            canonicalThreadKey,
-          );
-          if (activeInbox || dependencies.botsRuntime.runRegistry.isBotRunning(bot.botId)) {
-            await sendDirectFeedback('当前 Bot 正在运行中，请等待当前回合结束或先发送 ` /stop` 后再开启新会话。');
+          flushConversationDebounceBarrier();
+          if (
+            dependencies.db.hasUnsettledInboxForConversation(connection.connection_id, canonicalThreadKey)
+            || dependencies.botsRuntime.runRegistry.isBotRunning(bot.botId)
+          ) {
+            await sendDirectFeedback('当前 Bot 正在运行或仍有待处理消息，请等待当前回合结束或先发送 ` /stop` 后再开启新会话。');
             return { accepted: true, reason: 'control_new_busy' };
           }
 
+          dependencies.db.resetConversationInboundState(
+            connection.connection_id,
+            canonicalThreadKey,
+            'Cleared on /new session switch.',
+          );
+          const { existingConv, validBoundSession } = readConversationSessionState();
           const previousSessionId = validBoundSession?.session_id ?? null;
           const plannedSessionId = randomUUID();
           dependencies.db.createSessionIntent({
@@ -486,6 +534,20 @@ export function createImConversationRouter(dependencies: {
           if (!dependencies.db.claimControlIdempotency(connection.connection_id, idempotencyKey)) {
             return { accepted: false, reason: 'duplicate_event' };
           }
+          flushConversationDebounceBarrier();
+          if (
+            dependencies.db.hasUnsettledInboxForConversation(connection.connection_id, canonicalThreadKey)
+            || dependencies.botsRuntime.runRegistry.isBotRunning(bot.botId)
+          ) {
+            await sendDirectFeedback('当前 Bot 正在运行或仍有待处理消息，请等待当前回合结束或先发送 ` /stop` 后再清空上下文。');
+            return { accepted: true, reason: 'control_clear_busy' };
+          }
+          dependencies.db.resetConversationInboundState(
+            connection.connection_id,
+            canonicalThreadKey,
+            'Cleared on /clear context reset.',
+          );
+          const { existingConv, validBoundSession, matchingActiveSession } = readConversationSessionState();
           if (!validBoundSession) {
             await sendDirectFeedback('当前还没有活跃会话可清空，直接发送消息即可开始新对话。');
             return { accepted: true, reason: 'control_clear_empty' };
@@ -503,8 +565,8 @@ export function createImConversationRouter(dependencies: {
             await sendDirectFeedback(`当前渠道已切换至 \`${targetModel.provider}\` 引擎，旧会话映射已重置，直接发送消息即可按新引擎开始对话。`);
             return { accepted: true, reason: 'control_clear_provider_changed' };
           }
-          const caps = dependencies.commandRouter.getCapabilities(effectiveProvider);
-          if (!caps.supportsContextClearing) {
+          const providerCaps = dependencies.commandRouter.getCapabilities(effectiveProvider);
+          if (!providerCaps.supportsContextClearing) {
             await sendDirectFeedback(`当前引擎 (${effectiveProvider}) 不支持 \`/clear\`，请发送 \` /new\` 或 \`!new\` 开启新会话。`);
             return { accepted: true, reason: 'control_clear_unsupported' };
           }
@@ -528,6 +590,71 @@ export function createImConversationRouter(dependencies: {
           ? routed.expandedPrompt
           : routed.canonicalPrompt;
       const allowSlashPassthrough = routed.kind === 'engine_passthrough' || routed.kind === 'skill_passthrough';
+      const hasInstruction = event.hasInstruction !== false;
+      const attachmentCount = Math.max(0, event.attachmentCount ?? 0);
+
+      if (!promptText.trim() && attachmentCount === 0) {
+        return { accepted: false, reason: 'empty_prompt' };
+      }
+
+      const isCommandTurn = routed.kind !== 'plain_prompt';
+      // Commands act as barriers: flush any debounced plain messages queued earlier in this thread.
+      if (isCommandTurn) {
+        flushConversationDebounceBarrier();
+      }
+      const { validBoundSession, matchingActiveSession } = readConversationSessionState();
+      const boundSessionId = validBoundSession ? validBoundSession.session_id : null;
+
+      if (
+        !isCommandTurn
+        && !hasInstruction
+        && attachmentCount > 0
+        && (
+          Boolean(event.hasFileAttachment)
+          || dependencies.db.hasActiveAwaitingInstruction(
+            connection.connection_id,
+            canonicalThreadKey,
+            binding.principal_user_id,
+            connection.config_version,
+            boundSessionId,
+          )
+        )
+      ) {
+        const awaitingBatches = dependencies.db.countAwaitingInstructionForConversation(
+          connection.connection_id,
+          canonicalThreadKey,
+        );
+        if (awaitingBatches >= MAX_AWAITING_INSTRUCTION_BATCHES) {
+          if (caps.inboundBackpressure !== 'throw_to_retry') {
+            await sendDirectFeedback('当前待补充说明的文件批次过多，请先发送文字说明或发送 ` /stop` 清除暂存文件。');
+          }
+          return { accepted: false, reason: 'queue_full' };
+        }
+        const { inserted, row } = dependencies.db.insertAwaitingInstructionIdempotent({
+          connectionId: connection.connection_id,
+          idempotencyKey,
+          workspaceId: event.workspaceId,
+          channelId: event.channelId,
+          replyThreadTs,
+          sourceMessageTs: event.eventId?.startsWith('slash:') ? null : (event.messageTs || null),
+          externalUserId: event.externalUserId,
+          principalUserId: binding.principal_user_id,
+          canonicalThreadKey,
+          botId: bot.botId,
+          boundSessionId,
+          promptText,
+          attachmentCount,
+          configVersionAtAccept: connection.config_version,
+          expiresAt: Date.now() + AWAITING_INSTRUCTION_TTL_MS,
+          reminderDelayMs: AWAITING_INSTRUCTION_REMINDER_MS,
+        });
+        if (!inserted) {
+          return { accepted: false, reason: 'duplicate_event', inboxId: row.inbox_id };
+        }
+        reactReceivedBestEffort(connection.connection_id, event);
+        dependencies.dispatcher.onAwaitingInstructionAccepted(row);
+        return { accepted: true, reason: 'awaiting_instruction', inboxId: row.inbox_id };
+      }
 
       if (!promptText.trim()) {
         return { accepted: false, reason: 'empty_prompt' };
@@ -535,10 +662,16 @@ export function createImConversationRouter(dependencies: {
 
       const pendingCount = dependencies.db.countPendingInboxForBot(bot.botId);
       if (pendingCount >= connection.max_queue_depth) {
-        if (event.platform !== 'weixin') await sendDirectFeedback(`当前 Bot 排队消息已达上限（${connection.max_queue_depth} 条），请稍后再试或发送 \` /stop\` 清理队列。`);
+        if (caps?.inboundBackpressure !== 'throw_to_retry') {
+          await sendDirectFeedback(`当前 Bot 排队消息已达上限（${connection.max_queue_depth} 条），请稍后再试或发送 \` /stop\` 清理队列。`);
+        }
         return { accepted: false, reason: 'queue_full' };
       }
 
+      // Platforms whose transport already debounces ingress skip duplicate inbox debounce.
+      const applyInboxDebounce = !isCommandTurn
+        && caps.ingressDebounce !== 'transport'
+        && plainMessageDebounceMs > 0;
       const { inserted, row } = dependencies.db.insertInboxIdempotent({
         connectionId: connection.connection_id,
         idempotencyKey,
@@ -551,10 +684,15 @@ export function createImConversationRouter(dependencies: {
         canonicalThreadKey,
         botId: bot.botId,
         sessionId: matchingActiveSession ? matchingActiveSession.session_id : null,
+        boundSessionId,
         promptText,
+        attachmentCount,
+        absorbAwaitingInstructions: !isCommandTurn,
         allowSlashPassthrough,
+        coalesceBarrier: isCommandTurn,
         configVersionAtAccept: connection.config_version,
         expiresAt: Date.now() + connection.inbox_ttl_ms,
+        ...(applyInboxDebounce ? { debounceMs: plainMessageDebounceMs, maxWaitMs: plainMessageMaxWaitMs } : {}),
       });
 
       if (!inserted) {
@@ -562,7 +700,11 @@ export function createImConversationRouter(dependencies: {
       }
 
       reactReceivedBestEffort(connection.connection_id, event);
-      dependencies.dispatcher.poke(bot.botId);
+      if (isCommandTurn) {
+        dependencies.dispatcher.poke(bot.botId);
+      } else {
+        dependencies.dispatcher.onPlainMessageAccepted(row);
+      }
       return { accepted: true, inboxId: row.inbox_id };
     },
   };

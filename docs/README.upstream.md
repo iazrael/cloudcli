@@ -1,3 +1,5 @@
+> **Archived reference**: Unmodified copy of the upstream `siteboon/claudecodeui` root README (some relative links below expect the repo root and are broken from `docs/`). For current `@azrael/cloudcli` docs, see [Docs Index](./README.md), [User Guide (EN)](./guide.md), and [root README.md](../README.md).
+
 <div align="center">
  <img src="public/logo.svg" alt="CloudCLI" width="64" height="64">
  <h1>Cloud CLI (aka Claude Code UI)</h1>

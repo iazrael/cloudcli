@@ -1,4 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { ChevronDownIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 // The rules file alone: it has no dependencies, unlike the ajv plugin around it.
 import { fullFormats } from 'ajv-formats/dist/formats';
@@ -260,6 +261,8 @@ export const McpElicitationPanel: React.FC<PermissionPanelProps> = ({ request, o
   // Whether Submit was tried once: field errors stay hidden until then, so an
   // empty form does not open covered in "Required".
   const [attempted, setAttempted] = useState(false);
+  // Tracks whether the panel is folded to its header so the user can read the chat behind it, especially on mobile.
+  const [collapsed, setCollapsed] = useState(false);
 
   // The part of the form that scrolls, so a failed Submit can bring its first error into view.
   const scrollAreaRef = useRef<HTMLDivElement>(null);
@@ -377,14 +380,43 @@ export const McpElicitationPanel: React.FC<PermissionPanelProps> = ({ request, o
       <div className="relative overflow-hidden rounded-2xl border border-gray-200/80 bg-white shadow-lg dark:border-gray-700/50 dark:bg-gray-800/90 dark:shadow-2xl">
         <div className="absolute left-0 right-0 top-0 h-[2px] bg-gradient-to-r from-blue-500 via-cyan-400 to-teal-400" />
 
-        <form onSubmit={handleSubmit} noValidate className="flex max-h-[70dvh] flex-col">
+        {collapsed && (
+          <button
+            type="button"
+            onClick={() => setCollapsed(false)}
+            aria-expanded={false}
+            aria-label={t('chat:agentPrompts.expand', { defaultValue: 'Expand' })}
+            title={t('chat:agentPrompts.expand', { defaultValue: 'Expand' })}
+            className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left transition-colors hover:bg-gray-50/70 dark:hover:bg-gray-700/30"
+          >
+            <span className="h-2 w-2 flex-shrink-0 animate-pulse rounded-full bg-cyan-400 dark:bg-cyan-500" aria-hidden />
+            <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-gray-900 dark:text-gray-100">
+              {input.title || input.message || serverLabel}
+            </span>
+            <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg text-gray-400 dark:text-gray-500">
+              <ChevronDownIcon className="h-4 w-4 rotate-180 transition-transform" aria-hidden />
+            </span>
+          </button>
+        )}
+
+        <form onSubmit={handleSubmit} noValidate className={collapsed ? 'hidden' : 'flex max-h-[70dvh] flex-col'}>
           {/* Only this part scrolls: a long form must not push its buttons out of reach, with the composer hidden. */}
           <div ref={scrollAreaRef} className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
             <div className="px-4 pb-2 pt-3.5">
-              <div className="mb-1.5 flex items-center gap-2">
+              <div className="mb-1.5 flex items-center justify-between gap-2">
                 <span className="text-[10px] font-medium uppercase tracking-wide text-gray-400 dark:text-gray-500">
                   {t('chat:mcpElicitation.asks', { server: serverLabel, defaultValue: '{{server}} asks for your input' })}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setCollapsed(true)}
+                  aria-expanded={true}
+                  aria-label={t('chat:agentPrompts.collapse', { defaultValue: 'Collapse' })}
+                  title={t('chat:agentPrompts.collapse', { defaultValue: 'Collapse' })}
+                  className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:text-gray-500 dark:hover:bg-gray-700/60 dark:hover:text-gray-300"
+                >
+                  <ChevronDownIcon className="h-4 w-4 transition-transform" aria-hidden />
+                </button>
               </div>
               {input.title && (
                 <p className="text-[12px] font-semibold text-gray-700 dark:text-gray-300">{input.title}</p>

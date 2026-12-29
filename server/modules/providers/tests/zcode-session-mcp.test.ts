@@ -244,6 +244,9 @@ function createRuntimeHarness(options: {
       });
       return {};
     }
+    if (method === 'v4/command') {
+      return { status: params.type === 'stop' ? 'noop' : 'accepted' };
+    }
     return {};
   };
 
@@ -493,5 +496,84 @@ test('disableMcp sends empty mcpServers without reading user MCP config and resi
     assert.deepEqual(archivedAppIds, ['bot-consolidate-zcode-test-1']);
   } finally {
     idleSessions.forget('zcode-ephemeral-nomcp');
+  }
+});
+
+test('onUserInputPersisted stays unset when aborted during waitForSessionMcpReady and fires true once session/send is acknowledged', async (t) => {
+  t.mock.method(ZCodeMcpProvider.prototype, 'listServers', async () => ({
+    user: [],
+    project: [],
+  }));
+
+  let releaseContextComp!: () => void;
+  let reachedContextComp!: () => void;
+  const contextCompReached = new Promise<void>((resolve) => { reachedContextComp = resolve; });
+  const harness1 = createRuntimeHarness({
+    sessionId: 'zcode-abort-before-send',
+    onContextComposition: async () => {
+      reachedContextComp();
+      await new Promise<void>((resolve) => { releaseContextComp = resolve; });
+      return { ok: true };
+    },
+  });
+  t.mock.method(protocolClient, 'addSessionListener', harness1.addListener);
+  t.mock.method(protocolClient, 'removeSessionListener', harness1.removeListener);
+  t.mock.method(protocolClient, 'sendRequest', harness1.sendRequest as typeof protocolClient.sendRequest);
+
+  const runtime = new ZCodeRuntimeProvider();
+  let persistedBeforeSend = false;
+  try {
+    const runPromise = runtime.run(
+      'lost without contract',
+      {
+        sessionId: 'app-zcode-abort-early',
+        cwd: '/tmp/bot-workspace',
+        projectPath: '/tmp/bot-workspace',
+        suppressNotifications: true,
+        onUserInputPersisted: (persisted: boolean) => { persistedBeforeSend = persisted; },
+        sessionMcpServers: [{
+          type: 'http',
+          name: 'cloudcli-im',
+          url: 'http://127.0.0.1:3001/mcp/im',
+          isolation: 'session',
+          alwaysLoad: true,
+        }],
+      },
+      harness1.writer,
+      harness1.context,
+    );
+    await contextCompReached;
+    assert.equal(await runtime.abort('app-zcode-abort-early'), true);
+    releaseContextComp();
+    await runPromise;
+
+    assert.equal(persistedBeforeSend, false);
+    assert.equal(harness1.calls.some((call) => call.method === 'session/send'), false);
+  } finally {
+    idleSessions.forget('zcode-abort-before-send');
+  }
+
+  // Once `session/send` is acknowledged, `onUserInputPersisted(true)` is reported.
+  const harness2 = createRuntimeHarness({ sessionId: 'zcode-persisted-after-send' });
+  t.mock.method(protocolClient, 'addSessionListener', harness2.addListener);
+  t.mock.method(protocolClient, 'removeSessionListener', harness2.removeListener);
+  t.mock.method(protocolClient, 'sendRequest', harness2.sendRequest as typeof protocolClient.sendRequest);
+  let persistedAfterSend = false;
+  try {
+    await runtime.run(
+      'persisted prompt',
+      {
+        sessionId: 'app-zcode-persisted',
+        cwd: '/tmp/bot-workspace',
+        projectPath: '/tmp/bot-workspace',
+        suppressNotifications: true,
+        onUserInputPersisted: (persisted: boolean) => { persistedAfterSend = persisted; },
+      },
+      harness2.writer,
+      harness2.context,
+    );
+    assert.equal(persistedAfterSend, true);
+  } finally {
+    idleSessions.forget('zcode-persisted-after-send');
   }
 });

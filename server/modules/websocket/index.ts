@@ -31,8 +31,8 @@ export {
 // setBotSessionTurnHook: injected by `server/index.ts` so Bot turns acquire
 // per-`botId` single-flight locks, build context, and inject session MCP.
 // abortDetachedChatTurn: used by the im-channels module to abort an active IM
-// run through the gateway so `chatRunRegistry` settles with `client_abort` and
-// never aborts an unrelated Web-initiated run.
+// run through the gateway so `chatRunRegistry` settles with `client_abort`
+// (default) or `superseded` and never aborts an unrelated Web-initiated run.
 export {
   abortDetachedChatTurn,
   emitRuntimeFailureFallback,

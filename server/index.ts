@@ -342,6 +342,10 @@ const botsRuntime = createBotsRuntime({
     abortSessionRun: (provider, sessionId) => providerRuntimeService.abort(provider, sessionId),
 });
 const imChannelsModule = createImChannelsModule({
+    mcpPort: () => {
+        const address = server.address();
+        return address && typeof address === 'object' ? address.port : 0;
+    },
     botsRuntime,
     runtime: providerRuntimeService,
     installMode,
@@ -360,6 +364,7 @@ setSessionInvalidationHook((sessionId, reason) => {
 setBotSessionTurnHook((input) => botsRuntime.prepareSessionTurn(input));
 setScheduledJobBotHook(botsRuntime.scheduledJobBotHook);
 setScheduledJobRotationHook((event) => botsRuntime.onScheduledJobRotated(event));
+app.use('/mcp/im', parsePublicBody, imChannelsModule.dispatcher.mcpRouter);
 app.use('/mcp/bots', parsePublicBody, botsRuntime.mcpRouter);
 
 // 本机执行使用显式配置的专用令牌或内存态会话令牌，单独校验鉴权。

@@ -94,6 +94,8 @@ describe('ExecutionTaskStrip', () => {
     render(<ExecutionTaskStrip coordinatorSessionId="coord-1" onSelectSession={onSelectSession} />);
 
     expect(await screen.findByText('待审批')).toBeTruthy();
+    expect(screen.getByRole('img', { name: 'ZCode' })).toBeTruthy();
+    expect(screen.queryByText('zcode')).toBeNull();
     expect(screen.getByText('exec/r-1')).toBeTruthy();
     expect(screen.getByText('回投状态待核对（服务曾于投递中重启）')).toBeTruthy();
 

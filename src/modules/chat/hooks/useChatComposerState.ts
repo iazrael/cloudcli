@@ -1317,6 +1317,69 @@ export function useChatComposerState({
     [pendingSteers, sessionKey],
   );
 
+  /**
+   * 复用统一的空对话建会话流程（普通发送、语音与定时消息共用）：向后端申请稳定的
+   * `sessionId`，按需搬迁原草稿与附件，并通过 `onSessionEstablished` 绑定路由。
+   */
+  const ensureSessionForComposer = useCallback(async (options?: {
+    initialMessage?: string;
+    fallbackSummary?: string;
+    clientRequestId?: string;
+    signal?: AbortSignal;
+    migrateDraft?: boolean;
+    onBeforeSessionEstablished?: (sessionId: string) => void;
+  }): Promise<{ sessionId: string; created: boolean }> => {
+    if (!selectedProject || isConnected === false) {
+      throw new Error('session');
+    }
+    if (refuseUnresolvedRouteSession()) {
+      throw new Error('route_unresolved');
+    }
+    const existingId = sessionKeyRef.current;
+    if (existingId) {
+      return { sessionId: existingId, created: false };
+    }
+    const originalScope = draftScopeRef.current;
+    const generation = getChatDraftSessionGeneration();
+    const initialMessage = options?.initialMessage?.slice(0, SESSION_TITLE_SOURCE_CHARS);
+    const response = await api.providers.createSession({
+      provider,
+      projectPath: selectedProject.fullPath || selectedProject.path || '',
+      ...(initialMessage ? { initialMessage } : {}),
+      clientRequestId: options?.clientRequestId ?? createClientRequestId(),
+    }, options?.signal ? { signal: options.signal } : undefined);
+    if (!response.ok) {
+      throw new Error(`Failed to create session (${response.status})`);
+    }
+    const body = await response.json();
+    if (
+      options?.signal?.aborted
+      || draftScopeRef.current !== originalScope
+      || generation !== getChatDraftSessionGeneration()
+    ) {
+      throw new Error('cancelled');
+    }
+    const targetId: string | undefined = body?.data?.sessionId;
+    if (!targetId) {
+      throw new Error('Failed to start a new session: no session id returned.');
+    }
+    options?.onBeforeSessionEstablished?.(targetId);
+    if (options?.migrateDraft !== false && originalScope) {
+      writeDraftText(targetId, readDraftText(originalScope));
+      writeDraftText(originalScope, '');
+      attachmentQueue.move(originalScope, targetId);
+    }
+    const returnedSessionName = typeof body?.data?.sessionName === 'string'
+      ? body.data.sessionName.trim()
+      : '';
+    onSessionEstablished?.(targetId, {
+      provider,
+      project: selectedProject,
+      summary: returnedSessionName || options?.fallbackSummary || '',
+    });
+    return { sessionId: targetId, created: true };
+  }, [attachmentQueue, isConnected, onSessionEstablished, provider, refuseUnresolvedRouteSession, selectedProject]);
+
   const handleSubmit = useCallback(
     async (
       event: FormEvent<HTMLFormElement> | MouseEvent | TouchEvent | KeyboardEvent<HTMLTextAreaElement>,
@@ -1560,56 +1623,35 @@ export function useChatComposerState({
         }
 
         const messageContent = currentInput;
-        const resolvedProjectPath = selectedProject.fullPath || selectedProject.path || '';
         const sessionSummary = getNotificationSessionSummary(selectedSession, currentInput);
 
         // The conversation always has a stable backend-allocated session id
         // BEFORE the first websocket send: brand-new chats allocate one here
-        // via the session gateway. There is no client-visible session-id
-        // handoff later — this id stays valid for the conversation's lifetime.
+        // via the shared composer session-creation flow. There is no client-visible
+        // session-id handoff later — this id stays valid for the conversation's lifetime.
         let targetSessionId = selectedSession?.id || currentSessionId || null;
         if (!targetSessionId) {
-          let createdSessionName = sessionSummary;
           try {
-            const response = await api.providers.createSession({
-              provider,
-              projectPath: resolvedProjectPath,
-              initialMessage: messageContent.slice(0, SESSION_TITLE_SOURCE_CHARS),
+            const ensured = await ensureSessionForComposer({
+              initialMessage: messageContent,
+              fallbackSummary: sessionSummary ?? undefined,
               clientRequestId,
+              migrateDraft: false,
+              onBeforeSessionEstablished: (createdId) => {
+                heldScopes.push(createdId);
+                submittingScopesRef.current.add(createdId);
+                setSubmittingScopes(new Set(submittingScopesRef.current));
+              },
             });
-            if (!response.ok) {
-              throw new Error(`Failed to create session (${response.status})`);
-            }
-            const body = await response.json();
-            if (draftGenerationRef.current !== getChatDraftSessionGeneration()) return false;
-            targetSessionId = body?.data?.sessionId || null;
-            // A blank server name would leave the session unlabeled, so the local
-            // summary stays the fallback unless a real name comes back.
-            const returnedSessionName = typeof body?.data?.sessionName === 'string'
-              ? body.data.sessionName.trim()
-              : '';
-            if (returnedSessionName) {
-              createdSessionName = returnedSessionName;
-            }
+            targetSessionId = ensured.sessionId;
           } catch (error) {
+            if (error instanceof Error && (error.message === 'cancelled' || error.message === 'route_unresolved')) {
+              return false;
+            }
             const message = error instanceof Error ? error.message : 'Unknown error';
             console.error('Session creation failed:', error);
             throw new ComposerSubmitError(`Failed to start a new session: ${message}`);
           }
-
-          if (!targetSessionId) {
-            throw new ComposerSubmitError('Failed to start a new session: no session id returned.');
-          }
-
-          heldScopes.push(targetSessionId);
-          submittingScopesRef.current.add(targetSessionId);
-          setSubmittingScopes(new Set(submittingScopesRef.current));
-
-          onSessionEstablished?.(targetSessionId, {
-            provider,
-            project: selectedProject,
-            summary: createdSessionName,
-          });
         }
 
         const attachmentRecords = uploadedAttachments as ChatAttachment[];
@@ -1705,6 +1747,7 @@ export function useChatComposerState({
       attachmentQueue,
       buildSendOptions,
       currentSessionId,
+      ensureSessionForComposer,
       executeCommand,
       refuseUnresolvedRouteSession,
       isLoading,
@@ -1858,7 +1901,6 @@ export function useChatComposerState({
     if (!selectedProject || isConnected === false || refuseUnresolvedRouteSession()) throw new Error('session');
     const originalScope = draftScopeRef.current;
     if (originalScope && !attachmentQueue.isReady(originalScope)) throw new Error('attachments_not_ready');
-    const generation = getChatDraftSessionGeneration();
     const composerAttachments = originalScope ? attachmentQueue.getItems(originalScope) : [];
     const uploadedAttachments = composerAttachments
       .map(({ uploaded }) => uploaded)
@@ -1873,29 +1915,16 @@ export function useChatComposerState({
       options,
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
     });
-    let targetId = sessionKeyRef.current;
-    if (!targetId) {
-      const response = await api.providers.createSession({
-        provider,
-        projectPath: selectedProject.fullPath || selectedProject.path || '',
-        clientRequestId: crypto.randomUUID(),
-      }, { signal });
-      if (!response.ok) throw new Error('session');
-      const body = await response.json();
-      if (signal.aborted || draftScopeRef.current !== originalScope || generation !== getChatDraftSessionGeneration()) throw new Error('cancelled');
-      targetId = body?.data?.sessionId;
-      if (!targetId) throw new Error('session');
-      bindTarget(buildVoiceTarget(targetId));
-      if (originalScope) {
-        writeDraftText(targetId, readDraftText(originalScope));
-        writeDraftText(originalScope, '');
-        attachmentQueue.move(originalScope, targetId);
-      }
-      onSessionEstablished?.(targetId, {
-        provider,
-        project: selectedProject,
-        summary: body?.data?.sessionName || '',
+    let targetId: string;
+    try {
+      const ensured = await ensureSessionForComposer({
+        signal,
+        onBeforeSessionEstablished: (createdId) => bindTarget(buildVoiceTarget(createdId)),
       });
+      targetId = ensured.sessionId;
+    } catch (error) {
+      if (error instanceof Error && error.message === 'cancelled') throw error;
+      throw new Error('session');
     }
     if (signal.aborted) throw new Error('cancelled');
     if (attachmentIds.length > 0) {
@@ -1904,7 +1933,7 @@ export function useChatComposerState({
       pendingVoiceAttachmentsRef.current.delete(targetId);
     }
     return buildVoiceTarget(targetId);
-  }, [selectedProject, isConnected, refuseUnresolvedRouteSession, buildSendOptions, provider, attachmentQueue, onSessionEstablished]);
+  }, [selectedProject, isConnected, refuseUnresolvedRouteSession, buildSendOptions, attachmentQueue, ensureSessionForComposer]);
 
   const consumeAcceptedVoiceAttachments = useCallback((sessionId: string, attachmentIds?: string[]) => {
     const idsToRemove = attachmentIds?.length
@@ -2341,6 +2370,7 @@ export function useChatComposerState({
     pendingAnswers,
     backgroundTasks,
     hasActiveBackgroundTasks,
+    ensureSessionForComposer,
     prepareVoiceTarget,
     consumeAcceptedVoiceAttachments,
     clearPendingVoiceAttachments,

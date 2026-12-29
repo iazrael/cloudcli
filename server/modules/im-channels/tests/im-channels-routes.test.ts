@@ -325,11 +325,12 @@ test('per-connection model endpoints validate custom provider, preserve configVe
       // 4) Weixin owner connection allows PATCHing model configuration while still blocking Slack token mutations
       const firstUser = userDb.getFirstUser();
       assert.ok(firstUser);
-      const wxRow = db.createWeixinOwnerConnection({
+      const wxRow = db.createVerifiedOwnerConnection({
+        platform: 'weixin',
         botId,
         displayName: 'WeChat',
-        accountId: 'wx_acc_1',
-        ownerId: 'wx_owner_1',
+        workspaceId: 'wx_acc_1',
+        externalUserId: 'wx_owner_1',
         principalUserId: Number(firstUser.id),
         credentialRef: 'wx_cred_ref',
         credentialMask: 'wx:***',

@@ -1,5 +1,5 @@
 # 前端架构（Frontend）
-> 基准：2ed7f6e0c / 2026-12-28
+> 基准：f6b5a525a / 2026-12-29
 > **核心文档**：改动 `src/shared/**` 或聊天渲染/性能相关代码时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -190,7 +190,7 @@ MCP 服务器表单按 `useProviderMcpCapabilities()` 渲染。首屏与请求�
 
 11. **高频进度不走 React state**：聊天附件的上传百分比存在上传队列里，缩略图用 `useSyncExternalStore` 单独订阅，只在整数百分比变化时通知。进度变化不能重渲染输入框和 `ChatInterface`。
 
-12. **文件树按目录按需加载，按名找文件只走服务端搜索**：打开项目只读根目录一层，目录第一次展开时才请求（`useLazyFileTree`，批量接口 `api.listDirectories`）；刷新只重读根目录和当前展开链，收起的目录标为过期，下次展开再读。工具栏提供按项目记住的「显示隐藏与忽略文件」开关（浏览器本地 `cloudcli-file-tree-show-hidden`，跳过 ignore 规则但常驻排除 `.git`/`.svn`/`.hg`），移动端支持长按上下文菜单。文件树搜索框、聊天 `@` 提及、命令面板、聊天文件引用解析统一调 `api.searchFiles`，由服务端用 ripgrep 列文件、排序后只返回前几十条。前端不得再拉整个项目的文件列表：大项目会把服务端内存、网络和手机渲染一起拖垮。
+12. **文件树按目录按需加载，按名找文件只走服务端搜索**：打开项目只读根目录一层，目录第一次展开时才请求（`useLazyFileTree`，批量接口 `api.listDirectories`）；刷新只重读根目录和当前展开链，收起的目录标为过期，下次展开再读。支持白名单软链目录（节点带 `isSymlink` 标记）：读写仅限显式配置的 `WORKSPACES_ROOTS`（兼容 `WORKSPACES_ROOT`，排除默认 home 回退与系统关键目录），只读扩展 `CLOUDCLI_EXTRA_READ_ROOTS`，删除软链本身只 `unlink` 链接。工具栏提供按项目记住的「显示隐藏与忽略文件」开关（浏览器本地 `cloudcli-file-tree-show-hidden`，跳过 ignore 规则但常驻排除 `.git`/`.svn`/`.hg`），移动端支持长按上下文菜单。文件树搜索框、聊天 `@` 提及、命令面板、聊天文件引用解析统一调 `api.searchFiles`，由服务端用 ripgrep 列文件、排序后只返回前几十条。前端不得再拉整个项目的文件列表：大项目会把服务端内存、网络和手机渲染一起拖垮。
 
 13. **点击先出界面，回包绑定这次打开**：用户经外网隧道访问时，一个往返可能要几秒。打开弹窗、面板这类操作要在点击当下就显示，已有的本地数据先填上，其余显示加载状态，后续请求在挂载时并行发出，不能等前一个请求回来再打开。回包只填充发起它的那一次打开：用户关掉后，迟到的回包不得重新弹出界面，也不得改写其他状态。聊天内置命令弹窗（`/cost` `/help` `/models` `/status`）按此实现，见 `useChatComposerState.executeCommand`。
 
@@ -247,7 +247,7 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 ## 多代理编排监管（`src/modules/executions/`）
 
-详见 [execution.md](./execution.md)。`SidebarTasksHubDialog` 将全项目定时任务总览（`ScheduledJobsPanel` 的 `allProjects` + `allowCreate={false}` 模式）与跨项目编排任务合并在同一弹窗双标签内，有待审批编排任务时在入口与编排标签显示橙色角标并自动切至编排标签；定时任务面板的新建/编辑采用面板内全高二级视图（固定顶栏与底栏、Escape 优先退回列表、退出后恢复滚动位置），运行历史在每张任务卡片底部以手风琴单开方式内联展开。跨模块工作区路径显示折算统一在 `src/shared/utils.ts` 的 `formatWorkspaceProjectLabel`。
+详见 [execution.md](./execution.md)。`SidebarTasksHubDialog` 将全项目定时任务总览（`ScheduledJobsPanel` 的 `allProjects` + `allowCreate={false}` 模式）与跨项目编排任务合并在同一弹窗双标签内，有待审批编排任务时在入口与编排标签显示橙色角标并自动切至编排标签；任务条与编排面板使用 `LLMProviderLogo` 标识引擎，非空 Git 变更摘要默认折叠；定时任务面板的新建/编辑采用面板内全高二级视图（固定顶栏与底栏、Escape 优先退回列表、退出后恢复滚动位置），运行历史在每张任务卡片底部以手风琴单开方式内联展开。跨模块工作区路径显示折算统一在 `src/shared/utils.ts` 的 `formatWorkspaceProjectLabel`。
 
 ## 多实例 Bot 前端体验（`src/modules/bots/`）
 
@@ -264,7 +264,7 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 ## 语音回合与草稿
 
-采音准备到建连共用 15 秒超时。待核对回合可手动关闭提示并开始新录音，不重发旧回合。浏览器等本地模型就绪后才采音，经 AudioWorklet 将实际采样率的信号变成单声道 16 kHz PCM。实时字幕临时写入只读输入框，持久化仓库保留原草稿。切换到新建会话时同步迁移草稿归属。结束意图在松手时冻结草稿文本，把最后音频帧序号与草稿快照一起发给服务端（仅当 `ready` 帧声明 `supportsDraft`，旧服务端退回仅发送转写）；服务端提交识别定稿，前端不再补发 chat.send。取消和后台中断释放媒体轨道，取消或失败不清除文字草稿（仅在回合受理后移除本次携带发出的已上传附件）；受理回执确认且输入框仍等于提交快照时才清空整份草稿，uncertain 等待期间的新编辑与刷新恢复后的草稿始终保留。ASR 能力不再取决于朗读配置。语音设置从宿主模型目录读取当前选项的语言覆盖与下载大小，仅提交固定 modelId，无需把特定识别架构写进采音逻辑；下载中显示目标模型与实际传输进度，选择或打开开关均不自动发起下载（仅已缓存模型拨开时直接启用）。`useAsrModel` 在主识别模型或可选标点恢复子模型处于 `downloading` / `warming` 期间均维持 1 秒快轮询（标点模型热切期间同步禁用起录），仅在宿主确认就绪后开放录音。`src/shared/voiceReceipts.ts` 仅在 finish 前存账号、会话和不透明请求 ID（10 分钟有效），页面重载只恢复查回执/历史的只读动作；AuthContext 登出时同步清除 `voiceReceipts` 与 `voiceDiagnostics`，不持久化录音、实时字幕或凭据。
+采音准备到建连共用 15 秒超时。待核对回合可手动关闭提示并开始新录音，不重发旧回合。浏览器等本地模型就绪后才采音，经 AudioWorklet 将实际采样率的信号变成单声道 16 kHz PCM。实时字幕临时写入只读输入框，持久化仓库保留原草稿。切换到新建会话时同步迁移草稿归属。结束意图在松手时冻结草稿文本，把最后音频帧序号与草稿快照一起发给服务端（仅当 `ready` 帧声明 `supportsDraft`，旧服务端退回仅发送转写）；服务端提交识别定稿，前端不再补发 chat.send。取消和后台中断释放媒体轨道，取消或失败不清除文字草稿（仅在回合受理后移除本次携带发出的已上传附件）；受理回执确认且输入框仍等于提交快照时才清空整份草稿，uncertain 等待期间的新编辑与刷新恢复后的草稿始终保留。ASR 能力不再取决于朗读配置。语音设置卡片（`LocalAsrSettingsCard`）用主开关（`SettingsToggle`）替代原就绪徽章，头部显示当前活跃模型 `liveModelLabel`，模型选择采用自定义下拉 `AsrModelSelect`（展示下载体积、缓存/在线状态与键盘导航），顺序为「模型选择 → 进度/状态 → 主操作按钮 → 可选标点开关 → 折叠详情」；从宿主模型目录读取当前选项的语言覆盖与下载大小，仅提交固定 modelId，无需把特定识别架构写进采音逻辑；下载中显示目标模型与实际传输进度，选择或打开开关均不自动发起下载（仅已缓存模型拨开时直接启用）。`useAsrModel` 切换模型时先调用 `notifyAsrModelChanged(nextStatus)` 再释放 busy 防状态闪烁，在主识别模型或可选标点恢复子模型处于 `downloading` / `warming` 期间均维持 1 秒快轮询（标点模型热切期间同步禁用起录），仅在宿主确认就绪后开放录音。`src/shared/voiceReceipts.ts` 仅在 finish 前存账号、会话和不透明请求 ID（10 分钟有效），页面重载只恢复查回执/历史的只读动作；AuthContext 登出时同步清除 `voiceReceipts` 与 `voiceDiagnostics`，不持久化录音、实时字幕或凭据。
 
 ## 侧边栏与 Git 操作
 

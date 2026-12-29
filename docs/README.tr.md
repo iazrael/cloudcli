@@ -1,3 +1,5 @@
+> **Note**: Outdated upstream translation from `siteboon/claudecodeui`; it does not reflect the current `@azrael/cloudcli` branch. See [Docs Index](./README.md), [User Guide (EN)](./guide.md), and [root README.md](../README.md).
+
 <div align="center">
  <img src="../public/logo.svg" alt="CloudCLI" width="64" height="64">
  <h1>Cloud CLI (Claude Code UI olarak da bilinir)</h1>

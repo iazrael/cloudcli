@@ -126,6 +126,7 @@ test('two IM channels on one Bot run distinct models, sync same-engine model edi
     botsRuntime,
     runtime: fakeRuntime,
     installMode: 'git',
+    plainMessageDebounceMs: 0,
     transportFactory: ({ connection }) => ({
       async start() {},
       async stop() {},

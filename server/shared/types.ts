@@ -2284,6 +2284,7 @@ export type ExecutionRunTrigger = 'dispatch' | 'continue' | 'manual_chat';
 
 /** Outbox delivery state. Uncertain delivery requires review before retry. */
 export type ExecutionCallbackStatus =
+  | 'acknowledged'
   | 'pending'
   | 'claimed'
   | 'sending'
@@ -3308,8 +3309,11 @@ export type ImConversationStatus = 'active' | 'invalidated' | 'needs_reconciliat
 export type ImInboxStatus =
   | 'received'
   | 'queued'
+  | 'awaiting_instruction'
   | 'dispatching'
   | 'running'
+  | 'merged'
+  | 'superseded'
   | 'completed'
   | 'failed'
   | 'cancelled'
@@ -3336,6 +3340,12 @@ export type ImInboundEvent = {
   eventId: string | null;
   externalUserId: string;
   text: string;
+  /** False when the inbound batch carries only attachments without user text or voice transcript. */
+  hasInstruction?: boolean;
+  /** True when the inbound batch includes at least one non-image file attachment requiring instructions. */
+  hasFileAttachment?: boolean;
+  /** Number of normalized attachments persisted for this inbound event. */
+  attachmentCount?: number;
   isDM: boolean;
   isSelf: boolean;
   isSystemChange: boolean;
@@ -3389,11 +3399,17 @@ export type ImInboxRow = {
   run_id: string | null;
   prompt_text: string | null;
   allow_slash_passthrough: number;
+  /** 0 = plain coalesceable message, 1 = self barrier (command/skill), 2 = sealed tail after a control barrier (e.g. /status). */
+  coalesce_barrier: number;
+  attachment_count: number;
   status: ImInboxStatus;
   config_version_at_accept: number;
   attempt_count: number;
   lease_expires_at: number | null;
   engine_launched: number;
+  dispatch_after: number;
+  merged_into_inbox_id: string | null;
+  merged_source_keys_json: string | null;
   error_code: string | null;
   error_message: string | null;
   expires_at: number;

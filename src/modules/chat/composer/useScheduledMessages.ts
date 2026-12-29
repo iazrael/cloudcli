@@ -78,15 +78,21 @@ export function useScheduledMessages(
   }, [refresh, sessionId]);
 
   const schedule = useCallback(async (input: {
+    sessionId?: string;
     content: string;
     scheduledFor: Date;
     options?: Record<string, unknown>;
   }) => {
-    if (!sessionId) return false;
+    const targetSessionId = input.sessionId ?? sessionId;
+    if (!targetSessionId) return false;
+    // Refuse cross-session target mismatch when this hook is already bound to a concrete session.
+    if (sessionId && input.sessionId && input.sessionId !== sessionId) {
+      return false;
+    }
 
     try {
       const response = await api.scheduledMessages.create({
-        sessionId,
+        sessionId: targetSessionId,
         content: input.content,
         scheduledFor: input.scheduledFor.toISOString(),
         options: input.options,
@@ -94,7 +100,11 @@ export function useScheduledMessages(
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
-      await refresh();
+      // 空对话先建会话后立即调用时，hook 里的 sessionId 可能还没完成重渲染；
+      // 等切换完成后 effect 和 scheduled_messages_changed 广播会刷新列表。
+      if (activeSessionRef.current === targetSessionId) {
+        await refresh();
+      }
       return true;
     } catch (error) {
       console.error('Failed to schedule message:', error);
@@ -106,7 +116,10 @@ export function useScheduledMessages(
     // Whether the server took it decides what a recall can do next: only a
     // cancelled message may be put back into the composer.
     try {
-      await api.scheduledMessages.cancel(id);
+      const response = await api.scheduledMessages.cancel(id);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
       return true;
     } catch (error) {
       console.error('Failed to cancel scheduled message:', error);

@@ -175,7 +175,7 @@ test('after a crash only the new exclusive im.db owner can retire abandoned Weix
   let db=createImDatabaseService({imDatabasePath:file});
   try {
     assert.equal(db.initialize().ok,true);
-    const {connection_id:id}=db.createWeixinOwnerConnection({botId:'bot',displayName:'wx',accountId:'acc',ownerId:'owner',
+    const {connection_id:id}=db.createVerifiedOwnerConnection({platform:'weixin',botId:'bot',displayName:'wx',workspaceId:'acc',externalUserId:'owner',
       principalUserId:1,credentialRef:'ref',credentialMask:'mask'});
     const wx=new SqliteImStateAdapter(db,id);
     assert.ok(await wx.acquireLock('adapter-poll',180_000));

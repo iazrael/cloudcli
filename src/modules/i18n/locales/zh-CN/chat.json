@@ -323,7 +323,6 @@
       "confirmDelivery": "未收到服务器确认，请刷新后同时检查排队卡片和对话记录，确认投递状态后再重试。",
       "permission": "整条排队消息使用：{{mode}}。追加消息时应用最新设置。"
     },
-    "routeSessionUnresolved": "这个对话还在加载中。请稍等一下，或从侧边栏重新打开它，然后再发送。",
     "attachmentRejected": {
       "title_one": "{{count}} 个文件无法添加为附件",
       "title_other": "{{count}} 个文件无法添加为附件",
@@ -526,14 +525,6 @@
     "forkInProgress": "已有一个派生在进行中",
     "answeredBy": "由 {{model}} 回答"
   },
-  "quote": {
-    "reply": "在回复中引用",
-    "replyInNewSession": "在新会话中引用",
-    "copy": "复制",
-    "menuLabel": "所选文本操作",
-    "goToSource": "跳转到被引用的消息",
-    "untitledSource": "之前的会话"
-  },
   "composer": {
     "editing": {
       "title": "正在替换先前的消息",
@@ -661,7 +652,8 @@
     "cancel": "取消定时消息",
     "dismiss": "关闭失败提示",
     "recall": "撤回编辑",
-    "recallFailed": "无法撤回定时消息，请重试。"
+    "recallFailed": "无法撤回定时消息，请重试。",
+    "createFailed": "无法创建定时消息，请重试。"
   },
   "cost": {
     "readingUsage": "正在读取会话用量…",
@@ -780,7 +772,9 @@
     "needsInput": "{{agent}} 需要你的输入",
     "dismiss": "拒绝",
     "alwaysAllow": "始终允许",
-    "alwaysAllowCovers": "“始终允许”适用于"
+    "alwaysAllowCovers": "“始终允许”适用于",
+    "collapse": "收起",
+    "expand": "展开"
   },
   "interactive": {
     "title": "交互提示",
@@ -945,6 +939,10 @@
       "task_dispatch": {
         "title": "派发编排任务",
         "description": "按当前会话权限上限派发一个或多个独立后台 Worker 任务。"
+      },
+      "task_ack": {
+        "title": "确认任务结果",
+        "description": "停止发送已处理结果的待发通知。"
       },
       "task_batch_seal": {
         "title": "封存任务批次",

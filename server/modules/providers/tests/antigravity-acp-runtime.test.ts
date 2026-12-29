@@ -1167,3 +1167,51 @@ test('forceNewSession skips resume lookup for synthetic ephemeral session IDs', 
   assert.deepEqual(result, { sessionId: 'acp-conv-1', success: true });
   assert.deepEqual(capturedIds, ['acp-conv-1']);
 });
+
+test('onUserInputPersisted reports false when aborted before session/prompt and true once completed', async () => {
+  // 1. Aborted during ACP startup (`acp-silent-init`) before `session/prompt` -> false.
+  process.env.AGY_ACP_STUB_MODE = 'acp-silent-init';
+  await fs.promises.writeFile(promptsLog, '');
+  let earlyPersisted: boolean | undefined;
+  try {
+    const earlyWriter = createWriter();
+    const earlyRun = runtime.run(
+      'early abort prompt',
+      {
+        sessionId: 'agy-persist-early',
+        cwd: workspaceDir,
+        suppressNotifications: true,
+        onUserInputPersisted: (persisted: boolean) => { earlyPersisted = persisted; },
+      },
+      earlyWriter.writer,
+      context,
+    );
+    for (let i = 0; i < 60; i += 1) {
+      const logText = await fs.promises.readFile(promptsLog, 'utf8').catch(() => '');
+      if (logText.includes('startup waiting')) break;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    assert.equal(await runtime.abort('agy-persist-early'), true);
+    await earlyRun;
+    assert.equal(earlyPersisted, false);
+  } finally {
+    delete process.env.AGY_ACP_STUB_MODE;
+  }
+
+  // 2. Normal turn that reaches `end_turn` -> true.
+  let normalPersisted: boolean | undefined;
+  const okWriter = createWriter();
+  await runtime.run(
+    'completed prompt',
+    {
+      sessionId: 'agy-persist-ok',
+      cwd: workspaceDir,
+      residentBetweenTurns: false,
+      suppressNotifications: true,
+      onUserInputPersisted: (persisted: boolean) => { normalPersisted = persisted; },
+    },
+    okWriter.writer,
+    context,
+  );
+  assert.equal(normalPersisted, true);
+});

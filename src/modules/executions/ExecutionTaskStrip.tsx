@@ -4,7 +4,7 @@ import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, GitBranch, Load
 
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
 import { api } from '@/shared/api';
-import { formatAnyEffortLabel } from '@/shared/ui';
+import { formatAnyEffortLabel, LLMProviderLogo } from '@/shared/ui';
 import type { ExecutionTaskState, ExecutionTaskView } from '@/shared/types';
 
 type ExecutionTaskStripProps = {
@@ -171,8 +171,8 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
                     className="flex min-w-0 flex-1 items-center gap-2 text-left hover:underline disabled:no-underline"
                   >
                     <StateIcon state={task.state} />
-                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase text-foreground">
-                      {task.provider}
+                    <span className="inline-flex shrink-0 items-center justify-center" title={task.provider}>
+                      <LLMProviderLogo provider={task.provider} className="h-3.5 w-3.5 shrink-0" />
                     </span>
                     <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground" title={task.model}>
                       {task.effort ? `${task.model} · ${formatAnyEffortLabel(tChat, task.effort)}` : task.model}

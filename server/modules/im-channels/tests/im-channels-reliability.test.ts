@@ -32,7 +32,7 @@ import {
 import { setBotSessionTurnHook } from '@/modules/websocket/index.js';
 import type { AnyRecord, LLMProvider } from '@/shared/types.js';
 
-import { installPersistBeforeAckSocketHook } from '../im-connection-manager.service.js';
+import { installPersistBeforeAckSocketHook } from '../im-slack-transport.service.js';
 import type {
   ImOutboundEditInput,
   ImOutboundSendInput,
@@ -259,6 +259,7 @@ test('P1-2, P2-2, P2-3, P2-4: auth revocation blocks all outbound leaks, /bot ne
     imDatabasePath: ':memory:',
     skipRuntimeLock: true,
     previewThrottleMs: 15,
+    plainMessageDebounceMs: 0,
     commandRouterDeps: {
       listProviderSkills: async () => [],
       listCustomCommands: async () => [],

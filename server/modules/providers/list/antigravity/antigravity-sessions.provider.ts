@@ -1346,6 +1346,13 @@ export class AntigravitySessionsProvider implements IProviderSessions {
     return [...getAntigravityBrainRoots(), path.join(getAntigravityDataRoot(), 'conversations')];
   }
 
+  listSessionArtifactDirs(nativeSessionId: string): string[] {
+    if (!/^[a-zA-Z0-9_-]+$/.test(nativeSessionId)) {
+      return [];
+    }
+    return getAntigravityBrainRoots().map((brainRoot) => path.join(brainRoot, nativeSessionId));
+  }
+
   async measureSessionStorage(nativeSessionIds: string[]): Promise<Map<string, number>> {
     const dataRoot = getAntigravityDataRoot();
     const sizes = new Map<string, number>();

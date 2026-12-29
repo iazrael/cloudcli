@@ -1,5 +1,5 @@
 # Provider 架构与接入指南
-> 基准：131b4bdc8 / 2026-12-28
+> 基准：f6b5a525a / 2026-12-29
 > **核心文档**：改动 `server/modules/providers/**` 或 `server/shared/{types,interfaces}.ts` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 > 引用一律给"文件路径 + 符号名"，不用行号。
@@ -8,7 +8,7 @@
 
 ## 现状：六家引擎
 
-`claude | codex | cursor | opencode | zcode | antigravity`，联合类型定义在 `shared/protocol/chatEvents.ts` 的 `LLMProvider`（前后端共用同一份，见下文「线上契约」；支持会话级动态 MCP 的 Bot 协调与单 IM 渠道专属引擎子集收口于 `shared/protocol/capabilities.ts` 的 `BOT_COORDINATOR_PROVIDERS`，服务端共享契约见 `server/shared/types.ts` 的 `BotRecord` 与 `ImConnectionRow` / `ImConnectionSummary`）。注册表 `server/modules/providers/provider.registry.ts` 用 `Record<LLMProvider, IProvider>` 硬编码六家实例——漏一家直接编译报错。
+`claude | codex | cursor | opencode | zcode | antigravity`，联合类型定义在 `shared/protocol/chatEvents.ts` 的 `LLMProvider`（前后端共用同一份，见下文「线上契约」；支持会话级动态 MCP 的 Bot 协调与单 IM 渠道专属引擎子集收口于 `shared/protocol/capabilities.ts` 的 `BOT_COORDINATOR_PROVIDERS`，服务端共享契约见 `server/shared/types.ts` 的 `BotRecord`、`ImConnectionRow` / `ImConnectionSummary` 与 `ImInboundEvent` / `ImInboxRow`）。注册表 `server/modules/providers/provider.registry.ts` 用 `Record<LLMProvider, IProvider>` 硬编码六家实例——漏一家直接编译报错。
 
 每家一个目录：`server/modules/providers/list/<name>/`，由 `<name>.provider.ts` 组装各切面。claude / cursor 的 runtime 是遗留 `.js` 适配器；opencode、codex、zcode / antigravity 是 TS（含协议客户端、运行生命周期等更多切面文件）。
 
@@ -91,7 +91,7 @@ flowchart TD
 
 ## Antigravity 自动标题
 
-Antigravity 引擎写入 `conversation_summaries.db` 的原生标题多为英文。`antigravity-session-title.ts` 封装独立的 `generateAntigravitySessionTitle`，复用 `runEphemeralAgentPrompt` 的 `antigravity-oneshot` 通道（关闭 MCP、不驻留、不入侧栏、结束后清理临时存储），选择 `gemini-helium` 和独立的 `low` 档位 生成简洁中文单行标题。`antigravitySessionTitleService`（`services/antigravity-session-title.service.ts`）对外提供 `generateTitle`、进程内串行 `enqueue` 与持久化开关（`GET/PUT /api/providers/antigravity/session-titles/settings`，默认开启）。
+Antigravity 引擎写入 `conversation_summaries.db` 的原生标题多为英文。`antigravity-session-title.ts` 封装独立的 `generateAntigravitySessionTitle`，复用 `runEphemeralAgentPrompt` 的 `antigravity-oneshot` 通道（关闭 MCP、不驻留、不入侧栏、结束后清理临时存储），选择 `gemini-helium` 和独立的 `low` 档位生成简洁中文单行标题。`antigravitySessionTitleService`（`services/antigravity-session-title.service.ts`）对外提供 `generateTitle`、进程内串行 `enqueue` 与持久化开关（`GET/PUT /api/providers/antigravity/session-titles/settings`，默认开启）。
 
 正常用户回合在首条提示词通过模型校验并发出后，只要该会话尚未尝试过本地自动命名（`sessions.auto_title_status IS NULL`），`antigravity-runtime.provider.ts` 即立即异步提交命名任务与主回合并行执行，并在回合成功结束时保留一次去重兜底（首轮因中断或重启漏触发时，下一回合补跑那唯一一次）；`unattended` 与 `suppressNotifications` 回合不入队以避免递归。任务核对开关、模型可用性、状态、名称锁、归档、分支、Bot 归属与原生会话映射后，经统一入口 `sessionsDb.applySessionTitle`（`source='ai'`）原子写入本地名称（同时持久化 `auto_title_status='generated'`）并发送 `metadataOnly` 广播；从入队起 30 秒内未完成（含排队超时）或生成失败时，记录 `[AntigravityTitle]` 日志并持久化 `auto_title_status='failed'`（后续回合不再重试），同时只读查一次 agy `conversation_summaries.db` 以 `source='engine'` 立即回填已有原生标题（不受同步器水位限制）。`AntigravitySessionSynchronizer.deriveSessionName` 直接将引擎 `title` 标为 `source='engine'`，不再依赖 `titleModelAvailable` 或 `auto_title_status` 抑制同步——中文标题落地前原生 `engine` 标题可先展示，落地为 `ai` 后任何同步或异步竞态均被统一优先级（`placeholder < content < engine < ai < engine_user < user`）原子拒绝。
 
@@ -360,6 +360,7 @@ SQLite 同步器在查询工作树归属前和异步查询返回后都检查临�
 - `purgeSessions`：由引擎负责永久删除，只有回报 `deleted` 的会话才删除应用行。ZCode 用 `v4/storage/sessionData/purge`，它处理子会话树，跳过运行中和被其他会话引用产物的会话。它的引用检查会同步扫描 `part` 表，所以一轮只调用一次，一批最多 200 个。没有实现的引擎走现有的强制删除路径。
 - `measureSessionStorage`：预览时统计永久删除能释放的空间。
 - `listStorageRoots`：引擎保存会话数据的路径。上传文件只有在所有引擎的路径和 `auth.db` 里都没出现时才删除，所以新增引擎必须实现，缺了会跳过上传清理。
+- `listSessionArtifactDirs`：可选。返回单个原生会话在工作区外保存产物的目录列表，由 `sessionsService.{supportsSessionArtifactDirs,listSessionArtifactDirs}` 统一暴露给下游（如 IM 附件投递工具声明与文件读取），避免消费方硬编码具体引擎目录。
 
 ## 新增一个引擎：六步清单
 
@@ -436,7 +437,7 @@ CLI 只是挂着等输入，既不会落 transcript，也不会消耗它正在�
 `ZCODE_CREDENTIAL_SECRET` 推导）与 `enc:v2` 两代——`enc:v2:<来源>:<sha256指纹24位>:<载荷>`，
 随机 32 字节 key 存 macOS 钥匙串（服务名 `ZCode Credential Encryption`），指纹用于验钥。
 无 GUI 的服务端读不到钥匙串，改读凭据旁的 `credential-secret` 落钥文件：在 GUI 会话跑
-`scripts/zcode-stage-credential-key.mjs` 生成，桌面端重新登录后 key 可能轮换，需重跑。
+`scripts/zcode-stage-credential-key.mjs` 生成（读 `credentials.json` 的 `realpath` SHA-256 作为 `-a <account>` 精确匹配钥匙串项，超时 120s），桌面端重新登录后 key 可能轮换，需重跑。
 `oauth:linked_bigmodel` 与当前 `user_info` 的用户 id 不一致时拒绝使用；回退编码套餐
 `api-key` 时，多份账号并存也不自动挑选（读错账号比没有配额更糟）。项目定位键同时兼容
 `project-key-location:v2:*`（ZCode 4.2+）与 `project-key-location:v1:*`，同 selector
@@ -683,8 +684,10 @@ Claude、Codex 的全历史缓存按归一化结果的序列化大小、字符�
 > 统一任务执行、五表模型、`/mcp/execution` 鉴权、工作树合并清理、回调发件箱与前端监管详见 [execution.md](./execution.md)；Worker 会话在聊天界面的接线见 [chat.md](./chat.md)「本机执行 MCP 的会话」。本节仅保留五家引擎的接入差异。
 
 - 五家核心引擎（`claude`、`codex`、`zcode`、`opencode`、`antigravity`）均声明 `supportsTaskExecution = true` 与 `supportsCoordinator = true`；引擎常驻容量由 `IProviderRuntime.getExecutionMaxConcurrency` 实时读取（`AntigravityAcpSessionManager` 上限由 `CLOUDCLI_ANTIGRAVITY_ACP_MAX_RESIDENT` 控制，默认 4）。
+- 常用引擎环境变量：`CLAUDE_CLI_PATH`（覆盖 Claude CLI 可执行路径，未命中回退 SDK 内置）、`CLAUDE_TOOL_APPROVAL_TIMEOUT_MS`（Claude 工具审批等待超时，默认 `55000` ms）、`CLOUDCLI_OPENCODE_CLI`（覆盖 OpenCode CLI 可执行路径，优先于 `which opencode`）、`CLOUDCLI_ZCODE_SILENCE_TIMEOUT_MS`（ZCode 单轮静默超时毫秒数，默认 `3600000` / 1 小时）、`CLOUDCLI_ANTIGRAVITY_ACP_IDLE_MINUTES`（Antigravity ACP 常驻进程空闲回收分钟数，默认 `10`，≤0 关闭）、`CODEX_CLI_PATH` / `CLOUDCLI_CODEX_RESIDENT*`（见上文 Codex 章节）。
 - 会话身份通道（`CLOUDCLI_EXECUTION_SESSION` → `x-cloudcli-execution-session`）：Claude 走 `sdkOptions.env`；Codex 走每连接 env 并声明 `envVars: ['CLOUDCLI_EXECUTION_SESSION']`（且在 shell 命令环境中排除受管变量 `MANAGED_SESSION_SHELL_ENV_EXCLUDES`）；Antigravity 走每会话 ACP 进程 env；ZCode 经每会话 `mcpServers` 条目 env（`isolation: 'session'`）；OpenCode 为每会话另起一份带会话 ID 的桥并隐藏用户配置里的共享桥。
-- 停机确认差异：OpenCode 独立 Worker 取消仅凭引擎终态事件确认；ZCode 已取消终帧带 `aborted: true`，停止受理时拒绝并撤回遗留权限/提问卡，`turn_cancelled`/`turn.cancelled` 计为终止；Claude 错误结果以 `exitCode 1` 收尾且不触发空闲重发。
+- 各引擎总控通过同一执行桥调用 `task_ack`。共享类型 `ExecutionCallbackStatus` 的 `acknowledged` 只表示总控已处理结果。Worker 的停机确认仍由引擎提供，不能据此设置 `stopConfirmed`。
+- 停机确认与输入落盘上报差异：OpenCode 独立 Worker 取消仅凭引擎终态事件确认，在 `eventStream.connected()` 期间已中止的回合跳过 `prompt` 提交，仅 `promptAccepted` 后上报 `onUserInputPersisted(true)`；ZCode 已取消终帧带 `aborted: true`，停止受理时拒绝并撤回遗留权限/提问卡，`turn_cancelled`/`turn.cancelled` 计为终止，仅 `sendUserMessage` 获引擎确认（`promptAcknowledged`）后上报 `onUserInputPersisted(true)`；Codex 在建连/恢复期间已中止时不再入队提交，仅当 `turn/started` 绑定真实 `turnId`（非 `thread/queue/delete` 队列撤回）且非 `acceptanceUnknown` 时上报 `onUserInputPersisted(true)`；Claude 在收尾时比对会话 `.jsonl` 跑前字节偏移后是否新增非 `isMeta` 的 `user` 记录（无磁盘脚本流回退 stdin 回显/响应观察）；Antigravity 在 `session/prompt` 发出后中止时通过 `AntigravitySessionsProvider.fetchHistory` 比对跑前/跑后持久化用户消息数确认落盘；Claude 错误结果以 `exitCode 1` 收尾且不触发空闲重发。
 - `/api/agent` 与执行 MCP 共用调度层，起跑前将 `model`/`effort` 写进会话行，续跑未显式传 `effort` 时沿用会话已记录值。
 
 ## 无工具临时结构化提炼（`runEphemeralAgentPrompt`）

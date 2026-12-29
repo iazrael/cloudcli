@@ -21,6 +21,7 @@ import type {
   NormalizedMessage,
   ProviderPermissionDecision,
   ProviderRuntimeWriter,
+  RunOutcomeReason,
   SessionDynamicMcpServer,
   SideQuestion,
   SideQuestionEvent,
@@ -145,7 +146,7 @@ export type BotSessionTurnPreparation =
       botSystemPrompt?: string;
       sessionMcpServers: SessionDynamicMcpServer[];
       permissionMode?: string;
-      release(outcome?: { compacted?: boolean; successful?: boolean }): void;
+      release(outcome?: { compacted?: boolean; successful?: boolean; userInputPersisted?: boolean }): void;
     }
   | {
       allowed: false;
@@ -190,6 +191,7 @@ const CLIENT_RESERVED_RUNTIME_OPTIONS = new Set([
   'toolOutput',
   'onInputAccepted',
   'onBeforeInputAccepted',
+  'onUserInputPersisted',
   'taskContinuation',
   'taskExecutionContext',
   'taskContinuationContext',
@@ -973,6 +975,8 @@ async function dispatchRun(
   error: string | null;
   engineTurnId?: string;
   terminalStatus?: 'completed' | 'failed' | 'interrupted' | 'unknown';
+  endReason?: RunOutcomeReason | null;
+  userInputPersisted?: boolean;
 }> {
   const provider = session.provider as LLMProvider;
 
@@ -994,7 +998,7 @@ async function dispatchRun(
   let botSystemPrompt: string | undefined;
   let botSessionMcpServers: SessionDynamicMcpServer[] = [];
   let botPermissionModeOverride: string | undefined;
-  let releaseBotTurn: ((outcome?: { compacted?: boolean; successful?: boolean }) => void) | null = null;
+  let releaseBotTurn: ((outcome?: { compacted?: boolean; successful?: boolean; userInputPersisted?: boolean }) => void) | null = null;
 
   if (session.bot_id && botSessionTurnHook) {
     const rawSource = extraRuntimeOptions.botRunSource;
@@ -1174,6 +1178,8 @@ async function dispatchRun(
   };
   let deferred = false;
   let launchRevoked = false;
+  let runtimeReportedInputPersisted = false;
+  let userInputPersisted = false;
   let failure: string | null = null;
   let runtimeOutcome: unknown;
   let taskRunToken: string | null = null;
@@ -1298,6 +1304,10 @@ async function dispatchRun(
     delete runtimeOptions.onOutboundEvent;
     delete runtimeOptions.permissionCeiling;
     delete runtimeOptions.allowSlashPassthrough;
+
+    runtimeOptions.onUserInputPersisted = (persisted = true) => {
+      runtimeReportedInputPersisted = Boolean(persisted);
+    };
 
     if (typeof onInputAccepted === 'function') {
       runtimeOptions.onInputAccepted = () => {
@@ -1453,7 +1463,9 @@ async function dispatchRun(
       );
     } finally {
       const outcomeRecord = readObjectRecord(runtimeOutcome);
-      const runAborted = run.endReason === 'client_abort' || outcomeRecord?.terminalStatus === 'interrupted';
+      const runAborted = run.endReason === 'client_abort'
+        || run.endReason === 'superseded'
+        || outcomeRecord?.terminalStatus === 'interrupted';
       const scheduledCompleted = run.endReason !== 'engine_failed'
         && outcomeRecord?.terminalStatus !== 'unknown'
         && (run.endReason === 'engine_completed' || outcomeRecord?.terminalStatus === 'completed');
@@ -1464,7 +1476,17 @@ async function dispatchRun(
         && !runAborted
         && outcomeRecord?.success !== false
         && outcomeRecord?.terminalStatus !== 'failed';
-      releaseBotTurn?.({ compacted: compactedInTurn && successful, successful });
+      const hasPersistedProviderSession = Boolean(sessionsDb.getSessionById(sessionId)?.provider_session_id?.trim());
+      userInputPersisted = !deferred
+        && !launchRevoked
+        && inputAccepted
+        && hasPersistedProviderSession
+        && (runtimeReportedInputPersisted || successful);
+      releaseBotTurn?.({
+        compacted: compactedInTurn && successful,
+        successful,
+        userInputPersisted,
+      });
     }
     sessionsDb.touchSession(sessionId);
     if (executionLease) {
@@ -1473,7 +1495,9 @@ async function dispatchRun(
       const hasRemainingWork = dependencies.runtime.hasBackgroundWork(sessionId)
         || (dependencies.runtime.hasSessionWork?.(sessionId) ?? false);
       const result = readObjectRecord(runtimeOutcome);
-      const aborted = run.endReason === 'client_abort' || result?.terminalStatus === 'interrupted';
+      const aborted = run.endReason === 'client_abort'
+        || run.endReason === 'superseded'
+        || result?.terminalStatus === 'interrupted';
       const succeeded = run.endReason === 'engine_completed' && result?.success !== false
         && result?.terminalStatus !== 'failed' && result?.terminalStatus !== 'unknown';
       void leaseToSettle.settle({
@@ -1491,7 +1515,7 @@ async function dispatchRun(
     return { started: false, ...(deferred ? { busy: true } : {}), error: failure ?? 'The engine did not accept the input.' };
   }
   const outcome = readObjectRecord(runtimeOutcome);
-  const terminalStatus = outcome?.terminalStatus;
+  const terminalStatus = run.endReason === 'superseded' ? 'interrupted' : outcome?.terminalStatus;
   if (extraRuntimeOptions.taskContinuation && outcome?.busy === true && !outcome.engineTurnId) {
     return { started: false, busy: true, error: 'The engine is busy; the tool result has not been submitted.' };
   }
@@ -1503,6 +1527,8 @@ async function dispatchRun(
       || terminalStatus === 'interrupted' || terminalStatus === 'unknown'
       ? { terminalStatus }
       : {}),
+    endReason: run.endReason,
+    userInputPersisted,
   };
 }
 
@@ -1891,6 +1917,8 @@ export async function runDetachedChatTurn(
     suppressNotifications?: boolean;
     /** Entry channel for Bot single-flight tracking and wakeup context assembly. */
     botRunSource?: BotRunSource;
+    /** Server-only session-scoped dynamic MCP servers, never accepted from client options. */
+    sessionMcpServers?: SessionDynamicMcpServer[];
     /** Pre-acquired per-Bot single-flight token when the caller (e.g. scheduled dispatcher) owns the lease. */
     botRunToken?: string;
     /** Explicit remote permission ceiling for IM turns (never trusts stored Web session mode). */
@@ -1927,6 +1955,8 @@ export async function runDetachedChatTurn(
   error: string | null;
   engineTurnId?: string;
   terminalStatus?: 'completed' | 'failed' | 'interrupted' | 'unknown';
+  endReason?: RunOutcomeReason | null;
+  userInputPersisted?: boolean;
 }> {
   const session = sessionsDb.getSessionById(input.sessionId);
   if (!session) {
@@ -1990,6 +2020,7 @@ export async function runDetachedChatTurn(
       ...(typeof input.residentBetweenTurns === 'boolean' ? { residentBetweenTurns: input.residentBetweenTurns } : {}),
       ...(input.suppressNotifications === true ? { suppressNotifications: true } : {}),
       ...(input.botRunSource ? { botRunSource: input.botRunSource } : {}),
+      ...(input.sessionMcpServers?.length ? { sessionMcpServers: input.sessionMcpServers } : {}),
       ...(input.botRunToken ? { botRunToken: input.botRunToken } : {}),
       ...(input.permissionCeiling ? { permissionCeiling: input.permissionCeiling } : {}),
       ...(input.allowSlashPassthrough === true ? { allowSlashPassthrough: true } : {}),
@@ -2005,9 +2036,10 @@ export async function runDetachedChatTurn(
 }
 
 /**
- * Aborts an active detached chat turn (e.g. triggered by IM `/stop`) through the
- * gateway so `chatRunRegistry` settles with `client_abort` and never terminates
- * an unrelated run started by another channel (such as the Web composer).
+ * Aborts an active detached chat turn (e.g. triggered by IM `/stop` or phase-aware
+ * message replacement) through the gateway so `chatRunRegistry` settles with
+ * `client_abort` (default) or `superseded` and never terminates an unrelated run
+ * started by another channel (such as the Web composer).
  *
  * Consumers: `server/modules/im-channels/` via `server/modules/websocket/index.ts`.
  */
@@ -2015,6 +2047,7 @@ export async function abortDetachedChatTurn(
   input: {
     sessionId: string;
     expectedRunId?: string;
+    reason?: 'client_abort' | 'superseded';
   },
   dependencies: ChatWebSocketDependencies,
 ): Promise<{
@@ -2037,7 +2070,7 @@ export async function abortDetachedChatTurn(
   chatRunRegistry.completeRunIfCurrent(run, {
     exitCode: 0,
     aborted: true,
-    reason: 'client_abort',
+    reason: input.reason ?? 'client_abort',
   });
   return { aborted: true };
 }
