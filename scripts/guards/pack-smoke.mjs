@@ -109,7 +109,9 @@ try {
   await Promise.all([writeFile(path.join(consumer, 'package.json'), JSON.stringify(app)),
   writeFile(path.join(consumer, 'package-lock.json'), JSON.stringify(lock))]);
   npm(['ci', '--omit=dev', '--no-fund', '--no-audit'], consumer, true);
-  const credentials = { username: 'packsmoke', password: randomBytes(18).toString('hex') };
+  const fixtureBytes = await readFile(new URL('./fixture.pack.json', import.meta.url));
+  const fixture = JSON.parse(fixtureBytes);
+  const credentials = { username: fixture.username, password: randomBytes(18).toString('hex') };
   const post = (base, route) => req(base, route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(credentials) });
   const contract = {};
   await withServer(async base => {
@@ -124,11 +126,11 @@ try {
       await response.body?.cancel();
     }
     assert.equal(contract.freshNeedsSetup = (await (await req(base, '/api/auth/status')).json()).needsSetup, true);
-    assert.equal(contract.anonymousStatus = (await req(base, '/api/auth/user')).status, 401);
+    assert.equal(contract.anonymousStatus = (await req(base, fixture.protectedRoute)).status, 401);
     const registration = await post(base, '/api/auth/register');
     assert(registration.ok); contract.registrationStatus = registration.status;
     const { token } = await registration.json(); assert(token);
-    const self = await req(base, '/api/auth/user', { headers: { authorization: 'Bearer ' + token } });
+    const self = await req(base, fixture.protectedRoute, { headers: { authorization: 'Bearer ' + token } });
     assert.equal(self.status, 200);
     contract.userFields = Object.keys(await self.json()).sort();
     await socket(base, token); contract.websocket = 'accepted';
@@ -142,7 +144,7 @@ try {
     const harness = digest(await readFile(fileURLToPath(import.meta.url)));
     const report = { schema: 1, sha, env: { machine: digest(hostname() + ':' + cpus()[0].model), os: process.platform + '-' + release(),
       node: process.version + '-' + process.arch, browser: 'node-fetch-and-websocket', mode: 'npm-tgz-cold-restart',
-      seed: 'fresh-single-account', fixtureManifestSHA256: digest('packsmoke:v1:fresh-register-restart'), harnessSHA256: harness },
+      seed: fixture.case, fixtureManifestSHA256: digest(fixtureBytes), harnessSHA256: harness },
       failures: [], unexpectedSkips: [], contracts: { 'published-cli': digest(JSON.stringify(contract)) },
       metrics: { 'npm-unpacked.bytes': tar.unpackedSize }, observations: { contract, archiveBytes: tar.size, packageFiles: tar.entryCount } };
     await writeFile(values.report, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });

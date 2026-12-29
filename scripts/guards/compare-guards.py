@@ -2,7 +2,7 @@
 """Compare two contract/benchmark JSON files to a separately reviewed JSON policy.
 No network, third-party dependencies, or reads of repo/user config. See guardrails.md.
 Exit 0=meets gates, 1=regression, 2=invalid/inconclusive (do not merge)."""
-import argparse, hashlib, json, math, random, re, statistics, sys
+import argparse, json, math, random, re, statistics, sys
 
 def check(x, msg):
     if not x: raise ValueError(msg)
@@ -20,16 +20,20 @@ def read_json(path):
         return d
     with open(path, encoding='utf-8') as f: return json.load(f,object_pairs_hook=nodups)
 
-def compare(rule, a, b):
+def compare(rule, a, b, candidate_sha):
     check(all(isinstance(i,dict) and i.get('schema')==1 for i in (rule,a,b)), 'expected schema 1')
     check(all(isinstance(i.get('sha'),str) and re.fullmatch('[a-f0-9]{40}',i['sha']) for i in (a,b)), 'invalid commit SHA')
+    check(isinstance(candidate_sha,str) and re.fullmatch('[a-f0-9]{40}',candidate_sha), 'invalid trusted candidate SHA')
+    check(b['sha']==candidate_sha, 'candidate report is not the expected revision')
     check(a['sha']!=b['sha'], 'identical commits cannot verify a candidate')
     check(a.get('sha')==rule.get('baseSHA'), 'base SHA differs from frozen policy')
     check(mapping(a.get('env')) and a['env']==b.get('env'), 'A/B environment or fixtures differ')
     for k in ('machine','os','node','browser','fixtureManifestSHA256','harnessSHA256','mode','seed'):
         check(isinstance(a['env'].get(k),str) and a['env'][k].strip(), 'missing env.'+k)
     for k in ('fixtureManifestSHA256','harnessSHA256'):
-        check(re.fullmatch('[a-f0-9]{64}',a['env'][k]), 'invalid env.'+k)
+        expected=rule.get(k)
+        check(isinstance(expected,str) and re.fullmatch('[a-f0-9]{64}',expected), 'policy must pin '+k)
+        check(a['env'][k]==expected, 'report does not match pinned '+k)
     contracts=rule.get('contracts')
     check(isinstance(contracts,list) and contracts and all(isinstance(x,str) and x for x in contracts)
           and len(contracts)==len(set(contracts)), 'invalid contract requirements')
@@ -72,9 +76,10 @@ def compare(rule, a, b):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     for n in ('policy','base','candidate'): parser.add_argument(n)
+    parser.add_argument('--candidate-sha',required=True,help='expected commit from trusted git/CI checkout; never read it from the report')
     args=parser.parse_args()
     try:
-        result,report=compare(*[read_json(x) for x in (args.policy,args.base,args.candidate)])
+        result,report=compare(*[read_json(x) for x in (args.policy,args.base,args.candidate)], args.candidate_sha)
     except (ValueError,KeyError,TypeError,AttributeError,OSError,OverflowError,IndexError) as e:
         result,report=2,{'verdict':'INVALID','error':str(e)}
     print(json.dumps(report,ensure_ascii=False,indent=2)); sys.exit(result)
