@@ -552,7 +552,7 @@ test('GET /api/im-channels/health keeps backward compatibility, supports ?includ
     });
     await imModule.connectionManager.startConnection(conn.connection_id);
 
-    // Inbound event accepted + duplicate ignored + batch merge via router/db
+    // Inbound event accepted + duplicate ignored + 2 awaiting_instruction file batches absorbed by a text message
     await imModule.conversationRouter.handleInboundEvent({
       platform: 'slack',
       connectionId: conn.connection_id,
@@ -563,6 +563,54 @@ test('GET /api/im-channels/health keeps backward compatibility, supports ?includ
       messageTs: '100.1',
       externalUserId: 'U_OWNER',
       text: 'first msg',
+      isDM: true,
+      isSelf: false,
+      isSystemChange: false,
+    });
+    await imModule.conversationRouter.handleInboundEvent({
+      platform: 'slack',
+      connectionId: conn.connection_id,
+      workspaceId: 'T',
+      channelId: 'D1',
+      replyThreadTs: null,
+      eventId: 'ev-file-1',
+      messageTs: '100.2',
+      externalUserId: 'U_OWNER',
+      text: '[文件 1]',
+      hasInstruction: false,
+      hasFileAttachment: true,
+      attachmentCount: 1,
+      isDM: true,
+      isSelf: false,
+      isSystemChange: false,
+    });
+    await imModule.conversationRouter.handleInboundEvent({
+      platform: 'slack',
+      connectionId: conn.connection_id,
+      workspaceId: 'T',
+      channelId: 'D1',
+      replyThreadTs: null,
+      eventId: 'ev-file-2',
+      messageTs: '100.3',
+      externalUserId: 'U_OWNER',
+      text: '[文件 1]',
+      hasInstruction: false,
+      hasFileAttachment: true,
+      attachmentCount: 1,
+      isDM: true,
+      isSelf: false,
+      isSystemChange: false,
+    });
+    await imModule.conversationRouter.handleInboundEvent({
+      platform: 'slack',
+      connectionId: conn.connection_id,
+      workspaceId: 'T',
+      channelId: 'D1',
+      replyThreadTs: null,
+      eventId: 'ev-absorb-text',
+      messageTs: '100.4',
+      externalUserId: 'U_OWNER',
+      text: 'please summarize both files',
       isDM: true,
       isSelf: false,
       isSystemChange: false,
@@ -595,7 +643,10 @@ test('GET /api/im-channels/health keeps backward compatibility, supports ?includ
     assert.equal(ownerBody.health.autoConnectEnabled, false);
     assert.equal(ownerBody.metrics.realtime.byConnection.length, 1);
     assert.equal(ownerBody.metrics.realtime.byConnection[0]?.displayName, 'Owner Slack');
-    assert.equal(ownerBody.metrics.windows['1h'].inboxAccepted, 1);
+    // 1 plain + 2 awaiting_instruction files + 1 absorbing text = 4 accepted, 2 merged (coalesceRate = 0.5 <= 1)
+    assert.equal(ownerBody.metrics.windows['1h'].inboxAccepted, 4);
+    assert.equal(ownerBody.metrics.windows['1h'].inboxMerged, 2);
+    assert.equal(ownerBody.metrics.windows['1h'].coalesceRate, 0.5);
     assert.equal(ownerBody.metrics.windows['1h'].outboxAttempts, 1);
     assert.equal(ownerBody.metrics.windows['1h'].outboxRateLimited, 1);
     assert.equal(ownerBody.metrics.windows['1h'].outboxRetries, 1);

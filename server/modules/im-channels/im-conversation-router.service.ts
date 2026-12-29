@@ -662,6 +662,7 @@ export function createImConversationRouter(dependencies: {
         if (!inserted) {
           return { accepted: false, reason: 'duplicate_event', inboxId: row.inbox_id };
         }
+        dependencies.metrics?.recordInboxAccepted(row.connection_id, row.bot_id);
         reactReceivedBestEffort(connection.connection_id, event);
         dependencies.dispatcher.onAwaitingInstructionAccepted(row);
         return { accepted: true, reason: 'awaiting_instruction', inboxId: row.inbox_id };
