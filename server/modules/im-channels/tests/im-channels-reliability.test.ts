@@ -32,7 +32,7 @@ import {
 import { setBotSessionTurnHook } from '@/modules/websocket/index.js';
 import type { AnyRecord, LLMProvider } from '@/shared/types.js';
 
-import { installPersistBeforeAckSocketHook } from '../im-connection-manager.service.js';
+import { installPersistBeforeAckSocketHook } from '../im-slack-transport.service.js';
 import type {
   ImOutboundEditInput,
   ImOutboundSendInput,

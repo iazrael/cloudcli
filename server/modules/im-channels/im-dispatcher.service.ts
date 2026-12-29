@@ -12,8 +12,8 @@
  * - Cross-DB orphan session guard: rolls back newly created Bot sessions if
  *   persisting `im_conversations` fails.
  * - Aggregates visible main-timeline assistant text by `outbound.id`, emits
- *   approval & `bot_profile_propose` notices, chunks Slack replies and keeps each
- *   Weixin reply in one outbox row for the adapter's ordered delivery receipts.
+ *   approval & `bot_profile_propose` notices, and chunks replies according to
+ *   each platform driver's declared `finalReplyChunking` capability.
  *
  * Consumers: `server/modules/im-channels/index.ts` and module tests.
  */
@@ -31,22 +31,22 @@ import {
 } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
 import type { ImConnectionRow, ImInboxRow, NormalizedMessage } from '@/shared/types.js';
-import { hasVisibleText, resolveImConnectionModelTarget } from '@/shared/utils.js';
+import { collectImInboxSourceKeys, hasVisibleText, resolveImConnectionModelTarget } from '@/shared/utils.js';
 
 import type { ImCommandRouter } from './im-command-router.service.js';
 import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
 import { splitReadableMessage } from './im-message-segments.js';
 import { createImMcp } from './im-mcp.service.js';
+import { getImPlatformDriver } from './im-platform-registry.service.js';
 
-const SLACK_SAFE_CHUNK_CHARS = 3500;
+const IM_DEFAULT_SAFE_CHUNK_CHARS = 3500;
 /**
- * Reading-friendly segment bounds for Slack replies and `/btw` answers (both IM
- * platforms): larger than the Weixin phone-bubble limits, far below the old
- * 3500-char wall. Hard cap stays `SLACK_SAFE_CHUNK_CHARS`.
+ * Reading-friendly segment bounds for dispatcher-chunked IM replies and `/btw`
+ * answers: larger than phone-bubble limits, far below the 3500-char hard cap.
  * Consumers: `im-dispatcher.service.ts` and `im-conversation-router.service.ts`.
  */
-export const SLACK_SEGMENT_LIMITS = { min: 200, target: 1000, max: SLACK_SAFE_CHUNK_CHARS };
+export const IM_DEFAULT_SEGMENT_LIMITS = { min: 200, target: 1000, max: IM_DEFAULT_SAFE_CHUNK_CHARS };
 const OUTBOX_MAX_ATTEMPTS = 8;
 const OUTBOX_POLL_INTERVAL_MS = 2000;
 const INBOX_SWEEP_INTERVAL_MS = 3000;
@@ -54,10 +54,10 @@ const DEFAULT_PREVIEW_THROTTLE_MS = 1500;
 const DEFAULT_INTERRUPT_COOLDOWN_MS = 1000;
 const DEFAULT_MAX_AUTO_INTERRUPTS = 3;
 const COALESCE_BOUNCE_REASON = 'COALESCE_WITH_NEWER_MESSAGE';
-const WEIXIN_INBOUND_MAX_ATTACHMENTS = 20;
-const WEIXIN_PROGRESS_MIN_CHARS = 20;
-const WEIXIN_PROGRESS_MIN_INTERVAL_MS = 10_000;
-const WEIXIN_PROGRESS_MAX_MESSAGES = 4;
+const INBOUND_MAX_ATTACHMENTS = 20;
+const BARRIER_PROGRESS_MIN_CHARS = 20;
+const BARRIER_PROGRESS_MIN_INTERVAL_MS = 10_000;
+const BARRIER_PROGRESS_MAX_MESSAGES = 4;
 const RETENTION_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 type ActiveImTurn = {
@@ -67,6 +67,7 @@ type ActiveImTurn = {
   runId: string | null;
   principalUserId: number;
   configVersion: number;
+  coalesceBarrier: number;
   engineLaunched: boolean;
   /** True once the turn enters tool execution, approval, progress emission, or tool outbound delivery. */
   hasEnteredExecution: boolean;
@@ -80,24 +81,89 @@ function makeConversationKey(connectionId: string, canonicalThreadKey: string): 
   return `${connectionId}:${canonicalThreadKey}`;
 }
 
-function collectSourceKeys(row: ImInboxRow): string[] {
-  const keys: string[] = [];
-  if (row.source_message_ts) {
-    keys.push(row.source_message_ts);
-  }
-  if (row.merged_source_keys_json) {
-    try {
-      const parsed: unknown = JSON.parse(row.merged_source_keys_json);
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          if (typeof item === 'string' && item) keys.push(item);
-        }
-      }
-    } catch {
-      console.warn('[ImDispatcher] Malformed merged_source_keys_json.');
+/**
+ * Centralizes per-conversation turn tracking, phase-aware supersede state,
+ * auto-interrupt counters, and cooldown timers so normal settlement, `/stop`,
+ * and shutdown always transition interrupt state consistently.
+ */
+function createTurnInterruptTracker() {
+  const activeTurns = new Map<string, ActiveImTurn>();
+  const supersededInboxIds = new Set<string>();
+  const pendingSupersededCounts = new Map<string, number>();
+  const cooldownTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const clearCooldown = (convKey: string): void => {
+    const timer = cooldownTimers.get(convKey);
+    if (timer) {
+      clearTimeout(timer);
+      cooldownTimers.delete(convKey);
     }
-  }
-  return Array.from(new Set(keys));
+  };
+
+  return {
+    get: (convKey: string): ActiveImTurn | undefined => activeTurns.get(convKey),
+    has: (convKey: string): boolean => activeTurns.has(convKey),
+    getPendingSupersededCount: (convKey: string): number => pendingSupersededCounts.get(convKey) ?? 0,
+    register(convKey: string, turn: ActiveImTurn): void {
+      activeTurns.set(convKey, turn);
+    },
+    unregister(convKey: string, inboxId: string): void {
+      clearCooldown(convKey);
+      if (activeTurns.get(convKey)?.inboxId === inboxId) {
+        activeTurns.delete(convKey);
+      }
+    },
+    scheduleCooldown(convKey: string, delayMs: number, onReady: () => void): void {
+      if (cooldownTimers.has(convKey)) return;
+      const timer = setTimeout(() => {
+        cooldownTimers.delete(convKey);
+        onReady();
+      }, Math.max(0, delayMs));
+      timer.unref?.();
+      cooldownTimers.set(convKey, timer);
+    },
+    clearCooldown,
+    beginSupersede(turn: ActiveImTurn): void {
+      turn.abortInFlight = true;
+      supersededInboxIds.add(turn.inboxId);
+    },
+    finishSupersede(convKey: string, turn: ActiveImTurn, aborted: boolean): void {
+      if (aborted) {
+        clearCooldown(convKey);
+        // Only carry the auto-interrupt count forward if this supersede wasn't overridden by /stop.
+        if (supersededInboxIds.has(turn.inboxId)) {
+          pendingSupersededCounts.set(convKey, turn.supersededCount + 1);
+        }
+      } else {
+        supersededInboxIds.delete(turn.inboxId);
+        turn.abortInFlight = false;
+      }
+    },
+    consumeSuperseded(inboxId: string): boolean {
+      return supersededInboxIds.delete(inboxId);
+    },
+    clearTurnOutcome(convKey: string, inboxId: string): void {
+      supersededInboxIds.delete(inboxId);
+      pendingSupersededCounts.delete(convKey);
+    },
+    resetForStop(convKey: string): void {
+      clearCooldown(convKey);
+      pendingSupersededCounts.delete(convKey);
+      const current = activeTurns.get(convKey);
+      if (current) {
+        supersededInboxIds.delete(current.inboxId);
+      }
+    },
+    clearAll(): void {
+      for (const timer of cooldownTimers.values()) {
+        clearTimeout(timer);
+      }
+      cooldownTimers.clear();
+      activeTurns.clear();
+      supersededInboxIds.clear();
+      pendingSupersededCounts.clear();
+    },
+  };
 }
 
 const APPROVAL_SUMMARY_MAX_CHARS = 160;
@@ -423,10 +489,7 @@ export function createImDispatcher(dependencies: {
   const interruptCooldownMs = dependencies.interruptCooldownMs ?? DEFAULT_INTERRUPT_COOLDOWN_MS;
   const maxAutoInterrupts = dependencies.maxAutoInterrupts ?? DEFAULT_MAX_AUTO_INTERRUPTS;
   const activeBotDispatchers = new Set<string>();
-  const activeTurns = new Map<string, ActiveImTurn>();
-  const supersededInboxIds = new Set<string>();
-  const pendingSupersededCounts = new Map<string, number>();
-  const cooldownTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const turnInterrupts = createTurnInterruptTracker();
   let outboxRunning = false;
   let outboxTimer: ReturnType<typeof setInterval> | null = null;
   let inboxSweepTimer: ReturnType<typeof setInterval> | null = null;
@@ -436,11 +499,47 @@ export function createImDispatcher(dependencies: {
   let stopped = false;
   const imMcp = createImMcp();
 
-  const clearCooldownTimer = (convKey: string): void => {
-    const timer = cooldownTimers.get(convKey);
-    if (timer) {
-      clearTimeout(timer);
-      cooldownTimers.delete(convKey);
+  const sweepAwaitingInstructionReminders = (): void => {
+    if (stopped || !dependencies.db.isHealthy()) {
+      return;
+    }
+    const activeConnectionIds = dependencies.connectionManager.listActiveConnectionIds();
+    if (activeConnectionIds.length === 0) {
+      return;
+    }
+    const dueRows = dependencies.db.claimDueAwaitingInstructionReminders(activeConnectionIds);
+    for (const row of dueRows) {
+      const auth = isUserAuthorizedForDelivery(
+        row.connection_id,
+        row.external_user_id,
+        row.principal_user_id,
+      );
+      if (!auth.ok || auth.connection.config_version !== row.config_version_at_accept) {
+        continue;
+      }
+      const existingConv = dependencies.db.getConversationByKey(
+        row.connection_id,
+        row.canonical_thread_key,
+      );
+      const activeSessionId = existingConv?.status === 'active' ? existingConv.session_id : null;
+      if ((row.session_id ?? null) !== activeSessionId) {
+        continue;
+      }
+      void dependencies.connectionManager
+        .postMessage(row.connection_id, {
+          channelId: row.channel_id,
+          threadTs: row.reply_thread_ts,
+          markdown: '已收到文件。你想让我怎么处理？请发一条文字说明。',
+          sendId: `files:${row.inbox_id}`,
+        })
+        .then((res) => {
+          if (!res.ok) {
+            console.warn('[ImDispatcher] Could not deliver awaiting-instruction reminder:', res.error);
+          }
+        })
+        .catch(() => {
+          console.warn('[ImDispatcher] Could not deliver awaiting-instruction reminder.');
+        });
     }
   };
 
@@ -462,6 +561,7 @@ export function createImDispatcher(dependencies: {
       if (stopped || !dependencies.db.isHealthy()) {
         return;
       }
+      sweepAwaitingInstructionReminders();
       for (const botId of dependencies.db.listBotIdsWithQueuedInbox()) {
         poke(botId);
       }
@@ -523,24 +623,24 @@ export function createImDispatcher(dependencies: {
     if (!bot || bot.status !== 'active') {
       return { ok: false, reason: 'Bot is inactive.' };
     }
-    if (connection.platform === 'weixin') {
-      const project = projectsDb.getProjectPath(bot.projectPath);
-      if (!externalUserId || principalUserId === null || !project || project.isArchived) {
-        return {ok:false,reason:'Weixin identity or active project is missing.'};
-      }
+    const caps = getImPlatformDriver(connection.platform)?.capabilities;
+    if (!caps) {
+      return { ok: false, reason: 'Unsupported IM platform.' };
     }
-    if (externalUserId) {
-      const binding = dependencies.db.findActiveBinding(
-        connection.connection_id,
-        connection.workspace_id,
-        externalUserId,
-      );
-      if (!binding || (principalUserId !== null && binding.principal_user_id !== principalUserId)) {
-        return { ok: false, reason: 'External user authorization was revoked.' };
-      }
-      if (!userDb.getUserById(binding.principal_user_id)) {
-        return { ok: false, reason: 'CloudCLI user account is inactive.' };
-      }
+    const project = projectsDb.getProjectPath(bot.projectPath);
+    if (!externalUserId || principalUserId === null || !project || project.isArchived) {
+      return { ok: false, reason: 'IM identity or active project is missing.' };
+    }
+    const binding = dependencies.db.findActiveBinding(
+      connection.connection_id,
+      connection.workspace_id,
+      externalUserId,
+    );
+    if (!binding || binding.principal_user_id !== principalUserId) {
+      return { ok: false, reason: 'External user authorization was revoked.' };
+    }
+    if (!userDb.getUserById(binding.principal_user_id)) {
+      return { ok: false, reason: 'CloudCLI user account is inactive.' };
     }
     return { ok: true, connection };
   };
@@ -652,19 +752,18 @@ export function createImDispatcher(dependencies: {
         }
         let anyProgressed = false;
         for (const item of batch) {
-          const parentInbox = (!item.external_user_id && !item.inbox_id.startsWith('ctrl_'))
-            ? dependencies.db.getInboxById(item.inbox_id)
-            : null;
+          const isControlReply = item.inbox_id.startsWith('ctrl_');
+          const parentInbox = isControlReply ? null : dependencies.db.getInboxById(item.inbox_id);
           const externalUserId = item.external_user_id ?? parentInbox?.external_user_id ?? null;
           const principalUserId = item.principal_user_id ?? parentInbox?.principal_user_id ?? null;
 
           // Legacy synthetic replies have no parent inbox from which to recover the recipient.
-          if (item.inbox_id.startsWith('ctrl_') && (!externalUserId || principalUserId === null)) {
+          if (isControlReply && (!externalUserId || principalUserId === null)) {
             dependencies.db.cancelOutboxItem(item.outbox_id, 'Missing control reply identity.');
             anyProgressed = true;
             continue;
           }
-          // Re-verify connection, Bot, and external user authorization before every delivery (P1-2).
+          // Re-verify connection, Bot, active project, and external user authorization before every delivery (P1-2).
           const authCheck = isUserAuthorizedForDelivery(
             item.connection_id,
             externalUserId,
@@ -676,23 +775,35 @@ export function createImDispatcher(dependencies: {
             continue;
           }
 
-          // Control replies (`ctrl_`) have no parent inbox row; their recipient identity
-          // was stored on the row itself and re-verified by isUserAuthorizedForDelivery above.
-          if ((authCheck.connection.platform === 'weixin' || item.segment_key.startsWith('tool:')) && !item.inbox_id.startsWith('ctrl_')) {
-            const inbox = parentInbox ?? dependencies.db.getInboxById(item.inbox_id);
+          // Control replies (`ctrl_`) have no parent inbox row; all turn-bound outbox deliveries
+          // share the same config_version, thread/channel, recipient, and active-session fence.
+          const deliveryCaps = getImPlatformDriver(authCheck.connection.platform)?.capabilities;
+          if (!isControlReply) {
+            const inbox = parentInbox;
             const session = inbox?.session_id ? sessionsDb.getSessionById(inbox.session_id) : null;
             if (item.segment_key.startsWith('tool:') && inbox) {
-              const current = dependencies.db.getConversationByKey(inbox.connection_id,inbox.canonical_thread_key);
+              const current = dependencies.db.getConversationByKey(inbox.connection_id, inbox.canonical_thread_key);
               if (!session || current?.status !== 'active' || current.session_id !== inbox.session_id || item.run_id !== inbox.run_id) {
-                dependencies.db.cancelOutboxItem(item.outbox_id,'IM conversation changed.');
+                dependencies.db.cancelOutboxItem(item.outbox_id, 'IM conversation changed.');
                 anyProgressed = true;
                 continue;
               }
             }
-            if (item.target_message_ts || !inbox || inbox.config_version_at_accept !== authCheck.connection.config_version
-              || inbox.reply_thread_ts !== item.thread_ts || inbox.bot_id !== authCheck.connection.bot_id || inbox.channel_id !== item.channel_id
-              || inbox.external_user_id !== externalUserId || inbox.principal_user_id !== principalUserId
-              || (inbox.session_id && (!session || session.isArchived || session.bot_id !== inbox.bot_id))) {
+            const allowPreviewOverwrite = Boolean(
+              deliveryCaps?.streamingPreview
+              && (item.segment_key === 'final:0' || item.segment_key === 'terminal_notice'),
+            );
+            if (
+              (item.target_message_ts && !allowPreviewOverwrite)
+              || !inbox
+              || inbox.config_version_at_accept !== authCheck.connection.config_version
+              || inbox.reply_thread_ts !== item.thread_ts
+              || inbox.bot_id !== authCheck.connection.bot_id
+              || inbox.channel_id !== item.channel_id
+              || inbox.external_user_id !== externalUserId
+              || inbox.principal_user_id !== principalUserId
+              || (inbox.session_id && (!session || session.isArchived || session.bot_id !== inbox.bot_id))
+            ) {
               dependencies.db.cancelOutboxItem(item.outbox_id, 'IM authorization or session changed.');
               anyProgressed = true;
               continue;
@@ -716,9 +827,8 @@ export function createImDispatcher(dependencies: {
                 channelId: item.channel_id,
                 threadTs: item.thread_ts,
                 markdown: item.content_markdown,
-                ...(authCheck.connection.platform === 'weixin' ? {sendId:item.outbox_id} : {}),
-                ...(snapshot ? {attachment:JSON.parse(snapshot)} : {}),
-                ...(item.segment_key === 'final:weixin-files' ? {weixinFilesKey:item.inbox_id} : {}),
+                sendId: item.outbox_id,
+                ...(snapshot ? { attachment: JSON.parse(snapshot) } : {}),
               });
 
           if (result.ok) {
@@ -763,10 +873,10 @@ export function createImDispatcher(dependencies: {
   };
 
   const handleIncomingDuringActiveTurn = async (convKey: string, incomingRow: ImInboxRow): Promise<void> => {
-    if (stopped || !dependencies.db.isHealthy() || incomingRow.allow_slash_passthrough === 1) {
+    if (stopped || !dependencies.db.isHealthy() || incomingRow.coalesce_barrier === 1) {
       return;
     }
-    const activeTurn = activeTurns.get(convKey);
+    const activeTurn = turnInterrupts.get(convKey);
     if (!activeTurn) {
       scheduleNextDispatchWakeup();
       if (incomingRow.dispatch_after <= Date.now()) {
@@ -775,15 +885,17 @@ export function createImDispatcher(dependencies: {
       return;
     }
     if (
-      activeTurn.botId !== incomingRow.bot_id
+      activeTurn.coalesceBarrier !== 0
+      || activeTurn.botId !== incomingRow.bot_id
       || activeTurn.principalUserId !== incomingRow.principal_user_id
       || activeTurn.configVersion !== incomingRow.config_version_at_accept
     ) {
+      scheduleNextDispatchWakeup();
       return;
     }
     if (!activeTurn.engineLaunched) {
-      // `onBeforeEngineLaunch` checks `hasLaterQueuedPlainMessage` in queue order
-      // and bounces the unlaunched turn back to queue only if no barrier intervenes.
+      // `onBeforeEngineLaunch` checks `hasLaterQueuedPlainMessage` with shared batch limits
+      // and bounces the unlaunched turn back to queue only if the next row can coalesce.
       if (
         dependencies.db.hasLaterQueuedPlainMessage(
           incomingRow.connection_id,
@@ -791,9 +903,13 @@ export function createImDispatcher(dependencies: {
           activeTurn.inboxId,
           activeTurn.principalUserId,
           activeTurn.configVersion,
+          Date.now(),
+          { forBatchCoalesce: true },
         )
       ) {
         dependencies.db.clearPendingDispatchAfter(incomingRow.connection_id, incomingRow.canonical_thread_key);
+      } else {
+        scheduleNextDispatchWakeup();
       }
       return;
     }
@@ -832,9 +948,11 @@ export function createImDispatcher(dependencies: {
         activeTurn.configVersion,
       )
     ) {
+      scheduleNextDispatchWakeup();
       return;
     }
     if (activeTurn.abortInFlight) {
+      dependencies.db.clearPendingDispatchAfter(incomingRow.connection_id, incomingRow.canonical_thread_key);
       return;
     }
     if (activeTurn.supersededCount >= maxAutoInterrupts) {
@@ -842,35 +960,30 @@ export function createImDispatcher(dependencies: {
       return;
     }
     if (!activeTurn.runId) {
+      scheduleNextDispatchWakeup();
       return;
     }
     const elapsed = Date.now() - activeTurn.startedAt;
     if (elapsed < interruptCooldownMs) {
-      if (!cooldownTimers.has(convKey)) {
-        const timer = setTimeout(() => {
-          cooldownTimers.delete(convKey);
-          if (stopped || !dependencies.db.isHealthy()) {
-            return;
-          }
-          const latest = dependencies.db.hasLaterQueuedPlainMessage(
-            incomingRow.connection_id,
-            incomingRow.canonical_thread_key,
-            activeTurn.inboxId,
-            activeTurn.principalUserId,
-            activeTurn.configVersion,
-          );
-          if (latest) {
-            void handleIncomingDuringActiveTurn(convKey, latest);
-          }
-        }, Math.max(0, interruptCooldownMs - elapsed));
-        timer.unref?.();
-        cooldownTimers.set(convKey, timer);
-      }
+      turnInterrupts.scheduleCooldown(convKey, interruptCooldownMs - elapsed, () => {
+        if (stopped || !dependencies.db.isHealthy()) {
+          return;
+        }
+        const latest = dependencies.db.hasLaterQueuedPlainMessage(
+          incomingRow.connection_id,
+          incomingRow.canonical_thread_key,
+          activeTurn.inboxId,
+          activeTurn.principalUserId,
+          activeTurn.configVersion,
+        );
+        if (latest) {
+          void handleIncomingDuringActiveTurn(convKey, latest);
+        }
+      });
       return;
     }
 
-    activeTurn.abortInFlight = true;
-    supersededInboxIds.add(activeTurn.inboxId);
+    turnInterrupts.beginSupersede(activeTurn);
     let aborted = false;
     try {
       const abortResult = await abortDetachedChatTurn(
@@ -882,21 +995,11 @@ export function createImDispatcher(dependencies: {
       console.warn('[ImDispatcher] Phase-aware auto-interrupt failed:', error);
     }
     if (stopped || !dependencies.db.isHealthy()) {
-      supersededInboxIds.delete(activeTurn.inboxId);
+      turnInterrupts.consumeSuperseded(activeTurn.inboxId);
       return;
     }
-    if (aborted) {
-      clearCooldownTimer(convKey);
-      // Only carry the auto-interrupt count forward if this supersede wasn't overridden by /stop.
-      if (supersededInboxIds.has(activeTurn.inboxId)) {
-        pendingSupersededCounts.set(convKey, activeTurn.supersededCount + 1);
-      }
-      dependencies.db.clearPendingDispatchAfter(incomingRow.connection_id, incomingRow.canonical_thread_key);
-    } else {
-      supersededInboxIds.delete(activeTurn.inboxId);
-      activeTurn.abortInFlight = false;
-      dependencies.db.clearPendingDispatchAfter(incomingRow.connection_id, incomingRow.canonical_thread_key);
-    }
+    turnInterrupts.finishSupersede(convKey, activeTurn, aborted);
+    dependencies.db.clearPendingDispatchAfter(incomingRow.connection_id, incomingRow.canonical_thread_key);
   };
 
   const executeSingleInbox = async (botId: string): Promise<boolean> => {
@@ -927,9 +1030,11 @@ export function createImDispatcher(dependencies: {
 
       // Serialized best-effort reaction state machine on the user's original message:
       // eyes (queued) -> thinking_face (running) -> closed_lock_with_key (approval) -> ok_hand / x / cleared.
-      const supportsReactions = dependencies.db.getConnectionById(claimed.connection_id)?.platform === 'slack';
+      const claimedConnection = dependencies.db.getConnectionById(claimed.connection_id);
+      const supportsReactions = Boolean(claimedConnection && getImPlatformDriver(claimedConnection.platform)?.capabilities.reactions);
       if (supportsReactions) {
-        const mergedChildTs = collectSourceKeys(claimed).filter((key) => key !== claimed!.source_message_ts);
+        const mergedChildTs = collectImInboxSourceKeys(claimed, '[ImDispatcher]')
+          .filter((key) => key !== claimed!.source_message_ts);
         for (const childTs of mergedChildTs) {
           void dependencies.connectionManager
             .removeReaction(claimed.connection_id, {
@@ -938,7 +1043,7 @@ export function createImDispatcher(dependencies: {
               messageTs: childTs,
               emoji: 'eyes',
             })
-            .catch(() => console.warn('[IM] Could not clear merged Slack reaction.'));
+            .catch(() => console.warn('[IM] Could not clear merged message reaction.'));
         }
       }
       let currentReaction: string | null = supportsReactions && claimed.source_message_ts ? 'eyes' : null;
@@ -963,15 +1068,15 @@ export function createImDispatcher(dependencies: {
             if (prevEmoji) {
               await dependencies.connectionManager
                 .removeReaction(connId, { channelId, threadTs, messageTs: sourceTs, emoji: prevEmoji })
-                .catch(() => console.warn('[IM] Could not update Slack reaction.'));
+                .catch(() => console.warn('[IM] Could not update message reaction.'));
             }
             if (nextEmoji) {
               await dependencies.connectionManager
                 .addReaction(connId, { channelId, threadTs, messageTs: sourceTs, emoji: nextEmoji })
-                .catch(() => console.warn('[IM] Could not update Slack reaction.'));
+                .catch(() => console.warn('[IM] Could not update message reaction.'));
             }
           })
-          .catch(() => console.warn('[IM] Could not update Slack reaction.'));
+          .catch(() => console.warn('[IM] Could not update message reaction.'));
       };
 
       const cancelWithNotice = (row: ImInboxRow, errorCode: string, errorMessage: string, contentMarkdown: string) => {
@@ -1013,6 +1118,8 @@ export function createImDispatcher(dependencies: {
         return true;
       }
       const { connection, bot: verifiedBot } = precheck;
+      const platformDriver = getImPlatformDriver(connection.platform);
+      const platformCaps = platformDriver?.capabilities;
       const targetModel = resolveImConnectionModelTarget(verifiedBot, connection);
 
       // The provider may have changed since acceptance. Check the canonical command
@@ -1080,14 +1187,15 @@ export function createImDispatcher(dependencies: {
         runId: null,
         principalUserId: claimed.principal_user_id,
         configVersion: claimed.config_version_at_accept,
+        coalesceBarrier: claimed.coalesce_barrier,
         engineLaunched: false,
         hasEnteredExecution: false,
         startedAt: Date.now(),
-        supersededCount: pendingSupersededCounts.get(convKey) ?? 0,
+        supersededCount: turnInterrupts.getPendingSupersededCount(convKey),
         abortInFlight: false,
         queuedNoticeSent: false,
       };
-      activeTurns.set(convKey, activeTurn);
+      turnInterrupts.register(convKey, activeTurn);
 
       const textAccumulator = createImTurnTextAccumulator();
       let observedRunId: string | null = null;
@@ -1101,18 +1209,18 @@ export function createImDispatcher(dependencies: {
       let previewTimer: ReturnType<typeof setTimeout> | null = null;
       let previewInFlight: Promise<void> | null = null;
       let turnSettled = false;
-      let weixinProgressCount = 0;
-      let lastWeixinProgressAt = 0;
+      let barrierProgressCount = 0;
+      let lastBarrierProgressAt = 0;
 
-      const flushWeixinProgress = (): void => {
-        if (connection.platform !== 'weixin' || turnSettled || stopped) {
+      const flushBarrierProgress = (): void => {
+        if (!platformCaps?.progressOnBarrier || turnSettled || stopped) {
           return;
         }
-        if (weixinProgressCount >= WEIXIN_PROGRESS_MAX_MESSAGES) {
+        if (barrierProgressCount >= BARRIER_PROGRESS_MAX_MESSAGES) {
           return;
         }
         const now = Date.now();
-        if (lastWeixinProgressAt > 0 && now - lastWeixinProgressAt < WEIXIN_PROGRESS_MIN_INTERVAL_MS) {
+        if (lastBarrierProgressAt > 0 && now - lastBarrierProgressAt < BARRIER_PROGRESS_MIN_INTERVAL_MS) {
           return;
         }
         if (
@@ -1124,13 +1232,13 @@ export function createImDispatcher(dependencies: {
         ) {
           return;
         }
-        const chunk = textAccumulator.drainCommitted({ minChars: WEIXIN_PROGRESS_MIN_CHARS });
+        const chunk = textAccumulator.drainCommitted({ minChars: BARRIER_PROGRESS_MIN_CHARS });
         if (!chunk) {
           return;
         }
-        const segmentKey = `progress:${weixinProgressCount}`;
-        weixinProgressCount += 1;
-        lastWeixinProgressAt = now;
+        const segmentKey = `progress:${barrierProgressCount}`;
+        barrierProgressCount += 1;
+        lastBarrierProgressAt = now;
         activeTurn.hasEnteredExecution = true;
         dependencies.db.enqueueOutboxIdempotent({
           inboxId: claimed!.inbox_id,
@@ -1147,13 +1255,13 @@ export function createImDispatcher(dependencies: {
       };
 
       const formatPreviewMarkdown = (raw: string): string => {
-        const cap = Math.max(200, SLACK_SAFE_CHUNK_CHARS - 40);
+        const cap = Math.max(200, IM_DEFAULT_SAFE_CHUNK_CHARS - 40);
         const body = raw.length > cap ? `${raw.slice(0, cap)}…` : raw;
         return `${body}\n\n_✍️ 正在输入…_`;
       };
 
       const flushPreviewNow = (): void => {
-        if (connection.platform !== 'slack' || turnSettled || stopped || previewThrottleMs <= 0) {
+        if (!platformCaps?.streamingPreview || turnSettled || stopped || previewThrottleMs <= 0) {
           return;
         }
         // Re-verify user authorization before every live streaming preview send/edit (P1-2).
@@ -1201,7 +1309,7 @@ export function createImDispatcher(dependencies: {
               }
             }
           } catch {
-            console.warn('[IM] Slack preview unavailable, continuing the turn.');
+            console.warn('[IM] Streaming preview unavailable, continuing the turn.');
           } finally {
             previewInFlight = null;
             if (!turnSettled && !stopped && textAccumulator.getAggregatedText() !== lastPreviewText) {
@@ -1212,7 +1320,7 @@ export function createImDispatcher(dependencies: {
       };
 
       const schedulePreviewFlush = (): void => {
-        if (connection.platform !== 'slack' || turnSettled || stopped || previewThrottleMs <= 0) {
+        if (!platformCaps?.streamingPreview || turnSettled || stopped || previewThrottleMs <= 0) {
           return;
         }
         const elapsed = Date.now() - lastPreviewSentAt;
@@ -1273,7 +1381,7 @@ export function createImDispatcher(dependencies: {
         if (outbound.kind === 'permission_request' && outbound.requestId) {
           activeTurn.hasEnteredExecution = true;
           textAccumulator.markNonTextBarrier();
-          flushWeixinProgress();
+          flushBarrierProgress();
           if (
             !isUserAuthorizedForDelivery(
               connection.connection_id,
@@ -1310,7 +1418,7 @@ export function createImDispatcher(dependencies: {
         if (outbound.kind === 'tool_use' && !outbound.parentToolUseId) {
           activeTurn.hasEnteredExecution = true;
           textAccumulator.markNonTextBarrier();
-          flushWeixinProgress();
+          flushBarrierProgress();
         }
 
         if (
@@ -1352,26 +1460,26 @@ export function createImDispatcher(dependencies: {
       const targetBot = botsService.getBotById(claimed.bot_id);
       const inheritedPermissionMode = targetBot?.permissionMode ?? 'default';
 
-      const WEIXIN_TYPING_KEEPALIVE_MS = 5_000;
+      const TYPING_KEEPALIVE_MS = 5_000;
       let typingTimer: ReturnType<typeof setInterval> | null = null;
       let typingStarted = false;
       let typingInFlight = false;
       const sendTypingPulse = () => {
-        if (turnSettled || stopped || typingInFlight || connection.platform !== 'weixin') return;
+        if (turnSettled || stopped || typingInFlight || !platformCaps?.typingIndicator) return;
         typingInFlight = true;
         void dependencies.connectionManager
           .startTyping(connection.connection_id, claimed!.channel_id)
-          .catch(() => console.warn('[IM] Could not start Weixin typing indicator.'))
+          .catch(() => console.warn('[IM] Could not start typing indicator.'))
           .finally(() => { typingInFlight = false; });
       };
-      const beginWeixinTyping = () => {
-        if (connection.platform !== 'weixin' || typingStarted) return;
+      const beginTyping = () => {
+        if (!platformCaps?.typingIndicator || typingStarted) return;
         typingStarted = true;
         sendTypingPulse();
-        typingTimer = setInterval(sendTypingPulse, WEIXIN_TYPING_KEEPALIVE_MS);
+        typingTimer = setInterval(sendTypingPulse, TYPING_KEEPALIVE_MS);
         typingTimer.unref();
       };
-      const endWeixinTyping = () => {
+      const endTyping = () => {
         if (typingTimer) {
           clearInterval(typingTimer);
           typingTimer = null;
@@ -1380,36 +1488,16 @@ export function createImDispatcher(dependencies: {
           typingStarted = false;
           void dependencies.connectionManager
             .stopTyping(connection.connection_id, claimed!.channel_id)
-            .catch(() => console.warn('[IM] Could not stop Weixin typing indicator.'));
+            .catch(() => console.warn('[IM] Could not stop typing indicator.'));
         }
       };
 
-      const weixin = connection.platform === 'weixin';
-      const mergedAttachments: unknown[] = [];
-      if (weixin) {
-        for (const sourceKey of collectSourceKeys(claimed)) {
-          const mediaRaw = dependencies.db.sdkStateGet('conn:' + connection.connection_id + ':wx-in', sourceKey);
-          if (!mediaRaw) continue;
-          try {
-            const parsed = JSON.parse(mediaRaw) as { attachments?: unknown[] };
-            if (Array.isArray(parsed.attachments)) {
-              for (const item of parsed.attachments) {
-                if (mergedAttachments.length >= WEIXIN_INBOUND_MAX_ATTACHMENTS) {
-                  console.warn('[ImDispatcher] Inbound attachment batch cap reached; truncating extras.', {
-                    inboxId: claimed.inbox_id,
-                    cap: WEIXIN_INBOUND_MAX_ATTACHMENTS,
-                  });
-                  break;
-                }
-                mergedAttachments.push(item);
-              }
-            }
-          } catch {
-            console.warn('[ImDispatcher] Malformed wx-in media snapshot; skipping.', { sourceKey });
-          }
-          if (mergedAttachments.length >= WEIXIN_INBOUND_MAX_ATTACHMENTS) break;
-        }
-      }
+      const mergedAttachments = platformDriver?.loadInboundAttachments(
+        dependencies.db,
+        connection.connection_id,
+        collectImInboxSourceKeys(claimed, '[ImDispatcher]'),
+        INBOUND_MAX_ATTACHMENTS,
+      ) ?? [];
       const inbox = claimed;
       let toolFiles = 0;
       let toolBytes = 0;
@@ -1417,11 +1505,14 @@ export function createImDispatcher(dependencies: {
       const tools = imMcp.bind(sessionId,dependencies.mcpPort?.() ?? 3001,{
         platform:connection.platform,
         root:sessionsDb.getSessionById(sessionId)?.worktree_path ?? verifiedBot.projectPath,
+        hasSessionArtifactDirs:sessionsService.supportsSessionArtifactDirs(targetModel.provider),
         sessionArtifactDirs() {
           // On a first turn the engine can assign the provider session ID after MCP registration.
           const run = chatRunRegistry.getRun(sessionId);
-          if (!run?.provider || !run.providerSessionId) return [];
-          return sessionsService.listSessionArtifactDirs(run.provider,run.providerSessionId);
+          const provider = run?.provider ?? targetModel.provider;
+          const nativeSessionId = run?.providerSessionId || sessionsDb.getSessionById(sessionId)?.provider_session_id;
+          if (!nativeSessionId) return [];
+          return sessionsService.listSessionArtifactDirs(provider,nativeSessionId);
         },
         transport:dependencies.connectionManager.getActiveTransport(connection.connection_id),
         authorized() {
@@ -1453,7 +1544,7 @@ export function createImDispatcher(dependencies: {
             sessionId,
             userId: claimed.principal_user_id,
             content: claimed.prompt_text ?? '',
-            imMcpServer: tools.descriptor,
+            sessionMcpServers: [tools.descriptor],
             options: {
               permissionMode: inheritedPermissionMode,
               ...(targetModel.model ? { model: targetModel.model } : {}),
@@ -1469,7 +1560,7 @@ export function createImDispatcher(dependencies: {
               observedRunId = runId;
               activeTurn.runId = runId;
               dependencies.db.setInboxRunId(claimed!.inbox_id, runId);
-              if (claimed!.allow_slash_passthrough === 0) {
+              if (claimed!.coalesce_barrier === 0) {
                 const newer = dependencies.db.hasLaterQueuedPlainMessage(
                   claimed!.connection_id,
                   claimed!.canonical_thread_key,
@@ -1488,7 +1579,7 @@ export function createImDispatcher(dependencies: {
                 return { allowed: false, reason: recheck.reason };
               }
               if (
-                claimed!.allow_slash_passthrough === 0
+                claimed!.coalesce_barrier === 0
                 && activeTurn.supersededCount < maxAutoInterrupts
                 && dependencies.db.hasLaterQueuedPlainMessage(
                   claimed!.connection_id,
@@ -1496,6 +1587,8 @@ export function createImDispatcher(dependencies: {
                   claimed!.inbox_id,
                   claimed!.principal_user_id,
                   claimed!.config_version_at_accept,
+                  Date.now(),
+                  { forBatchCoalesce: true },
                 )
               ) {
                 return { allowed: false, reason: COALESCE_BOUNCE_REASON };
@@ -1507,7 +1600,7 @@ export function createImDispatcher(dependencies: {
               activeTurn.engineLaunched = true;
               activeTurn.startedAt = Date.now();
               transitionReaction('thinking_face');
-              beginWeixinTyping();
+              beginTyping();
               return { allowed: true };
             },
             onOutboundEvent,
@@ -1517,11 +1610,8 @@ export function createImDispatcher(dependencies: {
       } finally {
         tools.close();
         turnSettled = true;
-        endWeixinTyping();
-        clearCooldownTimer(convKey);
-        if (activeTurns.get(convKey)?.inboxId === claimed.inbox_id) {
-          activeTurns.delete(convKey);
-        }
+        endTyping();
+        turnInterrupts.unregister(convKey, claimed.inbox_id);
       }
       if (previewTimer) {
         clearTimeout(previewTimer);
@@ -1550,8 +1640,7 @@ export function createImDispatcher(dependencies: {
       }
 
       if (!turnResult.started) {
-        supersededInboxIds.delete(claimed.inbox_id);
-        pendingSupersededCounts.delete(convKey);
+        turnInterrupts.clearTurnOutcome(convKey, claimed.inbox_id);
         transitionReaction(null);
         dependencies.db.markInboxTerminal(
           claimed.inbox_id,
@@ -1566,12 +1655,12 @@ export function createImDispatcher(dependencies: {
       const wasAborted = turnResult.terminalStatus === 'interrupted';
       const wasSuperseded = wasAborted
         && turnResult.endReason === 'superseded'
-        && supersededInboxIds.delete(claimed.inbox_id);
+        && turnInterrupts.consumeSuperseded(claimed.inbox_id);
       const failed = Boolean(turnResult.error) || turnResult.terminalStatus === 'failed';
 
       if (wasSuperseded) {
         transitionReaction(null);
-        if (previewMessageTs && connection.platform === 'slack') {
+        if (previewMessageTs && platformCaps?.streamingPreview) {
           await dependencies.connectionManager
             .editMessage(connection.connection_id, {
               channelId: claimed.channel_id,
@@ -1579,7 +1668,7 @@ export function createImDispatcher(dependencies: {
               messageTs: previewMessageTs,
               markdown: '_（收到新补充，正在重新思考…）_',
             })
-            .catch(() => console.warn('[IM] Could not update superseded Slack preview.'));
+            .catch(() => console.warn('[IM] Could not update superseded streaming preview.'));
         }
         dependencies.db.markInboxTerminal(
           claimed.inbox_id,
@@ -1591,8 +1680,7 @@ export function createImDispatcher(dependencies: {
         return true;
       }
 
-      supersededInboxIds.delete(claimed.inbox_id);
-      pendingSupersededCounts.delete(convKey);
+      turnInterrupts.clearTurnOutcome(convKey, claimed.inbox_id);
 
       // Re-verify user authorization before persisting final reply segments (P1-2).
       const finalAuth = isUserAuthorizedForDelivery(
@@ -1621,8 +1709,9 @@ export function createImDispatcher(dependencies: {
       }
 
       // Atomically commit terminal inbox status + all final outbox segments in one transaction (P2-1).
+      const transportOwnsChunking = platformCaps?.finalReplyChunking === 'transport';
       const outboxItems = aggregatedMarkdown
-        ? (weixin ? [aggregatedMarkdown] : splitReadableMessage(aggregatedMarkdown, SLACK_SEGMENT_LIMITS)).map((chunk, index) => ({
+        ? (transportOwnsChunking ? [aggregatedMarkdown] : splitReadableMessage(aggregatedMarkdown, IM_DEFAULT_SEGMENT_LIMITS)).map((chunk, index) => ({
             connectionId: connection.connection_id,
             runId: observedRunId,
             segmentKey: `final:${index}`,
@@ -1633,7 +1722,7 @@ export function createImDispatcher(dependencies: {
             principalUserId: claimed!.principal_user_id,
             contentMarkdown: chunk,
           }))
-        : ((toolMessages > 0 || (weixin && weixinProgressCount > 0)) && !wasAborted && !sawApprovalTimeout && !failed)
+        : ((toolMessages > 0 || (platformCaps?.progressOnBarrier && barrierProgressCount > 0)) && !wasAborted && !sawApprovalTimeout && !failed)
           ? []
           : [{
             connectionId: connection.connection_id,
@@ -1709,7 +1798,7 @@ export function createImDispatcher(dependencies: {
       return;
     }
     const convKey = makeConversationKey(row.connection_id, row.canonical_thread_key);
-    if (activeTurns.has(convKey)) {
+    if (turnInterrupts.has(convKey)) {
       void handleIncomingDuringActiveTurn(convKey, row);
       return;
     }
@@ -1720,10 +1809,31 @@ export function createImDispatcher(dependencies: {
     poke(row.bot_id);
   };
 
+  const onAwaitingInstructionAccepted = (row: ImInboxRow): void => {
+    if (stopped) {
+      return;
+    }
+    if (row.dispatch_after > 0 && row.dispatch_after <= Date.now()) {
+      sweepAwaitingInstructionReminders();
+    }
+    scheduleNextDispatchWakeup();
+  };
+
+  const onConnectionStarted = (_connectionId: string): void => {
+    if (stopped) {
+      return;
+    }
+    sweepAwaitingInstructionReminders();
+    scheduleNextDispatchWakeup();
+    pokeOutbox();
+  };
+
   return {
     poke,
     pokeOutbox,
     onPlainMessageAccepted,
+    onAwaitingInstructionAccepted,
+    onConnectionStarted,
     mcpRouter:imMcp.router,
     drainBot,
     processOutboxOnce,
@@ -1746,6 +1856,7 @@ export function createImDispatcher(dependencies: {
           if (!dependencies.db.isHealthy()) {
             return;
           }
+          sweepAwaitingInstructionReminders();
           for (const botId of dependencies.db.listBotIdsWithQueuedInbox()) {
             poke(botId);
           }
@@ -1792,13 +1903,7 @@ export function createImDispatcher(dependencies: {
         clearTimeout(dispatchAfterTimer);
         dispatchAfterTimer = null;
       }
-      for (const timer of cooldownTimers.values()) {
-        clearTimeout(timer);
-      }
-      cooldownTimers.clear();
-      activeTurns.clear();
-      supersededInboxIds.clear();
-      pendingSupersededCounts.clear();
+      turnInterrupts.clearAll();
       if (retentionTimer) {
         clearInterval(retentionTimer);
         retentionTimer = null;
@@ -1865,6 +1970,8 @@ export function createImDispatcher(dependencies: {
           contentMarkdown: 'CloudCLI 重启后该排队消息已超时，未执行，请重新发送。',
         });
       }
+      sweepAwaitingInstructionReminders();
+      scheduleNextDispatchWakeup();
       for (const botId of dependencies.db.listBotIdsWithQueuedInbox()) {
         poke(botId);
       }
@@ -1884,13 +1991,21 @@ export function createImDispatcher(dependencies: {
       replyThreadTs: string | null;
       principalUserId: number;
     }): Promise<string> {
-      const convKey = makeConversationKey(input.connection.connection_id, input.canonicalThreadKey);
-      clearCooldownTimer(convKey);
-      pendingSupersededCounts.delete(convKey);
-      const currentActiveTurn = activeTurns.get(convKey);
-      if (currentActiveTurn) {
-        supersededInboxIds.delete(currentActiveTurn.inboxId);
+      const activeInbox = dependencies.db.findActiveRunningInbox(
+        input.connection.connection_id,
+        input.canonicalThreadKey,
+      );
+      if (activeInbox && activeInbox.principal_user_id !== input.principalUserId) {
+        return '无权中止其他账号发起的回合。';
       }
+
+      const convKey = makeConversationKey(input.connection.connection_id, input.canonicalThreadKey);
+      turnInterrupts.resetForStop(convKey);
+      const clearedPendingCount = dependencies.db.resetConversationInboundState(
+        input.connection.connection_id,
+        input.canonicalThreadKey,
+        'Cancelled by /stop command.',
+      );
       const cancelledQueued = dependencies.db.cancelQueuedInboxForConversation(
         input.connection.connection_id,
         input.canonicalThreadKey,
@@ -1905,24 +2020,18 @@ export function createImDispatcher(dependencies: {
               messageTs: cancelled.source_message_ts,
               emoji: 'eyes',
             })
-            .catch(() => console.warn('[IM] Could not update Slack reaction.'));
+            .catch(() => console.warn('[IM] Could not update message reaction.'));
         }
       }
-
-      const activeInbox = dependencies.db.findActiveRunningInbox(
-        input.connection.connection_id,
-        input.canonicalThreadKey,
-      );
 
       if (!activeInbox) {
         if (cancelledQueued.length > 0) {
           return `已撤回 ${cancelledQueued.length} 条排队中的消息（当前无运行中的 IM 回合）。`;
         }
+        if (clearedPendingCount > 0) {
+          return '已清除暂存的待处理文件（当前无运行中的 IM 回合）。';
+        }
         return '当前没有正在运行的 IM 回合或排队消息。';
-      }
-
-      if (activeInbox.principal_user_id !== input.principalUserId) {
-        return '无权中止其他账号发起的回合。';
       }
 
       if (!activeInbox.session_id || !activeInbox.run_id) {

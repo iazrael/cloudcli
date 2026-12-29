@@ -8,7 +8,7 @@
 
 ## 现状：六家引擎
 
-`claude | codex | cursor | opencode | zcode | antigravity`，联合类型定义在 `shared/protocol/chatEvents.ts` 的 `LLMProvider`（前后端共用同一份，见下文「线上契约」；支持会话级动态 MCP 的 Bot 协调与单 IM 渠道专属引擎子集收口于 `shared/protocol/capabilities.ts` 的 `BOT_COORDINATOR_PROVIDERS`，服务端共享契约见 `server/shared/types.ts` 的 `BotRecord` 与 `ImConnectionRow` / `ImConnectionSummary`）。注册表 `server/modules/providers/provider.registry.ts` 用 `Record<LLMProvider, IProvider>` 硬编码六家实例——漏一家直接编译报错。
+`claude | codex | cursor | opencode | zcode | antigravity`，联合类型定义在 `shared/protocol/chatEvents.ts` 的 `LLMProvider`（前后端共用同一份，见下文「线上契约」；支持会话级动态 MCP 的 Bot 协调与单 IM 渠道专属引擎子集收口于 `shared/protocol/capabilities.ts` 的 `BOT_COORDINATOR_PROVIDERS`，服务端共享契约见 `server/shared/types.ts` 的 `BotRecord`、`ImConnectionRow` / `ImConnectionSummary` 与 `ImInboundEvent` / `ImInboxRow`）。注册表 `server/modules/providers/provider.registry.ts` 用 `Record<LLMProvider, IProvider>` 硬编码六家实例——漏一家直接编译报错。
 
 每家一个目录：`server/modules/providers/list/<name>/`，由 `<name>.provider.ts` 组装各切面。claude / cursor 的 runtime 是遗留 `.js` 适配器；opencode、codex、zcode / antigravity 是 TS（含协议客户端、运行生命周期等更多切面文件）。
 
@@ -360,7 +360,7 @@ SQLite 同步器在查询工作树归属前和异步查询返回后都检查临�
 - `purgeSessions`：由引擎负责永久删除，只有回报 `deleted` 的会话才删除应用行。ZCode 用 `v4/storage/sessionData/purge`，它处理子会话树，跳过运行中和被其他会话引用产物的会话。它的引用检查会同步扫描 `part` 表，所以一轮只调用一次，一批最多 200 个。没有实现的引擎走现有的强制删除路径。
 - `measureSessionStorage`：预览时统计永久删除能释放的空间。
 - `listStorageRoots`：引擎保存会话数据的路径。上传文件只有在所有引擎的路径和 `auth.db` 里都没出现时才删除，所以新增引擎必须实现，缺了会跳过上传清理。
-- `listSessionArtifactDirs`：可选。返回单个原生会话在工作区外保存产物的目录列表，由 `sessionsService.listSessionArtifactDirs` 统一暴露给下游（如 IM 附件投递），避免消费方硬编码具体引擎目录。
+- `listSessionArtifactDirs`：可选。返回单个原生会话在工作区外保存产物的目录列表，由 `sessionsService.{supportsSessionArtifactDirs,listSessionArtifactDirs}` 统一暴露给下游（如 IM 附件投递工具声明与文件读取），避免消费方硬编码具体引擎目录。
 
 ## 新增一个引擎：六步清单
 

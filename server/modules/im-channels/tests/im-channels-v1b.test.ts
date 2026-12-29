@@ -30,7 +30,7 @@ import { setBotSessionTurnHook } from '@/modules/websocket/index.js';
 import type { AnyRecord, LLMProvider } from '@/shared/types.js';
 
 import { createImCommandRouter } from '../im-command-router.service.js';
-import { normalizeSlackBotSlashCommandText } from '../im-connection-manager.service.js';
+import { normalizeSlackBotSlashCommandText } from '../im-slack-transport.service.js';
 import type {
   ImOutboundEditInput,
   ImOutboundSendInput,

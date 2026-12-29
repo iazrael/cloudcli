@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { postSlackMessage, probeSlackUploadScope } from '../im-connection-manager.service.js';
+import { postSlackMessage, probeSlackUploadScope } from '../im-slack-transport.service.js';
 
 test('Slack shares a single file with its caption, falls back only on confirmed rejection and respects 429', async () => {
   const input = {

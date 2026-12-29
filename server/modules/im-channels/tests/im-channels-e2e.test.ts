@@ -686,7 +686,7 @@ test('a throttled control reply is claimable only when the initial Retry-After e
 test('Weixin startup failure is isolated from Slack; ambiguous sends stay blocked across restart', async (t) => {
   await withImTestHarness(async ({imModule:m,userId,botId,connectionId}) => {
     const saved = m.credentials.saveWeixinCredentials({accountId:'acct',ownerId:'owner',token:'test-secret',baseUrl:'https://ilinkai.weixin.qq.com'});
-    const conn = m.db.createWeixinOwnerConnection({botId,displayName:'wx',accountId:'acct',ownerId:'owner',principalUserId:userId,...saved});
+    const conn = m.db.createVerifiedOwnerConnection({platform:'weixin',botId,displayName:'wx',workspaceId:'acct',externalUserId:'owner',principalUserId:userId,...saved});
     assert.equal(m.db.listBindingsByConnectionId(conn.connection_id).length,1);
     const warn = t.mock.method(console, 'warn');
     await m.connectionManager.startConnection(conn.connection_id);
@@ -891,11 +891,12 @@ test('Weixin pre-flight validation errors and unexpected disconnect do not false
       token: 'tok',
       baseUrl: 'https://ilinkai.weixin.qq.com',
     });
-    const conn = m.db.createWeixinOwnerConnection({
+    const conn = m.db.createVerifiedOwnerConnection({
+      platform: 'weixin',
       botId,
       displayName: 'wx',
-      accountId: 'acct',
-      ownerId: 'owner',
+      workspaceId: 'acct',
+      externalUserId: 'owner',
       principalUserId: userId,
       ...saved,
     });
@@ -984,11 +985,12 @@ test('published adapter releases account lease on unexpected disconnect and can 
       token: 'tok-lease',
       baseUrl: 'https://ilinkai.weixin.qq.com',
     });
-    const conn = m.db.createWeixinOwnerConnection({
+    const conn = m.db.createVerifiedOwnerConnection({
+      platform: 'weixin',
       botId,
       displayName: 'wx',
-      accountId: 'acct-lease-recover',
-      ownerId: 'owner',
+      workspaceId: 'acct-lease-recover',
+      externalUserId: 'owner',
       principalUserId: userId,
       ...saved,
     });
@@ -1240,7 +1242,7 @@ test('IM tools reuse a session, route only to the current Slack thread and expir
   });
 });
 
-test('Weixin restarts mid-batch, passes actual image/file bytes to one run and posts ordered results', async () => {
+test('Weixin restarts mid-batch, passes actual image/file bytes to one run and posts ordered results', async (t) => {
   const pkg = await loadWeixinPackage();
   const png = await (await import('sharp')).default({create:{width:1,height:1,channels:3,background:'red'}}).png().toBuffer();
   const key = randomBytes(16);
@@ -1256,10 +1258,12 @@ test('Weixin restarts mid-batch, passes actual image/file bytes to one run and p
   let poll!: () => Promise<void>;
   let flush!: () => Promise<void>;
   let failUpload = true;
+  let firstId = 1;
+  const start = Date.now();
   const fetchFn:typeof fetch = async (url,init) => {
     const {pathname,searchParams} = new URL(String(url));
     if (pathname.endsWith('/getupdates')) return Response.json({get_updates_buf:'next',msgs:items.map((item,i)=>({
-      message_type:1,from_user_id:'owner',to_user_id:'media',message_id:i+1,context_token:'fixture',item_list:[item],
+      message_type:1,from_user_id:'owner',to_user_id:'media',message_id:firstId+i,context_token:'fixture',item_list:[item],
     }))});
     if (pathname.endsWith('/download')) {
       const cipher = createCipheriv('aes-128-ecb',key,null);
@@ -1284,7 +1288,7 @@ test('Weixin restarts mid-batch, passes actual image/file bytes to one run and p
       const credentials = m.credentials.saveWeixinCredentials({
         accountId:'media',ownerId:'owner',token:'fixture',baseUrl:'https://ilinkai.weixin.qq.com',
       });
-      const conn = m.db.createWeixinOwnerConnection({botId,displayName:'wx',accountId:'media',ownerId:'owner',
+      const conn = m.db.createVerifiedOwnerConnection({platform:'weixin',botId,displayName:'wx',workspaceId:'media',externalUserId:'owner',
         principalUserId:userId,...credentials});
       const id = conn.connection_id;
       setRuntimeBehavior(async (provider,_command,opts,writer)=>{
@@ -1319,9 +1323,53 @@ test('Weixin restarts mid-batch, passes actual image/file bytes to one run and p
       now += 3000;
       await flush();
       assert.equal(runtimeCalls.length,1);
+      // Separate polls and completed SDK batches, like typing after sending a file.
+      const send = async (item: typeof items[number]) => {
+        items.splice(0,items.length,item);
+        firstId += 10;
+        await poll();
+        now += 3000;
+        await flush();
+      };
+      const file = items[2];
+      setRuntimeBehavior(async () => ({terminalStatus:'completed'}));
+      await send(file);
+      await send({type:4,file_item:{media:media('second'),file_name:'second.log'}});
+      assert.equal(runtimeCalls.length,1);
+      await m.connectionManager.stopConnection(id);
+      now += 301000;
+      const realNow = Date.now.bind(Date);
+      t.mock.method(Date, 'now', () => realNow() + now - start);
+      await m.connectionManager.startConnection(id);
+      await waitUntil(()=>sent.length > 6);
+      assert.match(sent[6].text_item!.text,/已收到文件/);
+      assert.equal(runtimeCalls.length,1);
+      await send({type:1,text_item:{text:'总结三个重点'}});
+      await waitUntil(()=>runtimeCalls.length === 2);
+      assert.match(runtimeCalls[1].command,/\[文件 1\]\s+\[文件 2\]\s+总结三个重点/);
+      assert.equal(runtimeCalls[1].options.files.length,2);
+      await send({type:1,text_item:{text:'下一轮'}});
+      await waitUntil(()=>runtimeCalls.length === 3);
+      assert.doesNotMatch(runtimeCalls[2].command,/\[文件/);
+      // Pending files without instructions must NOT leak across `/stop` or `/new` into another session.
+      await send({type:4,file_item:{media:media('stopped-file'),file_name:'abandoned.log'}});
+      const sentBeforeStop = sent.length;
+      await send({type:1,text_item:{text:'/stop'}});
+      await waitUntil(()=>sent.length > sentBeforeStop);
+      assert.match(sent.at(-1)!.text_item?.text ?? '',/已清除暂存的待处理文件/);
+      await send({type:4,file_item:{media:media('pre-new-file'),file_name:'old-session.log'}});
+      const sentBeforeNew = sent.length;
+      await send({type:1,text_item:{text:'/new'}});
+      await waitUntil(()=>sent.length > sentBeforeNew);
+      assert.match(sent.at(-1)!.text_item?.text ?? '',/开启新会话/);
+      await send({type:1,text_item:{text:'新会话干净输入'}});
+      await waitUntil(()=>runtimeCalls.length === 4);
+      assert.doesNotMatch(runtimeCalls[3].command,/\[文件/);
+      assert.equal(runtimeCalls[3].options.files.length,0);
+      assert.notEqual(runtimeCalls[3].sessionId,runtimeCalls[2].sessionId);
       assert.equal(m.db.listIssuesByConnectionId(id).failedOutbox.length,0);
       await m.connectionManager.stopConnection(id);
-      const batchPath = m.db.weixinBatchPath(id);
+      const batchPath = m.db.resolveConnectionSidecarDbPath('weixin', id);
       assert.ok((await readFile(batchPath)).length);
       assert.equal(m.db.deleteConnection(id),true);
       await assert.rejects(readFile(batchPath),{code:'ENOENT'});
@@ -1395,8 +1443,8 @@ test('Weixin flushes committed prose on tool barriers with throttling, max cap, 
     const credentials = m.credentials.saveWeixinCredentials({
       accountId: 'prog', ownerId: 'owner', token: 'fixture', baseUrl: 'https://ilinkai.weixin.qq.com',
     });
-    const conn = m.db.createWeixinOwnerConnection({
-      botId, displayName: 'wx', accountId: 'prog', ownerId: 'owner', principalUserId: userId, ...credentials,
+    const conn = m.db.createVerifiedOwnerConnection({
+      platform: 'weixin', botId, displayName: 'wx', workspaceId: 'prog', externalUserId: 'owner', principalUserId: userId, ...credentials,
     });
     const id = conn.connection_id;
     let scenario = 1;

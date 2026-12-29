@@ -4227,3 +4227,39 @@ export function isTimeWithinWallClockWindow(
 }
 
 // ---------------------------
+
+//----------------- IM INBOX SOURCE KEY HELPERS ------------
+
+/**
+ * Collects unique non-empty inbound source message keys from an `im_inbox` row,
+ * combining its own `source_message_ts` with any previously merged keys stored in
+ * `merged_source_keys_json`. Malformed JSON is logged and ignored so delivery can
+ * still proceed with valid keys.
+ * Consumed by `im-database.service.ts` and `im-dispatcher.service.ts`.
+ */
+export function collectImInboxSourceKeys(
+  row: { source_message_ts: string | null; merged_source_keys_json: string | null },
+  logTag = '[ImChannels]',
+): string[] {
+  const keys: string[] = [];
+  if (row.merged_source_keys_json) {
+    try {
+      const parsed: unknown = JSON.parse(row.merged_source_keys_json);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === 'string' && item) {
+            keys.push(item);
+          }
+        }
+      }
+    } catch {
+      console.warn(`${logTag} Malformed merged_source_keys_json; falling back to source_message_ts.`);
+    }
+  }
+  if (row.source_message_ts) {
+    keys.push(row.source_message_ts);
+  }
+  return Array.from(new Set(keys));
+}
+
+// ---------------------------

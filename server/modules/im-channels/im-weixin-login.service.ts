@@ -146,8 +146,8 @@ export function createWeixinLoginService(deps: {
       let row;
       try {
         row = prev ? deps.db.updateConnection(prev.row.connection_id, { ...secret, bumpConfigVersion: true })
-          : deps.db.createWeixinOwnerConnection({ ...secret, displayName: 'WeChat', accountId: result.accountId,
-            ownerId: result.userId, principalUserId: principal, botId: bot });
+          : deps.db.createVerifiedOwnerConnection({ platform: 'weixin', ...secret, displayName: 'WeChat',
+            workspaceId: result.accountId, externalUserId: result.userId, principalUserId: principal, botId: bot });
         if (!row) throw new Error('missing');
       } catch (error) {
         deps.credentials.deleteCredentials(secret.credentialRef);

@@ -40,7 +40,90 @@ import type {
   ImPlatform,
   ImRemotePermissionMode,
 } from '@/shared/types.js';
-import { normalizeOptionalCoordinatorProvider } from '@/shared/utils.js';
+import { collectImInboxSourceKeys, normalizeOptionalCoordinatorProvider } from '@/shared/utils.js';
+
+import {
+  getImPlatformDriver,
+  listImPlatformsWithCapability,
+} from './im-platform-registry.service.js';
+
+function canCoalesceCandidate(
+  lead: Pick<ImInboxRow, 'coalesce_barrier' | 'principal_user_id' | 'config_version_at_accept' | 'expires_at'>,
+  candidate: Pick<ImInboxRow, 'coalesce_barrier' | 'principal_user_id' | 'config_version_at_accept' | 'expires_at' | 'prompt_text'>,
+  currentMessages: number,
+  currentChars: number,
+  maxMessages: number,
+  maxChars: number,
+  now: number,
+): boolean {
+  if (lead.coalesce_barrier !== 0 || lead.expires_at <= now) {
+    return false;
+  }
+  if (
+    candidate.coalesce_barrier === 1
+    || candidate.principal_user_id !== lead.principal_user_id
+    || candidate.config_version_at_accept !== lead.config_version_at_accept
+    || candidate.expires_at <= now
+  ) {
+    return false;
+  }
+  if (currentMessages >= maxMessages) {
+    return false;
+  }
+  const candidateLen = (candidate.prompt_text ?? '').length;
+  const sepLen = candidateLen > 0 && currentChars > 0 ? 1 : 0;
+  return currentChars + sepLen + candidateLen <= maxChars;
+}
+
+function shiftImAttachmentPlaceholders(
+  promptText: string | null,
+  attachmentCount: number,
+  offset: number,
+): string {
+  const raw = promptText ?? '';
+  if (!raw || offset <= 0 || attachmentCount <= 0) {
+    return raw;
+  }
+  return raw.replace(/^\[(图片|文件) (\d+)\]$/gm, (full, kind: string, digits: string) => {
+    const index = Number(digits);
+    if (!Number.isInteger(index) || index < 1 || index > attachmentCount) {
+      return full;
+    }
+    return `[${kind} ${offset + index}]`;
+  });
+}
+
+function combineImInboxPrompts(
+  rows: ReadonlyArray<{ prompt_text: string | null; attachment_count: number }>,
+): { combinedPrompt: string; totalAttachments: number } {
+  const parts: string[] = [];
+  let totalAttachments = 0;
+  for (const row of rows) {
+    const count = Math.max(0, row.attachment_count ?? 0);
+    const shifted = shiftImAttachmentPlaceholders(row.prompt_text, count, totalAttachments);
+    if (shifted.trim()) {
+      parts.push(shifted);
+    }
+    totalAttachments += count;
+  }
+  return {
+    combinedPrompt: parts.join('\n'),
+    totalAttachments,
+  };
+}
+
+function protectSqliteFilePermissions(filePath: string): void {
+  fs.chmodSync(filePath, 0o600);
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    try {
+      fs.chmodSync(filePath + suffix, 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error;
+      }
+    }
+  }
+}
 
 type ImIdentityBindingRow = {
   binding_id: string;
@@ -183,6 +266,8 @@ CREATE TABLE IF NOT EXISTS im_inbox (
   run_id TEXT,
   prompt_text TEXT,
   allow_slash_passthrough INTEGER NOT NULL DEFAULT 0,
+  coalesce_barrier INTEGER NOT NULL DEFAULT 0,
+  attachment_count INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL,
   config_version_at_accept INTEGER NOT NULL,
   attempt_count INTEGER NOT NULL DEFAULT 0,
@@ -389,6 +474,13 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         } catch (walError) {
           console.warn('[ImDatabase] Could not enable WAL mode:', walError);
         }
+        if (process.platform !== 'win32') {
+          try {
+            protectSqliteFilePermissions(resolvedPath);
+          } catch (permError) {
+            console.warn('[ImDatabase] Could not restrict im.db permissions:', permError);
+          }
+        }
       }
       connection.pragma('busy_timeout = 5000');
       // Fail-closed corruption check on existing database files before applying schema.
@@ -472,13 +564,65 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
           .prepare('INSERT OR REPLACE INTO im_schema_migrations (version, applied_at) VALUES (5, ?)')
           .run(new Date().toISOString());
       }
+      if (!existingVersion?.v || existingVersion.v < 6) {
+        const migrateToV6 = connection.transaction(() => {
+          const inboxCols = connection.pragma('table_info(im_inbox)') as Array<{ name: string }>;
+          if (!inboxCols.some((col) => col.name === 'coalesce_barrier')) {
+            connection.exec('ALTER TABLE im_inbox ADD COLUMN coalesce_barrier INTEGER NOT NULL DEFAULT 0');
+          }
+          connection.exec(
+            'UPDATE im_inbox SET coalesce_barrier = 1 WHERE allow_slash_passthrough = 1 AND coalesce_barrier = 0',
+          );
+          connection
+            .prepare('INSERT OR REPLACE INTO im_schema_migrations (version, applied_at) VALUES (6, ?)')
+            .run(new Date().toISOString());
+        });
+        migrateToV6();
+      }
+      // Startup-only idempotent repair for unsettled passthrough commands written while downgraded to v5
+      // (where the column defaulted to 0). Never alters barrier=2 or non-passthrough rows.
+      connection.exec(
+        `UPDATE im_inbox
+         SET coalesce_barrier = 1
+         WHERE status IN ('received', 'queued', 'dispatching', 'running')
+           AND allow_slash_passthrough = 1
+           AND coalesce_barrier = 0`,
+      );
+      if (!existingVersion?.v || existingVersion.v < 7) {
+        const migrateToV7 = connection.transaction(() => {
+          const inboxCols = connection.pragma('table_info(im_inbox)') as Array<{ name: string }>;
+          if (!inboxCols.some((col) => col.name === 'attachment_count')) {
+            connection.exec('ALTER TABLE im_inbox ADD COLUMN attachment_count INTEGER NOT NULL DEFAULT 0');
+          }
+          // Historical v1-v6 Weixin inbound media/pending state keys are migrated once into
+          // platform-neutral `in-media` snapshots; `wx-pending` is superseded by `im_inbox`.
+          connection
+            .prepare(
+              `UPDATE OR REPLACE im_sdk_state
+               SET namespace = substr(namespace, 1, length(namespace) - 5) || 'in-media'
+               WHERE namespace GLOB 'conn:*:wx-in'`,
+            )
+            .run();
+          connection
+            .prepare(`DELETE FROM im_sdk_state WHERE namespace GLOB 'conn:*:wx-pending*'`)
+            .run();
+          connection
+            .prepare('INSERT OR REPLACE INTO im_schema_migrations (version, applied_at) VALUES (7, ?)')
+            .run(new Date().toISOString());
+        });
+        migrateToV7();
+      }
 
       // Only after gaining exclusive ownership of this physical DB, before any transport starts.
-      // A process which crashed cannot release its SDK lease. Do not reset replay/cursor data or Slack locks.
+      // A process which crashed cannot release its SDK lease. Do not reset replay/cursor data or other platform locks.
       if (runtimeLock) {
-        connection.prepare(`DELETE FROM im_sdk_state WHERE namespace IN (
-          SELECT 'conn:' || connection_id || ':lock' FROM im_connections WHERE platform='weixin'
-        )`).run();
+        const lockPlatforms = listImPlatformsWithCapability('releaseSdkLockOnStartup');
+        if (lockPlatforms.length > 0) {
+          const placeholders = lockPlatforms.map(() => '?').join(', ');
+          connection.prepare(`DELETE FROM im_sdk_state WHERE namespace IN (
+            SELECT 'conn:' || connection_id || ':lock' FROM im_connections WHERE platform IN (${placeholders})
+          )`).run(...lockPlatforms);
+        }
       }
       db = connection;
       initError = null;
@@ -545,11 +689,13 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       return initError;
     },
 
-    /** Separate SQLite store owned by the batch adapter, scoped to one connection. */
-    weixinBatchPath(connectionId: string): string {
+    /** Separate SQLite store owned by a platform batch adapter, scoped to one connection. */
+    resolveConnectionSidecarDbPath(platform: ImPlatform, connectionId: string): string {
       if (isInMemoryDatabasePath(resolvedPath)) return ':memory:';
-      if (!/^[a-zA-Z0-9_-]+$/.test(connectionId)) throw new Error('Invalid Weixin connection ID');
-      return path.join(resolvedPath + '.weixin', connectionId + '.sqlite');
+      if (!/^[a-z0-9_-]+$/.test(platform) || !/^[a-zA-Z0-9_-]+$/.test(connectionId)) {
+        throw new Error('Invalid IM connection sidecar identifier');
+      }
+      return path.join(`${resolvedPath}.${platform}`, `${connectionId}.sqlite`);
     },
 
     // --- Connections ---
@@ -634,26 +780,44 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
     },
 
     /** Protocol state may include short-lived reply tokens. Protect existing SQLite sidecars too. */
-    protectWeixinStateFiles(): void {
+    ensurePrivateDatabasePermissions(): void {
       const file = this.getDatabasePath();
       if (!file || isInMemoryDatabasePath(file)) return;
-      if (process.platform === 'win32') throw new Error('Private Weixin state storage unavailable.');
-      fs.chmodSync(file, 0o600);
-      for (const suffix of ['-wal', '-shm', '-journal']) {
-        try { fs.chmodSync(file + suffix, 0o600); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-      }
+      if (process.platform === 'win32') throw new Error('Private IM state storage unavailable.');
+      protectSqliteFilePermissions(file);
     },
 
-    /** Create the connection and its verified DM owner atomically; used only by the QR completion service. */
-    createWeixinOwnerConnection(input: {botId:string;displayName:string;accountId:string;ownerId:string;
-      principalUserId:number;credentialRef:string;credentialMask:string}): ImConnectionRow {
+    /** Create a verified single-owner DM connection and its identity binding atomically. */
+    createVerifiedOwnerConnection(input: {
+      platform: ImPlatform;
+      botId: string;
+      displayName: string;
+      workspaceId: string;
+      externalInstallationId?: string;
+      externalUserId: string;
+      principalUserId: number;
+      credentialRef: string;
+      credentialMask: string;
+    }): ImConnectionRow {
       return ensureOpen().transaction(() => {
-        const row = this.createConnection({platform:'weixin',botId:input.botId,displayName:input.displayName,
-          workspaceId:input.accountId,externalInstallationId:input.accountId,enabled:true,
-          credentialRef:input.credentialRef,credentialMask:input.credentialMask,remotePermissionMode:'default'});
-        this.createBinding({connectionId:row.connection_id,workspaceId:input.accountId,externalUserId:input.ownerId,
-          principalUserId:input.principalUserId,scope:'dm_only'});
+        const row = this.createConnection({
+          platform: input.platform,
+          botId: input.botId,
+          displayName: input.displayName,
+          workspaceId: input.workspaceId,
+          externalInstallationId: input.externalInstallationId ?? input.workspaceId,
+          enabled: true,
+          credentialRef: input.credentialRef,
+          credentialMask: input.credentialMask,
+          remotePermissionMode: 'default',
+        });
+        this.createBinding({
+          connectionId: row.connection_id,
+          workspaceId: input.workspaceId,
+          externalUserId: input.externalUserId,
+          principalUserId: input.principalUserId,
+          scope: 'dm_only',
+        });
         return row;
       })();
     },
@@ -750,6 +914,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
 
     deleteConnection(connectionId: string): boolean {
       const conn = ensureOpen();
+      const existing = this.getConnectionById(connectionId);
       const tx = conn.transaction((id: string) => {
         const ns = `conn:${id}:`;
         conn.prepare('DELETE FROM im_sdk_state WHERE substr(namespace, 1, length(?)) = ?').run(ns, ns);
@@ -760,15 +925,9 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         const result = conn.prepare('DELETE FROM im_connections WHERE connection_id = ?').run(id);
         return result.changes > 0;
       });
-      const batchPath = this.getConnectionById(connectionId)?.platform === 'weixin'
-        ? this.weixinBatchPath(connectionId) : null;
       const removed = tx(connectionId);
-      if (removed && batchPath && batchPath !== ':memory:') {
-        // Explicit deletion follows transport shutdown. Disable/restart keeps the inbox intact.
-        for (const suffix of ['', '-journal', '-wal', '-shm']) {
-          try { fs.rmSync(batchPath + suffix, {force:true}); }
-          catch { console.warn('[IM] Weixin batch file cleanup failed.'); }
-        }
+      if (removed && existing) {
+        getImPlatformDriver(existing.platform)?.cleanupConnectionStorage?.(this, connectionId);
       }
       return removed;
     },
@@ -848,10 +1007,10 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
           conn
             .prepare(
               `UPDATE im_inbox
-               SET status = 'cancelled', error_code = 'USER_UNBOUND',
+               SET status = 'cancelled', dispatch_after = 0, error_code = 'USER_UNBOUND',
                    error_message = 'External user authorization was revoked.', updated_at = ?
                WHERE connection_id = ? AND external_user_id = ?
-                 AND engine_launched = 0 AND status IN ('received', 'queued', 'dispatching')`,
+                 AND engine_launched = 0 AND status IN ('received', 'queued', 'dispatching', 'awaiting_instruction')`,
             )
             .run(nowMs, connectionId, existing.external_user_id);
           conn
@@ -978,27 +1137,333 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
     },
 
     invalidateConversationById(conversationId: string): boolean {
-      const result = ensureOpen()
-        .prepare(`UPDATE im_conversations SET status = 'invalidated', updated_at = ? WHERE conversation_id = ?`)
-        .run(new Date().toISOString(), conversationId);
-      return result.changes > 0;
+      const conn = ensureOpen();
+      return conn.transaction(() => {
+        const existing = this.getConversationById(conversationId);
+        const result = conn
+          .prepare(`UPDATE im_conversations SET status = 'invalidated', updated_at = ? WHERE conversation_id = ?`)
+          .run(new Date().toISOString(), conversationId);
+        if (result.changes > 0 && existing) {
+          this.resetConversationInboundState(
+            existing.connection_id,
+            existing.canonical_thread_key,
+            'Conversation was invalidated.',
+          );
+        }
+        return result.changes > 0;
+      })();
     },
 
     invalidateConversationsBySessionId(sessionId: string): number {
-      const result = ensureOpen()
-        .prepare(`UPDATE im_conversations SET status = 'invalidated', updated_at = ? WHERE session_id = ?`)
-        .run(new Date().toISOString(), sessionId);
-      return result.changes;
+      const conn = ensureOpen();
+      return conn.transaction(() => {
+        const rows = conn
+          .prepare('SELECT connection_id, canonical_thread_key FROM im_conversations WHERE session_id = ?')
+          .all(sessionId) as Array<{ connection_id: string; canonical_thread_key: string }>;
+        const result = conn
+          .prepare(`UPDATE im_conversations SET status = 'invalidated', updated_at = ? WHERE session_id = ?`)
+          .run(new Date().toISOString(), sessionId);
+        for (const row of rows) {
+          this.resetConversationInboundState(
+            row.connection_id,
+            row.canonical_thread_key,
+            'Session was archived or deleted.',
+          );
+        }
+        return result.changes;
+      })();
     },
 
     invalidateConversationsByBotId(botId: string): number {
-      const result = ensureOpen()
-        .prepare(`UPDATE im_conversations SET status = 'invalidated', updated_at = ? WHERE bot_id = ?`)
-        .run(new Date().toISOString(), botId);
-      return result.changes;
+      const conn = ensureOpen();
+      return conn.transaction(() => {
+        const rows = conn
+          .prepare('SELECT connection_id, canonical_thread_key FROM im_conversations WHERE bot_id = ?')
+          .all(botId) as Array<{ connection_id: string; canonical_thread_key: string }>;
+        const result = conn
+          .prepare(`UPDATE im_conversations SET status = 'invalidated', updated_at = ? WHERE bot_id = ?`)
+          .run(new Date().toISOString(), botId);
+        for (const row of rows) {
+          this.resetConversationInboundState(
+            row.connection_id,
+            row.canonical_thread_key,
+            'Bot was deactivated.',
+          );
+        }
+        return result.changes;
+      })();
+    },
+
+    // --- Inbound Media Snapshots & Reset Epochs ---
+    saveInboundMediaSnapshot(connectionId: string, sourceKey: string, payloadJson: string): void {
+      this.sdkStateSet(`conn:${connectionId}:in-media`, sourceKey, payloadJson, null);
+    },
+
+    getInboundMediaSnapshot(connectionId: string, sourceKey: string): string | null {
+      return this.sdkStateGet(`conn:${connectionId}:in-media`, sourceKey);
+    },
+
+    deleteInboundMediaSnapshot(connectionId: string, sourceKey: string): void {
+      this.sdkStateDelete(`conn:${connectionId}:in-media`, sourceKey);
+    },
+
+    loadInboundAttachments(
+      connectionId: string,
+      sourceKeys: readonly string[],
+      maxAttachments: number,
+    ): unknown[] {
+      const attachments: unknown[] = [];
+      for (const sourceKey of sourceKeys) {
+        const mediaRaw = this.getInboundMediaSnapshot(connectionId, sourceKey);
+        if (!mediaRaw) continue;
+        try {
+          const parsed = JSON.parse(mediaRaw) as { attachments?: unknown[] };
+          if (Array.isArray(parsed.attachments)) {
+            for (const item of parsed.attachments) {
+              if (attachments.length >= maxAttachments) {
+                console.warn('[ImDatabase] Inbound attachment batch cap reached; truncating extras.', {
+                  connectionId,
+                  cap: maxAttachments,
+                });
+                return attachments;
+              }
+              attachments.push(item);
+            }
+          }
+        } catch {
+          console.warn('[ImDatabase] Malformed inbound media snapshot; skipping.', { sourceKey });
+        }
+      }
+      return attachments;
+    },
+
+    getInboundResetEpoch(connectionId: string, canonicalThreadKey: string): string {
+      return this.sdkStateGet(`conn:${connectionId}:in-epoch`, canonicalThreadKey) ?? '0';
+    },
+
+    resetConversationInboundState(
+      connectionId: string,
+      canonicalThreadKey: string,
+      reason = 'Conversation inbound state reset.',
+    ): number {
+      const conn = ensureOpen();
+      return conn.transaction(() => {
+        const epochSpace = `conn:${connectionId}:in-epoch`;
+        const currentEpoch = Number(this.sdkStateGet(epochSpace, canonicalThreadKey) ?? '0');
+        const nextEpoch = String((Number.isFinite(currentEpoch) ? currentEpoch : 0) + 1);
+        this.sdkStateSet(epochSpace, canonicalThreadKey, nextEpoch, null);
+        const cancelled = conn
+          .prepare(
+            `UPDATE im_inbox
+             SET status = 'cancelled', dispatch_after = 0, lease_expires_at = NULL,
+                 error_code = 'CANCELLED_ON_RESET', error_message = ?, updated_at = ?
+             WHERE connection_id = ? AND canonical_thread_key = ?
+               AND status = 'awaiting_instruction'`,
+          )
+          .run(reason, Date.now(), connectionId, canonicalThreadKey);
+        return cancelled.changes;
+      })();
     },
 
     // --- Inbox ---
+    hasActiveAwaitingInstruction(
+      connectionId: string,
+      canonicalThreadKey: string,
+      principalUserId: number,
+      configVersion: number,
+      boundSessionId: string | null,
+      now = Date.now(),
+    ): boolean {
+      const row = ensureOpen()
+        .prepare(
+          `SELECT 1 AS ok FROM im_inbox
+           WHERE connection_id = ? AND canonical_thread_key = ?
+             AND status = 'awaiting_instruction'
+             AND principal_user_id = ?
+             AND config_version_at_accept = ?
+             AND COALESCE(session_id, '') = COALESCE(?, '')
+             AND expires_at > ?
+           LIMIT 1`,
+        )
+        .get(
+          connectionId,
+          canonicalThreadKey,
+          principalUserId,
+          configVersion,
+          boundSessionId,
+          now,
+        ) as { ok: number } | undefined;
+      return Boolean(row);
+    },
+
+    countAwaitingInstructionForConversation(
+      connectionId: string,
+      canonicalThreadKey: string,
+      now = Date.now(),
+    ): number {
+      const row = ensureOpen()
+        .prepare(
+          `SELECT COUNT(*) AS c FROM im_inbox
+           WHERE connection_id = ? AND canonical_thread_key = ?
+             AND status = 'awaiting_instruction'
+             AND expires_at > ?`,
+        )
+        .get(connectionId, canonicalThreadKey, now) as { c: number };
+      return row.c;
+    },
+
+    insertAwaitingInstructionIdempotent(input: {
+      inboxId?: string;
+      connectionId: string;
+      idempotencyKey: string;
+      workspaceId: string;
+      channelId: string;
+      replyThreadTs: string | null;
+      sourceMessageTs?: string | null;
+      externalUserId: string;
+      principalUserId: number;
+      canonicalThreadKey: string;
+      botId: string;
+      boundSessionId: string | null;
+      promptText: string;
+      attachmentCount: number;
+      configVersionAtAccept: number;
+      expiresAt: number;
+      reminderDelayMs?: number;
+    }): { inserted: boolean; row: ImInboxRow } {
+      const conn = ensureOpen();
+      const inboxId = input.inboxId ?? randomUUID();
+      const reminderDelayMs = Math.max(0, input.reminderDelayMs ?? 5 * 60_000);
+      const attachmentCount = Math.max(0, input.attachmentCount);
+      const tx = conn.transaction(() => {
+        const existing = conn
+          .prepare('SELECT * FROM im_inbox WHERE connection_id = ? AND idempotency_key = ?')
+          .get(input.connectionId, input.idempotencyKey) as ImInboxRow | undefined;
+        if (existing) {
+          return { inserted: false, row: existing };
+        }
+        const now = Date.now();
+        // Cancel any expired or mismatched-ownership awaiting rows before appending to this thread.
+        conn
+          .prepare(
+            `UPDATE im_inbox
+             SET status = 'cancelled', dispatch_after = 0,
+                 error_code = 'AWAITING_INSTRUCTION_STALE',
+                 error_message = 'Discarded stale uninstructed attachment batch.',
+                 updated_at = ?
+             WHERE connection_id = ? AND canonical_thread_key = ?
+               AND status = 'awaiting_instruction'
+               AND (
+                 expires_at <= ?
+                 OR principal_user_id <> ?
+                 OR config_version_at_accept <> ?
+                 OR COALESCE(session_id, '') <> COALESCE(?, '')
+               )`,
+          )
+          .run(
+            now,
+            input.connectionId,
+            input.canonicalThreadKey,
+            now,
+            input.principalUserId,
+            input.configVersionAtAccept,
+            input.boundSessionId,
+          );
+        // Anchor reminder timer and retention expiry to the latest attachment batch in this conversation.
+        conn
+          .prepare(
+            `UPDATE im_inbox
+             SET dispatch_after = 0, expires_at = ?, updated_at = ?
+             WHERE connection_id = ? AND canonical_thread_key = ?
+               AND status = 'awaiting_instruction'`,
+          )
+          .run(input.expiresAt, now, input.connectionId, input.canonicalThreadKey);
+        const dispatchAfter = reminderDelayMs > 0 ? now + reminderDelayMs : 0;
+        conn
+          .prepare(
+            `INSERT INTO im_inbox (
+              inbox_id, connection_id, idempotency_key, workspace_id, channel_id,
+              reply_thread_ts, source_message_ts, external_user_id, principal_user_id, canonical_thread_key,
+              bot_id, session_id, run_id, prompt_text, allow_slash_passthrough, coalesce_barrier,
+              attachment_count, status, config_version_at_accept, attempt_count, lease_expires_at,
+              engine_launched, dispatch_after, merged_into_inbox_id, merged_source_keys_json,
+              error_code, error_message, expires_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, 0, ?, 'awaiting_instruction', ?, 0, NULL, 0, ?, NULL, NULL, NULL, NULL, ?, ?, ?)`,
+          )
+          .run(
+            inboxId,
+            input.connectionId,
+            input.idempotencyKey,
+            input.workspaceId,
+            input.channelId,
+            input.replyThreadTs,
+            input.sourceMessageTs ?? null,
+            input.externalUserId,
+            input.principalUserId,
+            input.canonicalThreadKey,
+            input.botId,
+            input.boundSessionId,
+            input.promptText,
+            attachmentCount,
+            input.configVersionAtAccept,
+            dispatchAfter,
+            input.expiresAt,
+            now,
+            now,
+          );
+        const row = conn
+          .prepare('SELECT * FROM im_inbox WHERE inbox_id = ?')
+          .get(inboxId) as ImInboxRow;
+        return { inserted: true, row };
+      });
+      return tx();
+    },
+
+    claimDueAwaitingInstructionReminders(
+      activeConnectionIds: readonly string[],
+      now = Date.now(),
+    ): ImInboxRow[] {
+      if (activeConnectionIds.length === 0) {
+        return [];
+      }
+      const conn = ensureOpen();
+      const placeholders = activeConnectionIds.map(() => '?').join(', ');
+      return conn.transaction(() => {
+        const due = conn
+          .prepare(
+            `SELECT * FROM im_inbox
+             WHERE status = 'awaiting_instruction'
+               AND dispatch_after > 0
+               AND dispatch_after <= ?
+               AND expires_at > ?
+               AND connection_id IN (${placeholders})
+             ORDER BY created_at DESC, rowid DESC`,
+          )
+          .all(now, now, ...activeConnectionIds) as ImInboxRow[];
+        if (due.length === 0) {
+          return [];
+        }
+        const seenConversations = new Set<string>();
+        const claimed: ImInboxRow[] = [];
+        const clearStmt = conn.prepare(
+          `UPDATE im_inbox
+           SET dispatch_after = 0, updated_at = ?
+           WHERE connection_id = ? AND canonical_thread_key = ?
+             AND status = 'awaiting_instruction' AND dispatch_after > 0`,
+        );
+        for (const row of due) {
+          const convKey = `${row.connection_id}:${row.canonical_thread_key}`;
+          if (seenConversations.has(convKey)) {
+            continue;
+          }
+          seenConversations.add(convKey);
+          clearStmt.run(now, row.connection_id, row.canonical_thread_key);
+          claimed.push({ ...row, dispatch_after: 0 });
+        }
+        return claimed;
+      })();
+    },
+
     insertInboxIdempotent(input: {
       inboxId?: string;
       connectionId: string;
@@ -1012,8 +1477,12 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       canonicalThreadKey: string;
       botId: string;
       sessionId?: string | null;
+      boundSessionId?: string | null;
       promptText: string;
+      attachmentCount?: number;
+      absorbAwaitingInstructions?: boolean;
       allowSlashPassthrough?: boolean;
+      coalesceBarrier?: boolean;
       configVersionAtAccept: number;
       expiresAt: number;
       debounceMs?: number;
@@ -1022,17 +1491,76 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       const conn = ensureOpen();
       const inboxId = input.inboxId ?? randomUUID();
       const allowSlash = Boolean(input.allowSlashPassthrough);
-      const debounceMs = !allowSlash && (input.debounceMs ?? 0) > 0 ? input.debounceMs! : 0;
+      const isBarrier = Boolean(input.coalesceBarrier ?? allowSlash);
+      const debounceMs = !isBarrier && (input.debounceMs ?? 0) > 0 ? input.debounceMs! : 0;
       const maxWaitMs = Math.max(debounceMs, input.maxWaitMs ?? 8000);
       const tx = conn.transaction(() => {
+        const existing = conn
+          .prepare('SELECT * FROM im_inbox WHERE connection_id = ? AND idempotency_key = ?')
+          .get(input.connectionId, input.idempotencyKey) as ImInboxRow | undefined;
+        if (existing) {
+          return { inserted: false, row: existing };
+        }
         const now = Date.now();
+        let effectivePromptText = input.promptText;
+        let effectiveAttachmentCount = Math.max(0, input.attachmentCount ?? 0);
+        let mergedSourceKeysJson: string | null = null;
+        const absorbedAwaiting: ImInboxRow[] = [];
+
+        if (input.absorbAwaitingInstructions && !isBarrier) {
+          const awaitingRows = conn
+            .prepare(
+              `SELECT * FROM im_inbox
+               WHERE connection_id = ? AND canonical_thread_key = ?
+                 AND status = 'awaiting_instruction'
+               ORDER BY created_at ASC, rowid ASC`,
+            )
+            .all(input.connectionId, input.canonicalThreadKey) as ImInboxRow[];
+          const expectedBoundSession = input.boundSessionId !== undefined
+            ? input.boundSessionId
+            : (input.sessionId ?? null);
+          const cancelStaleStmt = conn.prepare(
+            `UPDATE im_inbox
+             SET status = 'cancelled', dispatch_after = 0,
+                 error_code = 'AWAITING_INSTRUCTION_STALE',
+                 error_message = 'Discarded stale uninstructed attachment batch.',
+                 updated_at = ?
+             WHERE inbox_id = ?`,
+          );
+          for (const candidate of awaitingRows) {
+            if (
+              candidate.expires_at > now
+              && candidate.principal_user_id === input.principalUserId
+              && candidate.config_version_at_accept === input.configVersionAtAccept
+              && (candidate.session_id ?? null) === expectedBoundSession
+            ) {
+              absorbedAwaiting.push(candidate);
+            } else {
+              cancelStaleStmt.run(now, candidate.inbox_id);
+            }
+          }
+          if (absorbedAwaiting.length > 0) {
+            const combined = combineImInboxPrompts([
+              ...absorbedAwaiting,
+              { prompt_text: input.promptText, attachment_count: effectiveAttachmentCount },
+            ]);
+            effectivePromptText = combined.combinedPrompt;
+            effectiveAttachmentCount = combined.totalAttachments;
+            const orderedKeys = Array.from(new Set([
+              ...absorbedAwaiting.flatMap((row) => collectImInboxSourceKeys(row, '[ImDatabase]')),
+              ...(input.sourceMessageTs ? [input.sourceMessageTs] : []),
+            ]));
+            mergedSourceKeysJson = orderedKeys.length > 0 ? JSON.stringify(orderedKeys) : null;
+          }
+        }
+
         let dispatchAfter = 0;
         let trailingIds: string[] = [];
         if (debounceMs > 0) {
           const queued = conn
             .prepare(
               `SELECT inbox_id, principal_user_id, config_version_at_accept,
-                      allow_slash_passthrough, expires_at, created_at, dispatch_after
+                      coalesce_barrier, expires_at, created_at, dispatch_after
                FROM im_inbox
                WHERE connection_id = ? AND canonical_thread_key = ?
                  AND status IN ('received', 'queued')
@@ -1042,7 +1570,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
               inbox_id: string;
               principal_user_id: number;
               config_version_at_accept: number;
-              allow_slash_passthrough: number;
+              coalesce_barrier: number;
               expires_at: number;
               created_at: number;
               dispatch_after: number;
@@ -1051,7 +1579,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
           for (let i = queued.length - 1; i >= 0; i -= 1) {
             const candidate = queued[i]!;
             if (
-              candidate.allow_slash_passthrough === 1
+              candidate.coalesce_barrier !== 0
               || candidate.principal_user_id !== input.principalUserId
               || candidate.config_version_at_accept !== input.configVersionAtAccept
               || candidate.expires_at <= now
@@ -1070,16 +1598,16 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
             dispatchAfter = now + debounceMs;
           }
         }
-        const result = conn
+        conn
           .prepare(
-            `INSERT OR IGNORE INTO im_inbox (
+            `INSERT INTO im_inbox (
               inbox_id, connection_id, idempotency_key, workspace_id, channel_id,
               reply_thread_ts, source_message_ts, external_user_id, principal_user_id, canonical_thread_key,
-              bot_id, session_id, run_id, prompt_text, allow_slash_passthrough,
-              status, config_version_at_accept, attempt_count, lease_expires_at,
+              bot_id, session_id, run_id, prompt_text, allow_slash_passthrough, coalesce_barrier,
+              attachment_count, status, config_version_at_accept, attempt_count, lease_expires_at,
               engine_launched, dispatch_after, merged_into_inbox_id, merged_source_keys_json,
               error_code, error_message, expires_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'queued', ?, 0, NULL, 0, ?, NULL, NULL, NULL, NULL, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 'queued', ?, 0, NULL, 0, ?, NULL, ?, NULL, NULL, ?, ?, ?)`,
           )
           .run(
             inboxId,
@@ -1094,15 +1622,35 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
             input.canonicalThreadKey,
             input.botId,
             input.sessionId ?? null,
-            input.promptText,
+            effectivePromptText,
             allowSlash ? 1 : 0,
+            isBarrier ? 1 : 0,
+            effectiveAttachmentCount,
             input.configVersionAtAccept,
             dispatchAfter,
+            mergedSourceKeysJson,
             input.expiresAt,
             now,
             now,
           );
-        if (result.changes > 0 && trailingIds.length > 0) {
+        if (absorbedAwaiting.length > 0) {
+          const mergeAwaitingStmt = conn.prepare(
+            `UPDATE im_inbox
+             SET status = 'merged', merged_into_inbox_id = ?, dispatch_after = 0,
+                 lease_expires_at = NULL, updated_at = ?
+             WHERE inbox_id = ?`,
+          );
+          const repointChildrenStmt = conn.prepare(
+            `UPDATE im_inbox
+             SET merged_into_inbox_id = ?, updated_at = ?
+             WHERE merged_into_inbox_id = ?`,
+          );
+          for (const absorbed of absorbedAwaiting) {
+            mergeAwaitingStmt.run(inboxId, now, absorbed.inbox_id);
+            repointChildrenStmt.run(inboxId, now, absorbed.inbox_id);
+          }
+        }
+        if (trailingIds.length > 0) {
           const placeholders = trailingIds.map(() => '?').join(', ');
           conn
             .prepare(
@@ -1113,9 +1661,9 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
             .run(dispatchAfter, now, ...trailingIds);
         }
         const row = conn
-          .prepare('SELECT * FROM im_inbox WHERE connection_id = ? AND idempotency_key = ?')
-          .get(input.connectionId, input.idempotencyKey) as ImInboxRow;
-        return { inserted: result.changes > 0, row };
+          .prepare('SELECT * FROM im_inbox WHERE inbox_id = ?')
+          .get(inboxId) as ImInboxRow;
+        return { inserted: true, row };
       });
       return tx();
     },
@@ -1132,6 +1680,47 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       return result.changes;
     },
 
+    /**
+     * Seals the current tail of unsettled plain messages in a conversation so a
+     * synchronous control/barrier command (e.g. `/status`) prevents subsequent
+     * plain messages from coalescing with or auto-interrupting earlier turns,
+     * while immediately flushing any pending debounce timers on earlier rows.
+     */
+    sealConversationCoalesceBarrier(connectionId: string, canonicalThreadKey: string): number {
+      const conn = ensureOpen();
+      const tx = conn.transaction(() => {
+        const now = Date.now();
+        const tail = conn
+          .prepare(
+            `SELECT inbox_id, coalesce_barrier FROM im_inbox
+             WHERE connection_id = ? AND canonical_thread_key = ?
+               AND status IN ('received', 'queued', 'dispatching', 'running')
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT 1`,
+          )
+          .get(connectionId, canonicalThreadKey) as { inbox_id: string; coalesce_barrier: number } | undefined;
+        if (tail && tail.coalesce_barrier === 0) {
+          conn
+            .prepare(
+              `UPDATE im_inbox
+               SET coalesce_barrier = 2, updated_at = ?
+               WHERE inbox_id = ? AND coalesce_barrier = 0`,
+            )
+            .run(now, tail.inbox_id);
+        }
+        const flushed = conn
+          .prepare(
+            `UPDATE im_inbox
+             SET dispatch_after = 0, updated_at = ?
+             WHERE connection_id = ? AND canonical_thread_key = ?
+               AND status IN ('received', 'queued') AND dispatch_after > 0`,
+          )
+          .run(now, connectionId, canonicalThreadKey);
+        return flushed.changes;
+      });
+      return tx();
+    },
+
     hasLaterQueuedPlainMessage(
       connectionId: string,
       canonicalThreadKey: string,
@@ -1139,12 +1728,25 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       principalUserId: number,
       configVersion: number,
       now = Date.now(),
+      options: { forBatchCoalesce?: boolean; maxMessages?: number; maxChars?: number } = {},
     ): ImInboxRow | null {
       const conn = ensureOpen();
       const refRow = conn
-        .prepare('SELECT rowid AS _rowid, created_at FROM im_inbox WHERE inbox_id = ?')
-        .get(excludeInboxId) as { _rowid: number; created_at: number } | undefined;
-      if (!refRow) {
+        .prepare(
+          `SELECT rowid AS _rowid, created_at, prompt_text, coalesce_barrier, expires_at,
+                  principal_user_id, config_version_at_accept
+           FROM im_inbox WHERE inbox_id = ?`,
+        )
+        .get(excludeInboxId) as {
+          _rowid: number;
+          created_at: number;
+          prompt_text: string | null;
+          coalesce_barrier: number;
+          expires_at: number;
+          principal_user_id: number;
+          config_version_at_accept: number;
+        } | undefined;
+      if (!refRow || refRow.coalesce_barrier !== 0) {
         return null;
       }
       // Inspect only the immediately following queued row so command, user,
@@ -1164,23 +1766,45 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         return null;
       }
       if (
-        next.allow_slash_passthrough === 1
+        next.coalesce_barrier === 1
         || next.principal_user_id !== principalUserId
         || next.config_version_at_accept !== configVersion
         || next.expires_at <= now
       ) {
         return null;
       }
+      if (options.forBatchCoalesce) {
+        const mergedCountRow = conn
+          .prepare('SELECT COUNT(*) AS c FROM im_inbox WHERE merged_into_inbox_id = ?')
+          .get(excludeInboxId) as { c: number };
+        const currentMessages = 1 + mergedCountRow.c;
+        const currentChars = (refRow.prompt_text ?? '').length;
+        const maxMessages = Math.max(1, options.maxMessages ?? 10);
+        const maxChars = Math.max(1, options.maxChars ?? 16_000);
+        if (
+          !canCoalesceCandidate(
+            refRow,
+            next,
+            currentMessages,
+            currentChars,
+            maxMessages,
+            maxChars,
+            now,
+          )
+        ) {
+          return null;
+        }
+      }
       return next;
     },
 
-    getNextPendingDispatchAfter(): number | null {
+    getNextPendingDispatchAfter(now = Date.now()): number | null {
       const row = ensureOpen()
         .prepare(
           `SELECT MIN(dispatch_after) AS next_at FROM im_inbox
-           WHERE status IN ('received', 'queued') AND dispatch_after > 0`,
+           WHERE status IN ('received', 'queued', 'awaiting_instruction') AND dispatch_after > ?`,
         )
-        .get() as { next_at: number | null };
+        .get(now) as { next_at: number | null };
       return row?.next_at ?? null;
     },
 
@@ -1236,7 +1860,11 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         }
 
         const merged: ImInboxRow[] = [];
-        if (maxMessages > 1 && lead.allow_slash_passthrough === 0 && lead.expires_at > now) {
+        let sealedAfterMerge = lead.coalesce_barrier;
+        if (maxMessages > 1 && lead.coalesce_barrier === 0 && lead.expires_at > now) {
+          const existingMergedRow = conn
+            .prepare('SELECT COUNT(*) AS c FROM im_inbox WHERE merged_into_inbox_id = ?')
+            .get(lead.inbox_id) as { c: number };
           const candidates = conn
             .prepare(
               `SELECT * FROM im_inbox
@@ -1255,25 +1883,30 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
               lead._rowid,
             ) as ImInboxRow[];
           let totalChars = (lead.prompt_text ?? '').length;
+          let currentMessages = 1 + existingMergedRow.c;
           for (const candidate of candidates) {
             if (
-              candidate.allow_slash_passthrough === 1
-              || candidate.principal_user_id !== lead.principal_user_id
-              || candidate.config_version_at_accept !== lead.config_version_at_accept
-              || candidate.expires_at <= now
+              !canCoalesceCandidate(
+                lead,
+                candidate,
+                currentMessages,
+                totalChars,
+                maxMessages,
+                maxChars,
+                now,
+              )
             ) {
-              break;
-            }
-            if (merged.length + 1 >= maxMessages) {
               break;
             }
             const candidateLen = (candidate.prompt_text ?? '').length;
             const sepLen = candidateLen > 0 && totalChars > 0 ? 1 : 0;
-            if (totalChars + sepLen + candidateLen > maxChars) {
+            totalChars += sepLen + candidateLen;
+            currentMessages += 1;
+            merged.push(candidate);
+            if (candidate.coalesce_barrier === 2) {
+              sealedAfterMerge = 2;
               break;
             }
-            totalChars += sepLen + candidateLen;
-            merged.push(candidate);
           }
         }
 
@@ -1287,54 +1920,24 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
             )
             .run(now + leaseMs, now, lead.inbox_id);
         } else {
-          const existingKeys: string[] = [];
-          if (lead.merged_source_keys_json) {
-            try {
-              const parsed: unknown = JSON.parse(lead.merged_source_keys_json);
-              if (Array.isArray(parsed)) {
-                for (const item of parsed) {
-                  if (typeof item === 'string' && item) existingKeys.push(item);
-                }
-              }
-            } catch {
-              console.warn('[ImDatabase] Malformed merged_source_keys_json, rebuilding from rows.');
-            }
-          }
           const sourceKeys = Array.from(new Set([
-            ...(lead.source_message_ts ? [lead.source_message_ts] : []),
-            ...existingKeys,
-            ...merged.flatMap((row) => {
-              const keys: string[] = [];
-              if (row.source_message_ts) keys.push(row.source_message_ts);
-              if (row.merged_source_keys_json) {
-                try {
-                  const parsed: unknown = JSON.parse(row.merged_source_keys_json);
-                  if (Array.isArray(parsed)) {
-                    for (const item of parsed) {
-                      if (typeof item === 'string' && item) keys.push(item);
-                    }
-                  }
-                } catch {
-                  console.warn('[ImDatabase] Malformed child merged_source_keys_json.');
-                }
-              }
-              return keys;
-            }),
+            ...collectImInboxSourceKeys(lead, '[ImDatabase]'),
+            ...merged.flatMap((row) => collectImInboxSourceKeys(row, '[ImDatabase]')),
           ]));
-          const combinedPrompt = [lead.prompt_text, ...merged.map((row) => row.prompt_text)]
-            .filter((part): part is string => Boolean(part && part.trim()))
-            .join('\n');
+          const { combinedPrompt, totalAttachments } = combineImInboxPrompts([lead, ...merged]);
           conn
             .prepare(
               `UPDATE im_inbox
                SET status = 'dispatching', attempt_count = attempt_count + 1,
                    dispatch_after = 0, lease_expires_at = ?, prompt_text = ?,
-                   merged_source_keys_json = ?, updated_at = ?
+                   attachment_count = ?, coalesce_barrier = ?, merged_source_keys_json = ?, updated_at = ?
                WHERE inbox_id = ?`,
             )
             .run(
               now + leaseMs,
               combinedPrompt,
+              totalAttachments,
+              sealedAfterMerge,
               sourceKeys.length > 0 ? JSON.stringify(sourceKeys) : null,
               now,
               lead.inbox_id,
@@ -1345,8 +1948,14 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
                  lease_expires_at = NULL, updated_at = ?
              WHERE inbox_id = ?`,
           );
+          const repointChildrenStmt = conn.prepare(
+            `UPDATE im_inbox
+             SET merged_into_inbox_id = ?, updated_at = ?
+             WHERE merged_into_inbox_id = ?`,
+          );
           for (const child of merged) {
             mergeStmt.run(lead.inbox_id, now, child.inbox_id);
+            repointChildrenStmt.run(lead.inbox_id, now, child.inbox_id);
           }
         }
         return conn
@@ -1420,6 +2029,23 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       return row ?? null;
     },
 
+    hasUnsettledInboxForConversation(
+      connectionId: string,
+      canonicalThreadKey: string,
+      now = Date.now(),
+    ): boolean {
+      const row = ensureOpen()
+        .prepare(
+          `SELECT 1 AS ok FROM im_inbox
+           WHERE connection_id = ? AND canonical_thread_key = ?
+             AND status IN ('received', 'queued', 'dispatching', 'running')
+             AND (engine_launched = 1 OR expires_at > ?)
+           LIMIT 1`,
+        )
+        .get(connectionId, canonicalThreadKey, now) as { ok: number } | undefined;
+      return Boolean(row);
+    },
+
     cancelQueuedInboxForConversation(
       connectionId: string,
       canonicalThreadKey: string,
@@ -1453,8 +2079,8 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       const result = ensureOpen()
         .prepare(
           `UPDATE im_inbox
-           SET status = 'cancelled', error_code = 'BOT_DEACTIVATED', error_message = ?, updated_at = ?
-           WHERE bot_id = ? AND engine_launched = 0 AND status IN ('received', 'queued', 'dispatching')`,
+           SET status = 'cancelled', dispatch_after = 0, error_code = 'BOT_DEACTIVATED', error_message = ?, updated_at = ?
+           WHERE bot_id = ? AND engine_launched = 0 AND status IN ('received', 'queued', 'dispatching', 'awaiting_instruction')`,
         )
         .run(reason, Date.now(), botId);
       return result.changes;
@@ -1473,6 +2099,15 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
     } {
       const conn = ensureOpen();
       const tx = conn.transaction(() => {
+        conn
+          .prepare(
+            `UPDATE im_inbox
+             SET status = 'cancelled', dispatch_after = 0, lease_expires_at = NULL,
+                 error_code = 'INBOX_EXPIRED', error_message = 'Uninstructed attachment batch expired after restart.',
+                 updated_at = ?
+             WHERE status = 'awaiting_instruction' AND expires_at <= ?`,
+          )
+          .run(now, now);
         const expired = conn
           .prepare(
             `SELECT * FROM im_inbox
@@ -1527,10 +2162,17 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
             .run(now, row.inbox_id);
         }
 
-        // Neither Weixin nor a Slack upload can safely replay a send interrupted before its receipt.
-        conn.prepare(`UPDATE im_outbox SET status='uncertain', last_error='发送时进程退出，需核对。', updated_at=?
-          WHERE status='sending' AND (segment_key LIKE 'tool:file:%' OR connection_id IN (SELECT connection_id FROM im_connections WHERE platform='weixin'))`).run(now);
-        // Preserve Slack's established retry policy.
+        // Platforms whose mid-send crashes cannot safely replay move to `uncertain` instead of `pending`.
+        const uncertainPlatforms = listImPlatformsWithCapability('uncertainOnMidSendCrash');
+        if (uncertainPlatforms.length > 0) {
+          const placeholders = uncertainPlatforms.map(() => '?').join(', ');
+          conn.prepare(`UPDATE im_outbox SET status='uncertain', last_error='发送时进程退出，需核对。', updated_at=?
+            WHERE status='sending' AND (segment_key LIKE 'tool:file:%' OR connection_id IN (SELECT connection_id FROM im_connections WHERE platform IN (${placeholders})))`).run(now, ...uncertainPlatforms);
+        } else {
+          conn.prepare(`UPDATE im_outbox SET status='uncertain', last_error='发送时进程退出，需核对。', updated_at=?
+            WHERE status='sending' AND segment_key LIKE 'tool:file:%'`).run(now);
+        }
+        // Preserve retry policy for remaining in-flight sends.
         conn
           .prepare(`UPDATE im_outbox SET status = 'pending', updated_at = ? WHERE status = 'sending'`)
           .run(now);
@@ -1561,6 +2203,13 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       })();
     },
 
+
+    getOutboxById(outboxId: string): ImOutboxRow | null {
+      const row = ensureOpen()
+        .prepare('SELECT * FROM im_outbox WHERE outbox_id = ?')
+        .get(outboxId) as ImOutboxRow | undefined;
+      return row ?? null;
+    },
 
     enqueueOutboxIdempotent(input: {
       outboxId?: string;
@@ -1868,10 +2517,10 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         // Drop derived attachment references and private outbound snapshots only after delivery.
         // Merged child rows keep their original `source_message_ts`, so protect them while their parent is still live.
         conn.prepare(`DELETE FROM im_sdk_state AS s WHERE updated_at <= ? AND (
-          (namespace GLOB 'conn:*:wx-in' AND NOT EXISTS (
+          (namespace GLOB 'conn:*:in-media' AND NOT EXISTS (
             SELECT 1 FROM im_inbox i
             LEFT JOIN im_inbox p ON p.inbox_id = i.merged_into_inbox_id
-            WHERE 'conn:' || i.connection_id || ':wx-in' = s.namespace
+            WHERE 'conn:' || i.connection_id || ':in-media' = s.namespace
               AND i.source_message_ts = s.state_key
               AND (
                 i.status NOT IN ('completed','failed','cancelled','superseded','merged')
@@ -1879,8 +2528,6 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
               )))
           OR (namespace GLOB 'conn:*:im-out' AND NOT EXISTS (
             SELECT 1 FROM im_outbox o WHERE o.outbox_id = s.state_key AND o.status NOT IN ('sent','cancelled')))
-          OR (namespace GLOB 'conn:*:wx-out' AND NOT EXISTS (
-            SELECT 1 FROM im_outbox o WHERE o.inbox_id = s.state_key AND o.status NOT IN ('sent','cancelled')))
         )`).run(contentCutoff);
         const redactedInbox = conn
           .prepare(
@@ -2003,6 +2650,12 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       ensureOpen()
         .prepare('DELETE FROM im_sdk_state WHERE namespace = ? AND state_key = ?')
         .run(namespace, key);
+    },
+
+    sdkStateDeleteNamespace(namespace: string): number {
+      return ensureOpen()
+        .prepare('DELETE FROM im_sdk_state WHERE namespace = ?')
+        .run(namespace).changes;
     },
 
     // --- Control Command Idempotency (P2-2) ---

@@ -71,8 +71,12 @@ export async function readWeixinBatch(batch: WeixinInboundBatch, inbox: WeixinBa
 }
 
 /** Build the immutable ordered plan used by the Weixin transport, including any full Markdown reply. */
-export function weixinReplyParts(markdown: string, render: (text:string) => string, snapshot?: string): OrderedInputPart[] {
-  const files: StagedFile[] = snapshot ? JSON.parse(snapshot) : [];
+export function weixinReplyParts(
+  markdown: string,
+  render: (text: string) => string,
+  attachments?: readonly StagedFile[],
+): OrderedInputPart[] {
+  const files: readonly StagedFile[] = attachments ?? [];
   // The SDK strips Markdown list markers. Use plain-text bullets and numbers instead.
   const renderProse = (source: string) => render(source
     .replace(/^( *)[-*+] +/gm, '$1• ')

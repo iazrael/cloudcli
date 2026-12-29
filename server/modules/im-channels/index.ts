@@ -14,11 +14,12 @@ import { createImChannelsRouter } from './im-channels.routes.js';
 import { createImCommandRouter } from './im-command-router.service.js';
 import type { ImCommandRouterDependencies } from './im-command-router.service.js';
 import { createImConnectionManager } from './im-connection-manager.service.js';
-import type { ImAuthTester, ImTransportFactory } from './im-connection-manager.service.js';
 import { createImConversationRouter } from './im-conversation-router.service.js';
 import { createImCredentialsService } from './im-credentials.service.js';
 import { createImDatabaseService } from './im-database.service.js';
 import { createImDispatcher } from './im-dispatcher.service.js';
+import { getImPlatformDriver, type ImPlatformDriverOverridesMap } from './im-platform-registry.service.js';
+import type { ImSlackAuthTester, ImSlackTransportFactory } from './im-slack-transport.service.js';
 
 export type ImChannelsModuleDependencies = {
   botsRuntime: BotsRuntime;
@@ -28,9 +29,9 @@ export type ImChannelsModuleDependencies = {
   imDatabasePath?: string;
   credentialsFilePath?: string;
   skipRuntimeLock?: boolean;
-  transportFactory?: ImTransportFactory;
+  transportFactory?: ImSlackTransportFactory;
   loadWeixin?: typeof import('./im-weixin-transport.service.js').loadWeixinPackage;
-  testAuth?: ImAuthTester;
+  testAuth?: ImSlackAuthTester;
   commandRouterDeps?: ImCommandRouterDependencies;
   previewThrottleMs?: number;
   plainMessageDebounceMs?: number;
@@ -52,13 +53,17 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
   const credentials = createImCredentialsService({
     filePath: dependencies.credentialsFilePath,
   });
+  const driverOverrides: ImPlatformDriverOverridesMap = {
+    ...(dependencies.transportFactory || dependencies.testAuth
+      ? { slack: { transportFactory: dependencies.transportFactory, testAuth: dependencies.testAuth } }
+      : {}),
+    ...(dependencies.loadWeixin ? { weixin: { loadWeixin: dependencies.loadWeixin } } : {}),
+  };
   const connectionManager = createImConnectionManager({
     db,
     credentials,
     installMode: dependencies.installMode,
-    transportFactory: dependencies.transportFactory,
-    loadWeixin: dependencies.loadWeixin,
-    testAuth: dependencies.testAuth,
+    driverOverrides,
   });
   const commandRouter = createImCommandRouter(dependencies.commandRouterDeps);
   const dispatcher = createImDispatcher({
@@ -86,11 +91,15 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
 
   connectionManager.setInboundListener(async (event) => {
     const result = await conversationRouter.handleInboundEvent(event);
-    // Only explicit permanent policy decisions may drain the Weixin cursor without an inbox row.
-    if (event.platform === 'weixin' && !result.accepted && ![
+    const caps = getImPlatformDriver(event.platform)?.capabilities;
+    // Cursor-backed transports throw on transient rejection so the adapter retries without advancing its cursor.
+    if (caps?.inboundBackpressure === 'throw_to_retry' && !result.accepted && ![
       'duplicate_event','ignored_event','connection_disabled','workspace_mismatch','group_disabled',
       'user_not_authorized','principal_user_inactive','bot_inactive','empty_prompt',
     ].includes(result.reason ?? '')) throw new Error('IM inbox did not accept the event.');
+  });
+  connectionManager.setConnectionStartedListener((connectionId) => {
+    dispatcher.onConnectionStarted(connectionId);
   });
 
   const getHealthStatus = (): ImModuleHealthStatus => {
@@ -123,6 +132,7 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
     connectionManager,
     botsRuntime: dependencies.botsRuntime,
     getHealthStatus,
+    driverOverrides,
   });
 
   return {

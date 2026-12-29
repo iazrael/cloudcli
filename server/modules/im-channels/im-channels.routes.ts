@@ -21,6 +21,7 @@ import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImCredentialsService } from './im-credentials.service.js';
 import { mapImConnectionRow, mapImConversationRow, mapImIdentityBindingRow } from './im-database.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
+import type { ImPlatformDriverOverridesMap } from './im-platform-registry.service.js';
 
 function mapInboxItem(row: ImInboxRow) {
   return {
@@ -76,6 +77,7 @@ export function createImChannelsRouter(dependencies: {
   connectionManager: ImConnectionManager;
   botsRuntime: BotsRuntime;
   getHealthStatus: () => ImModuleHealthStatus;
+  driverOverrides?: ImPlatformDriverOverridesMap;
   /** Test-only injection of an isolated login transport; never read from HTTP. */
   weixinLogin?: Pick<Parameters<typeof createWeixinLoginService>[0], 'loadLogin' | 'canManage'>;
 }): express.Router {

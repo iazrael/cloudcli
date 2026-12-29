@@ -10,13 +10,18 @@ import { z } from 'zod';
 
 import type { ImPlatform, SessionDynamicMcpServer } from '@/shared/types.js';
 
-import type { ImOutboundSendInput, ImPlatformTransport } from './im-connection-manager.service.js';
+import {
+  getImPlatformDriver,
+  type ImOutboundSendInput,
+  type ImPlatformTransport,
+} from './im-platform-registry.service.js';
 
 type Attachment = NonNullable<ImOutboundSendInput['attachment']>;
 type Turn = {
   platform: ImPlatform;
   transport: ImPlatformTransport | null;
   root: string;
+  hasSessionArtifactDirs: boolean;
   sessionArtifactDirs: () => string[];
   authorized: () => boolean;
   enqueue: (markdown: string, attachment?: Attachment) => void;
@@ -50,29 +55,76 @@ function hasMp4Video(bytes: Buffer): boolean {
 // Only these messages may be returned to the model. Filesystem errors contain host paths.
 class ArtifactError extends Error {}
 
+type AllowedRootAnchor = {
+  trustedRealRoot: string;
+  linkCheckRelative: string;
+  policyRelative: string;
+};
+
+async function resolveAllowedArtifactAnchor(
+  workspaceRoot: string,
+  input: string,
+  sessionArtifactDirs: readonly string[],
+): Promise<AllowedRootAnchor> {
+  const isContainedRelative = (rel: string): boolean =>
+    Boolean(rel) && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+
+  const absolute = path.resolve(workspaceRoot, input);
+  const realWorkspaceRoot = await realpath(workspaceRoot);
+
+  for (const candidateWorkspace of [path.resolve(workspaceRoot), realWorkspaceRoot]) {
+    const rel = path.relative(candidateWorkspace, absolute);
+    if (isContainedRelative(rel)) {
+      return {
+        trustedRealRoot: realWorkspaceRoot,
+        linkCheckRelative: rel,
+        policyRelative: rel,
+      };
+    }
+  }
+
+  if (path.isAbsolute(input)) {
+    for (const rawSessionDir of sessionArtifactDirs) {
+      const normalizedSessionDir = path.resolve(rawSessionDir);
+      const sessionLeaf = path.basename(normalizedSessionDir);
+      const parentDir = path.dirname(normalizedSessionDir);
+      let realParent: string;
+      try {
+        realParent = await realpath(parentDir);
+      } catch {
+        continue;
+      }
+      const realAnchorSessionDir = path.join(realParent, sessionLeaf);
+      for (const candidateSessionDir of [normalizedSessionDir, realAnchorSessionDir]) {
+        const rel = path.relative(candidateSessionDir, absolute);
+        if (isContainedRelative(rel)) {
+          // Keep `sessionLeaf` inside `linkCheckRelative` so a symlinked session folder is rejected.
+          return {
+            trustedRealRoot: realParent,
+            linkCheckRelative: path.join(sessionLeaf, rel),
+            policyRelative: rel,
+          };
+        }
+      }
+    }
+  }
+
+  throw new ArtifactError('文件超出当前工作目录。仅允许额外读取当前会话产物目录内的文件。');
+}
+
 /** Snapshot a working-directory artifact or a file in the active session's artifact directory. */
 export async function readImArtifact(
   root: string, input: string, kind: typeof kinds[number], maxBytes = defaultMaxBytes, sessionArtifactDirs: string[] = [],
 ): Promise<Attachment> {
-  const absolute = path.resolve(root,input);
-  const filename = path.basename(absolute);
-  let relative = path.relative(root,absolute);
-  const external = relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative);
-  if (external) {
-    if (!path.isAbsolute(input) || !sessionArtifactDirs.includes(path.dirname(absolute))) {
-      throw new ArtifactError('文件超出当前工作目录。仅允许额外读取当前会话产物目录内的文件。');
-    }
-    // Keep the session directory inside the link check, not part of the trusted root.
-    root = path.dirname(path.dirname(absolute));
-    relative = path.relative(root,absolute);
-  }
-  if (!relative || relative.split(path.sep).some(part =>
+  const filename = path.basename(path.resolve(root, input));
+  const anchor = await resolveAllowedArtifactAnchor(root, input, sessionArtifactDirs);
+  if (!anchor.policyRelative || anchor.policyRelative.split(path.sep).some(part =>
     /[\\:\x00-\x1f]/u.test(part) || /^(?:\.git|\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.cloudcli|\.codex|\.claude|\.gemini|\.config)$/i.test(part)
     || /^\.?(?:env|npmrc|netrc|pypirc|git-credentials|credentials?|secrets?|id_rsa|id_ed25519|id_ecdsa)(?:\.|$)/i.test(part))
     || /\.(pem|key|p12|pfx|sqlite|db|env)$/i.test(filename)) {
     throw new ArtifactError('该路径或文件名属于敏感文件保护范围，不能发送。');
   }
-  const target = path.join(await realpath(root),relative);
+  const target = path.join(anchor.trustedRealRoot, anchor.linkCheckRelative);
   if (await realpath(target) !== target) throw new ArtifactError('路径包含链接，不能发送。');
   const handle = await open(target,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -87,14 +139,8 @@ export async function readImArtifact(
     if ((await handle.read(bytes)).bytesRead !== stat.size) throw new Error('Incomplete IM artifact');
     let mimeType = 'application/octet-stream';
     if (kind === 'image') {
-      const sharp = await import('sharp').catch(() => {
-        console.warn('[IM] Image reader unavailable.');
-        return null;
-      });
-      if (!sharp) {
-        return {kind:'file', filename, mimeType, data:bytes.toString('base64')};
-      }
-      const {format} = await sharp.default(bytes).metadata().catch(() => {
+      const { default: sharp } = await import('sharp');
+      const { format } = await sharp(bytes).metadata().catch(() => {
         throw new ArtifactError('无法识别图片格式，请检查图片是否完整。');
       });
       if (format && ['png','jpeg','webp','gif'].includes(format)) mimeType = 'image/' + format;
@@ -145,13 +191,14 @@ export function createImMcp() {
       const scope = await turn.transport?.probeUploadScope?.() ?? 'unknown';
       if (active.get(bearer) !== turn || !turn.authorized()) return result('当前 IM 回合已失效。',true);
       const media = scope === 'missing' ? undefined : turn.transport?.media;
+      const uploadScopeName = getImPlatformDriver(turn.platform)?.capabilities.uploadScopeName;
       return result(JSON.stringify({
         platform:turn.platform,
         ...Object.fromEntries(kinds.map(kind=>[kind,media?.[kind] ?? media?.file ?? 'text'])),
         maxBytes,maxFiles:8,maxTotalBytes:32 * 1024 * 1024,text:true,
         ...(media?.image === 'native' ? {imageFormats:turn.transport?.imageFormats} : {}),
         ...(media?.video === 'native' ? {videoFormats:turn.transport?.videoFormats} : {}),
-        ...(turn.platform === 'slack' ? {uploadScope:'files:write',uploadScopeStatus:scope} : {}),
+        ...(uploadScopeName ? {uploadScope:uploadScopeName,uploadScopeStatus:scope} : {}),
       }));
     });
     server.registerTool('cloudcli-im-send-message',{
@@ -162,17 +209,13 @@ export function createImMcp() {
       const label = {image:'图片',file:'文件',voice:'语音（音频附件）',video:'视频（优先 MP4）'}[kind];
       server.registerTool('cloudcli-im-send-' + kind,{
         description:'用户要求交付时，将当前工作目录内的' + label + '发送到当前 IM 对话。允许 .bot/tmp/ 等隐藏目录。'
-          + (turn.sessionArtifactDirs().length ? '当前会话产物目录内的文件可直接使用原始绝对路径，无需复制。' : '')
+          + (turn.hasSessionArtifactDirs ? '当前会话产物目录内的文件可直接使用原始绝对路径，无需复制。' : '')
           + '单件最多 ' + (maxBytes / 1024 / 1024) + ' MiB。禁止发送凭据或私密文件。',
         inputSchema:z.object({path:z.string().min(1).max(4096),caption:z.string().trim().max(1000).optional()}).strict(),
       },async args => {
         try {
           const artifact = await readImArtifact(turn.root,args.path,kind,maxBytes,turn.sessionArtifactDirs());
-          const receipt = send(args.caption ?? '',artifact);
-          if (!receipt.isError && kind === 'image' && artifact.kind === 'file') {
-            return result('图片识别组件不可用，原图已按普通文件入队，尚未确认送达。请勿重复发送。');
-          }
-          return receipt;
+          return send(args.caption ?? '',artifact);
         } catch (error) {
           if (error instanceof ArtifactError) return result(error.message,true);
           const code = (error as NodeJS.ErrnoException).code;
