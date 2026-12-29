@@ -1959,12 +1959,13 @@ test('JSONL execution journal preserves exact UTF-8 event bytes and truncation',
     }, caller);
     await waitUntil(() => kernel.getTask({ taskId: task.taskId }, caller).state === 'succeeded');
     const view = kernel.getTask({ taskId: task.taskId, includeEvents: true }, caller);
-    const expected = events.map(event => {
-      const json = JSON.stringify(event);
-      return Buffer.byteLength(json) <= 64000 ? json : JSON.stringify({
-        kind: event.kind, truncated: true, preview: json.slice(0, 8000),
-      });
-    }).join('\n') + '\n';
+    // The 64,000-byte event stays intact. Both larger events use a UTF-16 preview.
+    const expected = [
+      ...events.slice(0, 4),
+      { kind: 'stream_delta', truncated: true, preview: JSON.stringify(events[4]).slice(0, 8000) },
+      { kind: 'stream_delta', truncated: true, preview: JSON.stringify(events[5]).slice(0, 8000) },
+      events[6],
+    ].map(event => JSON.stringify(event)).join('\n') + '\n';
     assert.equal(readFileSync(path.join(env.execDir, view.currentRunId!, 'events.jsonl'), 'utf8'), expected);
   } finally {
     teardownTestEnv(env.root, env.repoDir);

@@ -16,7 +16,7 @@ env:
   HUSKY: 0
   ELECTRON_SKIP_BINARY_DOWNLOAD: 1
   PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
-  BASE_SHA: 7cb20bb33eb5a9a30acde1e401dcce8ea49329c1
+  BASE_SHA: 1608dba010239ff72a5b1c09f3789447dba2779b
   GUARD_SHA: 2ec1c64cabca738a29864aa99da6de100baf3315
   FIXTURE_SHA: 9f3e6c84b53c4adb40213fff048b5b14b340cfe9
 
@@ -33,7 +33,7 @@ jobs:
         run: test "$EVENT_BASE_SHA" = "$BASE_SHA"
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
-          ref: 7cb20bb33eb5a9a30acde1e401dcce8ea49329c1
+          ref: 1608dba010239ff72a5b1c09f3789447dba2779b
           path: base
           persist-credentials: false
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -65,6 +65,7 @@ jobs:
       - name: Compare pinned reports
         id: compare
         run: |
+          set -o pipefail
           python3 trusted/scripts/guards/compare-guards.py trusted/scripts/guards/policy.pack.json reports/base.json reports/candidate.json --candidate-sha "$CANDIDATE_SHA" | tee reports/comparison.json
       - name: Record lock inventory and built entry bytes
         if: always() && steps.compare.outcome != 'skipped'

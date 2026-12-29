@@ -48,6 +48,29 @@ class TestCompare(unittest.TestCase):
                 result=subprocess.run([*prefix,*args],capture_output=True,text=True)
                 self.assertEqual(result.returncode,2,result.stdout)
             self.assertEqual(subprocess.run([*prefix,'--candidate-sha','b'*40],capture_output=True).returncode,0)
+    def test_workflow_propagates_comparison_status(self):
+        # Execute the actual compare step with the runner's default bash -e.
+        root=pathlib.Path(__file__).resolve().parents[2]
+        workflow=(root/'.github/workflows/slim-integration.yml').read_text()
+        step=workflow.split('id: compare',1)[1].split('      - ',1)[0]
+        script=step.split('run: |',1)[1]
+        with tempfile.TemporaryDirectory() as folder:
+            work=pathlib.Path(folder)
+            guards=work/'trusted/scripts/guards'
+            guards.mkdir(parents=True)
+            (guards/'compare-guards.py').symlink_to(gate.__file__)
+            (guards/'policy.pack.json').write_text(json.dumps(self.policy))
+            reports=work/'reports'
+            reports.mkdir()
+            (reports/'base.json').write_text(json.dumps(self.a))
+            for size,status,verdict in [(300,0,'PASS'),(301,1,'REGRESSION'),(None,2,'INVALID')]:
+                with self.subTest(verdict=verdict):
+                    self.b['metrics']['pack']=size
+                    (reports/'candidate.json').write_text(json.dumps(self.b))
+                    result=subprocess.run(['bash','-e','-c','CANDIDATE_SHA=' + self.b['sha'] + '\n' + script],
+                                          cwd=work,capture_output=True,text=True)
+                    self.assertEqual(result.returncode,status,result.stderr)
+                    self.assertEqual(json.loads((reports/'comparison.json').read_text())['verdict'],verdict)
     def test_equal_but_untrusted_harness_or_fixture(self):
         for key in ('harnessSHA256','fixtureManifestSHA256'):
             with self.subTest(key=key):
