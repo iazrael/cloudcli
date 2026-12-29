@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { closeConnection, getConnection, initializeDatabase, sessionsDb, userDb } from '@/modules/database/index.js';
+import { reportHub } from '@/modules/voice/index.js';
 
 import { chatRunRegistry } from '../services/chat-run-registry.service.js';
 import { connectedClients } from '../services/websocket-state.service.js';
@@ -381,5 +382,36 @@ test('voice turn validates and forwards uploaded attachments while stripping pat
     const userFrame = frames.find((m) => m.id === `local_voice_${accepted.runId}`);
     assert.ok(userFrame, 'expected live local_voice user frame');
     assert.deepEqual(userFrame.images, [{ path: '/api/assets/images/voice-test-image.png', name: 'shot.png' }]);
+  });
+});
+
+test('standalone /compact does not create a voice report or trigger fallback template on Claude or Codex', async () => {
+  await fixture(async (userId, directory) => {
+    const codexSessionId = 'voice-compact-codex';
+    sessionsDb.createAppSession(codexSessionId, 'codex', directory);
+    const seenCallbacks: Array<boolean> = [];
+    const runtime = gateway(async (provider, _command, options, writer) => {
+      seenCallbacks.push(typeof (options as { reportVoiceSummary?: unknown }).reportVoiceSummary === 'function');
+      writer.send({ kind: 'complete', provider, exitCode: 0 });
+    });
+    const ws = Object.assign(new EventEmitter(), { readyState: 1, send: () => {}, close: () => {} });
+    handleChatConnection(ws as never, { user: { id: userId } } as never, { runtime });
+
+    const client = reportHub.register(userId);
+    const ctl = new AbortController();
+    const offerPromise = reportHub.poll(userId, client, true, ctl.signal);
+    try {
+      ws.emit('message', JSON.stringify({ type: 'chat.send', content: '/compact', sessionId }));
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      ws.emit('message', JSON.stringify({ type: 'chat.send', content: '  /compact keep notes  ', sessionId: codexSessionId }));
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      assert.deepEqual(seenCallbacks, [false, false], 'compact runs must not receive reportVoiceSummary');
+      ctl.abort();
+      assert.equal(await offerPromise, null, 'compact runs must not emit a voice report offer');
+    } finally {
+      ctl.abort();
+      reportHub.leave(userId, client);
+    }
   });
 });

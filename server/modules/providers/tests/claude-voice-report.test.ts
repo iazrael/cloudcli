@@ -86,3 +86,64 @@ test('normal REST history and live normalizer omit only the owner query’s exac
   assert.match(await readFile(path.join(indexDir, files[0]), 'utf8'), /^[a-f0-9]{64}\n$/);
   assert.equal(new VoiceReportTraceIndex(() => indexDir).isHidden('native', 'owned-tool'), true);
 });
+
+test('trace index distinguishes read/write failures from ENOENT, recovers after read failure, and sanitizes diagnostics', async (t) => {
+  const { chmod, mkdtemp, readdir, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const root = await mkdtemp(path.join(tmpdir(), 'cloudcli-report-traces-err-'));
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(' '));
+  };
+  t.after(async () => {
+    console.warn = originalWarn;
+    await chmod(root, 0o700).catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const { VoiceReportTraceIndex } = await import('../list/claude/claude-voice-report-traces.js');
+  const secretSession = 'secret-native-session-id';
+  const secretCallId = 'secret-call-id-123';
+  const name = 'mcp__cloudcli-voice-report__report_voice_summary';
+  const raw = {
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'tool_use', id: secretCallId, name, input: { text: 'ok' } }] },
+  };
+
+  // Seed a valid persisted trace file.
+  const writerIndex = new VoiceReportTraceIndex(() => root);
+  writerIndex.observeOwnedQuery(raw, secretSession);
+  const [traceFileName] = await readdir(root);
+  const traceFilePath = path.join(root, traceFileName);
+
+  // Simulate a transient unreadable trace file (EACCES) on a fresh index instance.
+  await chmod(traceFilePath, 0o000);
+  const readerIndex = new VoiceReportTraceIndex(() => root);
+  assert.equal(readerIndex.isHidden(secretSession, secretCallId), false);
+  assert.ok(warnings.some((line) => line.includes('Failed to read trace index')));
+  for (const line of warnings) {
+    assert.ok(!line.includes(secretSession), 'diagnostic must not leak native session id');
+    assert.ok(!line.includes(secretCallId), 'diagnostic must not leak tool call id');
+    assert.ok(!line.includes(root), 'diagnostic must not leak filesystem path');
+  }
+
+  // After permissions recover, the cache must NOT have been poisoned with an empty set.
+  await chmod(traceFilePath, 0o600);
+  assert.equal(readerIndex.isHidden(secretSession, secretCallId), true);
+
+  // Simulate a write failure (root is a regular file): live session stays hidden in memory and logs sanitized warning.
+  const blockedRoot = path.join(root, 'not-a-directory');
+  await writeFile(blockedRoot, 'occupied');
+  warnings.length = 0;
+  const blockedIndex = new VoiceReportTraceIndex(() => blockedRoot);
+  blockedIndex.observeOwnedQuery(raw, secretSession);
+  assert.equal(blockedIndex.isHidden(secretSession, secretCallId), true);
+  assert.ok(warnings.some((line) => line.includes('Failed to persist trace index')));
+  for (const line of warnings) {
+    assert.ok(!line.includes(secretSession), 'write diagnostic must not leak native session id');
+    assert.ok(!line.includes(secretCallId), 'write diagnostic must not leak tool call id');
+    assert.ok(!line.includes(blockedRoot), 'write diagnostic must not leak filesystem path');
+  }
+});

@@ -6,16 +6,17 @@ import SettingsCard from '@/modules/settings/SettingsCard';
 import SettingsToggle from '@/modules/settings/SettingsToggle';
 import { useVoiceConfig } from '@/modules/settings/hooks/useVoiceConfig';
 import LocalAsrSettingsCard from '@/modules/settings/tabs/LocalAsrSettingsCard';
-import { VoiceModelHeader, VoiceModelSelect, VoiceModelProgress, VoiceModelActions, VoiceModelMore, sizeMiB } from '@/modules/settings/tabs/LocalVoiceModel';
+import { VoiceModelHeader, VoiceModelSelect, VoiceModelProgress, VoiceModelActions, VoiceModelMore } from '@/modules/settings/tabs/LocalVoiceModel';
 import { api } from '@/shared/api';
 import { voicePlayer } from '@/shared/localSpeechPlayer';
 import { Button, useConfirmDialog } from '@/shared/ui';
+import { sizeMiB } from '@/shared/utils';
 import { VOICE_CONFIG_SYNC_EVENT } from '@/shared/voiceConfig';
 
 import type { AsrModelOption, AsrModelStatus } from '@/shared/types';
 type Option = AsrModelOption & { sids:number[]; limitedEnglish?:boolean; extraImportDirectory?:string };
 type Status = Option & { phase: AsrModelStatus['status']; bytes: number; total: number; catalog:Option[];pendingModel?:Option;switchError?:boolean;busy?:boolean;activeReady?:boolean };
-/** Local voice models, with independent microphone and speaker controls. */
+/** Used by the settings module to configure local ASR and TTS voice models independently. */
 export default function VoiceSettingsTab() {
   const { t } = useTranslation('settings');
   const { config, update } = useVoiceConfig();
@@ -24,11 +25,16 @@ export default function VoiceSettingsTab() {
     contentClassName: 'w-[calc(100%-2rem)]',
     escapeLayer: true,
   });
-  const [model, setModel] = useState<Status | null>(null),
-    [error, setError] = useState(''),
-    [busy, setBusy] = useState(false);
-  const [selectedId,setSelectedId] = useState<string>();
-  const [attemptedId,setAttemptedId] = useState<string>();
+  // Latest host-reported local TTS status snapshot, polled and updated after actions.
+  const [model, setModel] = useState<Status | null>(null);
+  // Translation key for the most recent host/action error banner shown in this card.
+  const [error, setError] = useState('');
+  // Disables model mutation controls while a local TTS command request is in flight.
+  const [busy, setBusy] = useState(false);
+  // User-picked candidate model id before confirming download, switch, or removal.
+  const [selectedId, setSelectedId] = useState<string>();
+  // Tracks which model id was last attempted so switch/install failures scope to that model.
+  const [attemptedId, setAttemptedId] = useState<string>();
   const revision=useRef(0);
   const actionLock=useRef(false);
   useEffect(() => {

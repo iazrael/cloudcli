@@ -859,3 +859,35 @@ test('spoken report belongs to the exact finished writer, waits for background d
     assert.deepEqual(ticks,[first.runId+':engine_completed',next.runId+':engine_failed']);
   } finally {chatRunRegistry.setRetentionGuard(()=>false);chatRunRegistry.clearAll();}
 });
+
+test('post-complete error before background drain reports failure instead of stale success', async () => {
+  const session = 'local-speech-post-complete-error';
+  const ticks: string[] = [];
+  let retained = true;
+  chatRunRegistry.clearAll();
+  chatRunRegistry.setRetentionGuard((id) => id === session && retained);
+  try {
+    const run = chatRunRegistry.startRun({
+      appSessionId: session,
+      provider: 'claude',
+      providerSessionId: null,
+      connection: null,
+      userId: '1',
+    })!;
+    run.reportFinished = (outcome) => ticks.push(outcome);
+    run.writer.sendComplete({ exitCode: 0 });
+    await Promise.resolve();
+    assert.deepEqual(ticks, []);
+
+    run.writer.send({ kind: 'error', provider: 'claude', content: 'background crashed' });
+    retained = false;
+    run.writer.send({ kind: 'status', provider: 'claude', text: 'background_tasks', backgroundTasks: [] });
+    await Promise.resolve();
+
+    assert.equal(run.endReason, 'engine_completed', 'run settlement endReason must remain unchanged');
+    assert.deepEqual(ticks, ['engine_failed']);
+  } finally {
+    chatRunRegistry.setRetentionGuard(() => false);
+    chatRunRegistry.clearAll();
+  }
+});

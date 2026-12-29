@@ -13,9 +13,25 @@ import { cacheName } from '../sherpa-asr/model-manifest.js';
 import { installedNativeDirectory } from '../sherpa-asr/worker-host.js';
 
 import { kokoro, ttsCatalog, voicesFor, assetsFor, downloadSize, matcha, vocos } from './catalog.js';
+import { reportHub, reportSynthesisBudget, type ReportHub } from './report-hub.js';
 import type { ModelSpec } from '@/shared/types.js';
 
-/** One active model; verified catalog caches are independent. */
+type LocalTtsDeps = {
+  installedNativeDirectory?: typeof installedNativeDirectory;
+  installModel?: typeof installModel;
+  verifyModel?: typeof verifyModel;
+  hasCaptureWork?: () => boolean;
+  synthesize?: (text: string, sid: number, signal: AbortSignal, spec: ModelSpec) => Promise<Buffer>;
+};
+
+function isNotFoundError(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+}
+
+/**
+ * Local TTS lifecycle and synthesis coordinator with one active model and independent verified caches.
+ * Used by the module singleton (`localTts`) and isolated unit tests in `server/modules/voice/tests/`.
+ */
 export class LocalTts {
   private phase: 'missing' | 'ready' | 'downloading' | 'warming' | 'unsupported' | 'error' = 'missing';
   private checked?: Promise<void>;
@@ -30,22 +46,43 @@ export class LocalTts {
   private child?: ChildProcess;
   private idle?: ReturnType<typeof setTimeout>;
   private busy = false;
-  constructor(private readonly root = path.join(getCloudCliDataDir(), 'models', 'sherpa-tts')) {}
+  private readonly nativeDir: typeof installedNativeDirectory;
+  private readonly installAsset: typeof installModel;
+  private readonly verifyAsset: typeof verifyModel;
+  private readonly hasCaptureWork: () => boolean;
+  private readonly customSynthesize?: LocalTtsDeps['synthesize'];
+
+  constructor(
+    private readonly root = path.join(getCloudCliDataDir(), 'models', 'sherpa-tts'),
+    deps: LocalTtsDeps = {},
+  ) {
+    this.nativeDir = deps.installedNativeDirectory ?? installedNativeDirectory;
+    this.installAsset = deps.installModel ?? installModel;
+    this.verifyAsset = deps.verifyModel ?? verifyModel;
+    this.hasCaptureWork = deps.hasCaptureWork ?? (() => localAsr.hasCaptureWork());
+    this.customSynthesize = deps.synthesize;
+  }
+
   private directory(spec = this.active) { return path.join(this.root, cacheName(spec)); }
   private async verify(spec: ModelSpec) {
-    for (const asset of assetsFor(spec)) await verifyModel(path.join(await realpath(this.root), cacheName(asset)), asset);
+    for (const asset of assetsFor(spec)) await this.verifyAsset(path.join(await realpath(this.root), cacheName(asset)), asset);
   }
   private async check() {
     if (!this.checked) this.checked = (async () => {
-      try { installedNativeDirectory(); } catch { this.phase = 'unsupported'; return; }
-      const saved = await readFile(path.join(this.root,'.active-model'),'utf8').catch(()=>'');
+      try { this.nativeDir(); } catch { this.phase = 'unsupported'; return; }
+      const saved = await readFile(path.join(this.root, '.active-model'), 'utf8').catch((error) => {
+        if (!isNotFoundError(error)) console.warn('[LocalTts] Failed to read active model marker:', error);
+        return '';
+      });
       this.active = ttsCatalog.find(s=>s.id===saved) ?? kokoro;
       for (const spec of ttsCatalog) {
         try {
           if ((await readFile(path.join(this.directory(spec), '.tts-ready'),'utf8')) !== spec.archive!.digest) continue;
           await this.verify(spec);
           this.cached.add(spec.id);
-        } catch { /* no ready cache */ }
+        } catch (error) {
+          if (!isNotFoundError(error)) console.warn(`[LocalTts] Ignoring invalid cache for ${spec.id}:`, error);
+        }
       }
       this.phase = this.cached.has(this.active.id) ? 'ready' : 'missing';
     })();
@@ -66,7 +103,7 @@ export class LocalTts {
     await this.check();
     if (action === 'cancel') { if(this.committing) throw Error('busy'); this.downloading?.abort(); return this.status(); }
     if (this.phase === 'unsupported') throw Error('unsupported');
-    if (this.downloading || this.busy || localAsr.hasCaptureWork()) throw Error('busy');
+    if (this.downloading || this.busy || this.hasCaptureWork()) throw Error('busy');
     const spec = modelId===undefined ? this.active : ttsCatalog.find(s=>s.id===modelId);
     if (!spec) throw Error('unknown-action');
     if (action === 'remove') {
@@ -93,9 +130,11 @@ export class LocalTts {
           let offset=0;
           for(const asset of assetsFor(spec)){
             ctl.signal.throwIfAborted();
-            try {await verifyModel(path.join(await realpath(this.root),cacheName(asset)),asset);}
-            catch {
-              await installModel(this.root,action==='import',ctl.signal,n=>{this.bytes=offset+Math.min(n,transfer(asset));},undefined,asset);
+            try {await this.verifyAsset(path.join(await realpath(this.root),cacheName(asset)),asset);}
+            catch (error) {
+              ctl.signal.throwIfAborted();
+              if (!isNotFoundError(error)) console.warn(`[LocalTts] Re-installing ${asset.id} after cache verification failed:`, error);
+              await this.installAsset(this.root,action==='import',ctl.signal,n=>{this.bytes=offset+Math.min(n,transfer(asset));},undefined,asset);
             }
             offset+=transfer(asset);this.bytes=offset;
           }
@@ -115,8 +154,11 @@ export class LocalTts {
           this.committing=true;
           await rename(selected+'.tmp',selected);
           this.active=spec;this.phase='ready';
-        } catch {
+        } catch (error) {
           if(candidateWorker)this.stop();
+          if (!ctl.signal.aborted) {
+            console.warn(`[LocalTts] Failed to install or warm up ${spec.id}:`, error);
+          }
           this.phase=this.cached.has(this.active.id)?'ready':ctl.signal.aborted?'missing':'error';
           this.switchError=!ctl.signal.aborted;
         } finally {this.committing=false;this.downloading=undefined;this.pending=undefined;}
@@ -131,7 +173,7 @@ export class LocalTts {
   }
   private worker(spec: ModelSpec) {
     if (this.child) return this.child;
-    const loader = installedNativeDirectory();
+    const loader = this.nativeDir();
     const source = import.meta.url.endsWith('.ts');
     const env: NodeJS.ProcessEnv =
       process.platform === 'win32'
@@ -166,6 +208,21 @@ export class LocalTts {
     while(this.phase==='warming'){if(Date.now()>deadline)throw Error('busy');await delay(50,undefined,{signal});}
     return this.generate(text, voicesFor(this.active).length === 1 ? 0 : sid === 0 ? 3 : sid, signal, false);
   }
+  /** Claims a pending report offer and synthesizes its audio within the finite report budget. */
+  async claimReportAudio(
+    owner: number,
+    client: string,
+    id: string,
+    sid: number,
+    signal: AbortSignal,
+    hub: ReportHub = reportHub,
+  ): Promise<Buffer> {
+    const receipt = hub.claim(owner, client, id);
+    const sig = AbortSignal.any([signal, receipt.signal, AbortSignal.timeout(reportSynthesisBudget)]);
+    const wav = await this.synthesize(receipt.text, sid, sig);
+    if (!receipt.valid() || sig.aborted) throw Error('expired');
+    return wav;
+  }
   preempt() {
     if (this.busy) this.stop();
   }
@@ -173,10 +230,13 @@ export class LocalTts {
     if (!voicesFor(spec).includes(sid) || !text.trim() || Array.from(text).length > 160) throw Error('invalid-input');
     signal.throwIfAborted();
     if (!warmup && !this.cached.has(this.active.id)) throw Error('model-not-ready');
-    if (this.busy || localAsr.hasCaptureWork()) throw Error('busy');
+    if (this.busy || this.hasCaptureWork()) throw Error('busy');
     this.busy = true;
     if (this.idle) clearTimeout(this.idle);
     try {
+      if (this.customSynthesize) {
+        return await this.customSynthesize(text, sid, signal, spec);
+      }
       const child = this.worker(spec);
       return await new Promise<Buffer>((resolve, reject) => {
         const cleanup = () => {
@@ -221,7 +281,7 @@ export class LocalTts {
     }
   }
 }
-/** Shared by automatic and explicit playback endpoints, with only a single native worker. */
+/** Used by `voice.routes.ts` for authenticated local TTS endpoints with a single native worker. */
 export const localTts = new LocalTts();
 
 localAsr.beforeCapture = () => localTts.preempt();

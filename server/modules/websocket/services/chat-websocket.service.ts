@@ -22,6 +22,7 @@ import type {
   NormalizedMessage,
   ProviderPermissionDecision,
   ProviderRuntimeWriter,
+  RunOutcomeReason,
   SessionDynamicMcpServer,
   SideQuestion,
   SideQuestionEvent,
@@ -29,7 +30,7 @@ import type {
   SideQuestionRequest,
   SideQuestionSink } from '@/shared/types.js';
 import { createNormalizedMessage, parseIncomingJsonObject, readObjectRecord, SIDE_QUESTION_ID_PATTERN } from '@/shared/utils.js';
-import { AppError, resolveCodexExecutionPolicy } from '@/shared/index.js';
+import { AppError, readCompactCommand, resolveCodexExecutionPolicy } from '@/shared/index.js';
 import { notifyRunFailed } from '@/modules/notifications/index.js';
 
 import { isValidReplaySeq, isValidStreamEpoch } from '../../../../shared/protocol/frameNarrowing.js';
@@ -1142,16 +1143,18 @@ async function dispatchRun(
   }
 
   // Reporting is strictly optional and belongs to this trusted interactive run.
-  const reportOwner=readTaskOwnerId(userId);
-  const reportProject=session.project_path;
-  const reportSlot=reportOwner && reportProject && (ws || extraRuntimeOptions.interactiveVoice===true) && !extraRuntimeOptions.botRunSource
-    ? reportHub.begin(reportOwner,()=>{
-      const checked=readVoiceTarget(reportOwner,sessionId,dependencies,false);
-      const prefs=notificationPreferencesDb.getPreferences(reportOwner);
-      const error=run.endReason==='dispatch_failed'||run.endReason==='engine_failed';
-      return prefs.channels.sound && (error?prefs.events.error:prefs.events.stop) && checked.allowed && checked.target.projectPath===reportProject && checked.target.botId===session.bot_id;
-    }):undefined;
-  run.reportFinished=reportSlot?.finish;
+  const isCompactCommand = !clientOptions.toolOutput && readCompactCommand(effectiveCommand) !== null;
+  const reportOwner = readTaskOwnerId(userId);
+  const reportProject = session.project_path;
+  const reportSlot = !isCompactCommand && reportOwner && reportProject && (ws || extraRuntimeOptions.interactiveVoice === true) && !extraRuntimeOptions.botRunSource
+    ? reportHub.begin(reportOwner, () => {
+      const checked = readVoiceTarget(reportOwner, sessionId, dependencies, false);
+      const prefs = notificationPreferencesDb.getPreferences(reportOwner);
+      const outcome = run.reportOutcome ?? run.endReason;
+      const error = outcome === 'dispatch_failed' || outcome === 'engine_failed';
+      return prefs.channels.sound && (error ? prefs.events.error : prefs.events.stop) && checked.allowed && checked.target.projectPath === reportProject && checked.target.botId === session.bot_id;
+    }) : undefined;
+  run.reportFinished = reportSlot?.finish;
   if (typeof extraRuntimeOptions.onRunCreated === 'function') {
     try {
       (extraRuntimeOptions.onRunCreated as (info: { runId: string; appSessionId: string }) => void)({
@@ -1301,8 +1304,15 @@ async function dispatchRun(
       ...(extraRuntimeOptions.botRunSource === 'im' ? { strictPermissionMode: true } : {}),
     };
     delete runtimeOptions.reportVoiceSummary;
-    if (reportSlot?.canReport && provider==='claude') runtimeOptions.reportVoiceSummary=(value:string)=>
-      run.status==='running' && chatRunRegistry.getRunById(run.runId)===run && reportSlot.report(value);
+    if (reportSlot?.canReport && provider === 'claude') {
+      runtimeOptions.reportVoiceSummary = (value: string) =>
+        run.status === 'running' && chatRunRegistry.getRunById(run.runId) === run && reportSlot.report(value);
+    }
+    if (reportSlot) {
+      runtimeOptions.onBackgroundReportOutcome = (outcome: RunOutcomeReason) => {
+        chatRunRegistry.markPendingReportOutcome(run, outcome);
+      };
+    }
     delete runtimeOptions.botRunSource;
     delete runtimeOptions.botRunToken;
     delete runtimeOptions.onBeforeEngineLaunch;
@@ -1648,9 +1658,27 @@ async function handleChatAbort(
     // results. There is no task id during that reply, so stop the runtime.
     const session = sessionsDb.getSessionById(sessionId);
     if (session && dependencies.runtime.hasBackgroundWork(sessionId)) {
-      const success = await dependencies.runtime.abort(session.provider as LLMProvider, sessionId);
+      const completedRun = run?.status === 'completed' ? run : undefined;
+      const previousOutcome = completedRun?.reportOutcome;
+      if (completedRun) {
+        chatRunRegistry.markPendingReportOutcome(completedRun, 'client_abort');
+      }
+      let success: boolean;
+      try {
+        success = await dependencies.runtime.abort(session.provider as LLMProvider, sessionId);
+      } catch (error) {
+        if (completedRun && chatRunRegistry.getRun(sessionId) === completedRun && completedRun.reportFinished) {
+          completedRun.reportOutcome = previousOutcome;
+        }
+        throw error;
+      }
       if (!success) {
+        if (completedRun && chatRunRegistry.getRun(sessionId) === completedRun && completedRun.reportFinished) {
+          completedRun.reportOutcome = previousOutcome;
+        }
         sendProtocolError(ws, 'ABORT_FAILED', `Could not stop background work for session "${sessionId}".`, sessionId);
+      } else if (completedRun && chatRunRegistry.getRun(sessionId) === completedRun) {
+        completedRun.reportFinished = undefined;
       }
       return;
     }

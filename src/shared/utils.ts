@@ -1249,3 +1249,15 @@ export function resolveShellLaunchMode(options: {
   }
   return 'agent';
 }
+
+// ---------------------------
+
+//----------------- BYTE FORMATTING ------------
+
+/**
+ * Formats a byte count in mebibytes (MiB) with one decimal place, used by
+ * local voice model settings components to display download and disk sizes.
+ */
+export function sizeMiB(bytes: number): string {
+  return (bytes / 1048576).toFixed(1);
+}

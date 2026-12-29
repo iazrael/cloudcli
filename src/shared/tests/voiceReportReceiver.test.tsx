@@ -49,3 +49,33 @@ it('re-registers an eligible page after a heartbeat fails while polling, without
   await vi.advanceTimersByTimeAsync(3005);
   expect(f.delivery.mock.calls.filter(([op])=>op === 'register')).toHaveLength(2);
 });
+
+it('clears interacted after an immediate pulse so the next heartbeat does not steal recency', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(10_000);
+  const subscribe = vi.spyOn(window, 'addEventListener');
+  f.delivery.mockImplementation(async (op: string, _body?: unknown, signal?: AbortSignal) => {
+    if (op === 'register') return Response.json({ client: 'tab-a' });
+    if (op === 'poll') return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted'))));
+    return Response.json({});
+  });
+  render(<VoiceReportReceiver />);
+  const gesture = subscribe.mock.calls.find(([name]) => name === 'pointerdown')?.[1] as EventListener;
+
+  // Initial gesture registers and starts poll.
+  gesture({ isTrusted: true } as Event);
+  await vi.advanceTimersByTimeAsync(50);
+
+  // At t=12s, click triggers an immediate pulse(true).
+  vi.advanceTimersByTime(1_950);
+  gesture({ isTrusted: true } as Event);
+  await vi.advanceTimersByTimeAsync(0);
+
+  // At t=14s (4s heartbeat), pulse must report interacted=false rather than re-sending true.
+  await vi.advanceTimersByTimeAsync(2_050);
+
+  const pulses = f.delivery.mock.calls
+    .filter(([op]) => op === 'pulse')
+    .map(([, body]) => (body as { interacted: boolean }).interacted);
+  expect(pulses).toEqual([true, false]);
+});

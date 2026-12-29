@@ -266,6 +266,7 @@ type ActiveClaudeSession = {
 type ClaudeRunOptions = {
   /** Trusted run-bound callback, not a client option. */
   reportVoiceSummary?: (text:string)=>boolean;
+  onBackgroundReportOutcome?: (outcome: 'engine_failed' | 'client_abort') => void;
   /** The app session id; the SDK only ever sees the provider-native one. */
   sessionId?: string;
   /** Session display name carried into notifications and held-turn handovers. */
@@ -1744,6 +1745,7 @@ async function runClaudeProcess(
   // The client is told the turn is over as soon as `result` lands, even though
   // the process lingers, so the UI never waits out the idle hold.
   let turnCompleteSent = false;
+  let backgroundAborted = false;
   // True while the process is being held open for background work, so a later
   // `result` can be recognised as that work reporting back.
   let heldForBackgroundWork = false;
@@ -2459,6 +2461,7 @@ async function runClaudeProcess(
       options = next.options;
       sessionSummary = next.options.sessionSummary;
       turnCompleteSent = false;
+      backgroundAborted = false;
       assistantBudgetSent = false;
       lastSentTokenBudget = null;
       turnSawTaskNotification = false;
@@ -2755,6 +2758,14 @@ async function runClaudeProcess(
       const taskCardsChanged = backgroundWork.apply(loopKey, message);
       const wakeupsExpired = backgroundWork.expireWakeups(loopKey);
       if (wakeupsExpired || expectsBackgroundReply) backgroundReplyPending = true;
+      if (
+        turnCompleteSent
+        && endsTaskWithoutReply(message)
+        && !backgroundWork.hasPending(loopKey)
+        && !backgroundReplyPending
+      ) {
+        options.onBackgroundReportOutcome?.('client_abort');
+      }
       if (taskCardsChanged || wakeupsExpired || expectsBackgroundReply) broadcastBackgroundTasks();
       scheduleWakeupCardExpiry();
 
@@ -2801,9 +2812,18 @@ async function runClaudeProcess(
         }
         backgroundReplyPending = false;
         const workLapsed = backgroundWork.endTurn(loopKey);
-        if (workLapsed || (lastBroadcastPending && !backgroundWork.hasPending(loopKey))) broadcastBackgroundTasks();
         // The turn is done as far as the client is concerned.
         const abortPending = loopKey ? abortedInstances.has(queryInstance) : false;
+        const resultFailed = message.subtype !== 'success' || message.is_error === true;
+        if (turnCompleteSent) {
+          if (abortPending) {
+            backgroundAborted = true;
+            options.onBackgroundReportOutcome?.('client_abort');
+          } else if (resultFailed) {
+            options.onBackgroundReportOutcome?.('engine_failed');
+          }
+        }
+        if (workLapsed || (lastBroadcastPending && !backgroundWork.hasPending(loopKey))) broadcastBackgroundTasks();
         const stillOutstanding = backgroundWork.hasPending(loopKey);
         // Runs the current turn's completion. Extracted so the steer grace
         // timer can end the run with exactly what this result would have done.
@@ -2919,6 +2939,7 @@ async function runClaudeProcess(
     // terminal `complete` (aborted: true) was already sent by abort-session, and
     // for runs that already reported completion when their `result` arrived.
     const wasAborted = !superseded && endKey ? abortedInstances.delete(queryInstance) : false;
+    if (wasAborted) backgroundAborted = true;
 
     // The turn only acknowledged the injected task-notification and swallowed
     // the user's prompt. Re-run the prompt once on a fresh CLI process: the
@@ -2979,6 +3000,7 @@ async function runClaudeProcess(
 
     const wasAborted = errorKey ? abortedInstances.delete(queryInstance) : false;
     if (wasAborted) {
+      backgroundAborted = true;
       // The abort already produced the terminal complete; a generator throw
       // caused by interrupt() is expected noise, not a user-facing error.
       return;
@@ -3025,8 +3047,14 @@ async function runClaudeProcess(
     const finallyKey = sessionKey();
     if (!supersededInstances.has(queryInstance)
       && (!getSession(finallyKey) || getSession(finallyKey)?.instance === queryInstance)) {
+      const hadUnfinishedBackground = backgroundWork.hasPending(finallyKey) || backgroundReplyPending;
       backgroundReplyPending = false;
       backgroundWork.clear(finallyKey);
+      if (turnCompleteSent && hadUnfinishedBackground) {
+        options.onBackgroundReportOutcome?.(
+          backgroundAborted || abortedInstances.has(queryInstance) ? 'client_abort' : 'engine_failed',
+        );
+      }
       if (lastBroadcastHadTasks || lastBroadcastPending) broadcastBackgroundTasks();
     }
     releasePromptStream();

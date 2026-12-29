@@ -55,7 +55,7 @@ export class ReportHub {
     if (this.clients.size >= 256 || [...this.clients.values()].filter((c) => c.owner === owner).length >= 12)
       throw Error('busy');
     const id = randomUUID();
-    this.clients.set(id, { owner, seen: this.clock(), interaction: this.clock(), active: false });
+    this.clients.set(id, { owner, seen: this.clock(), interaction: 0, active: false });
     return id;
   }
   leave(owner: number, key: string) {

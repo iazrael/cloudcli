@@ -8,7 +8,8 @@ import { api } from '@/shared/api';
 import { notifyAsrModelChanged, useAsrModel } from '@/shared/hooks/useAsrModel';
 import type { AsrModelStatus } from '@/shared/types';
 import { useConfirmDialog } from '@/shared/ui';
-import { VoiceModelHeader, VoiceModelSelect, VoiceModelProgress, VoiceModelActions, VoiceModelMore, sizeMiB } from '@/modules/settings/tabs/LocalVoiceModel';
+import { sizeMiB } from '@/shared/utils';
+import { VoiceModelHeader, VoiceModelSelect, VoiceModelProgress, VoiceModelActions, VoiceModelMore } from '@/modules/settings/tabs/LocalVoiceModel';
 
 type ModelAction = 'enable' | 'retry' | 'import' | 'cancel' | 'disable' | 'remove' | 'enable-punctuation' | 'disable-punctuation';
 

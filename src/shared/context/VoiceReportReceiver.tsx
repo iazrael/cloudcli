@@ -7,6 +7,10 @@ import { voicePlayer } from '@/shared/localSpeechPlayer';
 import { readVoiceConfig, VOICE_CONFIG_SYNC_EVENT } from '@/shared/voiceConfig';
 import { isNotificationSoundEnabled, isVoiceCaptureActive } from '@/shared/utils';
 
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError';
+}
+
 /** Mounted only inside the authenticated route. Offers carry opaque ids, not transcripts. */
 export default function VoiceReportReceiver() {
   const { t } = useTranslation(['settings', 'common']);
@@ -37,7 +41,11 @@ export default function VoiceReportReceiver() {
       playingId = '';
       const old = client;
       client = '';
-      if (old) void api.voice.delivery('leave', { client: old }).catch(() => {});
+      if (old) {
+        void api.voice.delivery('leave', { client: old }).catch((error) => {
+          if (!isAbortError(error)) console.warn('[VoiceReportReceiver] Failed to leave delivery session:', error);
+        });
+      }
     };
     const watch = async () => {
       if (!eligible()) {
@@ -85,10 +93,15 @@ export default function VoiceReportReceiver() {
           const id = (await poll.json()).offer;
           if (!id || !eligible() || ctl.signal.aborted) continue;
           if (voicePlayer.busy) {
-            void api.voice.delivery('ack', { client: key, id, phase: 'error' }).catch(() => {});
+            void api.voice.delivery('ack', { client: key, id, phase: 'error' }).catch((error) => {
+              if (!isAbortError(error)) console.warn('[VoiceReportReceiver] Failed to report busy error ack:', error);
+            });
             continue;
           }
-          const ack = (phase: string) => api.voice.delivery('ack', { client: key, id, phase }).catch(() => {});
+          const ack = (phase: string) =>
+            api.voice.delivery('ack', { client: key, id, phase }).catch((error) => {
+              if (!isAbortError(error)) console.warn(`[VoiceReportReceiver] Failed to send ${phase} ack:`, error);
+            });
           playingId = id;
           toast(t('settings:voiceSettings.reportTitle'), {
             id,
@@ -112,8 +125,11 @@ export default function VoiceReportReceiver() {
           if (playingId === id) playingId = '';
           await ack(played ? 'ended' : 'error');
         }
-      } catch {
+      } catch (error) {
         /* temporary disconnection: never queue a report for later */
+        if (!ctl.signal.aborted && !isAbortError(error)) {
+          console.warn('[VoiceReportReceiver] Delivery watch loop failed:', error);
+        }
       } finally {
         if (loop === ctl) {
           leave();
@@ -123,10 +139,14 @@ export default function VoiceReportReceiver() {
     };
     const activity = async (event: Event) => {
       if (!event.isTrusted) return;
-      interacted = true;
       if (client && Date.now() - lastTouch > 750) {
         lastTouch = Date.now();
-        void api.voice.delivery('pulse', { client, interacted: true }, loop?.signal).catch(() => {});
+        interacted = false;
+        void api.voice.delivery('pulse', { client, interacted: true }, loop?.signal).catch((error) => {
+          if (!isAbortError(error)) console.warn('[VoiceReportReceiver] Failed to send interaction pulse:', error);
+        });
+      } else {
+        interacted = true;
       }
       if (!gesture && readVoiceConfig().auto) gesture = await voicePlayer.unlock();
       void watch();

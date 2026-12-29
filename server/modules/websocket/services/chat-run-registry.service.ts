@@ -109,7 +109,9 @@ type ChatRun = {
    * terminal engine frame supplies the reason for manual worker settlement.
    */
   /** Bound to this writer's exact run by the authenticated interactive dispatcher. */
-  reportFinished?: (outcome:RunOutcomeReason)=>void;
+  reportFinished?: (outcome: RunOutcomeReason) => void;
+  /** Overrides voice-report outcome when post-turn background work fails or is cancelled, without changing run settlement. */
+  reportOutcome?: RunOutcomeReason;
   endReason: RunOutcomeReason | null;
 };
 
@@ -336,11 +338,25 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
     evictRunLater(run);
   }
 
+  if (run.status === 'completed' && message.kind === 'error' && run.reportOutcome !== 'client_abort') {
+    run.reportOutcome = 'engine_failed';
+  }
+
   if (run.status === 'completed' && run.reportFinished && run.endReason &&
       (message.kind === 'complete' || isBackgroundTasksSnapshot(message)) && !retainCompletedRun(run.appSessionId)) {
     // A newer round must never consume a previous round's late drain.
-    const finish=run.reportFinished;run.reportFinished=undefined;
-    if(runs.get(run.appSessionId)===run) queueMicrotask(()=>{try{finish(run.endReason!);}catch{/* Report failure does not affect chat. */}});
+    const finish = run.reportFinished;
+    const outcome = run.reportOutcome ?? run.endReason;
+    run.reportFinished = undefined;
+    if (runs.get(run.appSessionId) === run) {
+      queueMicrotask(() => {
+        try {
+          finish(outcome);
+        } catch {
+          /* Report failure does not affect chat. */
+        }
+      });
+    }
   }
   bufferSessionEvent(run.channel, outbound);
   if (message.kind === 'complete' || isBackgroundTasksSnapshot(message)) {
@@ -805,6 +821,22 @@ export const chatRunRegistry = {
 
     run.endReason = opts.reason;
     run.writer.sendComplete(opts);
+  },
+
+  /**
+   * Updates the pending voice-report outcome for a completed run whose
+   * background work has not drained yet, without altering `run.endReason` or
+   * run settlement. Once cancelled by the user, later teardown errors never
+   * replace `client_abort` with a failure report.
+   */
+  markPendingReportOutcome(run: ChatRun, outcome: RunOutcomeReason): void {
+    if (runs.get(run.appSessionId) !== run || run.status !== 'completed' || !run.reportFinished) {
+      return;
+    }
+    if (run.reportOutcome === 'client_abort') {
+      return;
+    }
+    run.reportOutcome = outcome;
   },
 
   /**

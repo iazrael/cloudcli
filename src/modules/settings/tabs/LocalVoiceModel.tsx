@@ -6,7 +6,7 @@ import type { LucideIcon } from 'lucide-react';
 
 import type { AsrModelOption, AsrModelStatus } from '@/shared/types';
 import { Button } from '@/shared/ui';
-import { cn } from '@/shared/utils';
+import { cn, sizeMiB } from '@/shared/utils';
 
 type ModelSelectProps = {
   id: string;
@@ -20,10 +20,7 @@ type ModelSelectProps = {
   onChange: (modelId: string) => void;
 };
 
-export function sizeMiB(bytes: number): string {
-  return (bytes / 1048576).toFixed(1);
-}
-
+/** Used by LocalAsrSettingsCard and VoiceSettingsTab in the settings module to pick a local voice model. */
 export function VoiceModelSelect({
   id,
   labelId,
@@ -202,6 +199,7 @@ export function VoiceModelSelect({
 }
 
 
+/** Used by LocalAsrSettingsCard and VoiceSettingsTab in the settings module to display model title and live status. */
 export function VoiceModelHeader({Icon,title,status,showHeaderModel,active,activeSwitchInProgress,liveModelLabel,statusText,children}:{
  Icon:LucideIcon;title:string;status?:AsrModelStatus['status'];showHeaderModel:boolean;active:boolean;activeSwitchInProgress:boolean;liveModelLabel:string|null;statusText:string;children?:ReactNode;
 }) {
@@ -237,6 +235,7 @@ export function VoiceModelHeader({Icon,title,status,showHeaderModel,active,activ
  );
 }
 
+/** Used by LocalAsrSettingsCard and VoiceSettingsTab in the settings module to display download and warmup progress. */
 export function VoiceModelProgress({status,bytes,total}:{status?:AsrModelStatus['status'];bytes:number|null;total:number|null}) {
  const {t}=useTranslation('settings');
  const percentage=total!==null&&total>0&&bytes!==null?Math.min(100,Math.floor(bytes/total*100)):null;
@@ -271,6 +270,7 @@ export function VoiceModelProgress({status,bytes,total}:{status?:AsrModelStatus[
  </>;
 }
 
+/** Used by LocalAsrSettingsCard and VoiceSettingsTab in the settings module to render model install, switch, retry, and cancel actions. */
 export function VoiceModelActions({available,status,different,target,busy,modelBusy,active,downloadLabel='voiceSettings.asrAction.enable',allowCachedActivation=false,action}:{
  available:boolean;status?:AsrModelStatus['status'];different:boolean;target?:Pick<AsrModelOption,'cached'>|null;busy:boolean;modelBusy?:boolean;active:boolean;downloadLabel?:string;allowCachedActivation?:boolean;action:(name:'enable'|'retry'|'cancel')=>unknown;
 }) {
@@ -289,6 +289,7 @@ export function VoiceModelActions({available,status,different,target,busy,modelB
  </>;
 }
 
+/** Used by LocalAsrSettingsCard and VoiceSettingsTab in the settings module to show model metadata, offline import, and removal controls. */
 export function VoiceModelMore({target,license,allowImport,allowRemove,busy,action,remove,children,extraImport}:{
  target?:Partial<AsrModelOption>|null;license?:string;allowImport:boolean;allowRemove:boolean;busy:boolean;action:(name:'import')=>unknown;remove:()=>unknown;children?:ReactNode;extraImport?:ReactNode;
 }) {

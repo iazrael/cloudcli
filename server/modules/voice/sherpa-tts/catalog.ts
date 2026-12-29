@@ -1,6 +1,6 @@
 import type { ModelSpec } from '@/shared/types.js';
 
-/** Fixed source and independent SHA-256 pins for the local Mandarin/English report voice. */
+/** Default Kokoro FP32 spec used by `local-tts.ts` as the initial model. */
 export const kokoro: ModelSpec = {
   id: 'kokoro-multi-lang-v1_1',
   label: 'Kokoro v1.1 FP32',
@@ -20,7 +20,7 @@ export const kokoro: ModelSpec = {
   ],
 };
 
-export const kokoroInt8: ModelSpec = {
+const kokoroInt8: ModelSpec = {
   "id": "kokoro-int8-multi-lang-v1_1",
   "label": "Kokoro v1.1 INT8",
   "revision": "int8-1",
@@ -78,6 +78,7 @@ export const kokoroInt8: ModelSpec = {
   ]
 };
 
+/** Matcha zh-en spec used by `local-tts.ts` and `voice.service.test.ts` for Vocos pairing and limited-English handling. */
 export const matcha: ModelSpec = {
   "id": "matcha-icefall-zh-en",
   "label": "Matcha zh-en + Vocos",
@@ -126,7 +127,7 @@ export const matcha: ModelSpec = {
   ]
 };
 
-export const melo: ModelSpec = {
+const melo: ModelSpec = {
   "id": "vits-melo-tts-zh_en",
   "label": "MeloTTS zh-en",
   "revision": "v1",
@@ -179,6 +180,7 @@ export const melo: ModelSpec = {
   ]
 };
 
+/** Vocos vocoder spec used by `local-tts.ts` when installing or invoking Matcha. */
 export const vocos: ModelSpec = {
   "id": "vocos-16khz-univ",
   "label": "Vocos 16kHz",
@@ -198,7 +200,11 @@ export const vocos: ModelSpec = {
   ]
 };
 
+/** Ordered TTS model catalog used by `local-tts.ts` and `voice.service.test.ts`. */
 export const ttsCatalog = [kokoro, kokoroInt8, matcha, melo];
+/** Allowed speaker ids per model, used by `local-tts.ts` and `voice.service.test.ts`. */
 export const voicesFor = (spec: ModelSpec) => spec === kokoro || spec === kokoroInt8 ? [3, 24, 58, 77] : [0];
+/** Download/cache asset list per model, used by `local-tts.ts`. */
 export const assetsFor = (spec: ModelSpec) => spec === matcha ? [spec, vocos] : [spec];
+/** Total archive download bytes per model, used by `local-tts.ts` and `voice.service.test.ts`. */
 export const downloadSize = (spec: ModelSpec) => assetsFor(spec).reduce((n,s) => n + s.archive!.bytes, 0);

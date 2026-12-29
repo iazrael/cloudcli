@@ -149,3 +149,29 @@ test('a late successful abort cannot complete a newer foreground turn', async ()
     assert.deepEqual(frames, [], 'the older abort must not emit an aborted complete for the new turn');
   });
 });
+
+test('aborting background work after complete suppresses the stale success voice report', async () => {
+  let retained = true;
+  chatRunRegistry.setRetentionGuard((id) => id === SESSION_ID && retained);
+  try {
+    await withGateway(true, async ({ socket, createRun, onAbort }) => {
+      createRun(true);
+      const run = chatRunRegistry.getRun(SESSION_ID);
+      assert.ok(run);
+      const outcomes: string[] = [];
+      run.reportFinished = (outcome) => outcomes.push(outcome);
+      onAbort(() => {
+        retained = false;
+        run.writer.send({ kind: 'status', provider: 'claude', text: 'background_tasks', backgroundTasks: [] });
+      });
+      socket.emit('message', JSON.stringify({ type: 'chat.abort', sessionId: SESSION_ID }));
+      await settle();
+      assert.ok(
+        outcomes.length === 0 || outcomes.every((outcome) => outcome === 'client_abort'),
+        `expected no success report after background abort, got ${JSON.stringify(outcomes)}`,
+      );
+    });
+  } finally {
+    chatRunRegistry.setRetentionGuard(() => false);
+  }
+});
