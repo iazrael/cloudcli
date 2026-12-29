@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import Database from 'better-sqlite3';
 import express, { type NextFunction, type Request, type Response } from 'express';
 
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import providerRouter from '@/modules/providers/provider.routes.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import type { IProvider, IProviderModels } from '@/shared/interfaces.js';
-import type { BackgroundTaskSummary, ProviderModelsDefinition, WorkflowAgentActivity } from '@/shared/types.js';
+import type { BackgroundTaskSummary, FetchHistoryResult, ProviderModelsDefinition, WorkflowAgentActivity } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
 /**
@@ -116,6 +118,53 @@ test('session creation route names a CloudCLI session from the initial message',
       sessionsDb.getSessionById(payload.data.sessionId)?.custom_name,
       'abcd  efg',
     );
+  });
+});
+
+test('an existing Cursor session deep link reads the native transcript without changing either store', async () => {
+  await withProviderServer(async (baseUrl, workspacePath) => {
+    const appId = 'app-conversation';
+    const nativeId = 'cursor-native-conversation';
+    const cursorRoot = path.join(path.dirname(workspacePath), '.cursor');
+    const priorRoot = process.env.CLOUDCLI_CURSOR_DATA_DIR;
+    process.env.CLOUDCLI_CURSOR_DATA_DIR = cursorRoot;
+    try {
+      sessionsDb.createAppSession(appId, 'cursor', workspacePath, 'Saved conversation');
+      sessionsDb.assignProviderSessionId(appId, nativeId);
+      const row = sessionsDb.getSessionById(appId);
+      assert.equal(row?.provider, 'cursor');
+      assert.equal(row.provider_session_id, nativeId);
+      assert.ok(row.project_path);
+      const cwdId = createHash('md5').update(row.project_path).digest('hex');
+      const directory = path.join(cursorRoot, 'chats', cwdId, nativeId);
+      await mkdir(directory, { recursive: true });
+      const storePath = path.join(directory, 'store.db');
+      const native = new Database(storePath);
+      try {
+        native.exec('CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB)');
+        const insert = native.prepare('INSERT INTO blobs (id, data) VALUES (?, ?)');
+        insert.run('11'.repeat(32), Buffer.from(JSON.stringify({ role: 'user', content: '<user_query>first</user_query>' })));
+        insert.run('22'.repeat(32), Buffer.from(JSON.stringify({ role: 'assistant', content: 'second' })));
+      } finally {
+        native.close();
+      }
+      const originalStore = await readFile(storePath);
+      closeConnection();
+      await initializeDatabase(); // Open the populated file, not a fresh in-memory DB.
+
+      for (const [offset, content, hasMore] of [[0, 'second', true], [1, 'first', false]] as const) {
+        const response = await fetch(`${baseUrl}/api/providers/sessions/${appId}/messages?limit=1&offset=${offset}`);
+        assert.equal(response.status, 200);
+        const { data } = await response.json() as { data: FetchHistoryResult };
+        assert.deepEqual([data.total, data.limit, data.offset, data.hasMore], [2, 1, offset, hasMore]);
+        assert.deepEqual(data.messages.map((m) => [m.sessionId, m.provider, m.content]), [[appId, 'cursor', content]]);
+      }
+      assert.deepEqual(sessionsDb.getSessionById(appId), row);
+      assert.deepEqual(await readFile(storePath), originalStore);
+    } finally {
+      if (priorRoot === undefined) delete process.env.CLOUDCLI_CURSOR_DATA_DIR;
+      else process.env.CLOUDCLI_CURSOR_DATA_DIR = priorRoot;
+    }
   });
 });
 
