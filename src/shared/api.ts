@@ -536,6 +536,11 @@ export const api = {
       get('/api/bots/settings/external-memory', options),
     testExternalMemory: () =>
       post('/api/bots/settings/external-memory/test'),
+    getMetrics: (
+      params: { days?: 7 | 30 | 90; botId?: string } = {},
+      options: ApiRequestOptions = {},
+    ) =>
+      get(`/api/bots/metrics${query(params)}`, options),
     getAutomationSettings: (botId: string, options: ApiRequestOptions = {}) =>
       get(`/api/bots/${encodeURIComponent(botId)}/automation`, options),
     updateAutomationSettings: (botId: string, body: UpdateBotAutomationSettingsPayload) =>
@@ -566,8 +571,11 @@ export const api = {
       del(`/api/im-channels/bots/${encodeURIComponent(botId)}/weixin/login/${encodeURIComponent(id)}`),
     commitWeixin: (botId: string, id: string) =>
       post(`/api/im-channels/bots/${encodeURIComponent(botId)}/weixin/login/${encodeURIComponent(id)}/commit`),
-    health: (options: ApiRequestOptions = {}) =>
-      get('/api/im-channels/health', options),
+    health: (
+      params: { includeMetrics?: 0 | 1 } = {},
+      options: ApiRequestOptions = {},
+    ) =>
+      get(`/api/im-channels/health${query(params)}`, options),
     listByBot: (botId: string, options: ApiRequestOptions = {}) =>
       get(`/api/im-channels/bots/${encodeURIComponent(botId)}/connections`, options),
     create: (botId: string, body: Record<string, unknown>) =>

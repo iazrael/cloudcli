@@ -25,6 +25,7 @@
 | `sessions.{bot_id, bot_l0_snapshot}` | 会话绑定与冻结的静态交互指引快照 |
 | `scheduled_jobs.bot_id` / `scheduled_job_runs.launched_at` | Bot 定时任务归属与启动许可盖戳 |
 | `app_config`（`bot_memory_embedding_settings` / `bot_consolidation_settings`） | 全局 Embedding 检索与后台日常整理/标题引擎配置 |
+| `bot_telemetry_daily` | 纯本地日聚合功能遥测（梦境、议程复查、召回、撤销、Embedding 与外部 HTTP 桥，90 天滚动清理，零外传） |
 
 ### 工作区文件（`<projectPath>/.bot/`）
 
@@ -104,7 +105,7 @@
 | CRUD 与生命周期 | `GET/POST /`、`GET/PUT/DELETE /:botId`（仅删已归档 Bot，默认保留 `.bot/`，`cleanWorkspaceMeta=true` 才删）、`PATCH /:botId/working-state`、`POST /:botId/{resume,archive}`、`GET/POST /:botId/sessions` |
 | 记忆与知识库 | `GET /:botId/memory`（默认 `semantic`）、`POST /:botId/memory/rebuild`、`POST /:botId/memory/:recordId/invalidate`、`POST /:botId/memory/ops/:opId/undo`、`GET /:botId/knowledge[/:slug]` |
 | 梦境、议程与动态 | `POST /:botId/memory/dream`、`POST /:botId/memory/dream/proposal/{apply,dismiss}`、`GET /:botId/agenda`、`PUT /:botId/agenda/settings`、`GET/PUT /:botId/automation`、`GET /:botId/activity` |
-| 全局设置 | `/settings/embedding*`、`/settings/consolidation`、`GET /settings/external-memory`、`POST /settings/external-memory/test` |
+| 全局设置与遥测 | `/settings/embedding*`、`/settings/consolidation`、`GET /settings/external-memory`、`POST /settings/external-memory/test`、`GET /metrics`（`days=7|30|90`，可选 `botId`；本地只读聚合，5s 内存微批刷盘 fail-open） |
 
 - **文件监听与生命周期钩子**：`botsRuntime.startup()` 仅监听 `.bot/{AGENTS,MEMORY}.md`（`.bot/STATE.md` 为只读导出不监听），变更推送 `bots_changed` WS 帧；通过组合根钩子接入会话互斥、定时任务二次校验、归档/强删清理。
 - **Fail-Closed 与单飞租约**：`session.bot_id` 非空但未注册 `botSessionTurnHook` 时返回 `BOT_RUNTIME_UNAVAILABLE`；`bot-run-registry` 维护单飞租约看门狗（默认空闲 30 分钟、硬上限 2 小时，可通过 `CLOUDCLI_BOT_LEASE_{IDLE,MAX}_MS` 覆盖），超时自动释放并吊销令牌、中止僵尸会话。

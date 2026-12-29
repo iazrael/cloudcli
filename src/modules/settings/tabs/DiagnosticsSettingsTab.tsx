@@ -11,6 +11,8 @@ import { resetViewportDiagnostics } from '@/shared/diagnostics/viewportDiagnosti
 import { clearVoiceDiagnostics } from '@/shared/diagnostics/voiceDiagnostics';
 import SettingsCard from '@/modules/settings/SettingsCard';
 import SettingsSection from '@/modules/settings/SettingsSection';
+import BotUsageTelemetryCard from '@/modules/settings/tabs/BotUsageTelemetryCard';
+import ImOpsMetricsCard from '@/modules/settings/tabs/ImOpsMetricsCard';
 
 /**
  * Rendered by Settings to export one diagnostics file covering how the app
@@ -78,6 +80,8 @@ export default function DiagnosticsSettingsTab() {
           {result === 'error' && <p className="text-sm text-destructive">{t('diagnostics.exportFailed')}</p>}
         </SettingsCard>
       </SettingsSection>
+      <ImOpsMetricsCard />
+      <BotUsageTelemetryCard />
     </div>
   );
 }

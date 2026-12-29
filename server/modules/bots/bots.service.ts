@@ -25,6 +25,7 @@ import { BOT_COORDINATOR_PROVIDERS } from '../../../shared/protocol/capabilities
 import { reconcileAgendaWithWorkingState } from './bot-agenda.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
+import { recordBotMetric } from './bot-telemetry.service.js';
 import { botWorkspaceStore } from './bot-workspace.store.js';
 
 /**
@@ -813,6 +814,9 @@ export const botsService = {
       sourceType: 'user_direct',
       trustLevel: 'verified',
     });
+    if (!invalidated.deduplicated) {
+      recordBotMetric('memory.user_invalidate', { botId });
+    }
     broadcastBotsChanged(botId, 'memory_invalidated');
     return invalidated;
   },

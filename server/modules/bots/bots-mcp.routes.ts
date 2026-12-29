@@ -35,6 +35,7 @@ import type { BotAuthService } from './bot-auth.service.js';
 import { botAuthService } from './bot-auth.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager, stripLeadingMemoryDiaryDate } from './bot-memory-manager.service.js';
+import { recordBotMetric } from './bot-telemetry.service.js';
 import {
   BOT_SOUL_PROMPT_MAX_CHARS,
   botsService,
@@ -262,6 +263,10 @@ function registerBotMcpTools(
         categories: parsed.categories,
         limit: parsed.limit,
       });
+      recordBotMetric('memory.mcp.recall', { botId: caller.botId });
+      if (hits.length > 0) {
+        recordBotMetric('memory.mcp.recall_hit', { botId: caller.botId });
+      }
       return { hits };
     }),
   );
@@ -289,9 +294,11 @@ function registerBotMcpTools(
         fromLine: parsed.fromLine,
         maxLines: parsed.maxLines,
       });
+      recordBotMetric('memory.mcp.read', { botId: caller.botId });
       if (!doc) {
         return { found: false, uri: parsed.uri.trim() };
       }
+      recordBotMetric('memory.mcp.read_found', { botId: caller.botId });
       return { found: true, ...doc };
     }),
   );
@@ -337,6 +344,9 @@ function registerBotMcpTools(
         rejectNearDuplicates: true,
         personaText: botsService.getMemoryPersona(bot),
       });
+      if (!retained.deduplicated) {
+        recordBotMetric('memory.mcp.retain', { botId: caller.botId });
+      }
       broadcastBotsChanged(caller.botId, 'mcp_memory_retain');
       return retained;
     }),
@@ -375,6 +385,9 @@ function registerBotMcpTools(
         opId: parsed.opId,
         sourceSessionId: caller.sessionId,
       });
+      if (!invalidated.deduplicated) {
+        recordBotMetric('memory.mcp.invalidate', { botId: caller.botId });
+      }
       broadcastBotsChanged(caller.botId, 'mcp_memory_invalidate');
       return invalidated;
     }),

@@ -251,7 +251,7 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 ## 多实例 Bot 前端体验（`src/modules/bots/`）
 
-详见 [bots.md](./bots.md) 与 [im-channels.md](./im-channels.md)（共享契约与 `useBotsList` SWR 缓存、侧栏 `Bots` Tab、`BotSessionBar` + 只读议程/长期记忆 `BotMemoryPanel`、三标签 `BotFormModal` 与 IM 配置、安全护栏及全局「Bots」设置页）。
+详见 [bots.md](./bots.md) 与 [im-channels.md](./im-channels.md)（共享契约与 `useBotsList` SWR 缓存、侧栏 `Bots` Tab、`BotSessionBar` + 只读议程/长期记忆 `BotMemoryPanel`、三标签 `BotFormModal` 与 IM 配置、安全护栏及全局「Bots」设置页）。`Settings → Diagnostics` 下新增只读 `ImOpsMetricsCard`（1h/24h 切换、积压高亮）与 `BotUsageTelemetryCard`（7/30/90 天、明确标注仅存本地 SQLite 绝不上传），诊断报告 JSON 亦可选附带纯数字脱敏版 `imOpsSummary` 与 `botMetricsSummary`。
 
 微信私聊在 Bot 的 IM 设置中单独授权。仅安装所有者可以查看本次二维码，扫码后确认连接；关闭、取消或过期均不会自动绑定。支持本人文字和语音私聊及 `/`、`!` 斜杠指令，不支持修改消息或表情回应。
 

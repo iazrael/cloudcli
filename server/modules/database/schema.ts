@@ -719,6 +719,21 @@ WHEN NEW.enabled = 0 BEGIN
 END;
 `;
 
+/** Local-only daily-aggregated Bot usage telemetry table (90-day rolling retention). */
+export const BOT_TELEMETRY_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS bot_telemetry_daily (
+  day_utc TEXT NOT NULL,
+  bot_id TEXT NOT NULL DEFAULT '__global__',
+  metric_key TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  duration_sum_ms INTEGER NOT NULL DEFAULT 0,
+  duration_max_ms INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (day_utc, bot_id, metric_key)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_telemetry_daily_day ON bot_telemetry_daily(day_utc);
+`;
+
 /** Short-lived voice request receipts only: never persist audio or transcripts. */
 export const VOICE_TURN_RECEIPTS_TABLE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS voice_turn_receipts (
@@ -797,6 +812,7 @@ CREATE INDEX IF NOT EXISTS idx_continuation_events_status_lease ON task_continua
 CREATE INDEX IF NOT EXISTS idx_continuation_events_session ON task_continuation_events(session_id);
 
 ${VOICE_TURN_RECEIPTS_TABLE_SCHEMA_SQL}
+${BOT_TELEMETRY_TABLE_SCHEMA_SQL}
 ${SESSION_TURN_FAILURES_TABLE_SCHEMA_SQL}
 ${SESSION_WORK_TABLE_SCHEMA_SQL}
 

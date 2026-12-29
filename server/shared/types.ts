@@ -3848,3 +3848,163 @@ export type ScheduledMessageWithContextRow = ScheduledMessageRow & {
   /** The session's custom name; null when the session has none. */
   session_title: string | null;
 };
+
+// ---------------------------
+//----------------- BOT USAGE TELEMETRY (LOCAL ONLY) ------------
+
+/**
+ * Controlled allowlist of daily-aggregated Bot usage telemetry keys stored in
+ * `auth.db` (`bot_telemetry_daily`). Never leaves the host machine.
+ *
+ * Consumers: `bot-telemetry.service.ts`, `bot-telemetry.db.ts`, and Bot services.
+ */
+export type BotTelemetryMetricKey =
+  | 'dream.trigger.scheduled'
+  | 'dream.trigger.manual'
+  | 'dream.completed'
+  | 'dream.skipped'
+  | 'dream.proposal_created'
+  | 'dream.proposal_applied'
+  | 'dream.proposal_dismissed'
+  | 'dream.safety_blocked'
+  | 'dream.failed'
+  | 'dream.preempted'
+  | 'agenda.item_created'
+  | 'agenda.item_completed'
+  | 'agenda.item_dropped'
+  | 'agenda.check_run'
+  | 'agenda.check_finding_waiting_user'
+  | 'agenda.check_finding_completed'
+  | 'agenda.check_silent_defer'
+  | 'agenda.check_error'
+  | 'agenda.check_preempted'
+  | 'memory.recall.warm.total'
+  | 'memory.recall.warm.hit'
+  | 'memory.recall.warm.timeout'
+  | 'memory.recall.warm.error'
+  | 'memory.recall.auto.total'
+  | 'memory.recall.auto.hit'
+  | 'memory.recall.auto.timeout'
+  | 'memory.recall.auto.error'
+  | 'memory.mcp.recall'
+  | 'memory.mcp.recall_hit'
+  | 'memory.mcp.read'
+  | 'memory.mcp.read_found'
+  | 'memory.mcp.retain'
+  | 'memory.mcp.invalidate'
+  | 'memory.write.auto_consolidator'
+  | 'memory.write.dream'
+  | 'memory.undo.auto_consolidator'
+  | 'memory.undo.dream'
+  | 'memory.undo.mcp_agent'
+  | 'memory.undo.other'
+  | 'memory.user_invalidate'
+  | 'embedding.query'
+  | 'embedding.query_degraded'
+  | 'embedding.batch'
+  | 'embedding.batch_degraded'
+  | 'external_memory.http.recall'
+  | 'external_memory.http.degraded';
+
+/** Buffered daily delta flushed transactionally into `bot_telemetry_daily`. */
+export type BotTelemetryDelta = {
+  dayUtc: string;
+  botId: string;
+  metricKey: BotTelemetryMetricKey;
+  count: number;
+  durationSumMs: number;
+  durationMaxMs: number;
+};
+
+/** Aggregated counters returned by `botTelemetryDb.queryAggregatesSince()`. */
+export type BotTelemetryAggregateRow = {
+  metricKey: string;
+  count: number;
+  durationSumMs: number;
+  durationMaxMs: number;
+};
+
+/** Supported window sizes for `GET /api/bots/metrics`. */
+export type BotMetricsWindowDays = 7 | 30 | 90;
+
+/**
+ * Local-only Bot feature usage telemetry snapshot returned by `GET /api/bots/metrics`.
+ * Contains strictly numeric counters, rates, and durations — zero message content or secrets.
+ */
+export type BotMetricsResponse = {
+  windowDays: BotMetricsWindowDays;
+  retentionDays: 90;
+  generatedAt: string;
+  storageScope: 'local_only';
+  adoption: {
+    activeBots: number;
+    dreamEnabledBots: number;
+    dreamEnabledRate: number;
+    agendaEnabledBots: number;
+    agendaEnabledRate: number;
+  };
+  dream: {
+    triggers: { scheduled: number; manual: number };
+    outcomes: {
+      completed: number;
+      skipped: number;
+      proposalCreated: number;
+      proposalApplied: number;
+      proposalDismissed: number;
+      safetyBlocked: number;
+      failed: number;
+      preempted: number;
+    };
+  };
+  agenda: {
+    items: { created: number; completed: number; dropped: number };
+    checks: {
+      runs: number;
+      findingWaitingUser: number;
+      findingCompleted: number;
+      silentDefer: number;
+      error: number;
+      preempted: number;
+      effectiveFindingRate: number | null;
+      silentDeferRate: number | null;
+    };
+  };
+  memory: {
+    recall: {
+      warm: { total: number; hit: number; timeout: number; error: number; hitRate: number | null; timeoutRate: number | null };
+      auto: { total: number; hit: number; timeout: number; error: number; hitRate: number | null; timeoutRate: number | null };
+      mcp: { total: number; hit: number; hitRate: number | null };
+    };
+    mcpTools: { recall: number; read: number; readFound: number; retain: number; invalidate: number };
+    writes: { autoConsolidator: number; mcpAgent: number; dream: number };
+    undo: {
+      total: number;
+      bySource: { autoConsolidator: number; dream: number; mcpAgent: number; other: number };
+      autoConsolidatorUndoRate: number | null;
+    };
+    userManualInvalidates: number;
+  };
+  retrieval: {
+    embedding: {
+      enabled: boolean;
+      model: string | null;
+      queryCount: number;
+      queryDegradedCount: number;
+      queryDegradedRate: number | null;
+      queryAvgMs: number | null;
+      queryMaxMs: number | null;
+      batchCount: number;
+      batchDegradedCount: number;
+    };
+    externalMemory: {
+      httpBridgeConfigured: boolean;
+      http: {
+        count: number;
+        degradedCount: number;
+        degradedRate: number | null;
+        avgMs: number | null;
+        maxMs: number | null;
+      };
+    };
+  };
+};

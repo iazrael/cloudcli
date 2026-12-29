@@ -3095,3 +3095,186 @@ export type VoiceDiagnosticEvent = {
   emptyInput?: boolean;
   rebuilt?: boolean;
 };
+
+// ---------------------------
+//----------------- BOT TELEMETRY & IM OPS METRICS ------------
+
+/** Supported window sizes (in days) for local Bot usage telemetry (`GET /api/bots/metrics`). */
+export type BotMetricsWindowDays = 7 | 30 | 90;
+
+/** Local-only Bot feature usage telemetry snapshot (numeric counters, rates, durations only). */
+export type BotMetricsResponse = {
+  windowDays: BotMetricsWindowDays;
+  retentionDays: 90;
+  generatedAt: string;
+  storageScope: 'local_only';
+  adoption: {
+    activeBots: number;
+    dreamEnabledBots: number;
+    dreamEnabledRate: number;
+    agendaEnabledBots: number;
+    agendaEnabledRate: number;
+  };
+  dream: {
+    triggers: { scheduled: number; manual: number };
+    outcomes: {
+      completed: number;
+      skipped: number;
+      proposalCreated: number;
+      proposalApplied: number;
+      proposalDismissed: number;
+      safetyBlocked: number;
+      failed: number;
+      preempted: number;
+    };
+  };
+  agenda: {
+    items: { created: number; completed: number; dropped: number };
+    checks: {
+      runs: number;
+      findingWaitingUser: number;
+      findingCompleted: number;
+      silentDefer: number;
+      error: number;
+      preempted: number;
+      effectiveFindingRate: number | null;
+      silentDeferRate: number | null;
+    };
+  };
+  memory: {
+    recall: {
+      warm: { total: number; hit: number; timeout: number; error: number; hitRate: number | null; timeoutRate: number | null };
+      auto: { total: number; hit: number; timeout: number; error: number; hitRate: number | null; timeoutRate: number | null };
+      mcp: { total: number; hit: number; hitRate: number | null };
+    };
+    mcpTools: { recall: number; read: number; readFound: number; retain: number; invalidate: number };
+    writes: { autoConsolidator: number; mcpAgent: number; dream: number };
+    undo: {
+      total: number;
+      bySource: { autoConsolidator: number; dream: number; mcpAgent: number; other: number };
+      autoConsolidatorUndoRate: number | null;
+    };
+    userManualInvalidates: number;
+  };
+  retrieval: {
+    embedding: {
+      enabled: boolean;
+      model: string | null;
+      queryCount: number;
+      queryDegradedCount: number;
+      queryDegradedRate: number | null;
+      queryAvgMs: number | null;
+      queryMaxMs: number | null;
+      batchCount: number;
+      batchDegradedCount: number;
+    };
+    externalMemory: {
+      httpBridgeConfigured: boolean;
+      http: {
+        count: number;
+        degradedCount: number;
+        degradedRate: number | null;
+        avgMs: number | null;
+        maxMs: number | null;
+      };
+    };
+  };
+};
+
+/** Active or unresolved `im_inbox` counts returned by `GET /api/im-channels/health`. */
+export type ImInboxQueueSnapshot = {
+  queued: number;
+  awaitingInstruction: number;
+  dispatching: number;
+  running: number;
+  needsReconciliation: number;
+};
+
+/** Active or unresolved `im_outbox` counts returned by `GET /api/im-channels/health`. */
+export type ImOutboxQueueSnapshot = {
+  pending: number;
+  sending: number;
+  uncertain: number;
+  failedPermanent: number;
+};
+
+/** Percentile summary over bounded in-memory IM latency samples. */
+export type ImLatencySummary = {
+  sampleCount: number;
+  p50Ms: number | null;
+  p95Ms: number | null;
+  maxMs: number | null;
+};
+
+/** Sliding-window operational metrics for IM channels (1h or 24h). */
+export type ImWindowMetrics = {
+  windowMinutes: 60 | 1440;
+  inboxAccepted: number;
+  inboxMerged: number;
+  coalesceRate: number | null;
+  turnsStarted: number;
+  turnsCompleted: number;
+  turnsFailed: number;
+  supersededTerminal: number;
+  supersededRequeued: number;
+  coalesceBounced: number;
+  fairnessSkipped: number;
+  outboxAttempts: number;
+  outboxSent: number;
+  outboxRateLimited: number;
+  outboxRateLimitRate: number | null;
+  outboxRetries: number;
+  outboxRetryRate: number | null;
+  outboxFailedPermanent: number;
+  outboxUncertain: number;
+  queueWaitLatency: ImLatencySummary;
+  turnDurationLatency: ImLatencySummary;
+};
+
+/** Per-connection realtime status and queue snapshot visible to the signed-in user. */
+export type ImOpsConnectionSnapshot = {
+  connectionId: string;
+  botId: string;
+  platform: ImPlatform;
+  displayName: string;
+  enabled: boolean;
+  status: ImConnectionStatus;
+  transportActive: boolean;
+  lastConnectedAt: string | null;
+  lastDisconnectedAt: string | null;
+  lastError: string | null;
+  inbox: ImInboxQueueSnapshot;
+  outbox: ImOutboxQueueSnapshot;
+};
+
+/** Per-bot aggregated realtime IM queue depth across visible connections. */
+export type ImOpsBotSnapshot = {
+  botId: string;
+  inbox: ImInboxQueueSnapshot;
+  outbox: ImOutboxQueueSnapshot;
+};
+
+/** Operational metrics snapshot returned alongside `health` by `GET /api/im-channels/health`. */
+export type ImOpsMetricsSnapshot = {
+  generatedAt: string;
+  realtime: {
+    inboxTotal: ImInboxQueueSnapshot;
+    outboxTotal: ImOutboxQueueSnapshot;
+    byConnection: ImOpsConnectionSnapshot[];
+    byBot: ImOpsBotSnapshot[];
+  };
+  windows: {
+    '1h': ImWindowMetrics;
+    '24h': ImWindowMetrics;
+  };
+};
+
+/** Combined payload shape returned by `GET /api/im-channels/health`. */
+export type ImHealthStatusResponse = {
+  health: {
+    status: string;
+    reason?: string;
+    autoConnectEnabled: boolean;
+  };
+  metrics?: ImOpsMetricsSnapshot | null;
+};

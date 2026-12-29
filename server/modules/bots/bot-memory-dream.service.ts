@@ -64,6 +64,7 @@ import {
 } from './bot-memory-manager.service.js';
 import type { BotRunRegistry } from './bot-run-registry.service.js';
 import { botRunRegistry } from './bot-run-registry.service.js';
+import { recordBotMetric } from './bot-telemetry.service.js';
 import {
   botWorkspaceStore,
   formatEpisodeDateKey,
@@ -846,6 +847,7 @@ export function createBotMemoryDreamService(
     const trigger: BotDreamTrigger = runOptions.trigger ?? 'manual';
     const startedAt = now();
     const startedAtMs = startedAt.getTime();
+    recordBotMetric(trigger === 'auto' ? 'dream.trigger.scheduled' : 'dream.trigger.manual', { botId });
 
     if (disposed) {
       return {
@@ -963,6 +965,7 @@ export function createBotMemoryDreamService(
           lastError: null,
         };
         botWorkspaceStore.writeDreamState(bot.projectPath, nextState);
+        recordBotMetric('dream.skipped', { botId });
         return {
           status: 'skipped',
           botId,
@@ -976,6 +979,7 @@ export function createBotMemoryDreamService(
       }
 
       if (trigger === 'auto' && prevState.lastInputHash === bundle.inputHash) {
+        recordBotMetric('dream.skipped', { botId });
         return {
           status: 'skipped',
           botId,
@@ -1026,6 +1030,7 @@ export function createBotMemoryDreamService(
       const plan = parseAndGuardDreamPlan(promptResult.text, bundle);
       // The model already ran, so a rejected plan must still leave a trace in the activity feed.
       const skipAfterPrompt = (reason: string, summary: string): BotDreamRunResult => {
+        recordBotMetric('dream.skipped', { botId });
         appendBotActivity(bot.projectPath, {
           botId,
           type: 'dream',
@@ -1156,6 +1161,7 @@ export function createBotMemoryDreamService(
           },
         });
         broadcastBotsChanged(botId, 'dream_proposal_pending');
+        recordBotMetric('dream.proposal_created', { botId });
         return {
           status: 'pending_review',
           botId,
@@ -1227,6 +1233,7 @@ export function createBotMemoryDreamService(
           personaText: bundle.personaText,
         });
         stats.coreUpserted += 1;
+        recordBotMetric('memory.write.dream', { botId });
         if (primaryReplaceId) {
           alreadyRetired.add(primaryReplaceId);
           stats.coreRetired += 1;
@@ -1346,6 +1353,10 @@ export function createBotMemoryDreamService(
         },
       });
 
+      recordBotMetric('dream.completed', {
+        botId,
+        durationMs: promptResult.durationMs ?? Math.max(0, now().getTime() - startedAtMs),
+      });
       return {
         status: 'completed',
         botId,
@@ -1403,6 +1414,7 @@ export function createBotMemoryDreamService(
       }
 
       if (isStale(botId, generation, controller.signal) || runRegistry.isBotRunning(botId)) {
+        recordBotMetric('dream.preempted', { botId });
         appendBotActivity(bot.projectPath, {
           botId,
           type: 'dream',
@@ -1426,6 +1438,11 @@ export function createBotMemoryDreamService(
       }
       lastFailureAtMsByBot.set(botId, now().getTime());
       const message = error instanceof Error ? error.message : String(error);
+      if (error instanceof AppError && error.code === 'BOT_DREAM_SAFETY_REJECTED') {
+        recordBotMetric('dream.safety_blocked', { botId });
+      } else {
+        recordBotMetric('dream.failed', { botId });
+      }
       try {
         const prevState = botWorkspaceStore.readDreamState(bot.projectPath);
         botWorkspaceStore.writeDreamState(bot.projectPath, {
@@ -1647,6 +1664,7 @@ export function createBotMemoryDreamService(
         personaText: currentBundle.personaText,
       });
       stats.coreUpserted += 1;
+      recordBotMetric('memory.write.dream', { botId });
       if (primaryReplaceId) {
         alreadyRetired.add(primaryReplaceId);
         stats.coreRetired += 1;
@@ -1724,6 +1742,7 @@ export function createBotMemoryDreamService(
       },
     });
     broadcastBotsChanged(botId, 'dream_proposal_applied');
+    recordBotMetric('dream.proposal_applied', { botId });
     return {
       status: 'completed',
       botId,
@@ -1759,6 +1778,7 @@ export function createBotMemoryDreamService(
       pendingProposal: null,
     };
     botWorkspaceStore.writeDreamState(bot.projectPath, nextState);
+    recordBotMetric('dream.proposal_dismissed', { botId });
     broadcastBotsChanged(botId, 'dream_proposal_dismissed');
     return { dismissed: true, dreamState: nextState };
   };

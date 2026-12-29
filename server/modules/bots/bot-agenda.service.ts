@@ -52,6 +52,7 @@ import {
 import { BOT_COORDINATOR_PROVIDERS } from '../../../shared/protocol/capabilities.js';
 
 import { appendBotActivity } from './bot-activity.store.js';
+import { recordBotMetric } from './bot-telemetry.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
 import type { BotRunRegistry } from './bot-run-registry.service.js';
@@ -708,6 +709,7 @@ export function reconcileAgendaWithWorkingState(
         kind: 'completed',
         summary: row.status === 'waiting_user' ? '阻塞项已解除' : '目标已完成或移出工作台',
       });
+      recordBotMetric('agenda.item_completed', { botId });
     }
 
     const wakeupHint = workingState.nextWakeupNote.trim();
@@ -757,6 +759,7 @@ export function reconcileAgendaWithWorkingState(
         kind: 'created',
         summary: detail ? `加入工作台议程：${detail}` : '加入工作台议程',
       });
+      recordBotMetric('agenda.item_created', { botId });
     }
   })();
 }
@@ -1387,6 +1390,7 @@ export async function manageBotAgendaFromMcp(
           sessionId,
           notify: Boolean(input.notify),
         });
+        recordBotMetric('agenda.item_created', { botId });
         return id;
       }
 
@@ -1524,6 +1528,7 @@ export async function manageBotAgendaFromMcp(
       sessionId,
       notify: Boolean(input.notify),
     });
+    recordBotMetric(outcome === 'dropped' ? 'agenda.item_dropped' : 'agenda.item_completed', { botId });
   })();
 
   syncDerivedWorkingStateFromAgenda(botId);
@@ -2147,6 +2152,15 @@ export async function pollAgendaChecks(options: {
             || outcome.terminalStatus === 'failed'
             || outcome.terminalStatus === 'interrupted'
           );
+          recordBotMetric('agenda.check_run', {
+            botId,
+            durationMs: Math.max(0, Date.now() - turnStartedAtMs),
+          });
+          if (preemptedByDisable) {
+            recordBotMetric('agenda.check_preempted', { botId });
+          } else if (turnFailed) {
+            recordBotMetric('agenda.check_error', { botId });
+          }
 
           db.transaction(() => {
             for (const claimed of claimedRows) {
@@ -2159,6 +2173,11 @@ export async function pollAgendaChecks(options: {
 
               // The Bot updated or resolved this item via `bot_agenda` during the check turn.
               if (current.version > claimed.version) {
+                if (current.status === 'waiting_user') {
+                  recordBotMetric('agenda.check_finding_waiting_user', { botId });
+                } else if (current.status === 'completed') {
+                  recordBotMetric('agenda.check_finding_completed', { botId });
+                }
                 const minNext = current.next_check_at !== null
                   ? Math.max(current.next_check_at, now + MIN_REPEAT_CHECK_MINUTES * MINUTE_MS)
                   : null;
@@ -2183,6 +2202,7 @@ export async function pollAgendaChecks(options: {
               }
 
               if (!turnFailed) {
+                recordBotMetric('agenda.check_silent_defer', { botId });
                 const intervalMs = Math.max(MIN_REPEAT_CHECK_MINUTES, current.check_interval_minutes) * MINUTE_MS;
                 const candidateNext = now + intervalMs;
                 const nextCheckAt = current.stop_at !== null && candidateNext > current.stop_at

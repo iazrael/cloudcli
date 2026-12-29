@@ -29,8 +29,17 @@ import {
 } from '@/shared/diagnostics/viewportDiagnostics';
 import type { ViewportDiagnosticSample } from '@/shared/diagnostics/viewportDiagnostics';
 import { readVoiceDiagnostics } from '@/shared/diagnostics/voiceDiagnostics';
-import type { VoiceDiagnosticEvent } from '@/shared/types';
-import type { NormalizedMessage, RunOutcomeRecord, TimelineSnapshot } from '@/shared/types';
+import type {
+  BotMetricsResponse,
+  ImHealthStatusResponse,
+  ImInboxQueueSnapshot,
+  ImOutboxQueueSnapshot,
+  ImWindowMetrics,
+  NormalizedMessage,
+  RunOutcomeRecord,
+  TimelineSnapshot,
+  VoiceDiagnosticEvent,
+} from '@/shared/types';
 import { saveOrShareBlob } from '@/shared/utils';
 
 /** How many finished runs to ask the server for. */
@@ -73,6 +82,18 @@ export type DiagnosticsReport = {
    * itself a finding.
    */
   serverRuns: RunOutcomeRecord[] | { error: string };
+  /** Pure numeric, credential-free IM ops snapshot (no connection names or message bodies). */
+  imOpsSummary?: {
+    subsystemStatus: string;
+    connectionCount: number;
+    activeTransportCount: number;
+    inboxTotal: ImInboxQueueSnapshot;
+    outboxTotal: ImOutboxQueueSnapshot;
+    window1h: ImWindowMetrics;
+    window24h: ImWindowMetrics;
+  } | { error: string } | null;
+  /** Pure numeric local-only Bot usage telemetry summary (no IDs, names, or chat content). */
+  botMetricsSummary?: BotMetricsResponse | { error: string } | null;
   privacy: {
     includesChatContent: false;
     includesCredentials: false;
@@ -99,6 +120,8 @@ export function buildDiagnosticsReport(input: {
   snapshot: TimelineSnapshot | null;
   startup: StartupDiagnosticsSection | null;
   serverRuns: RunOutcomeRecord[] | { error: string };
+  imOpsSummary?: DiagnosticsReport['imOpsSummary'];
+  botMetricsSummary?: DiagnosticsReport['botMetricsSummary'];
 }): DiagnosticsReport {
   return {
     schemaVersion: 5,
@@ -133,6 +156,8 @@ export function buildDiagnosticsReport(input: {
     viewportTrace: [...readViewportDiagnostics()],
     voiceTrace: [...readVoiceDiagnostics()],
     serverRuns: input.serverRuns,
+    ...(input.imOpsSummary !== undefined ? { imOpsSummary: input.imOpsSummary } : {}),
+    ...(input.botMetricsSummary !== undefined ? { botMetricsSummary: input.botMetricsSummary } : {}),
     privacy: {
       includesChatContent: false,
       includesCredentials: false,
@@ -172,6 +197,38 @@ async function readServerRuns(): Promise<RunOutcomeRecord[] | { error: string }>
   }
 }
 
+async function readImOpsSummary(): Promise<DiagnosticsReport['imOpsSummary']> {
+  try {
+    const response = await api.imChannels.health();
+    const payload = await readApiJson<ImHealthStatusResponse>(response);
+    if (!payload.metrics) {
+      return null;
+    }
+    const { metrics, health } = payload;
+    return {
+      subsystemStatus: health.status,
+      connectionCount: metrics.realtime.byConnection.length,
+      activeTransportCount: metrics.realtime.byConnection.filter((conn) => conn.transportActive).length,
+      inboxTotal: metrics.realtime.inboxTotal,
+      outboxTotal: metrics.realtime.outboxTotal,
+      window1h: metrics.windows['1h'],
+      window24h: metrics.windows['24h'],
+    };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function readBotMetricsSummary(): Promise<DiagnosticsReport['botMetricsSummary']> {
+  try {
+    const response = await api.bots.getMetrics({ days: 30 });
+    const payload = await readApiJson<{ data?: { metrics?: BotMetricsResponse } }>(response);
+    return payload.data?.metrics ?? null;
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 /**
  * Gathers every section, including the asynchronous ones.
  *
@@ -182,9 +239,11 @@ export async function createDiagnosticsReport(sessionId: string | null): Promise
   const timeline = sessionId ? timelineSnapshotSource?.(sessionId) ?? null : null;
   // Gathered in parallel because the startup section awaits the service worker
   // and caches, and neither section depends on the other.
-  const [startup, serverRuns] = await Promise.all([
+  const [startup, serverRuns, imOpsSummary, botMetricsSummary] = await Promise.all([
     createStartupDiagnosticsSection().catch(() => null),
     readServerRuns(),
+    readImOpsSummary(),
+    readBotMetricsSummary(),
   ]);
 
   return buildDiagnosticsReport({
@@ -193,6 +252,8 @@ export async function createDiagnosticsReport(sessionId: string | null): Promise
     snapshot: timeline?.snapshot ?? null,
     startup,
     serverRuns,
+    imOpsSummary,
+    botMetricsSummary,
   });
 }
 

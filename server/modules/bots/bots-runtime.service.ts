@@ -69,6 +69,7 @@ import { botMemoryManager } from './bot-memory-manager.service.js';
 import type { BotRunLease, BotRunRegistry } from './bot-run-registry.service.js';
 import { botRunRegistry } from './bot-run-registry.service.js';
 import { createBotTitleGenerator } from './bot-title-generator.service.js';
+import { shutdownBotTelemetry } from './bot-telemetry.service.js';
 import { createBotWorkspaceWatcher } from './bot-workspace-watcher.service.js';
 import { buildBotSessionMcpServer } from './bots-mcp-forward.js';
 import { createBotMcpRouter } from './bots-mcp.routes.js';
@@ -1016,6 +1017,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         titleGenerator?.shutdown();
         autoConsolidator.shutdown();
         dreamService.shutdown();
+        shutdownBotTelemetry();
         authService.clearAll();
         runRegistry.clearAll();
         memoryManager.close();

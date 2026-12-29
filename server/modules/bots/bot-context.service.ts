@@ -20,6 +20,7 @@ import { truncateText } from '@/shared/utils.js';
 import { formatBotAgendaPromptSection } from './bot-agenda.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
+import { recordBotMetric } from './bot-telemetry.service.js';
 import { botWorkspaceStore } from './bot-workspace.store.js';
 import { BOT_SOUL_PROMPT_MAX_CHARS } from './bots.service.js';
 
@@ -322,6 +323,7 @@ async function buildWarmMemorySnapshotSections(
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | null = null;
     let hits: BotMemoryRecallHit[] | null = null;
+    recordBotMetric('memory.recall.warm.total', { botId: bot.botId });
     try {
       const timeoutPromise = new Promise<null>((resolve) => {
         timer = setTimeout(() => {
@@ -341,13 +343,17 @@ async function buildWarmMemorySnapshotSections(
         timeoutPromise,
       ]);
       if (hits === null) {
+        recordBotMetric('memory.recall.warm.timeout', { botId: bot.botId });
         console.warn('[BotContext] Warm-snapshot recall timed out (fail-open):', {
           botId: bot.botId,
           timeoutMs,
         });
       }
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (controller.signal.aborted) {
+        recordBotMetric('memory.recall.warm.timeout', { botId: bot.botId });
+      } else {
+        recordBotMetric('memory.recall.warm.error', { botId: bot.botId });
         console.warn('[BotContext] Warm-snapshot recall failed (fail-open):', {
           botId: bot.botId,
           error: error instanceof Error ? error.message : String(error),
@@ -363,6 +369,7 @@ async function buildWarmMemorySnapshotSections(
       return Boolean(key) && !coreMemoryKeys.has(key);
     });
     if (dedupedHits.length > 0) {
+      recordBotMetric('memory.recall.warm.hit', { botId: bot.botId });
       for (const hit of dedupedHits) {
         recordSessionInjectedKey(injectedMemoryKeys, `id:${hit.recordId}`);
         const fp = normalizeMemoryLookupKey(hit.content);
@@ -479,6 +486,7 @@ export async function buildInteractiveAutoRecallCommand(
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   let hits: BotMemoryRecallHit[] | null = null;
+  recordBotMetric('memory.recall.auto.total', { botId: bot.botId });
   try {
     const timeoutPromise = new Promise<null>((resolve) => {
       timer = setTimeout(() => {
@@ -497,8 +505,14 @@ export async function buildInteractiveAutoRecallCommand(
       }),
       timeoutPromise,
     ]);
+    if (hits === null) {
+      recordBotMetric('memory.recall.auto.timeout', { botId: bot.botId });
+    }
   } catch (error) {
-    if (!controller.signal.aborted) {
+    if (controller.signal.aborted) {
+      recordBotMetric('memory.recall.auto.timeout', { botId: bot.botId });
+    } else {
+      recordBotMetric('memory.recall.auto.error', { botId: bot.botId });
       console.warn('[BotContext] Pre-turn auto-recall failed (fail-open):', {
         botId: bot.botId,
         error: error instanceof Error ? error.message : String(error),
@@ -514,6 +528,7 @@ export async function buildInteractiveAutoRecallCommand(
   if (!hits || hits.length === 0) {
     return userPrompt;
   }
+  recordBotMetric('memory.recall.auto.hit', { botId: bot.botId });
 
   const injected = options.injectedMemoryKeys;
   const seenInTurn = new Set<string>();

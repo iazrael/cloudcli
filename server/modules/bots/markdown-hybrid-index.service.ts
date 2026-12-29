@@ -44,6 +44,7 @@ import {
   getBotEpisodesDirPath,
   getBotMemoryFilePath,
 } from './bot-workspace.store.js';
+import { recordBotMetric } from './bot-telemetry.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WORKSPACE_INDEX_SCHEMA_VERSION = '4';
@@ -1012,9 +1013,13 @@ async function computeTextsEmbeddingsSafely(
   for (let start = 0; start < texts.length; start += DEFAULT_EMBEDDING_BATCH_SIZE) {
     const batch = texts.slice(start, start + DEFAULT_EMBEDDING_BATCH_SIZE);
     const batchIndex = Math.floor(start / DEFAULT_EMBEDDING_BATCH_SIZE) + 1;
+    const batchStartedAtMs = Date.now();
     try {
       const result = await embeddingProvider.embed(batch);
       if (!Array.isArray(result) || result.length !== batch.length) {
+        recordBotMetric('embedding.batch_degraded', {
+          durationMs: Math.max(0, Date.now() - batchStartedAtMs),
+        });
         console.warn('[BotWorkspaceIndex] Embedding batch shape mismatch; leaving batch for retry:', {
           model: embeddingProvider.modelId,
           batchIndex,
@@ -1024,6 +1029,9 @@ async function computeTextsEmbeddingsSafely(
         });
         continue;
       }
+      recordBotMetric('embedding.batch', {
+        durationMs: Math.max(0, Date.now() - batchStartedAtMs),
+      });
       for (let i = 0; i < batch.length; i += 1) {
         const vec = result[i];
         if (Array.isArray(vec) && vec.length > 0 && vec.every((n) => typeof n === 'number' && Number.isFinite(n))) {
@@ -1032,6 +1040,9 @@ async function computeTextsEmbeddingsSafely(
         }
       }
     } catch (error) {
+      recordBotMetric('embedding.batch_degraded', {
+        durationMs: Math.max(0, Date.now() - batchStartedAtMs),
+      });
       console.warn('[BotWorkspaceIndex] Embedding batch failed; keeping prior batches and continuing with FTS5 fallback:', {
         model: embeddingProvider.modelId,
         batchIndex,
@@ -1104,18 +1115,25 @@ export function createWorkspaceMarkdownIndex(options: {
     if (!embeddingProvider || !trimmed) {
       return null;
     }
+    const queryStartedAtMs = Date.now();
     try {
       const queryVectors = await embeddingProvider.embed([trimmed]);
       const queryVec = queryVectors?.[0];
+      const elapsedMs = Math.max(0, Date.now() - queryStartedAtMs);
       if (
         Array.isArray(queryVec)
         && queryVec.length > 0
         && queryVec.every((n) => typeof n === 'number' && Number.isFinite(n))
       ) {
+        recordBotMetric('embedding.query', { durationMs: elapsedMs });
         return queryVec;
       }
+      recordBotMetric('embedding.query_degraded', { durationMs: elapsedMs });
       return null;
     } catch (error) {
+      recordBotMetric('embedding.query_degraded', {
+        durationMs: Math.max(0, Date.now() - queryStartedAtMs),
+      });
       console.warn('[BotWorkspaceIndex] Query embedding failed; degrading to FTS5 only:', {
         model: embeddingProvider.modelId,
         error: error instanceof Error ? error.message : String(error),

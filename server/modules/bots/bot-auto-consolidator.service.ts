@@ -37,6 +37,7 @@ import type {
 import { AppError, isBotConsolidationCompactionNoise } from '@/shared/utils.js';
 
 import { appendBotActivity } from './bot-activity.store.js';
+import { recordBotMetric } from './bot-telemetry.service.js';
 import type { BotAgentPromptRunner } from './bot-agent-extractor.service.js';
 import { createAgentConsolidationExtractor } from './bot-agent-extractor.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
@@ -937,6 +938,7 @@ export function createBotAutoConsolidator(
         }
         await memoryManager.retain(committedFact);
         durableFactsWritten += 1;
+        recordBotMetric('memory.write.auto_consolidator', { botId: freshBot.botId });
       }
       // Allocate contiguous `fact:<slot>` opIds so skipping a duplicate never leaves a gap
       // that would truncate `readCommittedBatch` on cursorless crash recovery.
@@ -967,6 +969,7 @@ export function createBotAutoConsolidator(
           });
           nextFactSlot += 1;
           durableFactsWritten += 1;
+          recordBotMetric('memory.write.auto_consolidator', { botId: freshBot.botId });
         } catch (error) {
           if (
             error instanceof AppError

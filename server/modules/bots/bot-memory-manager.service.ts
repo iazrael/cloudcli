@@ -36,12 +36,20 @@ import {
   botWorkspaceStore,
   getBotMemoryFilePath,
 } from './bot-workspace.store.js';
+import { recordBotMetric } from './bot-telemetry.service.js';
 import {
   createEnvExternalMemoryProvider,
   createWorkspaceMarkdownIndex,
   getBotKnowledgeDirPath,
   readEnvExternalHttpMemoryConfig,
 } from './markdown-hybrid-index.service.js';
+
+function resolveUndoTelemetryKey(sourceType: BotMemorySourceType | undefined) {
+  if (sourceType === 'auto_consolidator') return 'memory.undo.auto_consolidator' as const;
+  if (sourceType === 'dream') return 'memory.undo.dream' as const;
+  if (sourceType === 'mcp_agent') return 'memory.undo.mcp_agent' as const;
+  return 'memory.undo.other' as const;
+}
 
 // Neutral default external recall sub-budget (< 1200ms interactive auto-recall cap).
 const DEFAULT_EXTERNAL_RECALL_TIMEOUT_MS = 600;
@@ -2230,6 +2238,7 @@ export function createBotMemoryManager(options: {
             targetOp.recordId,
             undoOpId,
           );
+          recordBotMetric(resolveUndoTelemetryKey(targetOp.sourceType), { botId });
           return {
             undoOpId,
             targetOpId,
@@ -2293,6 +2302,7 @@ export function createBotMemoryManager(options: {
             );
           }
         }
+        recordBotMetric(resolveUndoTelemetryKey(targetOp.sourceType), { botId });
         return {
           undoOpId,
           targetOpId,
@@ -2433,8 +2443,9 @@ export function createBotMemoryManager(options: {
                 }
               }
 
+              const extStartedAtMs = Date.now();
               try {
-                return await withAbortSignal(
+                const extHits = await withAbortSignal(
                   provider.recall(
                     {
                       botId,
@@ -2449,7 +2460,16 @@ export function createBotMemoryManager(options: {
                   ),
                   providerController.signal,
                 );
+                recordBotMetric('external_memory.http.recall', {
+                  botId,
+                  durationMs: Math.max(0, Date.now() - extStartedAtMs),
+                });
+                return extHits;
               } catch (error) {
+                recordBotMetric('external_memory.http.degraded', {
+                  botId,
+                  durationMs: Math.max(0, Date.now() - extStartedAtMs),
+                });
                 if (!input.signal?.aborted) {
                   const warnNow = Date.now();
                   const prevWarn = lastExternalRecallWarnAtByProvider.get(provider.id) ?? 0;

@@ -52,6 +52,8 @@ export { executionsDb, isExecutionTerminalState } from './repositories/execution
 // botsDb: used by the Bots module to persist project-scoped Bot definitions, L1 working state, and lifecycle transitions.
 export { botsDb } from './repositories/bots.db.js';
 export type { BotDbUpdate } from './repositories/bots.db.js';
+// botTelemetryDb: used by `bot-telemetry.service.ts` to persist local-only daily Bot usage counters.
+export { botTelemetryDb } from './repositories/bot-telemetry.db.js';
 export type {
   ClaimedScheduledJob,
   ScheduledJobRow,

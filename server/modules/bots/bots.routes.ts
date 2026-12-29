@@ -19,6 +19,7 @@ import type {
   BotMemoryCategory,
   BotMemoryDreamService,
   BotMemoryTier,
+  BotMetricsWindowDays,
 } from '@/shared/types.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
 
@@ -53,7 +54,13 @@ import {
   getBotExternalMemoryStatus,
   testBotExternalMemoryConnection,
 } from './bot-memory-manager.service.js';
+import { getBotMetrics } from './bot-telemetry.service.js';
 import { botsService } from './bots.service.js';
+
+const botMetricsQuerySchema = z.object({
+  days: z.enum(['7', '30', '90']).optional(),
+  botId: z.string().trim().min(1).max(128).optional(),
+});
 
 const VALID_TIERS: ReadonlySet<BotMemoryTier> = new Set(['episodic', 'semantic']);
 const VALID_CATEGORIES: ReadonlySet<BotMemoryCategory> = new Set([
@@ -447,6 +454,46 @@ export function createBotsRouter(options: {
     asyncHandler(async (_req: Request, res: Response) => {
       const result = await testBotExternalMemoryConnection();
       res.json(createApiSuccessResponse({ result }));
+    }),
+  );
+
+  // Local-only usage telemetry; static route MUST precede `/:botId`.
+  router.get(
+    '/metrics',
+    asyncHandler(async (req: Request, res: Response) => {
+      const parsed = botMetricsQuerySchema.safeParse({
+        days: typeof req.query.days === 'string' ? req.query.days : undefined,
+        botId: typeof req.query.botId === 'string' && req.query.botId.trim()
+          ? req.query.botId.trim()
+          : undefined,
+      });
+      if (!parsed.success) {
+        throw new AppError('Invalid metrics query parameters. Expected days to be 7, 30, or 90.', {
+          code: 'VALIDATION_ERROR',
+          statusCode: 400,
+        });
+      }
+      const days = (parsed.data.days ? Number(parsed.data.days) : 30) as BotMetricsWindowDays;
+      let embedding = { enabled: false, model: null as string | null };
+      try {
+        const view = getBotEmbeddingSettingsView();
+        embedding = { enabled: Boolean(view.enabled), model: view.model.trim() || null };
+      } catch (error) {
+        console.warn('[BotsRoutes] Failed to read embedding settings for metrics:', error instanceof Error ? error.message : String(error));
+      }
+      let httpBridgeConfigured = false;
+      try {
+        httpBridgeConfigured = Boolean(getBotExternalMemoryStatus().httpBridge.configured);
+      } catch (error) {
+        console.warn('[BotsRoutes] Failed to read external memory status for metrics:', error instanceof Error ? error.message : String(error));
+      }
+      const metrics = getBotMetrics({
+        days,
+        botId: parsed.data.botId,
+        embedding,
+        httpBridgeConfigured,
+      });
+      res.json(createApiSuccessResponse({ metrics }));
     }),
   );
 
