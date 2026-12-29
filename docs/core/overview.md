@@ -1,5 +1,5 @@
 # 系统全景（Overview）
-> 基准：afd432d43 / 2026-12-28
+> 基准：f6b5a525a / 2026-12-29
 
 > **核心文档**：本文描述整个系统的进程拓扑、目录地图、数据分布与部署方式。
 > 改动 `server/index.ts`、数据库 schema、构建产物结构或部署方式时**必须同步更新本文**。
@@ -57,7 +57,7 @@ server/
     assets/                聊天上传资产（~/.cloudcli/assets）的上传与读取
     agent/                 无头 Agent API（API key / 平台模式鉴权）；回合生命周期端点：abort、状态查询、按 `sessionId` 单独续聊、`wait:false` 异步提交与结果查询（`agent.routes.ts`）
     bots/                  项目级多实例 Bot 服务、工作台议程与工作区记忆内核，见 bots.md
-    im-channels/           Bot IM 通道适配层（Vercel Chat SDK · Slack Socket Mode 优先，独立 im.db + 运行时锁），见 bots.md
+    im-channels/           Bot IM 通道适配层（Slack 与微信双平台驱动，独立 im.db + 运行时锁），见 bots.md
     execution/             统一任务执行与多代理编排内核（SQLite 五表、工作树、回调发件箱、MCP + REST），见 execution.md
     notifications/         Web Push（VAPID）+ 桌面通知 WS + 出站 Webhook（用户配置 URL + 签名密钥，密钥仅创建时展示；只发 run 生命周期事件，接收方按事件 id 去重；主动停止 `aborted` 不推 Web Push/桌面通知，权限推送正文改用短操作摘要）
     plugins/               插件注册表、插件子进程、WS 代理
@@ -66,7 +66,7 @@ server/
                            含 agent 侧受管 MCP 桥 `cloudcli-scheduled-tasks`（Settings 全局开关 + 启动对账）
     browser-use/           浏览器自动化（MCP 桥接）与手动遥控浏览器（实时画面、点击/滑动/输入、手机/电脑视口切换，同池 30 分钟 TTL 回收）
     local-proxy/           把服务器本机端口上的服务转发给远程浏览器（票据 + 会话 cookie）
-    voice/  cli/  git/  file-tree/  worktrees/  projects/  settings/  system/  user/
+    commands/  diagnostics/  media/  voice/  cli/  git/  file-tree/  worktrees/  projects/  settings/  system/  user/
                            其余领域模块（每个 = routes + services 的薄模块）
   shared/                  interfaces.ts（IProvider 契约）、types.ts（NormalizedMessage、
                            ServerEventKind、AsyncTaskRecord 等）、message-unification.ts、utils.ts
@@ -77,7 +77,8 @@ src/
     sidebar/  settings/  auth/  provider-auth/  mcp/  skills/  git-panel/  file-tree/
     code-editor/  shell/  standalone-shell/  i18n/  plugins/  browser-use/
     scheduled-jobs/        工作区 Scheduled 标签页 + composer 任务入口（循环/仅一次，见 chat.md / frontend.md）
-    voice/  command-palette/  onboarding/  quick-settings-panel/  …
+    bots/  downloads/  executions/  project-creation-wizard/  version-upgrade/
+    command-palette/  onboarding/  quick-settings-panel/  …
   shared/                  api.ts（fetch 封装）、types.ts、context/（全局 Context）、ui/（通用组件 + 引擎 Logo）
   App.tsx                  路由：/ 与 /session/:sessionId 两个工作区路由
 docs/
@@ -98,6 +99,7 @@ docs/
 | 运行结束记录 | 服务进程内存（有界，约百条） | `server/modules/diagnostics`：每个 run 为什么结束（见 [chat.md](./chat.md)）。刻意不入库——它服务于"刚刚出了什么事"，重启即弃；`GET /api/diagnostics/runs` 读出，前端诊断报告把它和浏览器侧证据合成一份文件 |
 | 回合失败最终错误（每会话一行） | `session_turn_failures` 表 | 通知编排层 `notifyRunFailed` 落库（引擎转录普遍只留逐次重试行、不留最终错误）；agy 历史读取用它把重载后时间线末尾的折叠错误行改写为用户在推送里看到的最终错误（`antigravity-sessions.provider.ts` 的 `overlayStoredTurnFailure`，仅末行为错误且记录更新时生效）；会话删除不级联清理，孤儿行无害 |
 | 进行中的会话工作与重启中断记录 | `session_work` 表 | 工作结束即删；服务启动时仍未结束的行记为中断，历史在该处显示提示（见 providers.md「服务重启中断提示」）；随会话级联删除 |
+| 语音回合回执 | `voice_turn_receipts` 表（`auth.db`） | 保存短期语音请求回执（身份、会话、状态、`runId` 和时间），不含音频或转写正文，用于重启核对与防重发 |
 | 执行编排索引与发件箱 | `execution_batches` / `execution_tasks` / `execution_runs` / `execution_cancellation_tombstones` / `execution_callbacks`（`auth.db`） + 事件流 `~/.cloudcli/executions/<runId>/events.jsonl` | 详见 [execution.md](./execution.md) |
 | Bot 工作台议程、自主复查与单 Bot 梦境配置 | `auth.db` 的 `bot_agenda_settings`（含单 Bot 免打扰、每日上限、定时梦境窗口与模型配置及归档停用触发器）、`bot_agenda_items`、`bot_agenda_events` | 详见 [bots.md](./bots.md) |
 | 多实例 Bot 控制面与工作区记忆 | `bots` / `bot_profile_proposals` + `sessions.{bot_id,bot_l0_snapshot}` + `scheduled_jobs.bot_id` + `scheduled_job_runs.launched_at` + 工作区 `{AGENTS.md, MEMORY.md, .bot/}` | 严格「一工作目录一专属 Bot」，记忆收归工作区，详见 [bots.md](./bots.md) |
@@ -120,7 +122,7 @@ docs/
 - **凭据比较恒定时间**（上游 #1804）：`secretsMatch`（`server/shared/utils.ts`）用于 `x-api-key` 与 Browser MCP 令牌比较，杜绝时序侧信道。
 - **模型目录的 API key 读取**：`/api/providers` 整体要求 JWT，只有 `GET /:provider/models` 经 `authenticateTokenOrApiKeyWhen` 同时接受用户 API key（`X-API-Key` 或 `Authorization: Bearer ck_…`，不读查询串），供调 `/api/agent` 的自动化查可用模型；该挂载下的写操作与 MCP 配置仍只认 JWT。
 - **上传白名单**：`chat.send` 的附件只放行 `~/.cloudcli/assets` 直接子文件，防止任意路径读。
-- **`file:` 链接白名单与项目内软链**：会话里引擎产出的本地文件链接走只读端点，目录白名单含工作区根（`WORKSPACES_ROOT`，默认用户主目录）、`~/Downloads`、各引擎数据根与系统临时目录（`server/modules/file-tree` 的 `externalReadOnlyRoots` 与 `resolveReadablePath`），以及运维通过 `CLOUDCLI_EXTRA_READ_ROOTS`（按 `path.delimiter` 分隔的绝对路径，Windows 为 `;`）追加的只读根，只应列具体目录、勿放开整个 home，防止越权读盘；这些只读根经 `realpath` 前缀比对防符号链接逃逸，且 `CLOUDCLI_EXTRA_READ_ROOTS` 同样允许项目内软链目录只读展开与预览。项目内软链目录如需像普通子目录一样读写、上传、重命名、删除，须将目标父目录显式配置到 `WORKSPACES_ROOTS`（或 `WORKSPACES_ROOT`，排除系统关键目录，不含默认的 home 回退）；删除软链本身只 `unlink` 链接、不删除目标目录内容。
+- **`file:` 链接白名单与项目内软链**：会话里引擎产出的本地文件链接走只读端点，目录白名单含工作区根（`WORKSPACES_ROOTS`，兼容 `WORKSPACES_ROOT`，默认用户主目录）、`~/Downloads`、各引擎数据根与系统临时目录（`server/modules/file-tree` 的 `externalReadOnlyRoots` 与 `resolveReadablePath`），以及运维通过 `CLOUDCLI_EXTRA_READ_ROOTS`（按 `path.delimiter` 分隔的绝对路径，Windows 为 `;`）追加的只读根，只应列具体目录、勿放开整个 home，防止越权读盘；这些只读根经 `realpath` 前缀比对防符号链接逃逸，且 `CLOUDCLI_EXTRA_READ_ROOTS` 同样允许项目内软链目录只读展开与预览。项目内软链目录如需像普通子目录一样读写、上传、重命名、删除，须将目标父目录显式配置到 `WORKSPACES_ROOTS`（或 `WORKSPACES_ROOT`，排除系统关键目录，不含默认的 home 回退）；删除软链本身只 `unlink` 链接、不删除目标目录内容。
 - **独立预览源**（`server/modules/local-proxy`）：聊天里的本机 HTTP 链接由主站 JWT 端点换取 60 秒、绑定用户/目标的一次性票据，不能直接在主域服务项目 HTML。独立回环监听器兑换票据，303 跳回原路径；仅在其专属 HTTPS 域名使用 host-only 会话 cookie，最多八小时且不能超过签发 JWT 有效期。主站拒绝预览 Host/Origin 的 HTTP 与 WebSocket。主站无旧代理路径或 Referer 回退。
 - **部署**：设 `CLOUDCLI_PUBLIC_URL=https://app.example.com`（已有公网主站 URL），`CLOUDCLI_PREVIEW_ORIGIN=https://preview.example.com`（优先用独立主机名，只有一个主机名时可只换 HTTPS 端口，见下）、`CLOUDCLI_PREVIEW_PORT=3032`。Cloudflare Tunnel 或反向代理分两条规则：`app.example.com → http://127.0.0.1:3030`（以实际主站端口为准），`preview.example.com → http://127.0.0.1:3032`，保持原始 Host；只信真实 Host，勿把预览转给主站。只有一个主机名时（如 Tailscale），主站与预览都用 HTTPS 且端口不同即可：`CLOUDCLI_PREVIEW_ORIGIN=https://<主机名>:8444`，加 `tailscale serve --bg --https=8444 http://127.0.0.1:3032`。登录令牌存在主站源的 localStorage，浏览器按源（含端口）隔离，主站也不认 cookie，所以预览页读不到登录；此时主站按主机名加端口识别预览流量。**只有该主机名上能访问到的所有 HTTPS 服务都可信时才能这样用**，因为 cookie 不分端口，双向都会暴露：其他端口的服务会随浏览器请求收到 `__Host-cloudcli_preview`（HttpOnly 只挡页面脚本，不挡服务端），在会话到期前可凭它访问当前预览目标，哪怕该服务自己不用 cookie；反过来，预览页能读到其他服务的非 HttpOnly cookie，并能带着 cookie 向它们发请求。做不到就用独立主机名。不需要改主域证书策略或开放第二个公网监听端口。应使用从未托管其他内容的独立主机名；主站 URL 缺失、配置不合法或与预览域同主机名同端口时禁用预览，不影响主站。没有配置/端口占用不影响主站；远程预览不可用，不回退。退出主站不会撤销已签发 JWT 或预览会话（最多八小时或 JWT 到期，重启清空）。Platform 免登录模式没有 JWT 截止时间，不能签发预览票据。本机用户仍可直开 localhost。
 - **边界**：目标固定为会话绑定的回环 HTTP 端口。预览支持资源、根路径 API、表单及流式上传；兑换响应使用 no-referrer，预览页面响应使用 same-origin（允许原生表单，跨源不发送 Referer）；不转发登录 Cookie、Authorization、上游 Set-Cookie 或跨端口重定向。项目自定义登录 Cookie、Service Worker/PWA 安装、HMR WebSocket 不受支持。单个预览域与主站隔离，但不同预览共享该域；换项目前请关闭旧预览标签，切勿在同一浏览器并行预览不同信任级别的项目。旧标签可能访问新会话目标；使用独立浏览器配置文件分隔。项目 HTML 自行发起的跳转不属于代理重写范围。
@@ -183,7 +185,7 @@ npm run typecheck    # 前后端双 tsconfig --noEmit
 
 ## 本机语音输入
 
-本机 ASR 与现有手动朗读互相独立。聊天入口通过同步受理回调写入语音回执，供重启后核对。默认未启用，不随安装下载模型。管理员操作经同一主站的已鉴权 REST，内置模型目录只列固定 ID 与版本；官方归档先校验整包再校验必要文件，缓存到 CloudCLI 用户目录。DOM、插件和语音请求不能指定下载 URL。切换仅在无活动录音时执行，独立 worker 验证及预热成功后才写入启用标记并释放旧 worker，失败保留旧模型。重启仅恢复已记录版本，不隐式下载。音频走主站同源专用 WebSocket；主进程只协调身份、容量、帧与回执，通过有界 IPC 把音频交给无监听端口的 Node 子进程。只有该进程加载 CPU 原生识别库，崩溃不应影响文字聊天；子进程不继承 provider 凭证。回执存储保留身份、会话、状态、runId 和时间，不保留录音或字幕副本。带时间戳的请求 ID 只接受最近 24 小时；回执保留 48 小时后可清理，且限制每用户 4096 条、整个宿主 32768 条。启动引擎前以 CAS 写入 runId；若未能证明已受理，重启后置为待核对，不会再发。
+本机 ASR 与现有手动朗读互相独立。聊天入口通过同步受理回调写入语音回执（`auth.db` 的 `voice_turn_receipts` 表），供重启后核对。默认未启用，不随安装下载模型。管理员操作经同一主站的已鉴权 REST，内置模型目录只列固定 ID 与版本；官方归档先校验整包再校验必要文件，缓存到 CloudCLI 用户目录。下载权重仅读取显式代理环境变量（`https_proxy`/`HTTPS_PROXY`、`http_proxy`/`HTTP_PROXY`、`no_proxy`/`NO_PROXY`），不读取 macOS 系统代理。DOM、插件和语音请求不能指定下载 URL。切换仅在无活动录音时执行，独立 worker 验证及预热成功后才写入启用标记并释放旧 worker，失败保留旧模型。重启仅恢复已记录版本，不隐式下载。音频走主站同源专用 WebSocket；主进程只协调身份、容量、帧与回执，通过有界 IPC 把音频交给无监听端口的 Node 子进程。只有该进程加载 CPU 原生识别库，崩溃不应影响文字聊天；子进程不继承 provider 凭证。回执存储保留身份、会话、状态、runId 和时间，不保留录音或字幕副本。带时间戳的请求 ID 只接受最近 24 小时；回执保留 48 小时后可清理，且限制每用户 4096 条、整个宿主 32768 条。启动引擎前以 CAS 写入 runId；若未能证明已受理，重启后置为待核对，不会再发。
 
 默认模型为 X-ASR 480ms；旧版仅含 revision 的启用标记仍解析为 Zipformer，重启只恢复已记录版本。X-ASR 160/480/960ms 与 Zipformer 使用 OnlineRecognizer 的 transducer 配置，三档仅 encoder 权重与内部 chunk 长度不同（960ms 精度最高、延迟最大），decoder、joiner 与词表逐字节一致；Paraformer INT8 可选中英或普通话/粤语/英语，仍使用同一工作进程的 OnlineRecognizer，仅切换至 encoder + decoder，无 joiner 或离线二次识别。两款 Paraformer 均按固定 Hugging Face 提交下载三个校验文件（含词表），不下载 FP32；从设置中的导入路径可离线安装。自动分段重置前和手动停止时给 Paraformer 补 1 秒静音作右侧上下文，非额外的实时等待。模型来源：[中英](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/tree/8e40c43232a1c5c66c82111efc5820d3accca11b)、[三语](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en/tree/86931b152d37c908528b44d30b431c24a19770da)（[原始权重及许可证](https://modelscope.cn/models/dengcunqin/speech_paraformer-large_asr_nat-zh-cantonese-en-16k-vocab8501-online)）。
 

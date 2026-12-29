@@ -1,6 +1,6 @@
 # CloudCLI User Guide
 
-> Baseline: 784e5930 / 2026-12-25 · English | [简体中文](guide.zh-CN.md)
+> Baseline: f6b5a525a / 2026-12-29 · English | [简体中文](guide.zh-CN.md)
 
 ## Multi-Agent Orchestration
 
@@ -30,7 +30,10 @@ Switch to **Long-Term Memory** to search past decisions, preferences, and lesson
 
 ![Bot long-term memory](screenshots/bot-memory.png)
 
-Bots consolidate memory automatically during session idle or context compaction, and you can also edit `MEMORY.md` directly. Local full-text search works out of the box. In **Settings → Bot Memory**, you can pick the consolidation engine/model or connect an OpenAI-compatible Embedding endpoint for hybrid vector retrieval (note: notes, memories, and queries are sent to your configured embedding endpoint when enabled).
+Bots consolidate memory automatically during session idle or context compaction, and you can also edit `MEMORY.md` directly. Local full-text search works out of the box. In **Settings → Bots** (with **Background Models** and **Retrieval & Knowledge Base** sub-tabs), you can pick the consolidation engine/model or connect an OpenAI-compatible Embedding endpoint for hybrid vector retrieval (note: notes, memories, and queries are sent to your configured embedding endpoint when enabled).
+
+- **Dreaming & topic notes**: trigger **Dream Now** in **Long-Term Memory**, or enable scheduled dreaming under Bot **Settings → Automation & Memory** (default `04:00–06:00` window, triggered after ≥30 min idle and cooldown). Dreaming merges duplicate facts, splits long topics into `.bot/knowledge/<slug>.md` notes (up to 12), archives older cold facts above the high-water mark into `memory-archive.md`, and keeps 5 rollback backups before writing.
+- **Activity timeline**: open **Workbench & Memory → Activity** to filter dream runs, incremental consolidation, autonomous reviews, scheduled jobs, and cold archives, inspect change details, and jump back to source sessions.
 
 ## Slack DM Integration
 
@@ -48,7 +51,14 @@ Continue working with a workspace bot from Slack using the same workspace and lo
 
 ![Slack IM connection settings](screenshots/bot-im.png)
 
-DM commands: `!help`, `!status`, `!stop`, `!new` (starting a new session keeps long-term memory intact).
+**DM commands (shared across Slack and WeChat)** — both `!` and `/` prefixes are supported:
+- Control: `help`, `skills`, `status` (includes awaiting-file batch count), `stop`, `new` (keeps long-term memory intact), `clear`.
+- Engine-native: `compact`, `btw` (side question without interrupting the main run).
+- Extensions: installed Skills and custom Markdown commands (`.claude/commands/*.md` / `~/.claude/commands/*.md`). Web-only commands (`config` / `memory` / `models` / `cost`) direct you back to the web UI.
+
+**Per-channel model & cross-engine rotation**: each Slack or WeChat connection can either follow the Bot default or pick a custom engine, model, and reasoning effort across the 5 Bot coordinator providers. Switching within the same engine applies in place; switching across engines consolidates the old session into `.bot/episodes/` and binds a fresh session on the new engine.
+
+**Coalescing, phase-aware interruption & approval masking**: consecutive plain messages go through a 3-second debounce (up to 8 seconds max wait) before batching; commands bypass batching and flush earlier queued text. Before a turn enters tool/approval/progress/artifact execution, a new message silently supersedes the old thinking turn; once in execution, new messages stay queued with a single lightweight notice. File-only messages without instructions wait in `awaiting_instruction` (one reminder after 5 minutes, 7-day TTL). Remote approval notices mask common credential-shaped patterns before truncating summaries to 160 characters (not a substitute for avoiding secrets in commands).
 
 > When running from a Git checkout, set `CLOUDCLI_ENABLE_IM=1` to auto-connect IM channels (set `CLOUDCLI_DISABLE_IM=1` to force-disable auto-connect in any install mode). Start with `default` as the remote permission ceiling; Codex `acceptEdits` allows commands inside the workspace without per-command prompts.
 
@@ -93,6 +103,7 @@ Reverse-proxy the main domain to the server port and the preview domain to loopb
 - **Claude Code**: install `claude` and sign in, or set an API key / `CLAUDE_CODE_OAUTH_TOKEN`.
 - **ZCode**: works with the ZCode desktop app or standalone CLI.
 - **Antigravity / OpenCode**: install and sign in with `agy` or `opencode` v2 on the host machine.
+- **Cursor**: standalone interactive chat only (install and sign in with the `cursor-agent` / `cursor` CLI); does not support multi-agent orchestration or workspace Bots.
 
 <details>
 <summary>Model picker, permissions, and single-engine chat screenshots</summary>
@@ -110,8 +121,8 @@ Reverse-proxy the main domain to the server port and the preview domain to loopb
 | Variable | Purpose | Default |
 | --- | --- | --- |
 | `HOST` / `SERVER_PORT` | Listen address and port | `0.0.0.0` / `3001` |
-| `WORKSPACES_ROOTS` | Allowed workspace roots (`:` separated; `WORKSPACES_ROOT` supported; also allows read/write symlink traversal inside projects) | Home directory |
-| `CLOUDCLI_EXTRA_READ_ROOTS` | Additional read-only roots for file links and read-only symlinked folders | — |
+| `WORKSPACES_ROOTS` | Allowed workspace roots (`:` on POSIX, `;` on Windows; `WORKSPACES_ROOT` supported; also allows read/write symlink traversal inside projects) | Home directory |
+| `CLOUDCLI_EXTRA_READ_ROOTS` | Additional read-only roots for file links and read-only symlinked folders (`:` on POSIX, `;` on Windows) | — |
 | `DATABASE_PATH` | SQLite database path (single instance per DB file) | `~/.cloudcli/auth.db` |
 | `CLAUDE_CLI_PATH` / `CODEX_CLI_PATH` | Override engine CLI binary path | Auto / bundled |
 
@@ -146,9 +157,9 @@ Ask the Bot in Slack or WeChat to send an image, file, audio recording, or video
 
 ### Optional: WeChat direct messages for workspace Bots (development preview)
 
-Open a Bot’s **IM connections → WeChat** settings, scan with your own account, enter a PIN if prompted, then confirm the binding. Send text, images, files or voice messages in a DM. For example, send a screenshot and a log, then ask for a report. Messages are grouped after 2 seconds of silence, up to 8 seconds or 10 messages. Image understanding depends on the model. Voice needs a WeChat transcript or local speech recognition. Group chats and WeChat control commands are unsupported. Account eligibility is determined by iLink.
+Open a Bot’s **IM connections → WeChat** settings, scan with your own account, enter a PIN if prompted, then confirm the binding. Send text, images, files or voice messages in a DM. For example, send a screenshot and a log, then ask for a report. Messages are grouped after 3 seconds of silence, up to 8 seconds or 10 messages. Image understanding depends on the model. Voice needs a WeChat transcript or local speech recognition. Slash commands (`/` and `!`) are shared with Slack; group chats are unsupported. Account eligibility is determined by iLink.
 
-Replies split at paragraphs and sentences, with up to 500 characters per message. Replies over 2,000 characters include a preview and the complete `message.md`. The Markdown reply is counted separately from tool attachments.
+Replies split at paragraphs, lines, and sentences (target 200–600, up to 1,000 graphemes per message); finalized prose may also flush early on tool/approval barriers. Replies over 4,000 characters include a preview (up to 960 graphemes) and the complete `message.md`. The Markdown reply is counted separately from tool attachments.
 
 Use the same WeChat account with only one active CloudCLI installation. Independent hosts / SQLite databases do not share its poll lease.
 
@@ -156,8 +167,8 @@ The standard installation includes the published npm package `@azrael/chat-adapt
 
 ### Local streaming voice input
 
-Enable local Chinese/English speech recognition under **Settings → Voice**. The first download is about **198 MB**. No API key, separate ASR service, or automatic model download during installation. The first verified host is an Apple Silicon Mac. Connect the phone to CloudCLI over HTTPS, allow microphone access, and allow same-origin WebSocket upgrades through your reverse proxy.
+Toggle the master switch under **Settings → Voice** to enable local speech recognition. The default model is **X-ASR 480ms** (about **134 MB** archive download, ~169 MB extracted), disabled by default with no API key, separate ASR service, or automatic download during installation. Switch across 6 pinned models in the dropdown: `Zipformer`, `X-ASR 160ms / 480ms / 960ms`, `Paraformer INT8 (ZH/EN)`, and `Paraformer INT8 (ZH/YUE/EN)`, plus optional **CT-Transformer** punctuation restoration (~64.7 MB). Model downloads honor only explicit proxy environment variables (`HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`) and never consult macOS system proxy settings. Audio is processed on the CloudCLI host. The first verified host is an Apple Silicon Mac. Connect the phone over HTTPS, allow microphone access, and forward same-origin WebSocket upgrades through your reverse proxy.
 
-Tap the microphone to start and tap again to finish, or hold to record and release to finish. **Finishing sends** a normal chat turn; cancel to discard. Live captions are separate from your unsent text and attachments. If a connection fails after finishing, check the original session instead of resubmitting a copy. Audio is processed by the CloudCLI host, not an external transcription API.
+Tap the microphone to start and tap again to finish, or hold to record and release to finish. **Finishing sends** a normal chat turn; cancel to discard. Releasing freezes any existing text draft and already-uploaded attachments and **merges them with the recognized transcript** into one message (cleared once accepted if unchanged; preserved on cancel, failure, or unconfirmed receipt). Live captions render in the mirrored input area; natural pauses do not submit. If a connection fails after finishing, check the original session instead of resubmitting a copy.
 
-An administrator can also import the four pinned INT8 model files from the staging directory shown in settings. Disable recognition without deleting the cache, or remove the model to reclaim space. **Breaking change:** the previous batch transcription API and STT-only configuration are removed; refresh a stale web client. Manual text-to-speech is unchanged; automatic spoken replies are not included.
+An administrator can also import the pinned model files shown in settings from the staging directory (`Zipformer` uses four int8 files + `tokens.txt`; `X-ASR` uses a non-int8 `decoder.onnx`; `Paraformer` uses three files with no joiner: `encoder.int8.onnx`, `decoder.int8.onnx`, `tokens.txt`; punctuation uses a single `model.int8.onnx`). Disable recognition without deleting the cache, or remove the model to reclaim space. **Breaking change:** the previous batch transcription API and STT-only configuration are removed; refresh a stale web client. Manual text-to-speech is unchanged; automatic spoken replies are not included.

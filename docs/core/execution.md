@@ -1,6 +1,6 @@
 # 统一任务执行、多代理编排与异步任务接续
 
-> 基准：938564151 / 2026-12-29
+> 基准：f6b5a525a / 2026-12-29
 > **核心文档**：本文描述 `/mcp/execution` 多代理编排内核、Worker 工作树与回调发件箱、以及 `task-continuations` 异步任务接续机制。改动 `server/modules/execution/**`、`server/modules/task-continuations/**` 或 `src/modules/executions/**` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -35,7 +35,7 @@
 
 - **10 个标准 MCP 工具**（无凭据参数）：`task_capabilities`、`task_dispatch`、`task_batch_seal`、`task_continue`、`task_get`、`task_ack`、`task_list`、`task_cancel`、`task_merge`、`task_cleanup`。
 - **REST 端点**（`authenticateToken` + `parseAuthenticatedBody`）：
-  - `/api/executions`：`GET /`、`POST /`、`GET /capabilities`、`GET /callbacks`、`POST /callbacks/:callbackId/{retry,dismiss}`、`POST /records/cleanup`、`GET /:taskId`、`GET /:taskId/runs/:runId/events`、`POST /:taskId/{continue,approval,cancel,merge,cleanup}`、`DELETE /:taskId`
+  - `/api/executions`：`GET /`、`POST /`、`GET /capabilities`、`GET /callbacks`（`status` 查询筛选支持 `acknowledged`）、`POST /callbacks/:callbackId/{retry,dismiss}`、`POST /records/cleanup`、`GET /:taskId`、`GET /:taskId/runs/:runId/events`、`POST /:taskId/{continue,approval,cancel,merge,cleanup}`、`DELETE /:taskId`
   - `/api/settings/execution`：`GET /`、`PUT /`（仅保留总开关、初始化脚本开关、全局并发、单轮超时）
 
 ### 存储、工作树与生命周期
@@ -44,9 +44,9 @@
 - **事件流**：`~/.cloudcli/executions/<runId>/events.jsonl`，支持 O(1) 字节游标分页。
 - **权限与派发**：批量派发整批校验、事务入库、提交后调度；Worker 继承总控权限，独立派发默认 `acceptEdits`（支持 `default` / `acceptEdits` / `bypassPermissions`）；聊天发起的合并和清理需用户批准（免审批权限除外）；`postCreate` 脚本仅校验全局 `allowWorktreePostCreate`、`realpath` 与未变更。
 - **工作树与合并**：Git 面板与编排统一在主仓 `.worktrees/` 创建链接工作树（写入本地 `.git/info/exclude`，子目录项目保留相对路径）。`task_merge` 按 `realpath(repositoryRoot)` 串行加锁，校验固化 `base_branch` / 源分支 / `expectedHeadSha` 并透传 `deleteBranch`；清理支持预期分支校验。
-- **手动续聊与停机确认**：组合根通过 `setExecutionSessionHook`（含可选 `requestedPermissionMode`）把用户进入 Worker 会话的手动续聊纳管为 `manual_chat` run，与合并/清理共享 `taskId` 互斥锁，采纳合法 `permissionMode` 并持久化到会话行。停止请求最多等 5 秒确认；引擎明确拒绝取消时不提前释放槽位；`aborted` 终帧已证明停止时按已确认取消结算；超时且无终帧证明则释放槽位、保留现场并禁止续跑；静止后的 `interrupted` 任务可通过 `task_cancel` 了结为已确认取消。任务摘要和轮次预览统一保留末尾 8192 字符。
+- **手动续聊与停机确认**：组合根通过 `setExecutionSessionHook`（含可选 `requestedPermissionMode`）把用户进入 Worker 会话的手动续聊纳管为 `manual_chat` run，与合并/清理共享 `taskId` 互斥锁，采纳合法 `permissionMode` 并持久化到会话行。编排派发/续跑启动 Worker 回合前立即向 Worker 会话广播实时用户提示词帧（`id: local_exec_<runId>`，仅非空白 prompt）与活动状态帧（`id: vol_exec_status_<runId>`，`status/activity_state`，`{ queued: false, reporting: false }`），无需等待引擎回显或重新 `chat_subscribed`。停止请求最多等 5 秒确认；引擎明确拒绝取消时不提前释放槽位；`aborted` 终帧已证明停止时按已确认取消结算；超时且无终帧证明则释放槽位、保留现场并禁止续跑；静止后的 `interrupted` 任务可通过 `task_cancel` 了结为已确认取消。任务摘要和轮次预览统一保留末尾 8192 字符。
 - **回调发件箱与崩溃恢复**：`execution_callbacks` 通过非抢断租约发件箱 + 显式批次封存/2s 防抖合并后经 `runDetachedChatTurn` 按总控会话串行回投。启动崩溃恢复将 `queued` 取消、`preparing/running/waiting_approval` 置 `interrupted`（保留现场）、`sending` 回调置 `needs_review` 禁盲目重发。
-- **结果确认**。总控主动处理结果后调用 `task_ack({taskId, runId})` 或 `task_ack({results: [{taskId, runId}, …]})`，每批最多 100 项。同一事务内校验任务归属、轮次和终态，任一失败则整批回滚。返回每项的 `changed`。确认只影响通知，不改执行结果。`task_get` 和 `task_list` 只读。返工成功入队时确认上一轮，受控合并、清理成功后确认操作对应的轮次。直接运行 Git 或工作树脚本时需显式确认。
+- **结果确认**。总控主动处理结果后调用 `task_ack({taskId, runId})` 或 `task_ack({results: [{taskId, runId}, …]})`，每批最多 100 项。同一事务内校验任务归属、轮次和终态，任一失败则整批回滚。返回每项的 `changed`。确认只影响通知，不改执行结果。`task_get` 和 `task_list` 只读。返工成功入队时确认上一轮；受控合并提交已落地（含 `merged` 与仅可选 `removeAfterMerge` 清理失败的 `merged_cleanup_failed`）或清理成功后，自动确认对应的 `task.current_run_id`。直接运行 Git 或工作树脚本时需显式确认。
 - **投递边界**。确认将待发送的单轮通知标记为 `acknowledged`。封批前在同一发件箱记录已确认轮次，生成批次摘要时排除这些轮次。封批后只移除待发送摘要中匹配的轮次，全部确认后停止投递。重复确认、已领取或已发送的通知均不改写。已进入人工复核的回调仍需人工处理。
 - **记录清理**：`DELETE /api/executions/:taskId` 与 `POST /api/executions/records/cleanup` 仅移除已终态、已确认停机且工作树不承载未合并工作的任务；仍有未决回调返回 `409 TASK_CALLBACK_ACTIVE`；级联删除轮次、回调、任务行与 run 目录，保留取消墓碑与批次行。批量清理单次最多扫当前主体最近 500 条。
 

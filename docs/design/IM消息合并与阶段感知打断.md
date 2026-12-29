@@ -1,6 +1,6 @@
 # IM 消息合并与阶段感知打断
 
-> 状态：实施中 · 基准：a03028340 / 2026-12-28
+> 状态：实施中 · 基准：f6b5a525a / 2026-12-29
 
 ## 目标
 
@@ -63,7 +63,7 @@ flowchart TD
 新增 `claimNextQueuedInboxBatchForBot(botId)` 替代单条 `claimNextQueuedInboxForBot`（保留原方法兼容旧测试或同步更新）：
 
 1. 按 `created_at ASC, rowid ASC` 找到该 `botId` 第一条可派发（`status IN ('received', 'queued')` 且 `dispatch_after <= now`）的队头行 `lead`。
-2. 若 `lead.allow_slash_passthrough === 1`：仅领取 `lead` 一条，不合并。
+2. 若 `lead.coalesce_barrier !== 0`（命令独立成批 `1` 或同步控制命令封口前文队尾 `2`；已与 `allow_slash_passthrough` 解耦）：按屏障语义独立领取，不合并。
 3. 否则，继续扫描同一 `connection_id + canonical_thread_key` 下后续连续排队行：
    - 必须同时满足：`status IN ('received', 'queued')`、`principal_user_id === lead.principal_user_id`、`config_version_at_accept === lead.config_version_at_accept`、`allow_slash_passthrough === 0`、`expires_at > now`。
    - 遇到命令、不同用户、配置代次变更或过期行即停止向后吞并（过期行在独立流程按原逻辑取消，不静默丢弃）。
@@ -71,8 +71,8 @@ flowchart TD
 4. 在同一事务内：
    - `lead` 置 `status = 'dispatching'`，`attempt_count += 1`。
    - 被并入的子行置 `status = 'merged'`、`merged_into_inbox_id = lead.inbox_id`。
-   - 将所有被并入行的 `source_message_ts`（若非空）去重写入 `lead.merged_source_keys_json`（JSON 数组），供微信媒体加载使用。
-   - 合并正文：按时间顺序用 `\n` 拼接各条非空 `prompt_text`；若 `lead` 仅承载 `im_inbox` 最终合并文本，只在内存中或写回 `lead.prompt_text` 时保持幂等（不重复拼接临时前缀）。
+   - 合并正文：按时间顺序用 `\n` 拼接各条非空 `prompt_text`，并按 `attachment_count` 重排 `[图片/文件 N]` 占位序号。
+   - 附件加载经平台驱动 `loadInboundAttachments` 读取平台中立的 `conn:<connectionId>:in-media` 快照，不再直接读 `wx-in`。
 5. **附件合并**：
    - `im-dispatcher` 读取 `[lead.source_message_ts, ...mergedSourceKeys]` 中所有命中的 `conn:<connectionId>:wx-in` 快照，按消息顺序合并 `attachments` 数组。
    - 超过现有单轮附件数量/大小上限时，按顺序截取并记录告警，不因单批超限直接崩溃。
@@ -93,10 +93,11 @@ type ActiveImTurn = {
   principalUserId: number;
   configVersion: number;
   engineLaunched: boolean;
-  /** 出现任一 tool_use（非子工具）/ permission_request / progress:N / tool:* 即置 true */
+  coalesceBarrier: number;
   hasEnteredExecution: boolean;
   startedAt: number;
   supersededCount: number;
+  queuedNoticeSent: boolean;
   abortInFlight: boolean;
 };
 ```
@@ -124,7 +125,12 @@ type ActiveImTurn = {
    - **场景 B（确认引擎 abort 后旧消息已留在 transcript）**：下一轮**只发新补充正文和附件**，避免上下文重复两份相同用户消息。
    - 在实测结论出来之前，代码默认按**更保守的场景 B** 实现（仅对 `engine_launched === 0` 的未启动行回拼旧正文；对 `engine_launched === 1` 的已启动行只发新补充），并给每个引擎补一条最小验证记录后再决定是否启用场景 A。
 
-## 数据库变更（`im.db` schema `v5`）
+## 数据库变更（`im.db` schema `v5` → `v7`）
+
+- `v5`（`b520a1de1`）：新增 `dispatch_after`、`merged_into_inbox_id`、`merged_source_keys_json`。
+- `v6`（`c3f21cf10`）：新增 `coalesce_barrier`（`0` 普通 / `1` 命令独立成批 / `2` 同步控制命令封口前文队尾），将合批屏障与 `allow_slash_passthrough` 解耦。
+- `v7`（`c3f21cf10`）：新增 `attachment_count` 支持占位序号重排；将历史 `conn:*:wx-in` 迁移为平台中立的 `conn:*:in-media`，删除遗留 `conn:*:wx-pending*`；`im_inbox` 新增跨平台无说明文件挂起状态 `awaiting_instruction`。
+- 运行中自动打断额外要求 `activeTurn.coalesceBarrier === 0`。
 
 在 `im-database.service.ts` 增加 `v5` 迁移，全部为向后兼容的新增列（旧行自动取默认值）：
 
@@ -160,10 +166,10 @@ ALTER TABLE im_inbox ADD COLUMN merged_source_keys_json TEXT;
 ## 进度与缺口
 
 - [x] 设计定稿
-- [x] 实施代码与自动化测试（`im-database` v5 迁移与合批、`im-weixin-transport` 3000ms 防抖、`im-conversation-router` 与 `im-dispatcher` 阶段感知打断、`abortDetachedChatTurn` `superseded` 传播）
-- [ ] 核实各家引擎 abort 后 user message 是否已写入 session transcript（当前默认按保守方案 B：仅对 `engine_launched = 0` 回拼旧文，`engine_launched = 1` 只发新补充）
-- [ ] 评估是否改用既有 `ProviderRuntimeGateway.steer` 实现无中断插话
-- [ ] 真机微信/Slack 验收后归档至 `docs/archive/`
+- [x] 实施代码与自动化测试（`im-database` v5→v7 迁移与合批屏障、`im-weixin-transport` 3000ms 防抖、`im-conversation-router` 与 `im-dispatcher` 阶段感知打断、`abortDetachedChatTurn` `superseded` 传播、`in-media` 与 `awaiting_instruction` 跨平台收口）
+- [x] 评估是否改用既有 `ProviderRuntimeGateway.steer` 实现无中断插话：**已核实不可作为通用方案**——全仓仅 `codex-runtime.provider.ts` 实现了 `steer()`（`claude`、`zcode`、`opencode`、`antigravity`、`cursor` 均未实现），维持基于 `abortDetachedChatTurn` 的阶段感知打断。
+- [ ] 实测各家引擎 `abort` 后 user message 是否已写入 session transcript（当前代码与自动化测试按保守方案 B 兜底：仅对 `engine_launched = 0` 回拼旧文，`engine_launched = 1` 只发新补充；尚未完成 5 家真实引擎进程逐一实测）
+- [ ] 真机微信/Slack 验收后归档至 `docs/archive/`（仓库目前仅见离线端到端测试记录，尚未见微信扫码/Slack 真机验收记录）
 
 ## 验证计划
 

@@ -1,5 +1,7 @@
 # Chat runtime architecture
 
+> Note: Upstream architectural reference snapshot. For current fork behavior, protocols, and message store contracts, treat [`docs/core/chat.md`](../core/chat.md) as the source of truth.
+
 *How a message gets from the composer to a provider CLI and back onto the screen.*
 
 Six documents covering the websocket transport, the realtime stream, conversation

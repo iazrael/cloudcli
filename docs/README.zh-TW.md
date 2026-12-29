@@ -1,3 +1,5 @@
+> **提示**：以下内容为上游 `siteboon/claudecodeui` 的历史 README 翻译，已过期且不代表当前 `@azrael/cloudcli` 分支现状。现行文档请看 [文档索引（`docs/README.md`）](./README.md) 与 [根目录 README.md](../README.md)。
+
 <div align="center">
  <img src="../public/logo.svg" alt="CloudCLI" width="64" height="64">
  <h1>Cloud CLI（又名 Claude Code UI）</h1>
