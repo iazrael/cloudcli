@@ -936,7 +936,7 @@ function ChatInterface({
             isMemoryPanelOpen={isBotMemoryPanelOpen}
             onToggleMemoryPanel={() => setMemoryPanelBotId((current) => (current === activeBotId ? null : activeBotId))}
             onTunePersona={() => sendPresetMessage(t('bots:bootstrap.tunePersonaPrompt'))}
-            onOpenAgentsFile={onFileOpen ? () => onFileOpen('AGENTS.md') : undefined}
+            onOpenAgentsFile={onFileOpen ? () => onFileOpen('.bot/AGENTS.md') : undefined}
           />
         )}
         {chatMessages.length === 0 ? (

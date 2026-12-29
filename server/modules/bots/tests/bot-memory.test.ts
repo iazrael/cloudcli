@@ -938,7 +938,8 @@ test('P1 bidirectional MEMORY.md reconciliation: imports hand-written bullets, s
     });
 
     try {
-      // 1. Hand-write MEMORY.md before any ledger retain (including custom notes and a fenced code block bullet).
+      // 1. Hand-write .bot/MEMORY.md before any ledger retain (including custom notes and a fenced code block bullet).
+      await mkdir(path.dirname(memoryFile), { recursive: true });
       await writeFile(
         memoryFile,
         [
@@ -1172,7 +1173,8 @@ test('P2 MEMORY.md auto-compaction: archives overflow >28 bullets to .bot/knowle
     });
 
     try {
-      // Seed custom user quote and code block in MEMORY.md before retaining 29 entries.
+      // Seed custom user quote and code block in .bot/MEMORY.md before retaining 29 entries.
+      await mkdir(path.dirname(memoryFile), { recursive: true });
       await writeFile(
         memoryFile,
         [
@@ -1328,6 +1330,7 @@ test('P2 MEMORY.md auto-compaction: archives overflow >28 bullets to .bot/knowle
 test('MEMORY.md hash distinguishes missing files from read failures', async () => {
   await withTempWorkspaceDir(async (projectPath) => {
     assert.equal(botWorkspaceStore.readMemoryFileSha256(projectPath), null);
+    await mkdir(path.dirname(getBotMemoryFilePath(projectPath)), { recursive: true });
     await mkdir(getBotMemoryFilePath(projectPath));
     assert.throws(() => botWorkspaceStore.readMemoryFileSha256(projectPath), { code: 'EISDIR' });
   });
@@ -1433,6 +1436,7 @@ test('an edit during ledger commit survives invalidation and superseding of its 
 test('an inaccessible MEMORY.md stops the rebuild before restoring files', async () => {
   await withTempWorkspaceDir(async (projectPath) => {
     const file = getBotMemoryFilePath(projectPath);
+    await mkdir(path.dirname(file), { recursive: true });
     fs.symlinkSync(file, file);
     const manager = createBotMemoryManager({ resolveProjectPath: () => projectPath });
     try {

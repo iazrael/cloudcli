@@ -189,7 +189,7 @@ test('warm context loads concise MEMORY.md in full, switches oversized MEMORY.md
         includeL0Guidance: false,
         memoryManager,
       });
-      assert.match(firstTurn, /Core Long-term Memory \(MEMORY\.md, reference only\):/);
+      assert.match(firstTurn, /Core Long-term Memory \(\.bot\/MEMORY\.md, reference only\):/);
       assert.match(firstTurn, /用户偏好 TypeScript 和 pnpm/);
       assert.match(firstTurn, /Topic Knowledge Notes/);
       assert.match(firstTurn, /\.bot\/knowledge\/services-and-inspection\.md — 本机服务与巡检例外/);
@@ -208,7 +208,15 @@ test('warm context loads concise MEMORY.md in full, switches oversized MEMORY.md
         uri: 'MEMORY.md',
       });
       assert.ok(memoryDoc);
+      assert.equal(memoryDoc.uri, '.bot/MEMORY.md');
       assert.match(memoryDoc.content, /TypeScript/);
+
+      const dottedMemoryDoc = await memoryManager.readExternalDocument({
+        botId: bot.botId,
+        uri: '.bot/MEMORY.md',
+      });
+      assert.ok(dottedMemoryDoc);
+      assert.equal(dottedMemoryDoc.uri, '.bot/MEMORY.md');
 
       // Rejects traversal paths explicitly before any external provider is queried.
       await assert.rejects(
@@ -230,8 +238,8 @@ test('warm context loads concise MEMORY.md in full, switches oversized MEMORY.md
         });
       }
       const wakeupPrompt = await buildDetachedWakeupPrompt(bot, '每日巡检开始', memoryManager);
-      assert.match(wakeupPrompt, /Core Long-term Memory Outline \(MEMORY\.md/);
-      assert.match(wakeupPrompt, /read workspace MEMORY\.md directly/i);
+      assert.match(wakeupPrompt, /Core Long-term Memory Outline \(\.bot\/MEMORY\.md/);
+      assert.match(wakeupPrompt, /read \.bot\/MEMORY\.md directly/i);
       assert.match(wakeupPrompt, /\.bot\/knowledge\/services-and-inspection\.md/);
     } finally {
       memoryManager.close();

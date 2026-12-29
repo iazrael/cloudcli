@@ -20,6 +20,7 @@ import {
   emitRuntimeFailureFallback,
   handleChatConnection,
   runDetachedChatTurn,
+  setBotSessionTurnHook,
 } from '@/modules/websocket/services/chat-websocket.service.js';
 import { connectedClients } from '@/modules/websocket/services/websocket-state.service.js';
 import type { AnyRecord, NormalizedMessage } from '@/shared/types.js';
@@ -241,6 +242,175 @@ test('runDetachedChatTurn for IM observes runId/outbound events without overwrit
     assert.equal(sessionsDb.getSessionById(sessionId)?.permission_mode, 'bypassPermissions');
     assert.ok(observedEvents.some((event) => event.kind === 'text' && event.content === 'hello from im run'));
     assert.ok(observedEvents.some((event) => event.kind === 'complete' && event.aborted === true));
+  } finally {
+    chatRunRegistry.clearAll();
+    closeConnection();
+    if (previousDatabasePath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = previousDatabasePath;
+    }
+    await rm(tempDirectory, { recursive: true, force: true });
+  }
+});
+
+test('chat-websocket fails closed with BOT_RUNTIME_UNAVAILABLE when session.bot_id is set without botSessionTurnHook', async () => {
+  const previousDatabasePath = process.env.DATABASE_PATH;
+  const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-bot-failclosed-'));
+  const projectPath = path.join(tempDirectory, 'project');
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(projectPath, { recursive: true });
+  const databasePath = path.join(tempDirectory, 'auth.db');
+  const sessionId = 'bot-sess-failclosed';
+
+  closeConnection();
+  process.env.DATABASE_PATH = databasePath;
+  await initializeDatabase();
+
+  let runtimeRunCalls = 0;
+  setBotSessionTurnHook(null);
+  try {
+    sessionsDb.createAppSession(sessionId, 'claude', projectPath, 'Bot Fail Closed');
+    sessionsDb.setSessionBotId(sessionId, 'bot-missing-hook');
+
+    const sent: AnyRecord[] = [];
+    const socket = Object.assign(new EventEmitter(), {
+      readyState: 1,
+      userId: 1,
+      send(raw: string) {
+        sent.push(JSON.parse(raw) as AnyRecord);
+      },
+    });
+
+    const dependencies = {
+      runtime: {
+        hasRuntime: () => true,
+        supportsInputAcceptance: () => false,
+        hasBackgroundWork: () => false,
+        async run() {
+          runtimeRunCalls += 1;
+          return { success: true };
+        },
+        async abort() {
+          return true;
+        },
+        stopBackgroundTask: async () => false,
+        steer: async () => false,
+        askSideQuestion: async () => ({ status: 'error' as const, error: 'unused', answer: '' }),
+        isBackgroundWorkPending: () => false,
+        resolveToolApproval: () => undefined,
+        getPendingApprovalsForSession: () => [],
+      },
+    };
+
+    handleChatConnection(socket as never, { user: { id: 1 } } as never, dependencies);
+    socket.emit('message', JSON.stringify({
+      type: 'chat.send',
+      sessionId,
+      content: 'hello without hook',
+    }));
+
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(runtimeRunCalls, 0);
+    const errorFrame = sent.find((msg) => msg.type === 'error' || msg.code === 'BOT_RUNTIME_UNAVAILABLE');
+    assert.ok(errorFrame, `expected BOT_RUNTIME_UNAVAILABLE error frame, got ${JSON.stringify(sent)}`);
+    assert.equal(errorFrame.code, 'BOT_RUNTIME_UNAVAILABLE');
+
+    const detachedResult = await runDetachedChatTurn(
+      { sessionId, userId: 1, content: 'detached without hook' },
+      dependencies,
+    );
+    assert.equal(detachedResult.started, false);
+    assert.equal(runtimeRunCalls, 0);
+  } finally {
+    setBotSessionTurnHook(null);
+    chatRunRegistry.clearAll();
+    closeConnection();
+    if (previousDatabasePath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = previousDatabasePath;
+    }
+    await rm(tempDirectory, { recursive: true, force: true });
+  }
+});
+
+test('runDetachedChatTurn autoDenyPermissionRequests immediately denies tool approval and strips client-forged flags', async () => {
+  const previousDatabasePath = process.env.DATABASE_PATH;
+  const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-autodeny-'));
+  const projectPath = path.join(tempDirectory, 'project');
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(projectPath, { recursive: true });
+  const databasePath = path.join(tempDirectory, 'auth.db');
+  const sessionId = 'sess-autodeny';
+
+  closeConnection();
+  process.env.DATABASE_PATH = databasePath;
+  await initializeDatabase();
+
+  const resolvedApprovals: Array<{ requestId: string; decision: { allow: boolean; message?: string } }> = [];
+  const capturedOptions: AnyRecord[] = [];
+  try {
+    sessionsDb.createAppSession(sessionId, 'codex', projectPath, 'Auto Deny Check');
+    const dependencies = {
+      runtime: {
+        hasRuntime: () => true,
+        supportsInputAcceptance: () => false,
+        hasBackgroundWork: () => false,
+        resolveToolApproval(requestId: string, decision: { allow: boolean; message?: string }) {
+          resolvedApprovals.push({ requestId, decision });
+          return true;
+        },
+        async run(_provider: string, _command: string, options: AnyRecord, writer: { send: (msg: NormalizedMessage) => void }) {
+          capturedOptions.push({ ...options });
+          writer.send({
+            kind: 'permission_request',
+            id: 'perm-1',
+            provider: 'codex',
+            requestId: 'req-write-1',
+            toolName: 'Bash',
+            input: { command: 'rm -rf /tmp/x' },
+            timestamp: new Date().toISOString(),
+          } as unknown as NormalizedMessage);
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          writer.send({
+            kind: 'complete',
+            id: 'complete-1',
+            provider: 'codex',
+            exitCode: 0,
+            timestamp: new Date().toISOString(),
+          } as unknown as NormalizedMessage);
+          return { success: true, terminalStatus: 'completed' };
+        },
+        async abort() {
+          return true;
+        },
+        stopBackgroundTask: async () => false,
+        steer: async () => false,
+        askSideQuestion: async () => ({ status: 'error' as const, error: 'unused', answer: '' }),
+        isBackgroundWorkPending: () => false,
+        getPendingApprovalsForSession: () => [],
+      },
+    };
+
+    const result = await runDetachedChatTurn(
+      {
+        sessionId,
+        userId: null,
+        content: 'check read-only',
+        readOnlySandbox: true,
+        autoDenyPermissionRequests: true,
+      },
+      dependencies,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(result.started, true);
+    assert.equal(capturedOptions[0]?.readOnlySandbox, true);
+    assert.equal(capturedOptions[0]?.strictPermissionMode, true);
+    assert.equal('autoDenyPermissionRequests' in capturedOptions[0], false);
+    assert.equal(resolvedApprovals.length, 1);
+    assert.equal(resolvedApprovals[0]?.requestId, 'req-write-1');
+    assert.equal(resolvedApprovals[0]?.decision.allow, false);
   } finally {
     chatRunRegistry.clearAll();
     closeConnection();

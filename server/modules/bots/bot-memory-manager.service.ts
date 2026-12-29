@@ -530,7 +530,8 @@ function normalizeHitFingerprint(content: string): string {
 
 function isDerivedMemoryMirrorChunkId(recordId: string): boolean {
   return (
-    recordId.startsWith('md:MEMORY.md#')
+    recordId.startsWith('md:.bot/MEMORY.md#')
+    || recordId.startsWith('md:MEMORY.md#')
     || recordId.startsWith('md:.bot/knowledge/memory-archive.md#')
   );
 }
@@ -2262,14 +2263,14 @@ export function createBotMemoryManager(options: {
       const target = resolveTarget(botId);
       const projectPath = target?.projectPath ?? null;
 
-      // Support reading the Bot's own `MEMORY.md` and `.bot/knowledge/<slug>.md` (or `memory-archive.md`)
+      // Support reading the Bot's own `.bot/MEMORY.md` and `.bot/knowledge/<slug>.md` (or `memory-archive.md`)
       // directly without requiring an external QMD server.
       const normalizedLocal = uri.replace(/^bot:\/\//i, '').replace(/^\.\//, '');
+      const isLocalMemoryUri = normalizedLocal === '.bot/MEMORY.md' || normalizedLocal === 'MEMORY.md';
       const looksLikeLocalBotMemory = /^bot:\/\//i.test(uri)
-        || normalizedLocal === 'MEMORY.md'
+        || isLocalMemoryUri
         || normalizedLocal.startsWith('.bot/knowledge/')
         || normalizedLocal.startsWith('knowledge/');
-      const isLocalMemoryUri = normalizedLocal === 'MEMORY.md';
       const localKnowledgeMatch = /^(?:\.bot\/)?knowledge\/([a-z0-9][a-z0-9-]{0,47})\.md$/.exec(normalizedLocal);
       if (looksLikeLocalBotMemory && !isLocalMemoryUri && !localKnowledgeMatch) {
         throw new AppError('Invalid workspace memory path.', {
@@ -2285,7 +2286,7 @@ export function createBotMemoryManager(options: {
         let canonicalUri = uri;
         if (isLocalMemoryUri) {
           targetFilePath = getBotMemoryFilePath(projectPath);
-          canonicalUri = 'MEMORY.md';
+          canonicalUri = '.bot/MEMORY.md';
         } else if (localKnowledgeMatch?.[1]) {
           const slug = localKnowledgeMatch[1];
           if (slug !== 'memory-archive' && !isValidKnowledgeNoteSlug(slug)) {

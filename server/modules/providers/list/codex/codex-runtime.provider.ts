@@ -1016,9 +1016,11 @@ async function queryCodex(
     : cwd || projectPath || process.cwd();
   const taskSandboxPolicyType = taskContinuationTarget?.sandboxPolicyType;
   const taskApprovalPolicy = taskContinuationTarget?.approvalPolicy;
-  const targetPermissionMode = taskSandboxPolicyType === 'dangerFullAccess'
-    ? 'bypassPermissions'
-    : taskApprovalPolicy === 'never' ? 'acceptEdits' : permissionMode;
+  const targetPermissionMode = options.readOnlySandbox === true
+    ? 'readOnly'
+    : taskSandboxPolicyType === 'dangerFullAccess'
+      ? 'bypassPermissions'
+      : taskApprovalPolicy === 'never' ? 'acceptEdits' : permissionMode;
   const { sandbox, approvalPolicy, sandboxPolicy } = resolveCodexExecutionPolicy(targetPermissionMode);
   const toolOutputParam = options.toolOutput ?? (options.taskContinuation ? {
       name: 'cloudcli_task_result',

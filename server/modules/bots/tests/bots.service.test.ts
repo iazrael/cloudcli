@@ -805,8 +805,11 @@ test('deleteBot rejects active Bots, permanently deletes archived Bots while unb
       assert.equal(inherited.total, 1);
       assert.equal(inherited.records[0]?.recordId, retained.record.recordId);
 
-      // 4. Archiving and deleting with cleanWorkspaceMeta = true removes `.bot/` (including ledger.jsonl & index.db)
-      // while STILL preserving root AGENTS.md and MEMORY.md.
+      // 4. Archiving and deleting with cleanWorkspaceMeta = true removes the entire `.bot/`
+      // (including `.bot/AGENTS.md`, `.bot/MEMORY.md`, `ledger.jsonl`, and `index.db`)
+      // while leaving any project root `AGENTS.md` untouched.
+      const rootProjectAgentsPath = path.join(workspaceDir, 'AGENTS.md');
+      writeFileSync(rootProjectAgentsPath, '# Project Rules\nKeep root AGENTS.md intact.\n', 'utf8');
       await botsService.archiveBot(secondBot.botId);
       const deletedWithMeta = await botsService.deleteBot(
         secondBot.botId,
@@ -818,8 +821,9 @@ test('deleteBot rejects active Bots, permanently deletes archived Bots while unb
       assert.equal(existsSync(path.join(workspaceDir, '.bot')), false);
       assert.equal(existsSync(ledgerPath), false);
       assert.equal(existsSync(indexDbPath), false);
-      assert.equal(existsSync(getBotAgentsFilePath(workspaceDir)), true);
-      assert.equal(existsSync(getBotMemoryFilePath(workspaceDir)), true);
+      assert.equal(existsSync(getBotAgentsFilePath(workspaceDir)), false);
+      assert.equal(existsSync(getBotMemoryFilePath(workspaceDir)), false);
+      assert.equal(existsSync(rootProjectAgentsPath), true);
     } finally {
       setBotDeactivationHook(null);
       memoryManager.close();

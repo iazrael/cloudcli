@@ -77,7 +77,7 @@
     "createAndSelectWorkspace": "Create & select",
     "creatingWorkspace": "Creating...",
     "tunePersonaInChat": "Tune persona in chat",
-    "openAgentsFile": "Open AGENTS.md"
+    "openAgentsFile": "Open .bot/AGENTS.md"
   },
   "notices": {
     "archivedWithJobs_one": "Bot archived ({{count}} scheduled task disabled; history and memory kept read-only).",
@@ -131,9 +131,9 @@
     "elevationWarningBody": "Enabling unattended bypass permissions allows this Bot to execute actions without interactive approval and raises the permission ceiling propagated to any orchestrated Workers it spawns.",
     "elevationConfirmLabel": "I understand this Bot and its delegated Workers may run without approval prompts",
     "soulPromptLabel": "Role persona & operating rules",
-    "soulPromptHint": "Stored in workspace AGENTS.md. Frozen per session on first turn; edits apply to new sessions or after /clear.",
+    "soulPromptHint": "Stored in workspace .bot/AGENTS.md (separate from project root AGENTS.md). Frozen per session on first turn; edits apply to new sessions or after /clear.",
     "personaCharCount": "{{count}} chars",
-    "personaEmptyHint": "Not set yet — shape it in chat or edit AGENTS.md directly.",
+    "personaEmptyHint": "Not set yet — shape it in chat or edit .bot/AGENTS.md directly.",
     "archivedReadOnlyNotice": "This Bot is archived and read-only. Restore it before editing configuration.",
     "errors": {
       "projectRequired": "Please select a project.",
@@ -158,9 +158,9 @@
     "description": "This action cannot be undone and immediately frees this workspace to create a new Bot.",
     "effectRemoveConfig": "Removes Bot profile and bound scheduled tasks.",
     "effectKeepSessions": "Keeps all historical chat transcripts as regular project sessions.",
-    "effectKeepMarkdown": "Keeps workspace AGENTS.md, MEMORY.md, and .bot/ memory files by default so a new Bot in this workspace can inherit them.",
-    "cleanMetaLabel": "Also permanently delete workspace .bot/ memory directory",
-    "cleanMetaHint": "Irreversibly deletes the sole memory ledger (.bot/ledger.jsonl), .bot/STATE.md, episodes, knowledge notes, and local index; root AGENTS.md & MEMORY.md stay untouched.",
+    "effectKeepMarkdown": "Keeps the entire .bot/ directory by default (including .bot/AGENTS.md persona, .bot/MEMORY.md long-term memory, and ledger) so a new Bot in this workspace can inherit them, without touching project root files.",
+    "cleanMetaLabel": "Also permanently delete workspace .bot/ directory (persona & memory)",
+    "cleanMetaHint": "Irreversibly deletes .bot/AGENTS.md persona, .bot/MEMORY.md long-term memory, the sole memory ledger (.bot/ledger.jsonl), .bot/STATE.md, episodes, knowledge notes, and local index. Project root files (including root AGENTS.md) stay untouched.",
     "confirmAction": "Delete permanently",
     "deleteFailed": "Could not delete Bot.",
     "cleanMetaFailedTitle": "Bot deleted, but .bot/ could not be removed",

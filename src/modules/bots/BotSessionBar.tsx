@@ -21,7 +21,7 @@ type BotSessionBarProps = {
   onToggleMemoryPanel: () => void;
   /** Sends a conversational persona-refinement prompt into the active Bot session. */
   onTunePersona?: () => void;
-  /** Opens `<workspace>/AGENTS.md` in the in-app editor. */
+  /** Opens `<workspace>/.bot/AGENTS.md` in the in-app editor. */
   onOpenAgentsFile?: () => void;
 };
 

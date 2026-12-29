@@ -146,6 +146,8 @@ export type BotSessionTurnPreparation =
       botSystemPrompt?: string;
       sessionMcpServers: SessionDynamicMcpServer[];
       permissionMode?: string;
+      /** Refreshes the per-Bot single-flight lease idle watchdog while streaming. */
+      heartbeat?: () => void;
       release(outcome?: { compacted?: boolean; successful?: boolean; userInputPersisted?: boolean }): void;
     }
   | {
@@ -208,6 +210,8 @@ const CLIENT_RESERVED_RUNTIME_OPTIONS = new Set([
   'permissionCeiling',
   'allowSlashPassthrough',
   'strictPermissionMode',
+  'readOnlySandbox',
+  'autoDenyPermissionRequests',
   'interactiveVoice',
   'onInteractiveVoiceLaunch',
 ]);
@@ -998,9 +1002,17 @@ async function dispatchRun(
   let botSystemPrompt: string | undefined;
   let botSessionMcpServers: SessionDynamicMcpServer[] = [];
   let botPermissionModeOverride: string | undefined;
+  let botHeartbeat: (() => void) | undefined;
   let releaseBotTurn: ((outcome?: { compacted?: boolean; successful?: boolean; userInputPersisted?: boolean }) => void) | null = null;
 
-  if (session.bot_id && botSessionTurnHook) {
+  if (session.bot_id) {
+    if (!botSessionTurnHook) {
+      const message = 'Bot runtime hook is unavailable; refusing to run Bot session without safety controls.';
+      if (ws) {
+        sendProtocolError(ws, 'BOT_RUNTIME_UNAVAILABLE', message, sessionId);
+      }
+      return { started: false, error: message };
+    }
     const rawSource = extraRuntimeOptions.botRunSource;
     const source: BotRunSource = rawSource === 'scheduled' || rawSource === 'callback' || rawSource === 'im'
       ? rawSource
@@ -1043,11 +1055,13 @@ async function dispatchRun(
     botSystemPrompt = prepared.botSystemPrompt;
     botSessionMcpServers = prepared.sessionMcpServers;
     botPermissionModeOverride = prepared.permissionMode;
+    botHeartbeat = prepared.heartbeat;
     releaseBotTurn = prepared.release;
   }
 
   const baseRowId = readOptionalTurnBaseRowId(data.turnBaseRowId);
 
+  const autoDenyPermissionRequests = extraRuntimeOptions.autoDenyPermissionRequests === true;
   const rawUnattendedApprovalTimeoutMs = extraRuntimeOptions.unattendedApprovalTimeoutMs;
   const unattendedApprovalTimeoutMs = typeof rawUnattendedApprovalTimeoutMs === 'number'
     && Number.isFinite(rawUnattendedApprovalTimeoutMs)
@@ -1061,7 +1075,7 @@ async function dispatchRun(
     }
     pendingApprovalTimers.clear();
   };
-  const onPermissionLifecycle = unattendedApprovalTimeoutMs !== null
+  const onPermissionLifecycle = (autoDenyPermissionRequests || unattendedApprovalTimeoutMs !== null)
     ? (event: { kind: 'requested' | 'cancelled'; requestId: string; toolName?: string }) => {
         if (event.kind === 'cancelled') {
           const timer = pendingApprovalTimers.get(event.requestId);
@@ -1069,6 +1083,20 @@ async function dispatchRun(
             clearTimeout(timer);
             pendingApprovalTimers.delete(event.requestId);
           }
+          return;
+        }
+        if (autoDenyPermissionRequests) {
+          queueMicrotask(() => {
+            if (typeof dependencies.runtime.resolveToolApproval === 'function') {
+              dependencies.runtime.resolveToolApproval(event.requestId, {
+                allow: false,
+                message: 'Autonomous read-only check denies mutating or interactive tools; use read-only inspection and call bot_agenda to settle.',
+              });
+            }
+          });
+          return;
+        }
+        if (unattendedApprovalTimeoutMs === null) {
           return;
         }
         // Keep the initial deadline for each requestId so periodic engine
@@ -1113,8 +1141,21 @@ async function dispatchRun(
       }
     : undefined;
 
-  const onOutboundEvent = typeof extraRuntimeOptions.onOutboundEvent === 'function'
+  const externalOnOutboundEvent = typeof extraRuntimeOptions.onOutboundEvent === 'function'
     ? (extraRuntimeOptions.onOutboundEvent as (message: NormalizedMessage) => void)
+    : undefined;
+  let lastBotHeartbeatAtMs = 0;
+  const onOutboundEvent = (externalOnOutboundEvent || botHeartbeat)
+    ? (message: NormalizedMessage) => {
+        if (botHeartbeat) {
+          const nowMs = Date.now();
+          if (nowMs - lastBotHeartbeatAtMs >= 5000) {
+            lastBotHeartbeatAtMs = nowMs;
+            botHeartbeat();
+          }
+        }
+        externalOnOutboundEvent?.(message);
+      }
     : undefined;
 
   const run = chatRunRegistry.startRun({
@@ -1292,7 +1333,10 @@ async function dispatchRun(
         ? extraRuntimeOptions.residentBetweenTurns
         : true,
       ...(extraRuntimeOptions.suppressNotifications === true ? { suppressNotifications: true } : {}),
-      ...(extraRuntimeOptions.botRunSource === 'im' ? { strictPermissionMode: true } : {}),
+      ...(extraRuntimeOptions.botRunSource === 'im' || extraRuntimeOptions.readOnlySandbox === true
+        ? { strictPermissionMode: true }
+        : {}),
+      ...(extraRuntimeOptions.readOnlySandbox === true ? { readOnlySandbox: true } : {}),
     };
     delete runtimeOptions.botRunSource;
     delete runtimeOptions.botRunToken;
@@ -1300,6 +1344,7 @@ async function dispatchRun(
     delete runtimeOptions.interactiveVoice;
     delete runtimeOptions.onInteractiveVoiceLaunch;
     delete runtimeOptions.unattendedApprovalTimeoutMs;
+    delete runtimeOptions.autoDenyPermissionRequests;
     delete runtimeOptions.onRunCreated;
     delete runtimeOptions.onOutboundEvent;
     delete runtimeOptions.permissionCeiling;
@@ -1358,7 +1403,7 @@ async function dispatchRun(
     // run instead of leaving the session processing forever.
     await beforeRun?.(run);
 
-    if (provider === 'codex') {
+    if (provider === 'codex' && extraRuntimeOptions.readOnlySandbox !== true) {
       const taskContinuationModule = await import('@/modules/task-continuations/index.js');
       if (taskContinuationModule.areTaskContinuationsEnabled()) {
       const ownerId = readTaskOwnerId(userId);
@@ -1367,28 +1412,30 @@ async function dispatchRun(
           ? runtimeOptions.permissionMode
           : 'default';
         const executionPolicy = resolveCodexExecutionPolicy(permissionMode);
-        const capability = taskContinuationModule.createTaskRunCapability({
-          userId: ownerId,
-          sessionId,
-          runId: randomUUID(),
-          providerThreadId: session.provider_session_id,
-          sessionProjectPath: path.resolve(session.project_path || runtimeOptions.cwd || process.cwd()),
-          cwd: path.resolve(typeof runtimeOptions.cwd === 'string' ? runtimeOptions.cwd : process.cwd()),
-          sandboxPolicy: executionPolicy.sandboxPolicy,
-          approvalPolicy: executionPolicy.approvalPolicy,
-        });
-        taskRunToken = capability.token;
-        revokeTaskCapability = taskContinuationModule.revokeTaskRunCapability;
-        runtimeOptions.taskExecutionContext = { token: taskRunToken };
-        const trustedLifecycle = readObjectRecord(runtimeOptions.taskContinuationLifecycle);
-        const onEngineTurnStarted = typeof trustedLifecycle?.onEngineTurnStarted === 'function'
-          ? trustedLifecycle.onEngineTurnStarted as (engineTurnId: string) => boolean
-          : undefined;
-        runtimeOptions.taskContinuationLifecycle = {
-          onNativeThreadResolved: (providerThreadId: string) =>
-            taskContinuationModule.setTaskRunProviderThreadId(taskRunToken!, providerThreadId),
-          ...(onEngineTurnStarted ? { onEngineTurnStarted } : {}),
-        };
+        if (executionPolicy.sandboxPolicy.type !== 'readOnly') {
+          const capability = taskContinuationModule.createTaskRunCapability({
+            userId: ownerId,
+            sessionId,
+            runId: randomUUID(),
+            providerThreadId: session.provider_session_id,
+            sessionProjectPath: path.resolve(session.project_path || runtimeOptions.cwd || process.cwd()),
+            cwd: path.resolve(typeof runtimeOptions.cwd === 'string' ? runtimeOptions.cwd : process.cwd()),
+            sandboxPolicy: executionPolicy.sandboxPolicy as { type: 'workspaceWrite' | 'dangerFullAccess'; networkAccess: boolean },
+            approvalPolicy: executionPolicy.approvalPolicy,
+          });
+          taskRunToken = capability.token;
+          revokeTaskCapability = taskContinuationModule.revokeTaskRunCapability;
+          runtimeOptions.taskExecutionContext = { token: taskRunToken };
+          const trustedLifecycle = readObjectRecord(runtimeOptions.taskContinuationLifecycle);
+          const onEngineTurnStarted = typeof trustedLifecycle?.onEngineTurnStarted === 'function'
+            ? trustedLifecycle.onEngineTurnStarted as (engineTurnId: string) => boolean
+            : undefined;
+          runtimeOptions.taskContinuationLifecycle = {
+            onNativeThreadResolved: (providerThreadId: string) =>
+              taskContinuationModule.setTaskRunProviderThreadId(taskRunToken!, providerThreadId),
+            ...(onEngineTurnStarted ? { onEngineTurnStarted } : {}),
+          };
+        }
       }
       }
     }
@@ -1937,6 +1984,10 @@ export async function runDetachedChatTurn(
      * `resolveToolApproval` so the turn settles and releases session/Bot locks.
      */
     unattendedApprovalTimeoutMs?: number;
+    /** Server-only flag requesting OS-level read-only sandbox (e.g. Codex autonomous agenda checks). */
+    readOnlySandbox?: boolean;
+    /** Server-only flag immediately denying any interactive/mutating permission request. */
+    autoDenyPermissionRequests?: boolean;
     taskContinuation?: AnyRecord;
     onEngineTurnStarted?: (engineTurnId: string) => boolean;
     taskContinuationTarget?: {
@@ -2030,6 +2081,8 @@ export async function runDetachedChatTurn(
       ...(typeof input.unattendedApprovalTimeoutMs === 'number'
         ? { unattendedApprovalTimeoutMs: input.unattendedApprovalTimeoutMs }
         : {}),
+      ...(input.readOnlySandbox === true ? { readOnlySandbox: true } : {}),
+      ...(input.autoDenyPermissionRequests === true ? { autoDenyPermissionRequests: true } : {}),
     },
     !waitForInputAcceptance && input.onRunStarted ? () => input.onRunStarted?.() : undefined,
   );

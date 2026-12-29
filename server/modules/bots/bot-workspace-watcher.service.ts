@@ -1,6 +1,6 @@
 /**
  * Lightweight filesystem watcher for active Bots' workspace Markdown files
- * (`AGENTS.md`, `MEMORY.md`, and `.bot/STATE.md`).
+ * (`.bot/AGENTS.md`, `.bot/MEMORY.md`, and `.bot/STATE.md`).
  *
  * When a user or external tool edits those files directly on disk, emits a debounced
  * `bots_changed` WebSocket notification so open Bot workbenches and memory drawers
@@ -16,8 +16,8 @@ import { botsDb } from '@/modules/database/index.js';
 import { broadcastBotsChanged } from '@/modules/websocket/index.js';
 import type { BotWorkspaceWatcher } from '@/shared/types.js';
 
-const ROOT_WATCHED_FILES = new Set(['AGENTS.md', 'MEMORY.md']);
-const BOT_DIR_WATCHED_FILES = new Set(['STATE.md']);
+const ROOT_WATCHED_FILES = new Set<string>();
+const BOT_DIR_WATCHED_FILES = new Set(['AGENTS.md', 'MEMORY.md', 'STATE.md']);
 const DEFAULT_DEBOUNCE_MS = 250;
 
 type WatchedBotEntry = {
@@ -91,6 +91,7 @@ export function createBotWorkspaceWatcher(options: {
     watchedNames: ReadonlySet<string>,
     onDirectoryRemoved: () => void,
     onEventExtra?: (filename: string) => void,
+    eventPrefix = '',
   ): fs.FSWatcher | null => {
     let isDir = false;
     try {
@@ -130,8 +131,8 @@ export function createBotWorkspaceWatcher(options: {
           return;
         }
         onEventExtra?.(filename);
-        if (!filename || watchedNames.has(filename)) {
-          scheduleNotify(botId, filename || path.basename(dirPath));
+        if (watchedNames.size > 0 && (!filename || watchedNames.has(filename))) {
+          scheduleNotify(botId, `${eventPrefix}${filename || path.basename(dirPath)}`);
         }
       });
       watcher.on('error', (error: unknown) => {
@@ -164,6 +165,8 @@ export function createBotWorkspaceWatcher(options: {
         closeSingleWatcher(entry.botDirWatcher, entry.projectPath);
         entry.botDirWatcher = null;
       },
+      undefined,
+      '.bot/',
     );
   };
 

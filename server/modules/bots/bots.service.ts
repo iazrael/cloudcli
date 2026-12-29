@@ -356,7 +356,7 @@ function isProjectUniqueConstraintError(error: unknown): boolean {
 }
 
 /**
- * Ensures an active Bot's workspace files (`AGENTS.md`, `MEMORY.md`, `.bot/STATE.md`) exist
+ * Ensures an active Bot's workspace files (`.bot/AGENTS.md`, `.bot/MEMORY.md`, `.bot/STATE.md`) exist
  * and mirrors any direct user/agent edits on disk back into the SQLite cache row.
  * Archived Bots remain strictly read-only.
  *
@@ -1188,9 +1188,8 @@ export const botsService = {
    * - Stops workspace watchers / consolidators / tokens via deactivation hook and releases memory handles;
    * - Atomically unbinds historical sessions (`bot_id = NULL`, keeping chats as regular project sessions),
    *   removes bound scheduled jobs, and deletes the `bots` row (freeing `project_path`);
-   * - Preserves workspace root `AGENTS.md` and `MEMORY.md`; optionally removes `.bot/`
-   *   (`STATE.md`, `episodes/`, `knowledge/`, `ledger.jsonl`, `index.db`, `consolidation-cursors.json`)
-   *   when requested.
+   * - Preserves `.bot/` (including `.bot/AGENTS.md`, `.bot/MEMORY.md`, `.bot/ledger.jsonl`) by default;
+   *   optionally removes the entire `.bot/` directory when requested, while never touching repository root files.
    */
   async deleteBot(
     botId: string,

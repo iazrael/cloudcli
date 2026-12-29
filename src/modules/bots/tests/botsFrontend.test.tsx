@@ -447,7 +447,7 @@ describe('BotFormModal', () => {
     });
   });
 
-  test('shows read-only AGENTS.md summary without slug input in edit mode and omits soulPrompt/slug on save', async () => {
+  test('shows read-only .bot/AGENTS.md summary without slug input in edit mode and omits soulPrompt/slug on save', async () => {
     const updateSpy = vi.spyOn(api.bots, 'update').mockResolvedValue(
       jsonResponse({ success: true, data: { bot: { ...SAMPLE_BOT, name: '发布守卫' } } }),
     );
@@ -469,11 +469,11 @@ describe('BotFormModal', () => {
     // No editable persona textarea and no slug field in edit mode.
     expect(container.querySelector('textarea')).toBeNull();
     expect(screen.queryByLabelText(/Slug/i)).toBeNull();
-    expect(screen.getByText('AGENTS.md')).toBeTruthy();
+    expect(screen.getByText('.bot/AGENTS.md')).toBeTruthy();
     expect(screen.getByText(SAMPLE_BOT.soulPrompt)).toBeTruthy();
 
-    // Clicking "Open AGENTS.md" closes the modal and opens the workspace file.
-    fireEvent.click(screen.getByRole('button', { name: 'Open AGENTS.md' }));
+    // Clicking "Open .bot/AGENTS.md" closes the modal and opens the workspace file.
+    fireEvent.click(screen.getByRole('button', { name: 'Open .bot/AGENTS.md' }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onOpenAgentsFile).toHaveBeenCalledTimes(1);
 
@@ -504,7 +504,7 @@ describe('BotFormModal', () => {
     expect(screen.getByText(/This Bot is archived and read-only/)).toBeTruthy();
     expect((screen.getByLabelText('Name') as HTMLInputElement).disabled).toBe(true);
     expect(container.querySelector('textarea')).toBeNull();
-    expect(screen.getByText('AGENTS.md')).toBeTruthy();
+    expect(screen.getByText('.bot/AGENTS.md')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
     expect(updateSpy).not.toHaveBeenCalled();
   });
@@ -1827,12 +1827,17 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
       />,
     );
 
-    // Default notice accurately states `.bot/` is kept and checkbox warns about irreversible deletion of the sole memory ledger.
-    expect(screen.getByText(/Keeps workspace AGENTS\.md, MEMORY\.md, and \.bot\/ memory files by default/)).toBeTruthy();
-    expect(screen.getByText(/Also permanently delete workspace \.bot\/ memory directory/)).toBeTruthy();
-    expect(screen.getByText(/sole memory ledger \(\.bot\/ledger\.jsonl\)/)).toBeTruthy();
+    // Default notice accurately states `.bot/` is kept and checkbox warns about irreversible deletion of persona, memory, and ledger.
+    expect(screen.getByText(/Keeps the entire \.bot\/ directory by default \(including \.bot\/AGENTS\.md persona, \.bot\/MEMORY\.md long-term memory, and ledger\)/)).toBeTruthy();
+    expect(screen.getByText(/Also permanently delete workspace \.bot\/ directory \(persona & memory\)/)).toBeTruthy();
+    expect(screen.getByText(/\.bot\/AGENTS\.md persona, \.bot\/MEMORY\.md long-term memory, the sole memory ledger \(\.bot\/ledger\.jsonl\)/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('checkbox'));
+    const checkbox = screen.getByRole('checkbox');
+    const label = checkbox.closest('label');
+    expect(label?.className).not.toContain('border-destructive/60');
+    fireEvent.click(checkbox);
+    expect(label?.className).toContain('border-destructive/60');
+    expect(label?.className).toContain('bg-destructive/5');
     fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
 
     // When `.bot/` cleanup fails, dialog MUST stay open with an alert instead of silently closing.

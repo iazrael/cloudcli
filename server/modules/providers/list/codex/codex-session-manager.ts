@@ -299,13 +299,13 @@ export type CodexResidentSessionOptions = {
    * The sandbox mode the thread runs in.
    *
    * The protocol names the mode of a thread differently from the policy of a
-   * turn: a thread takes `workspace-write` / `danger-full-access`, a turn
+   * turn: a thread takes `read-only` / `workspace-write` / `danger-full-access`, a turn
    * takes the policy object below. Sending one shape where the other
    * belongs is silently ignored by the engine, so both travel.
    */
-  sandbox: 'workspace-write' | 'danger-full-access';
+  sandbox: 'read-only' | 'workspace-write' | 'danger-full-access';
   /** The sandbox policy the rounds use. */
-  sandboxPolicy: { type: 'workspaceWrite' | 'dangerFullAccess'; networkAccess: boolean };
+  sandboxPolicy: { type: 'readOnly' | 'workspaceWrite' | 'dangerFullAccess'; networkAccess: boolean };
   /**
    * Events of turns the engine started on its own.
    *
@@ -364,9 +364,9 @@ export type CodexResidentRoundOptions = {
   /** The approval policy the round runs with. */
   approvalPolicy?: string;
   /** The sandbox mode the round runs in. */
-  sandbox?: 'workspace-write' | 'danger-full-access';
+  sandbox?: 'read-only' | 'workspace-write' | 'danger-full-access';
   /** The sandbox policy the round runs with. */
-  sandboxPolicy?: { type: 'workspaceWrite' | 'dangerFullAccess'; networkAccess: boolean };
+  sandboxPolicy?: { type: 'readOnly' | 'workspaceWrite' | 'dangerFullAccess'; networkAccess: boolean };
   /** Events of this round's own turn. */
   onEvent: (method: string, params: AnyRecord) => void;
   /** Server-to-client requests this round has to answer, such as approvals. */

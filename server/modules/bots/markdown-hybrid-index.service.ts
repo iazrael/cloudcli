@@ -524,7 +524,7 @@ function inferTierAndCategory(
   if (normalizedRel.startsWith('.bot/episodes/')) {
     return { tier: 'episodic', category: 'experience' };
   }
-  if (normalizedRel === 'memory.md') {
+  if (normalizedRel === '.bot/memory.md' || normalizedRel === 'memory.md') {
     if (
       normalizedHeading.includes('preference')
       || normalizedHeading.includes('principle')
@@ -663,7 +663,7 @@ function discoverWorkspaceMarkdownFiles(projectPath: string): DiscoveredMarkdown
   if (stat?.isFile()) {
     files.push({
       absPath: memoryPath,
-      relPath: 'MEMORY.md',
+      relPath: '.bot/MEMORY.md',
       mtimeMs: Math.floor(stat.mtimeMs),
     });
   }

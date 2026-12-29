@@ -1925,7 +1925,7 @@ test('unpersisted superseded turn requeues and coalesces original text, attachme
       soulPrompt: '严格核对每一份附件。',
     });
     fs.writeFileSync(
-      path.join(tempDir, 'MEMORY.md'),
+      path.join(tempDir, '.bot', 'MEMORY.md'),
       '# 长期记忆\n\n- 核心架构约束：绝不丢失首轮附件与上下文 <!-- mem:rec_arch_1 -->\n',
       'utf8',
     );

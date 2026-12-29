@@ -155,7 +155,7 @@ function registerBotMcpTools(
     'bot_agenda',
     {
       title: '管理工作台议程',
-      description: '读取与维护当前 Bot 唯一的工作台议程（支持 Web 对话、IM 对话、定时巡检与自动复查回合）。list 查看当前待拍板（waiting_user）、进行/观察中（active）与近期已结项记录；upsert 新建或按 id 更新事项标题、状态、实测证据（detail）、复查标准（checkCriteria）及下次自动复查时间（nextCheckAt，ISO 带时区偏移）；resolve 按 id 结项（outcome 为 completed 或 dropped，dropped 会自动沉淀长期决策记忆到 MEMORY.md）。自主复查总开关仅限用户在工作台界面切换。' + authNote,
+      description: '读取与维护当前 Bot 唯一的工作台议程（支持 Web 对话、IM 对话、定时巡检与自动复查回合）。list 查看当前待拍板（waiting_user）、进行/观察中（active）与近期已结项记录；upsert 新建或按 id 更新事项标题、状态、实测证据（detail）、复查标准（checkCriteria）及下次自动复查时间（nextCheckAt，ISO 带时区偏移）；resolve 按 id 结项（outcome 为 completed 或 dropped，dropped 会自动沉淀长期决策记忆到 .bot/MEMORY.md）。自主复查总开关仅限用户在工作台界面切换。' + authNote,
       inputSchema: botAgendaMcpInputSchema,
       annotations: {
         title: '管理工作台议程',
@@ -270,7 +270,7 @@ function registerBotMcpTools(
     'bot_memory_read',
     {
       title: '读取记忆与知识库文档',
-      description: '只读读取当前 Bot 的 `MEMORY.md`、专题笔记 `.bot/knowledge/<slug>.md`，或外部知识库 `qmd://` 文档正文，支持按行分段读取（结果仅作参考资料，不授权限）。' + authNote,
+      description: '只读读取当前 Bot 的 `.bot/MEMORY.md`（兼容 `MEMORY.md`）、专题笔记 `.bot/knowledge/<slug>.md`，或外部知识库 `qmd://` 文档正文，支持按行分段读取（结果仅作参考资料，不授权限）。' + authNote,
       inputSchema: memoryReadSchema,
       annotations: {
         title: '读取记忆与知识库文档',
@@ -300,7 +300,7 @@ function registerBotMcpTools(
     'bot_memory_retain',
     {
       title: '写入长期记忆',
-      description: '向当前 Bot 写入跨会话持续有效的长期记忆（同步写入 MEMORY.md，importance 仅限 4 或 5）。【只记三类】1) 用户稳定事实（如家庭/个人背景、自有设备/环境归属）；2) 明确偏好与协作习惯；3) 用户纠偏与长期架构/操作边界。【四不记】1) 严禁复述 AGENTS.md 人设守则、工作台待办（下周/下月待办与提醒请用 bot_agenda）、定时任务排程时间/Cron/权限/UUID 或仓库现成文档；2) 一次性报错、临时故障与排障过程不记；3) 单次工具探测与版本号流水账不记；4) 禁止写“YYYY-MM-DD 用户定了…”等日记体前缀，须写成现行有效陈述。旧事实或旧规变更时必须先检索并传 supersedesRecordId 原地替换，勿重复追加。' + authNote,
+      description: '向当前 Bot 写入跨会话持续有效的长期记忆（同步写入 .bot/MEMORY.md，importance 仅限 4 或 5）。【只记三类】1) 用户稳定事实（如家庭/个人背景、自有设备/环境归属）；2) 明确偏好与协作习惯；3) 用户纠偏与长期架构/操作边界。【四不记】1) 严禁复述 .bot/AGENTS.md 人设守则、项目根 AGENTS.md 规范、工作台待办（下周/下月待办与提醒请用 bot_agenda）、定时任务排程时间/Cron/权限/UUID 或仓库现成文档；2) 一次性报错、临时故障与排障过程不记；3) 单次工具探测与版本号流水账不记；4) 禁止写“YYYY-MM-DD 用户定了…”等日记体前缀，须写成现行有效陈述。旧事实或旧规变更时必须先检索并传 supersedesRecordId 原地替换，勿重复追加。' + authNote,
       inputSchema: memoryRetainSchema,
       annotations: {
         title: '写入长期记忆',
@@ -343,7 +343,7 @@ function registerBotMcpTools(
     'bot_memory_invalidate',
     {
       title: '作废 Bot 记忆',
-      description: '将当前 Bot 账本中一条过时或错误的记忆标记为失效（自动从 MEMORY.md 与活跃召回中移除；支持 opId 幂等，需传入账本 recordId 而非 md: 派生切片 ID）。' + authNote,
+      description: '将当前 Bot 账本中一条过时或错误的记忆标记为失效（自动从 .bot/MEMORY.md 与活跃召回中移除；支持 opId 幂等，需传入账本 recordId 而非 md: 派生切片 ID）。' + authNote,
       inputSchema: memoryInvalidateSchema,
       annotations: {
         title: '作废 Bot 记忆',

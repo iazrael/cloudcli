@@ -77,7 +77,7 @@
     "createAndSelectWorkspace": "建立並選取",
     "creatingWorkspace": "建立中...",
     "tunePersonaInChat": "對話調整人設",
-    "openAgentsFile": "開啟 AGENTS.md"
+    "openAgentsFile": "開啟 .bot/AGENTS.md"
   },
   "notices": {
     "archivedWithJobs_one": "已封存 Bot（已同步停用 {{count}} 個排程任務，歷史與記憶帳本以唯讀保留）。",
@@ -131,9 +131,9 @@
     "elevationWarningBody": "開啟無人值守免審批後，該 Bot 執行操作將跳過人工審批，且該授權會同步放開其派發編排 Worker 的權限上限。",
     "elevationConfirmLabel": "我已知悉風險，授權該 Bot 及其派發的 Worker 在免審批上限下執行",
     "soulPromptLabel": "角色人設與工作規範",
-    "soulPromptHint": "儲存在工作區 AGENTS.md；按工作階段首輪固定生效，修改後對新工作階段或 /clear 後生效。",
+    "soulPromptHint": "儲存在工作區 .bot/AGENTS.md（與專案根 AGENTS.md 分離）；按工作階段首輪固定生效，修改後對新工作階段或 /clear 後生效。",
     "personaCharCount": "{{count}} 字",
-    "personaEmptyHint": "尚未設定人設，可在對話中聊出來或直接編輯 AGENTS.md。",
+    "personaEmptyHint": "尚未設定人設，可在對話中聊出來或直接編輯 .bot/AGENTS.md。",
     "archivedReadOnlyNotice": "目前 Bot 已封存，設定為唯讀狀態。請先恢復 Bot 再修改設定。",
     "errors": {
       "projectRequired": "請選擇所屬專案。",
@@ -158,9 +158,9 @@
     "description": "刪除後無法復原，該工作目錄將立即釋放並可重新建立新的 Bot。",
     "effectRemoveConfig": "移除 Bot 設定與綁定的排程任務。",
     "effectKeepSessions": "保留全部歷史對話紀錄，並自動轉為該專案的一般工作階段。",
-    "effectKeepMarkdown": "預設保留工作區根目錄的 AGENTS.md、MEMORY.md 以及 .bot/ 記憶目錄（同目錄新建 Bot 可直接繼承）。",
-    "cleanMetaLabel": "同時永久刪除工作區 .bot/ 記憶目錄",
-    "cleanMetaHint": "將不可逆地刪除唯一的記憶帳本（.bot/ledger.jsonl）、.bot/STATE.md、階段日誌、知識庫與本地索引；根目錄 AGENTS.md 與 MEMORY.md 仍保持不動。",
+    "effectKeepMarkdown": "預設保留整個 .bot/ 目錄（含 .bot/AGENTS.md 人設、.bot/MEMORY.md 長期記憶與帳本；同目錄新建 Bot 可直接繼承），且不動專案根目錄檔案。",
+    "cleanMetaLabel": "同時永久刪除工作區 .bot/ 目錄（含人設與長期記憶）",
+    "cleanMetaHint": "將不可逆地刪除 .bot/AGENTS.md 人設、.bot/MEMORY.md 長期記憶、唯一記憶帳本（.bot/ledger.jsonl）、.bot/STATE.md、階段日誌、知識庫與本地索引；專案根目錄檔案（含根 AGENTS.md）仍保持不動。",
     "confirmAction": "確認永久刪除",
     "deleteFailed": "刪除 Bot 失敗。",
     "cleanMetaFailedTitle": "Bot 已刪除，但未能清理工作區 .bot/ 目錄",
