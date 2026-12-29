@@ -72,7 +72,7 @@ const installMatchMedia = () => {
 };
 
 /** Builds a synthetic textarea Enter keydown, tracking whether it was cancelled. */
-const enterEvent = (overrides: { shiftKey?: boolean; ctrlKey?: boolean } = {}) => {
+const enterEvent = (overrides: { shiftKey?: boolean; ctrlKey?: boolean; nativeEvent?: { isComposing: boolean } } = {}) => {
   let defaultPrevented = false;
   return {
     event: {
@@ -182,4 +182,16 @@ test('Shift+Enter stays a newline in every environment', async () => {
   await typeAndPress(view, enterEvent({ shiftKey: true }));
 
   assert.equal(sendMessage.mock.calls.length, 0);
+});
+
+test('confirming an IME candidate does not send or consume Enter in the composer', async () => {
+  const sendMessage = vi.fn();
+  const view = renderComposer(sendMessage);
+  const enter = enterEvent({ nativeEvent: { isComposing: true } });
+
+  await typeAndPress(view, enter);
+
+  assert.equal(enter.wasPrevented(), false);
+  assert.equal(sendMessage.mock.calls.length, 0);
+  assert.equal(view.result.current.input, 'hello world');
 });

@@ -96,9 +96,27 @@ describe('ChatComposer send gate', () => {
     vi.restoreAllMocks();
   });
 
-  it('leaves the send button enabled with nothing unfinished', () => {
-    renderComposer({});
-    expect(screen.getByLabelText(/^input\.send/)).toHaveProperty('disabled', false);
+  it('submits from the ready composer button', () => {
+    const onSubmit = vi.fn((event: { preventDefault(): void }) => event.preventDefault());
+    const onAbortSession = vi.fn();
+    renderComposer({ onSubmit, onAbortSession });
+    const send = screen.getByLabelText(/^input\.send/);
+    expect(send).toHaveProperty('disabled', false);
+    expect(send).toHaveProperty('type', 'submit');
+    fireEvent.click(send);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onAbortSession).not.toHaveBeenCalled();
+  });
+
+  it('stops a running reply without submitting the empty composer', () => {
+    const onSubmit = vi.fn();
+    const onAbortSession = vi.fn();
+    renderComposer({ isLoading: true, canAbortSession: true, input: '', hasInput: false, onSubmit, onAbortSession });
+    const stop = screen.getByLabelText('input.stop');
+    expect(stop).toHaveProperty('type', 'button');
+    fireEvent.click(stop);
+    expect(onAbortSession).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 
   it.each([null, 'uploading'] as const)('shares send options across widths with attachment state %s', (attachmentBlock) => {
