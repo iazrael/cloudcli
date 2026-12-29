@@ -60,6 +60,13 @@ async function withIsolatedDreamEnv(
   runTest: (env: TestEnv) => void | Promise<void>,
 ): Promise<void> {
   const previousDatabasePath = process.env.DATABASE_PATH;
+  const previousBotServiceEnv = new Map<string, string | undefined>();
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith('CLOUDCLI_BOT_QMD_') || key.startsWith('CLOUDCLI_BOT_EMBEDDING_')) {
+      previousBotServiceEnv.set(key, process.env[key]);
+      delete process.env[key];
+    }
+  }
   const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-dream-'));
   const databasePath = path.join(tempDir, 'auth.db');
   const projectPath = path.join(tempDir, 'bot-workspace');
@@ -84,6 +91,13 @@ async function withIsolatedDreamEnv(
       delete process.env.DATABASE_PATH;
     } else {
       process.env.DATABASE_PATH = previousDatabasePath;
+    }
+    for (const [key, value] of previousBotServiceEnv.entries()) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
     }
     await rm(tempDir, { recursive: true, force: true });
   }

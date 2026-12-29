@@ -19,7 +19,11 @@ import {
 } from '../markdown-hybrid-index.service.js';
 
 // These tests exercise local recall in an isolated node:test process.
-delete process.env.CLOUDCLI_BOT_EMBEDDING_URL;
+for (const key of Object.keys(process.env)) {
+  if (key.startsWith('CLOUDCLI_BOT_QMD_') || key.startsWith('CLOUDCLI_BOT_EMBEDDING_')) {
+    delete process.env[key];
+  }
+}
 
 async function withTempWorkspaceDir(runTest: (rootDir: string) => void | Promise<void>): Promise<void> {
   const rootDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-memory-'));
