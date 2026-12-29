@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { closeConnection } from '@/modules/database/connection.js';
+import { closeConnection, getConnection } from '@/modules/database/connection.js';
 import { initializeDatabase } from '@/modules/database/init-db.js';
 import { projectsDb } from '@/modules/database/repositories/projects.db.js';
 
@@ -91,5 +91,49 @@ test('projectsDb.ensureProjectPath preserves isArchived=1 when row is already ar
     const ensured = projectsDb.ensureProjectPath('/workspace/ensure-archived-project');
     assert.equal(ensured.project_id, initial.project.project_id);
     assert.equal(ensured.isArchived, 1, 'ensureProjectPath should not alter archived status!');
+  });
+});
+
+test('startup backfills missing legacy project paths once and preserves existing project metadata', async () => {
+  await withIsolatedDatabase(async () => {
+    const preserved = '/workspace/old-project';
+    const project = projectsDb.ensureProjectPath(preserved, 'Kept name');
+    const db = getConnection();
+    db.prepare('UPDATE projects SET isArchived = 1, isStarred = 1 WHERE project_id = ?').run(project.project_id);
+    const oldProject = db.prepare('SELECT * FROM projects WHERE project_id = ?').get(project.project_id);
+    // Construct a half-upgraded data set whose sessions predate project rows.
+    db.pragma('foreign_keys = OFF');
+    const insert = db.prepare('INSERT INTO sessions (session_id, provider_session_id, provider, project_path) VALUES (?, ?, ?, ?)');
+    db.transaction(() => {
+      for (let i = 0; i < 10000; i++) {
+        const paths = ['/workspace/z', preserved, '/workspace/a', null, '', '  '];
+        insert.run('legacy-' + i, 'native-' + i, 'codex', paths[i % paths.length]);
+      }
+    })();
+    // Null/blank rows are intentionally ignored by existing migration. Remove
+    // invalid empty foreign keys after checking the unchanged filtering.
+    closeConnection();
+    await initializeDatabase();
+    const reopened = getConnection();
+    const projects = reopened.prepare('SELECT * FROM projects ORDER BY project_path').all();
+    assert.equal(projects.length, 3);
+    assert.deepEqual(reopened.prepare('SELECT * FROM projects WHERE project_id = ?').get(project.project_id), oldProject);
+    const missing = reopened.prepare('SELECT * FROM projects WHERE project_path = ?');
+    for (const projectPath of ['/workspace/a', '/workspace/z']) {
+      const row = missing.get(projectPath) as { project_id: string; custom_project_name: string | null; isArchived: number; isStarred: number };
+      assert.match(row.project_id, /^[0-9a-f-]{36}$/);
+      assert.equal(row.custom_project_name, null);
+      assert.equal(row.isArchived, 0);
+      assert.equal(row.isStarred, 0);
+    }
+    assert.deepEqual(reopened.prepare("SELECT count(*) AS n FROM sessions WHERE project_path = '' OR project_path = '  '").get(), { n: 3332 });
+    assert.deepEqual(reopened.prepare('SELECT count(*) AS n FROM sessions WHERE project_path IS NULL').get(), { n: 1667 });
+    // Remove the two intentionally invalid blank-path categories before the FK check.
+    reopened.exec("DELETE FROM sessions WHERE project_path = '' OR project_path = '  '");
+    assert.deepEqual(reopened.pragma('foreign_key_check'), []);
+    assert.equal(reopened.pragma('integrity_check', { simple: true }), 'ok');
+    closeConnection();
+    await initializeDatabase();
+    assert.deepEqual(getConnection().prepare('SELECT * FROM projects ORDER BY project_path').all(), projects);
   });
 });
