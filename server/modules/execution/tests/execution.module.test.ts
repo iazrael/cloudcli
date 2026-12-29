@@ -158,7 +158,6 @@ test('restart parks retired work and receipts, without blocking an active engine
   ];
   const active = await simulateOldTask('still-active', 'codex', 'queued');
   const snapshot = () => retired.map(id => [executionsDb.getTaskById(id), executionsDb.listRunsByTaskId(id)]);
-  const before = snapshot();
   const coordinator = 'archive-mixed-coordinator';
   sessionsDb.createAppSession(coordinator, 'codex', directory, 'Mixed receipts');
   const oldCoordinator = 'retired-coordinator-with-active-worker';
@@ -175,15 +174,40 @@ test('restart parks retired work and receipts, without blocking an active engine
       lease_owner: null, lease_expires_at_ms: 1, coalesced_into_id: null, host_run_id: null, last_error: null,
     });
   }
-  const snapshotCallbacks = () => ['old-ready', 'old-claimed', 'old-owner'].map(id => executionsDb.getCallbackById(id));
+  for (const [batchId, rows] of [['only-retired-batch', [retired[0]]], ['mixed-retired-batch', [retired[1], active]]] as const) {
+    executionsDb.ensureBatch({ batchId, coordinatorSessionId: coordinator, principalKey: caller.principalKey, sealed: true });
+    executionsDb.markBatchCallbackEmitted(batchId);
+    for (const id of rows) executionsDb.updateTask(id, { batch_id: batchId, coordinator_session_id: coordinator });
+  }
+  const aggregate = (taskId: string, provider: string) => ({ taskId, provider, runId: executionsDb.getTaskById(taskId)?.current_run_id });
+  const aggregateRows = [
+    ['old-batch-pending', 'only-retired-batch', 'pending', [aggregate(retired[0], 'cursor')]],
+    ['old-batch-claimed', 'mixed-retired-batch', 'claimed', [aggregate(retired[1], 'cursor'), aggregate(active, 'codex')]],
+    ['old-batch-sending', 'mixed-retired-batch', 'sending', [aggregate(retired[1], 'cursor'), aggregate(active, 'codex')]],
+    ['old-batch-mixed-pending', 'mixed-retired-batch', 'pending', [aggregate(retired[1], 'cursor'), aggregate(active, 'codex')]],
+    ['old-batch-missing-provider', 'mixed-retired-batch', 'pending', [{ taskId: retired[1] }]],
+    ['old-batch-no-items', 'only-retired-batch', 'pending', []],
+    ['active-batch-only', 'mixed-retired-batch', 'pending', [aggregate(active, 'codex')]],
+  ] as const;
+  for (const [callbackId, batchId, status, tasks] of aggregateRows) executionsDb.insertCallback({
+      callback_id: callbackId, task_id: null, run_id: null, batch_id: batchId,
+      coordinator_session_id: coordinator, payload_json: JSON.stringify({ type: 'batch_completed', tasks }),
+      status, attempts: 0, lease_owner: null, lease_expires_at_ms: 1, coalesced_into_id: null, host_run_id: null, last_error: null,
+  });
+  const before = snapshot();
+  const snapshotCallbacks = () => ['old-ready', 'old-claimed', 'old-owner', ...aggregateRows.filter(row =>
+    row[0].startsWith('old-')).map(row => row[0])].map(id => executionsDb.getCallbackById(id));
   const oldCallbacks = snapshotCallbacks();
   executionsDb.recoverAfterRestart(() => { throw new Error('unexpected restart notification'); });
   assert.deepEqual(snapshot(), before);
   assert.equal(executionsDb.getTaskById(active)?.state, 'cancelled');
   assert.deepEqual(executionsDb.listPendingCallbacksReady(Date.now(), '9999').filter(row =>
-    [coordinator, oldCoordinator].includes(row.coordinator_session_id)).map(row => row.callback_id), ['active-ready']);
+    [coordinator, oldCoordinator].includes(row.coordinator_session_id)).map(row => row.callback_id).sort(), ['active-batch-only', 'active-ready']);
   assert.deepEqual(executionsDb.claimPendingCallbacksForCoordinator(coordinator, 'dispatcher', Date.now() + 1000)
-    .map(row => row.callback_id), ['active-ready']);
+    .map(row => row.callback_id).sort(), ['active-batch-only', 'active-ready']);
+  // Normal reads/acknowledgment of live results must never trim an older mixed aggregate.
+  const activeTask = executionsDb.getTaskById(active)!;
+  executionsDb.acknowledgeResult(activeTask, activeTask.current_run_id!);
   assert.deepEqual(snapshotCallbacks(), oldCallbacks);
   const capacity = await execution.getCapabilities();
   assert.equal(capacity.globalActive, 0);

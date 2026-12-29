@@ -154,7 +154,7 @@ type ShellFsOperations = Pick<typeof fs, 'statSync' | 'accessSync' | 'realpathSy
 
 type ShellWebSocketDependencies = {
   /** Checks the persisted owner before attaching a PTY, independent of client-supplied provider. */
-  getSessionProvider?: (sessionId: string) => string | undefined;
+  isRetiredSessionIdentity?: (sessionId: string) => boolean;
   resolveProviderSessionId: (
     sessionId: string,
     provider: string,
@@ -1069,7 +1069,7 @@ export function handleShellConnection(
         // Match that exact managed command, never inspect input typed in a plain shell.
         const retiredLogin = mode === 'command' && readString(data.initialCommand).trim() === 'cursor-agent login';
         if (retiredLogin || (mode !== 'interactive' && isRetiredProvider(data.provider))
-          || (ownerSessionId && isRetiredProvider(dependencies.getSessionProvider?.(ownerSessionId)))) {
+          || (ownerSessionId && dependencies.isRetiredSessionIdentity?.(ownerSessionId))) {
           ws.send(JSON.stringify({ type: 'error', code: 'PROVIDER_RETIRED', message: PROVIDER_RETIRED_MESSAGE }));
           return;
         }

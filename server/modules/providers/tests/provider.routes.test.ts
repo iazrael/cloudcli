@@ -149,8 +149,16 @@ test('an existing Cursor session deep link reads the native transcript without c
         native.close();
       }
       const originalStore = await readFile(storePath);
+      const draftId = 'never-started-cursor-draft';
+      sessionsDb.createAppSession(draftId, 'cursor', workspacePath, 'Never sent');
+      assert.equal(sessionsDb.getSessionById(draftId)?.provider_session_id, null);
       closeConnection();
       await initializeDatabase(); // Open the populated file, not a fresh in-memory DB.
+
+      const draft = await fetch(`${baseUrl}/api/providers/sessions/${draftId}/messages`);
+      assert.equal(draft.status, 200, 'a draft that never started has no native transcript to open');
+      assert.equal((await draft.json() as { data: FetchHistoryResult }).data.total, 0);
+      assert.equal(sessionsDb.getSessionById(draftId)?.provider_session_id, null);
 
       for (const [offset, content, hasMore] of [[0, 'second', true], [1, 'first', false]] as const) {
         const response = await fetch(`${baseUrl}/api/providers/sessions/${appId}/messages?limit=1&offset=${offset}`);

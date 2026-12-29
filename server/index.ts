@@ -256,7 +256,7 @@ createWebSocketServer(server, {
         runtime: providerRuntimeService,
     },
     shell: {
-        getSessionProvider: sessionId => sessionsDb.getSessionById(sessionId)?.provider,
+        isRetiredSessionIdentity: sessionId => sessionsDb.hasRetiredSessionIdentity(sessionId),
         resolveProviderSessionId: (sessionId) => {
             const dbSession = sessionsDb.getSessionById(sessionId);
             if (dbSession) {

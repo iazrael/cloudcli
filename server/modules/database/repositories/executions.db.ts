@@ -32,6 +32,26 @@ const RUNNABLE_CALLBACK = `NOT EXISTS (
   SELECT 1 FROM sessions s WHERE s.session_id = execution_callbacks.coordinator_session_id AND s.provider = 'cursor'
 ) AND NOT EXISTS (
   SELECT 1 FROM execution_tasks t WHERE t.task_id = execution_callbacks.task_id AND t.provider = 'cursor'
+) AND (
+  execution_callbacks.task_id IS NOT NULL OR execution_callbacks.batch_id IS NULL OR (
+    -- Preserve a historical mixed aggregate as a whole, rather than editing its
+    -- immutable contents or automatically introducing Cursor results to a live turn.
+    NOT EXISTS (
+      SELECT 1
+      FROM json_each(CASE WHEN json_valid(execution_callbacks.payload_json)
+                           THEN execution_callbacks.payload_json ELSE '{}' END, '$.tasks') item
+      LEFT JOIN execution_tasks t ON t.task_id = (CASE WHEN item.type = 'object' THEN item.value ELSE '{}' END) ->> '$.taskId'
+      WHERE (CASE WHEN item.type = 'object' THEN item.value ELSE '{}' END) ->> '$.provider' = 'cursor' OR t.provider = 'cursor'
+    ) AND NOT EXISTS (
+      SELECT 1 FROM execution_batches b
+      JOIN execution_tasks t ON t.batch_id = b.batch_id AND t.principal_key = b.principal_key
+      WHERE b.batch_id = execution_callbacks.batch_id AND t.provider = 'cursor'
+        AND NOT EXISTS (
+          SELECT 1 FROM execution_tasks active
+          WHERE active.batch_id = b.batch_id AND active.principal_key = b.principal_key AND active.provider != 'cursor'
+        )
+    )
+  )
 )`;
 
 const TERMINAL_STATES = new Set<ExecutionTaskState>(['succeeded', 'failed', 'cancelled', 'interrupted']);
@@ -498,7 +518,7 @@ export const executionsDb = {
     const now = new Date().toISOString();
     const direct = db.prepare(
       `UPDATE execution_callbacks SET status = 'acknowledged', updated_at = ?
-       WHERE task_id = ? AND run_id = ? AND status = 'pending'`,
+       WHERE task_id = ? AND run_id = ? AND status = 'pending' AND ${RUNNABLE_CALLBACK}`,
     ).run(now, task.task_id, runId);
     // A per-run notification and a sealed batch may both reference the same result.
     const changed = direct.changes > 0;
@@ -518,7 +538,7 @@ export const executionsDb = {
 
     const row = db.prepare(
       `SELECT callback_id, payload_json FROM execution_callbacks
-       WHERE batch_id = ? AND coordinator_session_id = ? AND task_id IS NULL AND status = 'pending'`,
+       WHERE batch_id = ? AND coordinator_session_id = ? AND task_id IS NULL AND status = 'pending' AND ${RUNNABLE_CALLBACK}`,
     ).get(task.batch_id, task.coordinator_session_id) as Pick<ExecutionCallbackRow, 'callback_id' | 'payload_json'> | undefined;
     if (!row) return changed;
     const payload = JSON.parse(row.payload_json) as { tasks: { taskId: string; runId: string }[] };
