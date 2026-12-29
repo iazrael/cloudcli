@@ -118,7 +118,8 @@ test('post-create clones via APFS when lockfiles match and falls back on mismatc
   const reqPkg = { version: '1.0.0', resolved: 'https://r/a.tgz', integrity: 'sha512-aaa' };
   const mainSha = setupRepo(mainDir, { 'node_modules/a': reqPkg }, { 'node_modules/a': reqPkg });
   fs.writeFileSync(path.join(mainDir, 'node_modules', 'marker.txt'), 'main-original');
-  writeStamp(path.join(mainDir, 'node_modules'), mainSha);
+  // Keep the simulated runtime coherent on every host (including Linux CI).
+  writeStamp(path.join(mainDir, 'node_modules'), mainSha, { platform: 'darwin' });
   fs.writeFileSync(path.join(wtDir, 'package-lock.json'), makeLock({ 'node_modules/a': reqPkg }));
 
   let ciCalls = 0;
@@ -128,19 +129,23 @@ test('post-create clones via APFS when lockfiles match and falls back on mismatc
     cwd: wtDir,
     platform: 'darwin',
     resolveMain: () => mainDir,
+    // Exercise the successful branch deterministically on non-APFS filesystems too.
+    cloneNodeModules: (src, dest) => {
+      fs.cpSync(src, dest, { recursive: true });
+      return true;
+    },
     runNpmCi: () => { ciCalls += 1; },
     postCloneSetup: () => { postCloneCalled += 1; },
     log: () => {},
   });
 
-  if (process.platform === 'darwin') {
-    assert.equal(res.strategy, 'apfs-clone');
-    assert.equal(ciCalls, 0);
-    assert.equal(postCloneCalled, 1);
-    // Cloned node_modules must be isolated from mainRepo.
-    fs.writeFileSync(path.join(wtDir, 'node_modules', 'marker.txt'), 'wt-edited');
-    assert.equal(fs.readFileSync(path.join(mainDir, 'node_modules', 'marker.txt'), 'utf8'), 'main-original');
-  }
+  assert.equal(res.strategy, 'apfs-clone');
+  assert.equal(ciCalls, 0);
+  assert.equal(postCloneCalled, 1);
+  assert.equal(isNodeModulesFresh(wtDir, mainSha, { platform: 'darwin' }), true);
+  // Cloned node_modules must be isolated from mainRepo.
+  fs.writeFileSync(path.join(wtDir, 'node_modules', 'marker.txt'), 'wt-edited');
+  assert.equal(fs.readFileSync(path.join(mainDir, 'node_modules', 'marker.txt'), 'utf8'), 'main-original');
 
   // Fallback when worktree lockfile differs from main.
   fs.writeFileSync(path.join(wtDir, 'package-lock.json'), makeLock({ 'node_modules/a': { ...reqPkg, version: '2.0.0' } }));
@@ -149,8 +154,9 @@ test('post-create clones via APFS when lockfiles match and falls back on mismatc
     cwd: wtDir,
     platform: 'darwin',
     resolveMain: () => mainDir,
+    cloneNodeModules: () => { assert.fail('must not clone a mismatched lockfile'); },
     runNpmCi: () => { ciCalls += 1; },
-    postCloneSetup: () => {},
+    postCloneSetup: () => { assert.fail('clone setup called on fallback'); },
     log: () => {},
   });
   assert.equal(mismatch.strategy, 'npm-ci');
@@ -179,4 +185,83 @@ test('post-create clones via APFS when lockfiles match and falls back on mismatc
   assert.equal(cloneFail.strategy, 'npm-ci');
   assert.equal(sawPartialRemoved, true);
   assert.equal(ciCalls, 2);
+});
+
+test('post-create uses npm ci on non-Darwin platforms and rejects incompatible clone stamps', (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-deps-platform-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+
+  const mainDir = path.join(base, 'main');
+  const wtDir = path.join(base, 'wt');
+  const sha = setupRepo(mainDir, {}, {});
+  fs.mkdirSync(wtDir);
+  fs.copyFileSync(path.join(mainDir, 'package-lock.json'), path.join(wtDir, 'package-lock.json'));
+
+  let ciCalls = 0;
+  for (const platform of ['linux', 'win32']) {
+    // Even a same-platform, matching lock is not eligible for APFS cloning.
+    writeStamp(path.join(mainDir, 'node_modules'), sha, { platform });
+    const res = syncWorktreeDeps({
+      mode: 'post-create',
+      cwd: wtDir,
+      platform,
+      resolveMain: () => { assert.fail('must not resolve APFS source on ' + platform); },
+      cloneNodeModules: () => { assert.fail('must not clone on ' + platform); },
+      runNpmCi: () => { ciCalls += 1; },
+      postCloneSetup: () => { assert.fail('must not run clone setup on ' + platform); },
+      log: () => {},
+    });
+    assert.equal(res.strategy, 'npm-ci');
+  }
+
+  // A mismatched platform stamp must not be treated as a valid Darwin copy.
+  writeStamp(path.join(mainDir, 'node_modules'), sha, { platform: 'linux' });
+  const incompatible = syncWorktreeDeps({
+    mode: 'post-create',
+    cwd: wtDir,
+    platform: 'darwin',
+    resolveMain: () => mainDir,
+    cloneNodeModules: () => { assert.fail('must not clone native dependencies from another platform'); },
+    runNpmCi: () => { ciCalls += 1; },
+    postCloneSetup: () => { assert.fail('clone setup called on incompatible stamp'); },
+    log: () => {},
+  });
+  assert.equal(incompatible.strategy, 'npm-ci');
+  assert.equal(ciCalls, 3);
+});
+
+test('post-create checks native copy separately from simulated platform decisions', (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-deps-native-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const mainDir = path.join(base, 'main');
+  const wtDir = path.join(base, 'wt');
+  const sha = setupRepo(mainDir, {}, {});
+  writeStamp(path.join(mainDir, 'node_modules'), sha);
+  fs.mkdirSync(wtDir);
+  fs.copyFileSync(path.join(mainDir, 'package-lock.json'), path.join(wtDir, 'package-lock.json'));
+  fs.writeFileSync(path.join(mainDir, 'node_modules', 'marker.txt'), 'main');
+
+  let ciCalls = 0;
+  let setupCalls = 0;
+  const result = syncWorktreeDeps({
+    mode: 'post-create',
+    cwd: wtDir,
+    resolveMain: () => mainDir,
+    // Exercise the actual default copy operation when the runtime is Darwin.
+    runNpmCi: () => { ciCalls += 1; },
+    postCloneSetup: () => { setupCalls += 1; },
+    log: () => {},
+  });
+  t.diagnostic('native ' + process.platform + ': ' + result.strategy);
+  if (process.platform === 'darwin' && result.strategy === 'apfs-clone') {
+    assert.equal(ciCalls, 0);
+    assert.equal(setupCalls, 1);
+    fs.writeFileSync(path.join(wtDir, 'node_modules', 'marker.txt'), 'edited');
+    assert.equal(fs.readFileSync(path.join(mainDir, 'node_modules', 'marker.txt'), 'utf8'), 'main');
+  } else {
+    // A Darwin host may use a non-APFS fixture volume; failed copy must fall back.
+    assert.equal(result.strategy, 'npm-ci');
+    assert.equal(ciCalls, 1);
+    assert.equal(setupCalls, 0);
+  }
 });
