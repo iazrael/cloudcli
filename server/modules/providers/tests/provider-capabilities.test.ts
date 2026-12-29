@@ -240,7 +240,10 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
 };
 
 test('the derived matrix matches the reviewed baseline', () => {
-  for (const capabilities of providerCapabilitiesService.listAllProviderCapabilities()) {
+  const matrix = providerCapabilitiesService.listAllProviderCapabilities();
+  // Comparing entries alone misses a provider that vanished from both registry and catalog.
+  assert.deepEqual(matrix.map(({ provider }) => provider).sort(), Object.keys(BASELINE).sort());
+  for (const capabilities of matrix) {
     const expected = BASELINE[capabilities.provider];
     assert.ok(expected, `unexpected provider in the derived matrix: ${capabilities.provider}`);
     assert.deepEqual(capabilities, { provider: capabilities.provider, ...expected });
