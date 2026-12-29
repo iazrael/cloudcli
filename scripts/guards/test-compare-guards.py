@@ -54,6 +54,9 @@ class TestCompare(unittest.TestCase):
                 self.a['env'][key]=self.b['env'][key]='f'*64
                 with self.assertRaisesRegex(ValueError,'pinned'): self.result()
                 self.a['env'][key]=self.b['env'][key]=self.policy[key]
+    def test_old_baseline_report_after_main_advances(self):
+        self.policy['baseSHA']='c'*40
+        with self.assertRaisesRegex(ValueError,'base SHA differs'): self.result()
     def test_missing_policy_pin(self):
         del self.policy['harnessSHA256']
         with self.assertRaisesRegex(ValueError,'pin'): self.result()
