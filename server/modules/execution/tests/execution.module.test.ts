@@ -357,3 +357,91 @@ test('concurrent cancels keep the stop deadline armed while an abort is in fligh
   assert.equal(execution.getTask({ runId: run.currentRunId! }, caller).stopConfirmed, false);
   assert.equal((await execution.getCapabilities('zcode')).providers[0].active, 0);
 });
+
+test('dispatch and continue broadcast the user prompt and activity_state before engine output', async () => {
+  let seqId = 0;
+  const execution = service(async (provider, _prompt, options, writer) => {
+    const nativeId = `native-${String(options.sessionId)}`;
+    writer.setSessionId?.(nativeId);
+    writer.send({
+      id: `stream-${++seqId}`,
+      kind: 'stream_delta',
+      content: 'working',
+      provider,
+      sessionId: nativeId,
+      timestamp: new Date().toISOString(),
+    });
+    writer.send({ kind: 'complete', exitCode: 0 });
+    return { success: true };
+  });
+
+  const first = await execution.dispatchTask({ ...request('antigravity', 'live-prompt-first'), prompt: 'initial task' }, caller);
+  await waitForLaunch(execution, first.taskId);
+  const firstGatewayRun = chatRunRegistry.getRun(first.workerSessionId!)!;
+  await waitForSettlement(execution, first.currentRunId!);
+
+  const firstPromptIdx = firstGatewayRun.events.findIndex(
+    (event) => event.kind === 'text' && event.role === 'user' && event.content === 'initial task',
+  );
+  const firstStatusIdx = firstGatewayRun.events.findIndex(
+    (event) => event.kind === 'status' && event.text === 'activity_state',
+  );
+  const firstOutputIdx = firstGatewayRun.events.findIndex((event) => event.kind === 'stream_delta');
+  assert.equal(firstPromptIdx, 0);
+  assert.equal(firstStatusIdx, 1);
+  assert.equal(firstOutputIdx, 2);
+  assert.equal(firstGatewayRun.events[firstPromptIdx].id, `local_exec_${firstGatewayRun.runId}`);
+  assert.deepEqual(firstGatewayRun.events[firstStatusIdx].activityState, { queued: false, reporting: false });
+  const firstLastSeq = firstGatewayRun.events.at(-1)?.seq ?? 0;
+
+  // Simulate an open Worker chat tab watching the session before task_continue starts.
+  const received: Array<Record<string, unknown>> = [];
+  const watcher = {
+    readyState: 1,
+    send(payload: string) {
+      received.push(JSON.parse(payload) as Record<string, unknown>);
+    },
+  };
+  chatRunRegistry.attachConnection(first.workerSessionId!, watcher, { includeRun: false });
+
+  const next = await execution.continueTask(
+    { ...request('antigravity', 'live-prompt-continue'), taskId: first.taskId, prompt: 'rework instructions' },
+    caller,
+  );
+  await waitForLaunch(execution, first.taskId);
+  const nextGatewayRun = chatRunRegistry.getRun(first.workerSessionId!)!;
+  await waitForSettlement(execution, next.run.runId);
+
+  assert.equal(received.length, 4);
+  assert.equal(received[0].kind, 'text');
+  assert.equal(received[0].role, 'user');
+  assert.equal(received[0].id, `local_exec_${nextGatewayRun.runId}`);
+  assert.equal(received[0].content, 'rework instructions');
+  assert.equal(received[0].sessionId, first.workerSessionId);
+  assert.equal(received[1].kind, 'status');
+  assert.equal(received[1].id, `vol_exec_status_${nextGatewayRun.runId}`);
+  assert.equal(received[1].text, 'activity_state');
+  assert.deepEqual(received[1].activityState, { queued: false, reporting: false });
+  assert.equal(received[2].kind, 'stream_delta');
+  assert.equal(received[3].kind, 'complete');
+  const seqs = received.map((frame) => frame.seq as number);
+  assert.ok(seqs.every((seq, idx) => idx === 0 || seq === seqs[idx - 1] + 1));
+  assert.ok(seqs[0] > firstLastSeq);
+});
+
+test('dispatch with a whitespace-only prompt skips the live user bubble while keeping activity_state', async () => {
+  const execution = service(async (_provider, _prompt, options, writer) => {
+    writer.setSessionId?.(`native-${String(options.sessionId)}`);
+    writer.send({ kind: 'complete', exitCode: 0 });
+    return { success: true };
+  });
+
+  const started = await execution.dispatchTask({ ...request('antigravity', 'live-prompt-blank'), prompt: '   ' }, caller);
+  await waitForLaunch(execution, started.taskId);
+  const gatewayRun = chatRunRegistry.getRun(started.workerSessionId!)!;
+  await waitForSettlement(execution, started.currentRunId!);
+
+  assert.equal(gatewayRun.events.some((event) => event.kind === 'text' && event.role === 'user'), false);
+  assert.equal(gatewayRun.events[0]?.kind, 'status');
+  assert.equal(gatewayRun.events[0]?.text, 'activity_state');
+});
