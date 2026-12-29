@@ -113,13 +113,28 @@ describe('GitSettingsTab and DiagnosticsSettingsTab', () => {
   });
 
   test('DiagnosticsSettingsTab clear action resets recorded voiceTrace events', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => json({ success: true })));
+    const fetchMock = vi.fn(async (url: string, options?: RequestInit) => {
+      const method = options?.method ?? 'GET';
+      if (url === '/api/im-channels/health' && method === 'GET') {
+        return json({ health: { status: 'ready', autoConnectEnabled: true }, metrics: null });
+      }
+      if (url === '/api/diagnostics/runs' && method === 'DELETE') {
+        return json({ success: true });
+      }
+      return json({}, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
     recordVoiceDiagnostic('mic_ready', { elapsedMs: 42 });
     expect(readVoiceDiagnostics().length).toBe(1);
 
     render(<DiagnosticsSettingsTab />);
+    // Let both independent metrics cards settle before exercising the clear action.
+    await screen.findByText('IM metrics unavailable (IM database inactive).');
+    await screen.findByText(/Failed to load telemetry:/);
     fireEvent.click(screen.getByRole('button', { name: /Clear/i }));
 
-    await waitFor(() => expect(readVoiceDiagnostics().length).toBe(0));
+    await screen.findByText(/^Cleared\. Reproduce the problem/);
+    expect(readVoiceDiagnostics().length).toBe(0);
+    expect(fetchMock).toHaveBeenCalledWith('/api/diagnostics/runs', expect.objectContaining({ method: 'DELETE' }));
   });
 });
