@@ -371,6 +371,12 @@ describe('BotMemorySettingsTab', () => {
         provider: 'claude',
         model: 'claude-sonnet-4-6',
         effort: 'max',
+        overrides: {
+          consolidation: { mode: 'follow_default', provider: null, model: null, effort: null },
+          dream: { mode: 'follow_default', provider: null, model: null, effort: null },
+          agenda_check: { mode: 'follow_default', provider: null, model: null, effort: null },
+          title_generation: { mode: 'follow_default', provider: null, model: null, effort: null },
+        },
       });
     });
 
