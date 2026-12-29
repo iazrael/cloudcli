@@ -14,11 +14,13 @@ import {
   readCodexItemText,
   readCodexProposedPlan,
   readCodexRolloutItem,
+  unifiedDiffToTexts as readUnifiedDiff,
 } from '@/modules/providers/list/codex/codex-thread-items.js';
 import {
   codexTurnFailureRowId,
   readCodexFailureMessage,
 } from '@/modules/providers/list/codex/codex-turn-error.js';
+import { liftMemoryCitations } from '@/modules/providers/shared/memory-citations.js';
 import { parseFilesInputTag, toImageAttachments } from '@/shared/image-attachments.js';
 import type { IProviderSessions } from '@/shared/interfaces.js';
 import { prepareTranscriptMessages } from '@/shared/message-unification.js';
@@ -288,103 +290,9 @@ export function extractCodexUserImages(
   return attachments.length > 0 ? attachments : undefined;
 }
 
-function extractCodexTextContent(content: unknown): string {
-  if (!Array.isArray(content)) {
-    return typeof content === 'string' ? content : '';
-  }
-
-  return content
-    .map((item) => {
-      if (!item || typeof item !== 'object') {
-        return '';
-      }
-
-      const record = item as AnyRecord;
-      if (
-        (record.type === 'input_text' || record.type === 'output_text' || record.type === 'text')
-        && typeof record.text === 'string'
-      ) {
-        return record.text;
-      }
-
-      return '';
-    })
-    .filter(Boolean)
-    .join('\n');
-}
-
-/**
- * Reads the markdown out of Codex's `<proposed_plan>` envelope.
- *
- * Codex delivers a plan as a wrapped assistant message while Claude delivers
- * one as an `ExitPlanMode` call. Recognizing the envelope here lets both end up
- * on the same plan card instead of one provider showing a card and the other
- * showing prose with a stray tag in it. The closing tag is optional because a
- * streamed plan exposes the opening tag first.
- *
-/**
- * The block Codex appends to a reply that leaned on its memory files. It is
- * always the last thing in the message and is meant for programmatic parsing,
- * so it reads as raw XML when left in the prose.
- */
-const CODEX_MEMORY_CITATION_BLOCK = /<oai-mem-citation>([\s\S]*?)<\/oai-mem-citation>\s*$/i;
-
-/**
- * Lifts Codex's memory citations out of an assistant reply.
- *
- * The block names the memory files and line ranges the answer drew on, which is
- * worth showing — but as a footnote under the reply, not as markup inside it.
- * The trailing `<rollout_ids>` list is dropped: those are handles to earlier
- * rollouts that the transcript view has no way to open.
- *
- * Exported for tests.
- */
+/** Preserves the historical session-module import while using the same citation reader as live rows. */
 export function readCodexMemoryCitations(text: string): { text: string; memoryCitations?: MemoryCitation[] } {
-  const block = CODEX_MEMORY_CITATION_BLOCK.exec(text);
-  if (!block) {
-    return { text };
-  }
-
-  const entries = /<citation_entries>([\s\S]*?)<\/citation_entries>/i.exec(block[1])?.[1] ?? '';
-  const memoryCitations: MemoryCitation[] = [];
-  for (const line of entries.split('\n')) {
-    const entry = line.trim();
-    if (!entry) {
-      continue;
-    }
-
-    const noteMarker = entry.indexOf('|note=');
-    const source = (noteMarker === -1 ? entry : entry.slice(0, noteMarker)).trim();
-    if (!source) {
-      continue;
-    }
-
-    const note = noteMarker === -1
-      ? ''
-      : entry.slice(noteMarker + '|note='.length).trim().replace(/^\[/, '').replace(/\]$/, '').trim();
-    memoryCitations.push(note ? { source, note } : { source });
-  }
-
-  const prose = text.slice(0, block.index).trimEnd();
-  return memoryCitations.length > 0 ? { text: prose, memoryCitations } : { text: prose };
-}
-
-function extractCodexToolOutput(output: unknown): string {
-  if (typeof output === 'string') {
-    return output;
-  }
-
-  if (!Array.isArray(output)) {
-    return output == null ? '' : JSON.stringify(output);
-  }
-
-  return output
-    .map((item) => {
-      const record = readObjectRecord(item);
-      return typeof record?.text === 'string' ? record.text : '';
-    })
-    .filter(Boolean)
-    .join('');
+  return liftMemoryCitations('codex', text);
 }
 
 // ─── Codex "code mode" exec scripts ─────────────────────────────────────────
@@ -689,32 +597,6 @@ export function cleanCodexShellOutput(rawOutput: string): CodexShellOutput {
   return { output, exitCode, runningCellId, truncated };
 }
 
-/**
- * `write_stdin` answers with a JSON envelope rather than plain text. Only its
- * `output` and `exit_code` matter to a reader.
- */
-function readCodexStdinOutput(rawOutput: string): CodexShellOutput | null {
-  const trimmed = rawOutput.trim();
-  const jsonStart = trimmed.indexOf('{');
-  if (jsonStart === -1) {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(trimmed.slice(jsonStart)) as AnyRecord;
-    if (typeof parsed.output !== 'string') {
-      return null;
-    }
-    return {
-      output: parsed.output,
-      exitCode: typeof parsed.exit_code === 'number' ? parsed.exit_code : undefined,
-      truncated: false,
-    };
-  } catch {
-    return null;
-  }
-}
-
 // ─── Unified patches ────────────────────────────────────────────────────────
 
 type CodexFileChange = {
@@ -725,46 +607,9 @@ type CodexFileChange = {
   newText: string;
 };
 
-/**
- * Rebuilds the before/after text of one unified diff.
- *
- * Only the hunks are available — never the whole file — so the reconstruction
- * keeps context lines in both sides and drops hunk headers. Feeding that pair
- * to the frontend's line differ reproduces exactly the additions, removals and
- * surrounding context the patch described, which is what Claude's `Edit` rows
- * already show.
- *
- * Exported for tests.
- */
+/** Keep the original deep-import name; rollout and legacy patch decoding share one implementation. */
 export function unifiedDiffToTexts(unifiedDiff: string): { oldText: string; newText: string } {
-  const oldLines: string[] = [];
-  const newLines: string[] = [];
-
-  for (const line of unifiedDiff.split('\n')) {
-    if (line.startsWith('@@') || line.startsWith('\\ No newline')) {
-      continue;
-    }
-    if (line.startsWith('+')) {
-      newLines.push(line.slice(1));
-      continue;
-    }
-    if (line.startsWith('-')) {
-      oldLines.push(line.slice(1));
-      continue;
-    }
-    const contextLine = line.startsWith(' ') ? line.slice(1) : line;
-    oldLines.push(contextLine);
-    newLines.push(contextLine);
-  }
-
-  // A unified diff ends with a newline, which would otherwise reconstruct as a
-  // phantom trailing blank line on both sides.
-  if (oldLines[oldLines.length - 1] === '' && newLines[newLines.length - 1] === '') {
-    oldLines.pop();
-    newLines.pop();
-  }
-
-  return { oldText: oldLines.join('\n'), newText: newLines.join('\n') };
+  return readUnifiedDiff(unifiedDiff);
 }
 
 /**
@@ -810,107 +655,6 @@ export function parseCodexPatch(patch: string): CodexFileChange[] {
 
   flush();
   return changes;
-}
-
-/** Converts a `patch_apply_end` change map into the same per-file shape. */
-function readPatchApplyChanges(changes: unknown): CodexFileChange[] {
-  const record = readObjectRecord(changes);
-  if (!record) {
-    return [];
-  }
-
-  const parsed: CodexFileChange[] = [];
-  for (const [filePath, rawChange] of Object.entries(record)) {
-    const change = readObjectRecord(rawChange);
-    if (!change) {
-      continue;
-    }
-    const changeType = change.type === 'add' || change.type === 'delete' ? change.type : 'update';
-    const { oldText, newText } = unifiedDiffToTexts(
-      typeof change.unified_diff === 'string' ? change.unified_diff : '',
-    );
-    parsed.push({
-      filePath,
-      changeType,
-      oldText: changeType === 'add' ? '' : oldText,
-      newText: changeType === 'delete' ? '' : newText,
-    });
-  }
-
-  return parsed;
-}
-
-/** Maps a file change onto the tool the frontend already renders diffs for. */
-function fileChangeToToolMessage(change: CodexFileChange, timestamp: string, toolCallId: string): AnyRecord {
-  const toolName = change.changeType === 'add' ? 'Write' : 'Edit';
-  return {
-    type: 'tool_use',
-    timestamp,
-    toolName,
-    toolInput: JSON.stringify({
-      file_path: change.filePath,
-      old_string: change.oldText,
-      new_string: change.newText,
-      ...(change.changeType === 'delete' ? { deleted: true } : {}),
-    }),
-    toolCallId,
-  };
-}
-
-/** Reads the `file_path` back out of a rendered file-change row. */
-function readRowFilePath(row: AnyRecord): string {
-  try {
-    return String((JSON.parse(String(row.toolInput ?? '{}')) as AnyRecord).file_path ?? '');
-  } catch {
-    return '';
-  }
-}
-
-/**
- * Rewrites the rows reconstructed from a patch call's input with the
- * authoritative diffs Codex reports once the patch has been applied.
- *
- * Rows are matched by path, never by position: `patch_apply_end` reports the
- * touched files in map order, which does not follow the order they appeared in
- * the patch body. Rows whose file the report does not mention are dropped
- * rather than left behind claiming an edit that never happened.
- */
-function rewritePatchRows(
-  rows: AnyRecord[],
-  changes: CodexFileChange[],
-  callId: string,
-  messages: AnyRecord[],
-): void {
-  const rowsByPath = new Map<string, AnyRecord>();
-  for (const row of rows) {
-    rowsByPath.set(readRowFilePath(row), row);
-  }
-
-  const keptRows: AnyRecord[] = [];
-  for (const [index, change] of changes.entries()) {
-    const replacement = fileChangeToToolMessage(change, String(rows[0]?.timestamp ?? ''), `${callId}#${index}`);
-    const existing = rowsByPath.get(change.filePath);
-    if (existing) {
-      existing.toolName = replacement.toolName;
-      existing.toolInput = replacement.toolInput;
-      keptRows.push(existing);
-      rowsByPath.delete(change.filePath);
-      continue;
-    }
-
-    replacement.timestamp = rows[0]?.timestamp ?? replacement.timestamp;
-    keptRows.push(replacement);
-    messages.push(replacement);
-  }
-
-  for (const surplus of rowsByPath.values()) {
-    const position = messages.indexOf(surplus);
-    if (position !== -1) {
-      messages.splice(position, 1);
-    }
-  }
-
-  rows.splice(0, rows.length, ...keptRows);
 }
 
 // ─── Subagents ──────────────────────────────────────────────────────────────
