@@ -943,10 +943,10 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
           }
         }
         const json = JSON.stringify(message);
-        const event = Buffer.byteLength(json) <= EVENTS_PREVIEW_LIMIT
-          ? message
-          : { kind, truncated: true, preview: json.slice(0, 8000) };
-        appendFileSync(eventsPath, `${JSON.stringify(event)}\n`, { mode: 0o600 });
+        const eventJson = Buffer.byteLength(json) <= EVENTS_PREVIEW_LIMIT
+          ? json
+          : JSON.stringify({ kind, truncated: true, preview: json.slice(0, 8000) });
+        appendFileSync(eventsPath, `${eventJson}\n`, { mode: 0o600 });
         if (nextState) {
           executionsDb.updateTask(taskId, { state: nextState });
           executionsDb.updateRun(runId, { state: nextState });
