@@ -131,15 +131,13 @@ export default function AccountContent({ agent, authStatus, onLogin }: AccountCo
       <div className={`${config.bgClass} border ${config.borderClass} rounded-lg p-4`}>
         <div className="space-y-4">
           <div className="flex items-center gap-3">
-            <div className="flex-1">
+            <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
               <div className={`font-medium ${config.textClass}`}>
                 {t('agents.connectionStatus')}
               </div>
               <div className={`text-sm ${config.subtextClass}`}>
                 {authStatus.loading ? (
                   t('agents.authStatus.checkingAuth')
-                ) : antigravityAccount ? (
-                  t(`agents.authStatus.antigravity.${antigravityAccount.state}.description`)
                 ) : authStatus.authenticated ? (
                   t('agents.authStatus.loggedInAs', {
                     email: authStatus.email || t('agents.authStatus.authenticatedUser'),
@@ -148,20 +146,11 @@ export default function AccountContent({ agent, authStatus, onLogin }: AccountCo
                   t('agents.authStatus.notConnected')
                 )}
               </div>
-              {antigravityAccount && authStatus.email && (
-                <div className={`text-sm ${config.subtextClass}`}>{authStatus.email}</div>
-              )}
             </div>
             <div>
               {authStatus.loading ? (
                 <Badge variant="secondary" className="bg-muted">
                   {t('agents.authStatus.checking')}
-                </Badge>
-              ) : antigravityAccount ? (
-                <Badge variant="secondary" className={verifiedAcp
-                  ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300'
-                  : 'bg-muted text-muted-foreground'}>
-                  {t(`agents.authStatus.antigravity.${antigravityAccount.state}.badge`)}
                 </Badge>
               ) : authStatus.authenticated ? (
                 <Badge variant="secondary" className="bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300">

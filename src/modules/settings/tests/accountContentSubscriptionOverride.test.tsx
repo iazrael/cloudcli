@@ -101,14 +101,14 @@ describe('AccountContent subscription override notice', () => {
 });
 
 describe('Antigravity account evidence', () => {
-  it('labels local credentials without claiming an ACP verification or a plan', () => {
+  it('shows the connected account even before the first ACP session', () => {
     render(<AccountContent agent="antigravity" authStatus={apiKeyStatus({
       method: 'Google OAuth',
       email: 'fixture@example.test',
       antigravityAccount: {state: 'stored'},
     })} onLogin={() => {}} />);
-    expect(screen.getByText('Stored login')).toBeTruthy();
-    expect(screen.getByText('fixture@example.test')).toBeTruthy();
+    expect(screen.getByText('Connected')).toBeTruthy();
+    expect(screen.getByText('Logged in as fixture@example.test')).toBeTruthy();
     expect(screen.queryByTestId('antigravity-account-tier')).toBeNull();
   });
 
@@ -117,16 +117,29 @@ describe('Antigravity account evidence', () => {
       method: 'Google OAuth',
       antigravityAccount: {state: 'verified', tier: 'Google AI Pro', observedAt: 1},
     })} onLogin={() => {}} />);
-    expect(screen.getByText('ACP verified')).toBeTruthy();
+    expect(screen.getByText('Connected')).toBeTruthy();
     expect(screen.getByTestId('antigravity-account-tier').textContent).toBe('Google AI Pro');
   });
 
-  it('does not label a transient observation as authenticated ACP or show stale plan', () => {
+  it('keeps a valid login without an email or a verified plan', () => {
     render(<AccountContent agent="antigravity" authStatus={apiKeyStatus({
       method: 'Google OAuth',
+      email: null,
       antigravityAccount: {state: 'unknown', tier: 'stale'},
     })} onLogin={() => {}} />);
-    expect(screen.getByText('Unverified')).toBeTruthy();
+    expect(screen.getByText('Connected')).toBeTruthy();
+    expect(screen.getByText('Logged in as authenticated user')).toBeTruthy();
+    expect(screen.queryByTestId('antigravity-account-tier')).toBeNull();
+  });
+
+  it('hides the previous account when ACP requires login', () => {
+    render(<AccountContent agent="antigravity" authStatus={apiKeyStatus({
+      authenticated: false,
+      email: 'previous@example.test',
+      antigravityAccount: {state: 'auth_required'},
+    })} onLogin={() => {}} />);
+    expect(screen.getByText('Not connected')).toBeTruthy();
+    expect(screen.queryByText(/previous@example.test/)).toBeNull();
     expect(screen.queryByTestId('antigravity-account-tier')).toBeNull();
   });
 });
