@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "baseSHA": "6459d147b15d630e06c5b61428781a1a721f7174",
+  "contracts": ["published-cli"],
+  "metrics": { "npm-unpacked.bytes": { "kind": "size" } }
+}
