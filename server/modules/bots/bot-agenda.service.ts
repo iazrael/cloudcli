@@ -35,11 +35,13 @@ import { scheduledJobsSettingsService } from '@/modules/scheduled-jobs/index.js'
 import { broadcastBotsChanged, chatRunRegistry, runDetachedChatTurn } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
 import type {
+  BotActivityUsage,
   BotAutomationSettingsView,
   BotCoordinatorProvider,
   BotDreamModelMode,
   BotWorkingState,
   LLMProvider,
+  NormalizedMessage,
 } from '@/shared/types.js';
 import {
   AppError,
@@ -1478,6 +1480,9 @@ export async function manageBotAgendaFromMcp(
       tier: 'semantic',
       category: 'decision',
       content: decisionContent,
+      sourceType: 'agenda_resolution',
+      principal: 'system:agenda',
+      trustLevel: 'verified',
       importance: 4,
       tags: ['agenda-decision', outcome],
       sourceSessionId: sessionId,
@@ -1638,7 +1643,48 @@ type AgendaCheckTurnInput = {
   content: string;
   botRunToken: string;
   onBeforeEngineLaunch: () => { allowed: true } | { allowed: false; reason?: string };
+  onOutboundEvent?: (message: NormalizedMessage) => void;
 };
+
+function readNonNegativeUsageNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function captureAgendaCheckUsage(
+  current: BotActivityUsage | null,
+  message: NormalizedMessage,
+): BotActivityUsage | null {
+  const frame = message as unknown as Record<string, unknown>;
+  let raw: Record<string, unknown> | null = null;
+  if (frame.kind === 'status' && frame.text === 'token_budget' && frame.tokenBudget && typeof frame.tokenBudget === 'object') {
+    raw = frame.tokenBudget as Record<string, unknown>;
+  } else if (frame.kind === 'complete' && frame.tokens && typeof frame.tokens === 'object') {
+    raw = frame.tokens as Record<string, unknown>;
+  }
+  if (!raw) {
+    return current;
+  }
+  const inputTokens = readNonNegativeUsageNumber(raw.inputTokens ?? raw.input);
+  const outputTokens = readNonNegativeUsageNumber(raw.outputTokens ?? raw.output);
+  const cacheReadTokens = readNonNegativeUsageNumber(raw.cacheReadTokens ?? raw.cachedInputTokens);
+  const explicitTotal = readNonNegativeUsageNumber(raw.totalTokens ?? raw.total ?? raw.used);
+  const costUsd = readNonNegativeUsageNumber(raw.costUsd ?? frame.costUsd);
+  const totalTokens = explicitTotal !== null
+    ? explicitTotal
+    : (inputTokens !== null || outputTokens !== null || cacheReadTokens !== null
+      ? (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheReadTokens ?? 0)
+      : null);
+  if (inputTokens === null && outputTokens === null && cacheReadTokens === null && totalTokens === null && costUsd === null) {
+    return current;
+  }
+  return {
+    ...(inputTokens !== null ? { inputTokens } : current?.inputTokens !== undefined ? { inputTokens: current.inputTokens } : {}),
+    ...(outputTokens !== null ? { outputTokens } : current?.outputTokens !== undefined ? { outputTokens: current.outputTokens } : {}),
+    ...(cacheReadTokens !== null ? { cacheReadTokens } : current?.cacheReadTokens !== undefined ? { cacheReadTokens: current.cacheReadTokens } : {}),
+    ...(totalTokens !== null ? { totalTokens } : current?.totalTokens !== undefined ? { totalTokens: current.totalTokens } : {}),
+    ...(costUsd !== null ? { costUsd } : current?.costUsd !== undefined ? { costUsd: current.costUsd } : {}),
+  };
+}
 
 type AgendaCheckTurnOutcome = {
   started: boolean;
@@ -1837,6 +1883,7 @@ export async function pollAgendaChecks(options: {
               autoDenyPermissionRequests: true,
               unattendedApprovalTimeoutMs: 2 * MINUTE_MS,
               onBeforeEngineLaunch: turnInput.onBeforeEngineLaunch,
+              ...(turnInput.onOutboundEvent ? { onOutboundEvent: turnInput.onOutboundEvent } : {}),
             },
             { runtime: options.runtime! },
           )
@@ -2056,6 +2103,7 @@ export async function pollAgendaChecks(options: {
           inFlightEntry.sessionId = sessionId;
           inFlightEntry.provider = (sessionRow?.provider as LLMProvider | undefined) ?? null;
           const turnStartedAtMs = Date.now();
+          let turnUsage: BotActivityUsage | null = null;
           let outcome: AgendaCheckTurnOutcome;
           try {
             lease.updateSessionId(sessionId);
@@ -2066,6 +2114,9 @@ export async function pollAgendaChecks(options: {
               userId: settings.notify_user_id,
               content: prompt,
               botRunToken: lease.runToken,
+              onOutboundEvent: (message) => {
+                turnUsage = captureAgendaCheckUsage(turnUsage, message);
+              },
               onBeforeEngineLaunch: () => {
                 if (inFlightEntry.abortedByDisable) {
                   return { allowed: false, reason: '自主复查已停用' };
@@ -2215,6 +2266,7 @@ export async function pollAgendaChecks(options: {
                   : `完成 ${claimedRows.length} 项工作台议程自主复查（今日 ${latestRuns}/${dailyLimit}）`,
               sessionId: sessionId || null,
               error: preemptedByDisable ? null : (turnFailed ? (outcome.error || '复查回合未正常完成') : null),
+              usage: turnUsage,
               details: {
                 itemCount: claimedRows.length,
                 items: claimedRows.map((it) => it.title).slice(0, 6),

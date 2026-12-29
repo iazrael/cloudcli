@@ -45,7 +45,7 @@ import {
 } from './bot-workspace.store.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const WORKSPACE_INDEX_SCHEMA_VERSION = '3';
+const WORKSPACE_INDEX_SCHEMA_VERSION = '4';
 const MAX_CHUNK_CHARS = 1200;
 const RRF_K = 60;
 const DEFAULT_MIN_VECTOR_ONLY_COSINE = 0.3;
@@ -123,6 +123,10 @@ CREATE TABLE IF NOT EXISTS memory_records (
   source_session_id TEXT,
   when_condition TEXT,
   evidence_note TEXT,
+  last_op_id TEXT,
+  source_type TEXT,
+  principal TEXT,
+  trust_level TEXT,
   supersedes_record_id TEXT,
   invalidated INTEGER NOT NULL DEFAULT 0,
   invalidated_at_ms INTEGER,
@@ -173,6 +177,10 @@ type StoredLedgerRecordRow = {
   source_session_id: string | null;
   when_condition: string | null;
   evidence_note: string | null;
+  last_op_id: string | null;
+  source_type: string | null;
+  principal: string | null;
+  trust_level: string | null;
   supersedes_record_id: string | null;
   invalidated: number;
   invalidated_at_ms: number | null;
@@ -393,6 +401,10 @@ function mapInspectRow(row: StoredLedgerRecordRow): BotMemoryInspectRecord {
     ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
     ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
     ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
+    ...(row.last_op_id ? { lastOpId: row.last_op_id } : {}),
+    ...(row.source_type ? { sourceType: row.source_type as BotMemoryLedgerRecord['sourceType'] } : {}),
+    ...(row.principal ? { principal: row.principal } : {}),
+    ...(row.trust_level ? { trustLevel: row.trust_level as BotMemoryLedgerRecord['trustLevel'] } : {}),
     ...(row.supersedes_record_id ? { supersedesRecordId: row.supersedes_record_id } : {}),
     invalidated: row.invalidated === 1,
     ...(row.invalidated_at_ms !== null ? { invalidatedAtMs: row.invalidated_at_ms } : {}),
@@ -717,7 +729,7 @@ function applyLedgerRecordInsideTx(
     return false;
   }
 
-  const markInvalidated = (targetId: string, atMs: number) => {
+  const markInvalidated = (targetId: string, atMs: number, opId?: string) => {
     db.prepare(
       `INSERT INTO invalidated_tombstones (record_id, invalidated_at_ms)
        VALUES (?, ?)
@@ -727,23 +739,24 @@ function applyLedgerRecordInsideTx(
       `UPDATE memory_records
        SET invalidated = 1,
            invalidated_at_ms = COALESCE(invalidated_at_ms, ?),
+           last_op_id = COALESCE(?, last_op_id),
            embedding_json = NULL,
            embedding_dim = NULL,
            embedding_model = NULL
        WHERE record_id = ?`,
-    ).run(atMs, targetId);
+    ).run(atMs, opId ?? null, targetId);
     db.prepare('DELETE FROM memory_fts WHERE record_id = ?').run(targetId);
   };
 
   if (record.op === 'invalidate') {
     const targetId = record.targetRecordId ?? record.recordId;
-    markInvalidated(targetId, record.recordedAtMs);
+    markInvalidated(targetId, record.recordedAtMs, record.opId);
     return true;
   }
 
   // Single-event atomic replacement: invalidate the superseded entry before inserting the new one.
   if (record.supersedesRecordId) {
-    markInvalidated(record.supersedesRecordId, record.recordedAtMs);
+    markInvalidated(record.supersedesRecordId, record.recordedAtMs, record.opId);
   }
 
   const tombstone = db
@@ -758,11 +771,12 @@ function applyLedgerRecordInsideTx(
   db.prepare(
     `INSERT INTO memory_records (
        record_id, bot_id, tier, category, content, importance, tags_json,
-       source_session_id, when_condition, evidence_note, supersedes_record_id,
+       source_session_id, when_condition, evidence_note,
+       last_op_id, source_type, principal, trust_level, supersedes_record_id,
        invalidated, invalidated_at_ms, recorded_at_ms,
        embedding_json, embedding_dim, embedding_model
      )
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(record_id) DO UPDATE SET
        tier = excluded.tier,
        category = excluded.category,
@@ -772,6 +786,10 @@ function applyLedgerRecordInsideTx(
        source_session_id = excluded.source_session_id,
        when_condition = excluded.when_condition,
        evidence_note = excluded.evidence_note,
+       last_op_id = excluded.last_op_id,
+       source_type = excluded.source_type,
+       principal = excluded.principal,
+       trust_level = excluded.trust_level,
        supersedes_record_id = excluded.supersedes_record_id,
        invalidated = CASE WHEN memory_records.invalidated = 1 OR excluded.invalidated = 1 THEN 1 ELSE 0 END,
        invalidated_at_ms = COALESCE(memory_records.invalidated_at_ms, excluded.invalidated_at_ms),
@@ -790,6 +808,10 @@ function applyLedgerRecordInsideTx(
     record.sourceSessionId ?? null,
     record.whenCondition ?? null,
     record.evidenceNote ?? null,
+    record.opId,
+    record.sourceType ?? null,
+    record.principal ?? null,
+    record.trustLevel ?? null,
     record.supersedesRecordId ?? null,
     isInvalidated ? 1 : 0,
     tombstone?.invalidated_at_ms ?? null,
@@ -1711,6 +1733,9 @@ export function createWorkspaceMarkdownIndex(options: {
         ...(stored.source_session_id ? { sourceSessionId: stored.source_session_id } : {}),
         ...(stored.when_condition ? { whenCondition: stored.when_condition } : {}),
         ...(stored.evidence_note ? { evidenceNote: stored.evidence_note } : {}),
+        ...(stored.source_type ? { sourceType: stored.source_type as BotMemoryLedgerRecord['sourceType'] } : {}),
+        ...(stored.principal ? { principal: stored.principal } : {}),
+        ...(stored.trust_level ? { trustLevel: stored.trust_level as BotMemoryLedgerRecord['trustLevel'] } : {}),
         ...(stored.supersedes_record_id ? { supersedesRecordId: stored.supersedes_record_id } : {}),
         recordedAtMs: stored.recorded_at_ms,
       };
@@ -2109,10 +2134,22 @@ export function createWorkspaceMarkdownIndex(options: {
     return out;
   };
 
+  const getRecordById = async (
+    projectPath: string,
+    recordId: string,
+  ): Promise<BotMemoryInspectRecord | null> => {
+    const { db } = getDb(projectPath);
+    const row = db
+      .prepare('SELECT * FROM memory_records WHERE record_id = ?')
+      .get(recordId) as StoredLedgerRecordRow | undefined;
+    return row ? mapInspectRow(row) : null;
+  };
+
   return {
     needsRebuild,
     getAppliedOffset,
     getAppliedOp,
+    getRecordById,
     getReconciledMemorySha256,
     setReconciledMemorySha256,
     getReconciledMemoryIds,

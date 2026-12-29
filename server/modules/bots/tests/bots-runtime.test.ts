@@ -2268,7 +2268,10 @@ test('P0 warm memory snapshot: injects MEMORY.md, STATE.md, recent episodes, and
         assert.match(runs[8].command, /AGY_RECENT_EPISODE_MUST_SURVIVE/);
         assert.match(runs[8].command, /Snapshot note:/);
 
+        await botsRuntime.memoryManager.runWorkspaceExclusive(projectPath, () => undefined);
+        await botsRuntime.memoryManager.runWorkspaceExclusive(agyProjectPath, () => undefined);
         botsRuntime.shutdown();
+        botsRuntime.memoryManager.close();
     });
 });
 

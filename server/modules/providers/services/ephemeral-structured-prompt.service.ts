@@ -33,6 +33,7 @@ import { broadcastSessionRemoved } from '@/modules/websocket/index.js';
 import { resolveClaudeCodeExecutablePath } from '@/shared/claude-cli-path.js';
 import type {
   AnyRecord,
+  BotActivityUsage,
   BotCoordinatorProvider,
   ProviderModelsDefinition,
   ProviderRuntimeContext,
@@ -101,7 +102,48 @@ export type EphemeralAgentPromptResult = {
   text: string;
   provider: BotCoordinatorProvider;
   mode: EphemeralAgentPromptMode;
+  durationMs?: number;
+  usage?: BotActivityUsage | null;
 };
+
+function readNonNegativeFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function normalizeEphemeralUsage(raw: {
+  inputTokens?: unknown;
+  outputTokens?: unknown;
+  cacheReadTokens?: unknown;
+  totalTokens?: unknown;
+  costUsd?: unknown;
+}): BotActivityUsage | null {
+  const inputTokens = readNonNegativeFiniteNumber(raw.inputTokens);
+  const outputTokens = readNonNegativeFiniteNumber(raw.outputTokens);
+  const cacheReadTokens = readNonNegativeFiniteNumber(raw.cacheReadTokens);
+  const explicitTotal = readNonNegativeFiniteNumber(raw.totalTokens);
+  const costUsd = readNonNegativeFiniteNumber(raw.costUsd);
+  const computedTotal = explicitTotal !== null
+    ? explicitTotal
+    : (inputTokens !== null || outputTokens !== null || cacheReadTokens !== null
+      ? (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheReadTokens ?? 0)
+      : null);
+  if (
+    inputTokens === null
+    && outputTokens === null
+    && cacheReadTokens === null
+    && computedTotal === null
+    && costUsd === null
+  ) {
+    return null;
+  }
+  return {
+    ...(inputTokens !== null ? { inputTokens } : {}),
+    ...(outputTokens !== null ? { outputTokens } : {}),
+    ...(cacheReadTokens !== null ? { cacheReadTokens } : {}),
+    ...(computedTotal !== null ? { totalTokens: computedTotal } : {}),
+    ...(costUsd !== null ? { costUsd } : {}),
+  };
+}
 
 export type EphemeralAgentPromptDependencies = {
   listCodexResidentSessions: typeof listCodexResidentSessions;
@@ -214,6 +256,8 @@ async function runCodexEphemeralPrompt(
   );
   const bounded = <T>(promise: Promise<T>): Promise<T> => awaitWithAbort(promise, controller.signal);
 
+  const startedAtMs = Date.now();
+  let capturedUsage: BotActivityUsage | null = null;
   const existingResident = request.sourceSessionId
     ? deps.listCodexResidentSessions().find((entry) => entry.appSessionId === request.sourceSessionId)
     : undefined;
@@ -342,6 +386,19 @@ async function runCodexEphemeralPrompt(
         if (params.threadId !== borrowed?.threadId) {
           return;
         }
+        if (method === 'thread/tokenUsage/updated') {
+          const tokenUsage = readObjectRecord(params.tokenUsage);
+          const bucket = readObjectRecord(tokenUsage?.total) ?? readObjectRecord(tokenUsage?.last);
+          if (bucket) {
+            capturedUsage = normalizeEphemeralUsage({
+              inputTokens: bucket.inputTokens,
+              outputTokens: bucket.outputTokens,
+              cacheReadTokens: bucket.cachedInputTokens,
+              totalTokens: bucket.totalTokens,
+            });
+          }
+          return;
+        }
         const eventTurn = typeof params.turnId === 'string'
           ? params.turnId
           : readObjectRecord(params.turn)?.id;
@@ -403,7 +460,13 @@ async function runCodexEphemeralPrompt(
     if (!text) {
       throw promptError('CODEX_EPHEMERAL_EMPTY', 'Codex auxiliary thread returned empty text.');
     }
-    return { text, provider: 'codex', mode };
+    return {
+      text,
+      provider: 'codex',
+      mode,
+      durationMs: Math.max(0, Date.now() - startedAtMs),
+      usage: capturedUsage,
+    };
   } finally {
     dispose();
     if (borrowed) {
@@ -436,6 +499,8 @@ async function runClaudeEphemeralPrompt(
   request: EphemeralAgentPromptRequest,
   deps: EphemeralAgentPromptDependencies,
 ): Promise<EphemeralAgentPromptResult> {
+  const startedAtMs = Date.now();
+  let capturedUsage: BotActivityUsage | null = null;
   const { controller, remaining, dispose } = createDeadlineController(
     request.signal,
     request.timeoutMs ?? DEFAULT_EPHEMERAL_TIMEOUT_MS,
@@ -513,6 +578,15 @@ async function runClaudeEphemeralPrompt(
       }
 
       if (message.type === 'result') {
+        const usageObj = readObjectRecord(message.usage);
+        if (usageObj || message.total_cost_usd !== undefined) {
+          capturedUsage = normalizeEphemeralUsage({
+            inputTokens: usageObj?.input_tokens,
+            outputTokens: usageObj?.output_tokens,
+            cacheReadTokens: usageObj?.cache_read_input_tokens,
+            costUsd: message.total_cost_usd,
+          });
+        }
         if (typeof message.result === 'string' && message.result.trim()) {
           resultText = message.result;
         }
@@ -535,6 +609,8 @@ async function runClaudeEphemeralPrompt(
       text: finalText,
       provider: 'claude',
       mode: 'claude-ephemeral',
+      durationMs: Math.max(0, Date.now() - startedAtMs),
+      usage: capturedUsage,
     };
   } finally {
     releasePrompt();
@@ -547,6 +623,8 @@ async function runRuntimeOneShotPrompt(
   request: EphemeralAgentPromptRequest,
   deps: EphemeralAgentPromptDependencies,
 ): Promise<EphemeralAgentPromptResult> {
+  const startedAtMs = Date.now();
+  let capturedUsage: BotActivityUsage | null = null;
   const { controller, remaining, dispose } = createDeadlineController(
     request.signal,
     request.timeoutMs ?? DEFAULT_EPHEMERAL_TIMEOUT_MS,
@@ -608,6 +686,32 @@ async function runRuntimeOneShotPrompt(
         && frame.content.trim()
       ) {
         finalTextBlock = frame.content;
+        return;
+      }
+      if (frame.kind === 'status' && frame.text === 'token_budget') {
+        const budget = readObjectRecord(frame.tokenBudget);
+        if (budget) {
+          capturedUsage = normalizeEphemeralUsage({
+            inputTokens: budget.inputTokens,
+            outputTokens: budget.outputTokens,
+            cacheReadTokens: budget.cacheReadTokens,
+            totalTokens: budget.totalTokens ?? budget.used,
+            costUsd: budget.costUsd,
+          });
+        }
+        return;
+      }
+      if (frame.kind === 'complete') {
+        const tokens = readObjectRecord(frame.tokens);
+        if (tokens) {
+          capturedUsage = normalizeEphemeralUsage({
+            inputTokens: tokens.inputTokens ?? tokens.input,
+            outputTokens: tokens.outputTokens ?? tokens.output,
+            cacheReadTokens: tokens.cacheReadTokens ?? tokens.cachedInputTokens,
+            totalTokens: tokens.totalTokens ?? tokens.total,
+            costUsd: tokens.costUsd ?? frame.costUsd,
+          });
+        }
         return;
       }
       if (frame.kind === 'error' && typeof frame.content === 'string' && frame.content.trim()) {
@@ -710,6 +814,8 @@ async function runRuntimeOneShotPrompt(
       text,
       provider,
       mode: provider === 'zcode' ? 'zcode-oneshot' : 'antigravity-oneshot',
+      durationMs: Math.max(0, Date.now() - startedAtMs),
+      usage: capturedUsage,
     };
   } finally {
     controller.signal.removeEventListener('abort', onAbort);
@@ -726,6 +832,8 @@ async function runOpenCodeGeneratePrompt(
   request: EphemeralAgentPromptRequest,
   deps: EphemeralAgentPromptDependencies,
 ): Promise<EphemeralAgentPromptResult> {
+  const startedAtMs = Date.now();
+  let capturedUsage: BotActivityUsage | null = null;
   const { controller, remaining, dispose } = createDeadlineController(
     request.signal,
     request.timeoutMs ?? DEFAULT_EPHEMERAL_TIMEOUT_MS,
@@ -758,7 +866,13 @@ async function runOpenCodeGeneratePrompt(
     if (!text) {
       throw promptError('OPENCODE_EPHEMERAL_EMPTY', 'OpenCode returned empty text.');
     }
-    return { text, provider: 'opencode', mode: 'opencode-generate' };
+    return {
+      text,
+      provider: 'opencode',
+      mode: 'opencode-generate',
+      durationMs: Math.max(0, Date.now() - startedAtMs),
+      usage: null,
+    };
   } finally {
     dispose();
   }

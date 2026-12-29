@@ -20,12 +20,14 @@ import type {
 import { broadcastSessionUpserted } from '@/modules/websocket/index.js';
 import { isBotContextPollutedTitle, stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
 import type {
+  BotActivityUsage,
   BotConsolidationSettingsView,
   BotCoordinatorProvider,
   BotRecord,
   BotTitleGenerator,
 } from '@/shared/types.js';
 
+import { appendBotActivity } from './bot-activity.store.js';
 import { getBotConsolidationSettingsView } from './bot-consolidation-settings.service.js';
 
 const DEFAULT_TITLE_TIMEOUT_MS = 15_000;
@@ -167,9 +169,9 @@ function sanitizeGeneratedTitle(rawCandidate: string): string | null {
  *
  * Consumed by `createBotTitleGenerator` and unit tests.
  */
-export async function generateBotSessionTitle(
+async function generateBotSessionTitleDetailed(
   input: {
-    bot: Pick<BotRecord, 'projectPath' | 'defaultProvider' | 'defaultModel'>;
+    bot: Pick<BotRecord, 'botId' | 'projectPath' | 'defaultProvider' | 'defaultModel'>;
     userPrompt: string;
     sourceSessionId?: string;
     signal?: AbortSignal;
@@ -179,10 +181,28 @@ export async function generateBotSessionTitle(
     runPrompt?: BotTitlePromptRunner;
     getConsolidationSettings?: () => BotConsolidationSettingsView;
   } = {},
-): Promise<string | null> {
+): Promise<{
+  title: string | null;
+  attempted: boolean;
+  failed: boolean;
+  error: string | null;
+  provider: BotCoordinatorProvider | null;
+  model: string | null;
+  durationMs: number;
+  usage: BotActivityUsage | null;
+}> {
   const cleanPrompt = stripBotContextEnvelopeText(input.userPrompt).trim();
   if (!cleanPrompt || input.signal?.aborted) {
-    return null;
+    return {
+      title: null,
+      attempted: false,
+      failed: false,
+      error: null,
+      provider: null,
+      model: null,
+      durationMs: 0,
+      usage: null,
+    };
   }
 
   const settings = (deps.getConsolidationSettings ?? getBotConsolidationSettingsView)();
@@ -192,6 +212,7 @@ export async function generateBotSessionTitle(
     ? Math.round(input.timeoutMs)
     : DEFAULT_TITLE_TIMEOUT_MS;
   const signal = input.signal ?? new AbortController().signal;
+  const startedAtMs = Date.now();
 
   try {
     const result = await runPrompt({
@@ -206,20 +227,77 @@ export async function generateBotSessionTitle(
       signal,
       outputSchema: BOT_TITLE_OUTPUT_SCHEMA,
     });
+    const durationMs = result.durationMs ?? Math.max(0, Date.now() - startedAtMs);
     if (signal.aborted) {
-      return null;
+      return {
+        title: null,
+        attempted: false,
+        failed: false,
+        error: null,
+        provider: result.provider,
+        model: target.model,
+        durationMs,
+        usage: result.usage ?? null,
+      };
     }
     const candidate = extractRawTitleCandidate(result.text ?? '');
-    return sanitizeGeneratedTitle(candidate);
+    const title = sanitizeGeneratedTitle(candidate);
+    return {
+      title,
+      attempted: true,
+      failed: false,
+      error: null,
+      provider: result.provider,
+      model: target.model,
+      durationMs,
+      usage: result.usage ?? null,
+    };
   } catch (error) {
+    const durationMs = Math.max(0, Date.now() - startedAtMs);
+    const errMessage = error instanceof Error ? error.message : String(error);
     if (!signal.aborted) {
       console.warn('[BotTitleGenerator] Ephemeral title generation failed; keeping fallback title:', {
         provider: target.provider,
-        error: error instanceof Error ? error.message : String(error),
+        error: errMessage,
       });
     }
-    return null;
+    return {
+      title: null,
+      attempted: !signal.aborted,
+      failed: !signal.aborted,
+      error: signal.aborted ? null : errMessage,
+      provider: target.provider,
+      model: target.model,
+      durationMs,
+      usage: null,
+    };
   }
+}
+
+export async function generateBotSessionTitle(
+  input: {
+    bot: Pick<BotRecord, 'projectPath' | 'defaultProvider' | 'defaultModel'>;
+    userPrompt: string;
+    sourceSessionId?: string;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  },
+  deps: {
+    runPrompt?: BotTitlePromptRunner;
+    getConsolidationSettings?: () => BotConsolidationSettingsView;
+  } = {},
+): Promise<string | null> {
+  const outcome = await generateBotSessionTitleDetailed(
+    {
+      ...input,
+      bot: {
+        ...input.bot,
+        botId: '',
+      },
+    },
+    deps,
+  );
+  return outcome.title;
 }
 
 /**
@@ -258,7 +336,7 @@ export function createBotTitleGenerator(options: {
 
       void (async () => {
         try {
-          const generatedTitle = await generateBotSessionTitle(
+          const outcome = await generateBotSessionTitleDetailed(
             {
               bot,
               userPrompt,
@@ -271,6 +349,25 @@ export function createBotTitleGenerator(options: {
               getConsolidationSettings: options.getConsolidationSettings,
             },
           );
+          if (outcome.attempted && !controller.signal.aborted) {
+            appendBotActivity(bot.projectPath, {
+              botId: bot.botId,
+              type: 'title_generation',
+              status: outcome.failed ? 'failed' : (outcome.title ? 'completed' : 'skipped'),
+              trigger: 'auto',
+              atMs: Date.now(),
+              durationMs: outcome.durationMs,
+              provider: outcome.provider,
+              model: outcome.model,
+              summary: outcome.failed
+                ? '自动生成会话标题失败，保留首句标题'
+                : (outcome.title ? `生成会话标题：${outcome.title}` : '自动生成标题无有效结果，保留首句标题'),
+              sessionId,
+              error: outcome.error,
+              usage: outcome.usage,
+            });
+          }
+          const generatedTitle = outcome.title;
           if (!generatedTitle || controller.signal.aborted) {
             return;
           }

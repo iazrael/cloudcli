@@ -17,12 +17,15 @@ type UseBotKnowledgeResult = {
   archiveNote: BotKnowledgeNoteSummary | null;
   dreamState: BotDreamState | null;
   dreaming: boolean;
+  proposalBusy: boolean;
   error: string | null;
   openNote: BotKnowledgeNoteDetail | null;
   loadingNoteSlug: string | null;
   reload: () => Promise<void>;
   selectNote: (slug: string | null) => Promise<void>;
   triggerDream: () => Promise<BotDreamRunResult | null>;
+  applyProposal: (proposalId: string) => Promise<BotDreamRunResult | null>;
+  dismissProposal: (proposalId: string) => Promise<boolean>;
 };
 
 type BotKnowledgeSnapshot = {
@@ -44,6 +47,8 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
   const [snapshot, setSnapshot] = useState<BotKnowledgeSnapshot | null>(null);
   // Bot id currently executing a manual `triggerDream()` request so switching Bots never locks the new Bot.
   const [manualDreamingBotId, setManualDreamingBotId] = useState<string | null>(null);
+  // Bot id currently confirming or dismissing a pending high-risk dream proposal.
+  const [proposalBusyBotId, setProposalBusyBotId] = useState<string | null>(null);
   // Currently expanded topic note body keyed by botId so switching Bots clears it without synchronous setState in effects.
   const [openNoteEntry, setOpenNoteEntry] = useState<{ botId: string; note: BotKnowledgeNoteDetail } | null>(null);
   // Slug currently being fetched for preview keyed by botId so its card shows a spinner only for the active Bot.
@@ -63,6 +68,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
   const dreamState = activeSnapshot?.dreamState ?? null;
   const error = activeSnapshot?.error ?? null;
   const dreaming = Boolean(activeSnapshot?.serverDreaming || manualDreamingBotId === botId);
+  const proposalBusy = proposalBusyBotId === botId;
   const openNote = openNoteEntry?.botId === botId ? openNoteEntry.note : null;
   const loadingNoteSlug = loadingNoteEntry?.botId === botId ? loadingNoteEntry.slug : null;
 
@@ -258,16 +264,98 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
     }
   }, [botId, fetchList, t]);
 
+  const applyProposal = useCallback(async (proposalId: string): Promise<BotDreamRunResult | null> => {
+    if (!botId) return null;
+    const targetBotId = botId;
+    setProposalBusyBotId(targetBotId);
+    try {
+      const response = await api.bots.applyDreamProposal(targetBotId, proposalId);
+      if (activeBotIdRef.current !== targetBotId) return null;
+      if (!response.ok) {
+        const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
+        setSnapshot((prev) => ({
+          botId: targetBotId,
+          notes: prev?.botId === targetBotId ? prev.notes : [],
+          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
+          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
+          serverDreaming: false,
+          error: message,
+        }));
+        return null;
+      }
+      const payload = (await response.json()) as { data?: { result?: BotDreamRunResult } };
+      await fetchList(targetBotId);
+      return payload.data?.result ?? null;
+    } catch (err) {
+      if (activeBotIdRef.current === targetBotId) {
+        const message = err instanceof Error ? err.message : t('drawer.dreamTriggerFailed');
+        setSnapshot((prev) => ({
+          botId: targetBotId,
+          notes: prev?.botId === targetBotId ? prev.notes : [],
+          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
+          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
+          serverDreaming: false,
+          error: message,
+        }));
+      }
+      return null;
+    } finally {
+      setProposalBusyBotId((prev) => (prev === targetBotId ? null : prev));
+    }
+  }, [botId, fetchList, t]);
+
+  const dismissProposal = useCallback(async (proposalId: string): Promise<boolean> => {
+    if (!botId) return false;
+    const targetBotId = botId;
+    setProposalBusyBotId(targetBotId);
+    try {
+      const response = await api.bots.dismissDreamProposal(targetBotId, proposalId);
+      if (activeBotIdRef.current !== targetBotId) return false;
+      if (!response.ok) {
+        const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
+        setSnapshot((prev) => ({
+          botId: targetBotId,
+          notes: prev?.botId === targetBotId ? prev.notes : [],
+          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
+          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
+          serverDreaming: false,
+          error: message,
+        }));
+        return false;
+      }
+      await fetchList(targetBotId);
+      return true;
+    } catch (err) {
+      if (activeBotIdRef.current === targetBotId) {
+        const message = err instanceof Error ? err.message : t('drawer.dreamTriggerFailed');
+        setSnapshot((prev) => ({
+          botId: targetBotId,
+          notes: prev?.botId === targetBotId ? prev.notes : [],
+          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
+          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
+          serverDreaming: false,
+          error: message,
+        }));
+      }
+      return false;
+    } finally {
+      setProposalBusyBotId((prev) => (prev === targetBotId ? null : prev));
+    }
+  }, [botId, fetchList, t]);
+
   return {
     notes,
     archiveNote,
     dreamState,
     dreaming,
+    proposalBusy,
     error,
     openNote,
     loadingNoteSlug,
     reload,
     selectNote,
     triggerDream,
+    applyProposal,
+    dismissProposal,
   };
 }

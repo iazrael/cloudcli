@@ -7,6 +7,7 @@ import type {
   BotMemoryInspectRecord,
   BotMemoryListResponse,
   BotMemoryTier,
+  UndoBotMemoryOpResult,
 } from '@/shared/types';
 import { readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 
@@ -29,10 +30,12 @@ type UseBotMemoryResult = {
   loadingMore: boolean;
   error: string | null;
   invalidatingId: string | null;
+  undoingOpId: string | null;
   rebuilding: boolean;
   reload: () => Promise<void>;
   loadMore: () => Promise<void>;
   invalidateRecord: (recordId: string) => Promise<boolean>;
+  undoOp: (opId: string) => Promise<UndoBotMemoryOpResult | null>;
   rebuildIndex: () => Promise<number | null>;
 };
 
@@ -64,6 +67,8 @@ export function useBotMemory({
   const [error, setError] = useState<string | null>(null);
   // Record id currently being marked invalidated so its button can disable cleanly.
   const [invalidatingId, setInvalidatingId] = useState<string | null>(null);
+  // Ledger opId currently being reverted via append-only undo so its button can disable cleanly.
+  const [undoingOpId, setUndoingOpId] = useState<string | null>(null);
   // True while an atomic ledger-to-FTS5 rebuild is in progress.
   const [rebuilding, setRebuilding] = useState(false);
 
@@ -247,6 +252,27 @@ export function useBotMemory({
     }
   }, [botId, reload]);
 
+  const undoOp = useCallback(async (opId: string): Promise<UndoBotMemoryOpResult | null> => {
+    setUndoingOpId(opId);
+    setError(null);
+    try {
+      const response = await api.bots.undoMemoryOp(botId, opId);
+      if (!response.ok) {
+        const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
+        setError(message);
+        return null;
+      }
+      const payload = (await response.json()) as { data?: UndoBotMemoryOpResult };
+      await reload();
+      return payload.data ?? null;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to undo memory operation.');
+      return null;
+    } finally {
+      setUndoingOpId(null);
+    }
+  }, [botId, reload]);
+
   const rebuildIndex = useCallback(async (): Promise<number | null> => {
     setRebuilding(true);
     setError(null);
@@ -278,10 +304,12 @@ export function useBotMemory({
     loadingMore,
     error,
     invalidatingId,
+    undoingOpId,
     rebuilding,
     reload,
     loadMore,
     invalidateRecord,
+    undoOp,
     rebuildIndex,
   };
 }

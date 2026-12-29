@@ -627,12 +627,14 @@ test('Dream saves an incomplete-note skip and starts the cooldown, so polling st
       await dreamService.pollScheduledDreams();
       assert.equal(prompts, 1);
 
-      // Once the note is shortened and the cooldown has passed, the next night retries and completes.
+      // Once the note is shortened and the cooldown has passed, the next night retries;
+      // under Batch 3 conservative dreaming, deleting a topic note in auto mode stages pending_review.
       botWorkspaceStore.writeKnowledgeNote(projectPath, 'topic', '# Short');
       fakeNow = new Date(fakeNow.getTime() + 24 * 60 * 60 * 1000);
       await dreamService.pollScheduledDreams();
       assert.equal(prompts, 2);
-      assert.equal(botWorkspaceStore.readDreamState(projectPath).lastStatus, 'completed');
+      assert.equal(botWorkspaceStore.readDreamState(projectPath).lastStatus, 'pending_review');
+      assert.ok(botWorkspaceStore.readKnowledgeNote(projectPath, 'topic'));
     } finally {
       memoryManager.close();
     }
@@ -1028,10 +1030,10 @@ test('Dream stops retirements on duplicate rejection and stops subsequent writes
           }),
         }),
       });
-      await assert.rejects(service.runDream(botId), { code: 'BOT_MEMORY_DUPLICATE_FACT' });
+      await assert.rejects(service.runDream(botId, { trigger: 'manual', applyHighRisk: true }), { code: 'BOT_MEMORY_DUPLICATE_FACT' });
       assert.equal(botWorkspaceStore.parseMemoryDocument(projectPath)?.bullets.length, 3);
       interrupt = true;
-      assert.equal((await service.runDream(botId)).status, 'preempted');
+      assert.equal((await service.runDream(botId, { trigger: 'manual', applyHighRisk: true })).status, 'preempted');
       assert.match(readFileSync(episode, 'utf8'), /新交接/);
       assert.equal(botWorkspaceStore.parseMemoryDocument(projectPath)?.bullets.length, 3);
     } finally {
@@ -1070,13 +1072,13 @@ test('Dream protects incomplete notes, concurrent edits and fresh episode bodies
       assert.ok(existsSync(ep));
       assert.deepEqual(dreamSkipReasons(bot.botId), ['incomplete_note']);
       botWorkspaceStore.writeKnowledgeNote(projectPath, 'topic', '# Short');
-      const result = await service.runDream(bot.botId);
+      const result = await service.runDream(bot.botId, { trigger: 'manual', applyHighRisk: true });
       assert.equal(result.stats.knowledgeDeleted, 1);
       assert.equal(result.stats.episodesCleaned, 0);
       assert.ok(existsSync(ep));
       botWorkspaceStore.writeKnowledgeNote(projectPath, 'topic', '# Short');
       edit = true;
-      assert.equal((await service.runDream(bot.botId)).reason, 'workspace_changed_concurrently');
+      assert.equal((await service.runDream(bot.botId, { trigger: 'manual', applyHighRisk: true })).reason, 'workspace_changed_concurrently');
       assert.equal(botWorkspaceStore.readKnowledgeNote(projectPath, 'topic')?.content.trim(), '# User edit');
       assert.ok(existsSync(ep));
       assert.deepEqual(dreamSkipReasons(bot.botId).sort(), ['incomplete_note', 'workspace_changed_concurrently']);
@@ -1429,7 +1431,7 @@ test('Astra review P1/P2/P3 hardening: replace dedup, full input hash, 12-note i
           }),
         }),
       });
-      await assert.rejects(rollbackService.runDream(bot.botId, { trigger: 'manual' }), { code: 'BOT_MEMORY_DUPLICATE_FACT' });
+      await assert.rejects(rollbackService.runDream(bot.botId, { trigger: 'manual', applyHighRisk: true }), { code: 'BOT_MEMORY_DUPLICATE_FACT' });
       assert.equal(botWorkspaceStore.listKnowledgeNotes(projectPath).length, 12);
       assert.equal(botWorkspaceStore.readKnowledgeNote(projectPath, 'topic-13'), null);
       assert.equal(botWorkspaceStore.readDreamState(projectPath).pendingDeleteSlugs, undefined);
@@ -1463,7 +1465,7 @@ test('Astra review P1/P2/P3 hardening: replace dedup, full input hash, 12-note i
         }),
       });
       await assert.rejects(
-        updateExistingRollbackService.runDream(bot.botId, { trigger: 'manual' }),
+        updateExistingRollbackService.runDream(bot.botId, { trigger: 'manual', applyHighRisk: true }),
         { code: 'BOT_MEMORY_DUPLICATE_FACT' },
       );
       assert.equal(botWorkspaceStore.readDreamState(projectPath).pendingDeleteSlugs, undefined);
@@ -1507,7 +1509,7 @@ test('Astra review P1/P2/P3 hardening: replace dedup, full input hash, 12-note i
           }),
         }),
       });
-      const preemptedRes = await preemptService.runDream(bot.botId, { trigger: 'manual' });
+      const preemptedRes = await preemptService.runDream(bot.botId, { trigger: 'manual', applyHighRisk: true });
       assert.equal(preemptedRes.status, 'preempted');
       assert.equal(botWorkspaceStore.readDreamState(projectPath).pendingDeleteSlugs?.[0]?.slug, 'topic-01');
 

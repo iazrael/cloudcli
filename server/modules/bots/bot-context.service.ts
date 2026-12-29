@@ -34,6 +34,7 @@ const WARM_CORE_MEMORY_FULL_MAX_CHARS = 1_200;
 const WARM_WORKBENCH_MAX_CHARS = 2200;
 const WARM_RECALL_LIMIT = 5;
 const WARM_KNOWLEDGE_LIST_MAX_ITEMS = 12;
+const WARM_SNAPSHOT_RECALL_TIMEOUT_MS = 2_500;
 
 const AUTO_RECALL_TIMEOUT_MS = 1_200;
 const AUTO_RECALL_CANDIDATE_LIMIT = 6;
@@ -246,8 +247,16 @@ async function buildWarmMemorySnapshotSections(
   userPrompt: string,
   memoryManager: BotMemoryManager,
   injectedMemoryKeys?: Set<string>,
+  warmRecallTimeoutMs = WARM_SNAPSHOT_RECALL_TIMEOUT_MS,
 ): Promise<string[]> {
-  await memoryManager.reconcileWorkspaceMemoryFile(bot.botId);
+  // Reconcile asynchronously so disk writes/embeddings never block first-turn assembly;
+  // local reads below already reflect the latest `.bot/MEMORY.md` directly from disk.
+  void memoryManager.reconcileWorkspaceMemoryFile(bot.botId).catch((error: unknown) => {
+    console.warn('[BotContext] Background warm-snapshot reconcile failed (fail-open):', {
+      botId: bot.botId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 
   const dataSections: string[] = [];
 
@@ -309,13 +318,47 @@ async function buildWarmMemorySnapshotSections(
 
   const trimmedQuery = userPrompt.trim();
   if (trimmedQuery) {
-    const hits = await memoryManager.recall({
-      botId: bot.botId,
-      query: trimmedQuery,
-      tiers: ['semantic'],
-      limit: WARM_RECALL_LIMIT,
-    });
-    const dedupedHits = hits.filter((hit) => {
+    const timeoutMs = Math.max(20, warmRecallTimeoutMs);
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let hits: BotMemoryRecallHit[] | null = null;
+    try {
+      const timeoutPromise = new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          resolve(null);
+        }, timeoutMs);
+        timer.unref?.();
+      });
+      hits = await Promise.race([
+        memoryManager.recall({
+          botId: bot.botId,
+          query: trimmedQuery,
+          tiers: ['semantic'],
+          limit: WARM_RECALL_LIMIT,
+          signal: controller.signal,
+        }),
+        timeoutPromise,
+      ]);
+      if (hits === null) {
+        console.warn('[BotContext] Warm-snapshot recall timed out (fail-open):', {
+          botId: bot.botId,
+          timeoutMs,
+        });
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        console.warn('[BotContext] Warm-snapshot recall failed (fail-open):', {
+          botId: bot.botId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+    const dedupedHits = (hits ?? []).filter((hit) => {
       const key = normalizeMemoryLookupKey(hit.content);
       return Boolean(key) && !coreMemoryKeys.has(key);
     });
@@ -366,6 +409,7 @@ export async function buildInteractiveFirstTurnCommand(
     memoryManager?: BotMemoryManager;
     injectedMemoryKeys?: Set<string>;
     allowLeadingSlashBypass?: boolean;
+    warmRecallTimeoutMs?: number;
   },
 ): Promise<string> {
   if (options.allowLeadingSlashBypass !== false && isLeadingCliSlashCommand(userPrompt)) {
@@ -378,6 +422,7 @@ export async function buildInteractiveFirstTurnCommand(
     userPrompt,
     memoryManager,
     options.injectedMemoryKeys,
+    options.warmRecallTimeoutMs,
   );
 
   if (!options.includeL0Guidance && warmSections.length === 0) {
@@ -549,7 +594,7 @@ export async function buildDetachedWakeupPrompt(
   bot: BotRecord,
   taskPrompt: string,
   memoryManager: BotMemoryManager = botMemoryManager,
-  options: { includePersonaBody?: boolean } = {},
+  options: { includePersonaBody?: boolean; warmRecallTimeoutMs?: number } = {},
 ): Promise<string> {
   const includePersonaBody = options.includePersonaBody ?? true;
   const sections = [
@@ -557,7 +602,13 @@ export async function buildDetachedWakeupPrompt(
     includePersonaBody
       ? buildPersonaPromptSection(bot)
       : 'Follow the Bot persona and operating rules from `.bot/AGENTS.md` already loaded in your system context.',
-    ...await buildWarmMemorySnapshotSections(bot, taskPrompt, memoryManager),
+    ...await buildWarmMemorySnapshotSections(
+      bot,
+      taskPrompt,
+      memoryManager,
+      undefined,
+      options.warmRecallTimeoutMs,
+    ),
     BOT_BEHAVIOR_GUIDANCE,
     'Use bot_agenda for changes to goals or blockers. Skip routine unchanged results when recording memory.',
   ];

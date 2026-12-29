@@ -508,6 +508,12 @@ export const api = {
         `/api/bots/${encodeURIComponent(botId)}/memory/${encodeURIComponent(recordId)}/invalidate`,
         opId ? { opId } : {},
       ),
+    undoMemoryOp: (botId: string, opId: string) =>
+      post(`/api/bots/${encodeURIComponent(botId)}/memory/ops/${encodeURIComponent(opId)}/undo`, {}),
+    applyDreamProposal: (botId: string, proposalId: string) =>
+      post(`/api/bots/${encodeURIComponent(botId)}/memory/dream/proposal/apply`, { proposalId }),
+    dismissDreamProposal: (botId: string, proposalId: string) =>
+      post(`/api/bots/${encodeURIComponent(botId)}/memory/dream/proposal/dismiss`, { proposalId }),
     rebuildMemory: (botId: string) =>
       post(`/api/bots/${encodeURIComponent(botId)}/memory/rebuild`),
     getEmbeddingSettings: (options: ApiRequestOptions = {}) =>

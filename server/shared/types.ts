@@ -2517,6 +2517,19 @@ export type BotMemoryCategory =
  */
 export type BotMemoryLedgerOp = 'upsert' | 'invalidate';
 
+/** Origin channel recorded for each append-only Bot memory ledger event. */
+export type BotMemorySourceType =
+  | 'user_direct'
+  | 'mcp_agent'
+  | 'auto_consolidator'
+  | 'dream'
+  | 'workspace_edit'
+  | 'agenda_resolution'
+  | 'undo';
+
+/** Trust classification attached to a Bot memory record for poisoning defense and UI display. */
+export type BotMemoryTrustLevel = 'verified' | 'inferred' | 'untrusted_fallback';
+
 /**
  * Single append-only JSONL event stored in `<workspace>/.bot/ledger.jsonl`.
  *
@@ -2541,6 +2554,12 @@ export type BotMemoryLedgerRecord = {
   whenCondition?: string;
   /** Optional objective reference (command/test/commit note) for human review. */
   evidenceNote?: string;
+  /** Origin channel that wrote this event. Absent on legacy records. */
+  sourceType?: BotMemorySourceType;
+  /** Actor identifier (e.g. `user:1`, `system:consolidator`, `workspace:md`). */
+  principal?: string;
+  /** Trust classification governing automatic retention and UI review cues. */
+  trustLevel?: BotMemoryTrustLevel;
   /** Present on `upsert` when replacing/correcting an older memory atomically. */
   supersedesRecordId?: string;
   /** Present on `invalidate` to identify the invalidated memory record. */
@@ -2580,10 +2599,24 @@ export type BotMemoryInspectRecord = {
   sourceSessionId?: string;
   whenCondition?: string;
   evidenceNote?: string;
+  lastOpId?: string;
+  sourceType?: BotMemorySourceType;
+  principal?: string;
+  trustLevel?: BotMemoryTrustLevel;
   supersedesRecordId?: string;
   invalidated: boolean;
   invalidatedAtMs?: number;
   recordedAtMs: number;
+};
+
+/** Result of append-only compensation performed by `POST /api/bots/:botId/memory/ops/:opId/undo`. */
+export type UndoBotMemoryOpResult = {
+  undoOpId: string;
+  targetOpId: string;
+  action: 'invalidated_upsert' | 'reverted_supersede' | 'restored_invalidated';
+  restoredRecordId?: string;
+  invalidatedRecordId?: string;
+  deduplicated: boolean;
 };
 
 // ---------------------------
@@ -2703,6 +2736,8 @@ export type BotWorkspaceMarkdownIndex = {
   needsRebuild(projectPath: string): Promise<boolean>;
   getAppliedOffset(projectPath: string): Promise<number>;
   getAppliedOp(projectPath: string, opId: string): Promise<BotMemoryLedgerRecord | null>;
+  /** Looks up a single indexed memory record (active or invalidated) by `recordId` without taking the write queue. */
+  getRecordById?(projectPath: string, recordId: string): Promise<BotMemoryInspectRecord | null>;
   getReconciledMemorySha256(projectPath: string): Promise<string | null>;
   setReconciledMemorySha256(projectPath: string, sha256: string): Promise<void>;
   getReconciledMemoryIds(projectPath: string): Promise<string[] | null>;
@@ -2795,6 +2830,8 @@ export type BotConsolidationFact = {
   category: BotMemoryCategory;
   importance?: number;
   tags?: string[];
+  /** Trust classification stamped by extractor; `untrusted_fallback` is blocked from `.bot/MEMORY.md`. */
+  trustLevel?: BotMemoryTrustLevel;
   /** Optional active `MEMORY.md` ledger `recordId` that this updated fact atomically replaces. */
   supersedesRecordId?: string;
 };
@@ -3033,11 +3070,30 @@ export type BotActivityType =
   | 'dream'
   | 'consolidation'
   | 'agenda_check'
+  | 'title_generation'
   | 'archive'
   | 'scheduled_job';
 
 /** Outcome status recorded for one Bot background activity entry. */
 export type BotActivityStatus = 'running' | 'completed' | 'skipped' | 'preempted' | 'failed';
+
+/** Token and cost usage reported by an engine for a background Bot run (`null` when unreported). */
+export type BotActivityUsage = {
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cacheReadTokens?: number | null;
+  totalTokens?: number | null;
+  costUsd?: number | null;
+};
+
+/** 7-day rolling usage rollup returned alongside paginated Bot activity entries. */
+export type BotActivitySummary = {
+  windowDays: number;
+  totalRuns: number;
+  totalTokens: number;
+  totalCostUsd: number;
+  byType: Partial<Record<BotActivityType, { runs: number; totalTokens: number; costUsd: number }>>;
+};
 
 /**
  * Single structured activity entry stored in `<projectPath>/.bot/activity.jsonl`
@@ -3056,6 +3112,7 @@ export type BotActivityEntry = {
   summary: string;
   sessionId?: string | null;
   error?: string | null;
+  usage?: BotActivityUsage | null;
   details?: Record<string, unknown> | null;
 };
 
@@ -3064,6 +3121,7 @@ export type BotActivityListResponse = {
   entries: BotActivityEntry[];
   total: number;
   hasMore: boolean;
+  summary: BotActivitySummary;
 };
 
 /**
@@ -3137,6 +3195,48 @@ export type BotDreamPendingDeleteNote = {
   updatedAtMs: number;
 };
 
+/** Reason code explaining why a dreaming plan was gated into human review. */
+export type BotDreamProposalRiskReason =
+  | 'delete_knowledge_notes'
+  | 'high_core_churn'
+  | 'bulk_episode_cleanup';
+
+/** Lightweight pending high-risk dream proposal summary exposed on `BotDreamState`. */
+export type BotDreamProposalSummary = {
+  proposalId: string;
+  createdAtMs: number;
+  trigger: BotDreamTrigger;
+  riskReasons: BotDreamProposalRiskReason[];
+  summary: string;
+  stats: BotDreamLastRunStats;
+  deleteKnowledgeSlugs: string[];
+  cleanupEpisodeDateKeys: string[];
+  upsertFactsPreview: string[];
+};
+
+/** Normalized dreaming mutation plan persisted inside `.bot/dream-proposal.json`. */
+export type BotDreamProposalPlan = {
+  skip: boolean;
+  summary: string;
+  upsertFacts: Array<{
+    content: string;
+    category: BotMemoryCategory;
+    importance: 4 | 5;
+    replacesRecordIds: string[];
+  }>;
+  retireRecordIds: string[];
+  upsertKnowledgeNotes: Array<{ slug: string; content: string }>;
+  deleteKnowledgeSlugs: string[];
+  cleanupEpisodeDateKeys: string[];
+};
+
+/** Full persisted high-risk dream proposal saved to `<projectPath>/.bot/dream-proposal.json`. */
+export type BotDreamProposal = BotDreamProposalSummary & {
+  inputHash: string;
+  memorySha256: string | null;
+  plan: BotDreamProposalPlan;
+};
+
 /**
  * Persisted metadata saved in `<projectPath>/.bot/dream-state.json` for dirty-gating,
  * cooldown enforcement, and surfacing last-dream summaries in the UI.
@@ -3148,8 +3248,10 @@ export type BotDreamState = {
   lastSummary: string | null;
   lastStats: BotDreamLastRunStats | null;
   lastBackupDir: string | null;
-  lastStatus: 'completed' | 'skipped' | 'failed' | null;
+  lastStatus: 'completed' | 'skipped' | 'failed' | 'pending_review' | null;
   lastError: string | null;
+  /** Pending high-risk proposal awaiting explicit confirmation in `BotMemoryPanel`. */
+  pendingProposal?: BotDreamProposalSummary | null;
   /** Deferred old topic deletions recorded if a dreaming run is interrupted after ledger mutations start. */
   pendingDeleteSlugs?: BotDreamPendingDeleteNote[];
 };
@@ -3159,12 +3261,13 @@ export type BotDreamState = {
  * `POST /api/bots/:botId/memory/dream`.
  */
 export type BotDreamRunResult = {
-  status: 'completed' | 'skipped' | 'preempted' | 'failed';
+  status: 'completed' | 'skipped' | 'preempted' | 'failed' | 'pending_review';
   botId: string;
   trigger: BotDreamTrigger;
   summary: string;
   stats: BotDreamLastRunStats;
   backupDir: string | null;
+  proposal?: BotDreamProposalSummary | null;
   reason?: string;
   ranAtMs: number;
 };
@@ -3192,8 +3295,12 @@ export type BotMemoryDreamService = {
   /** Runs dreaming immediately for a single Bot (`manual` bypasses window/idle/dirty gates). */
   runDream(
     botId: string,
-    options?: { trigger?: BotDreamTrigger },
+    options?: { trigger?: BotDreamTrigger; applyHighRisk?: boolean },
   ): Promise<BotDreamRunResult>;
+  /** Applies a previously saved high-risk dream proposal after verifying workspace freshness. */
+  applyDreamProposal?(botId: string, proposalId: string): Promise<BotDreamRunResult>;
+  /** Dismisses a pending high-risk dream proposal and records its input fingerprint to prevent immediate re-proposal. */
+  dismissDreamProposal?(botId: string, proposalId: string): Promise<{ dismissed: boolean; dreamState: BotDreamState }>;
   /**
    * Called periodically by `bots-runtime.service.ts` scheduler ticks; throttled internally
    * to run at most once per `pollIntervalMs` (default 15m) and launches auto-dreaming for

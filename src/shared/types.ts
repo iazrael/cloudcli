@@ -2542,6 +2542,19 @@ export type BotMemoryTier = 'episodic' | 'semantic';
 /** Structured category tagging each memory ledger entry. */
 export type BotMemoryCategory = 'observation' | 'experience' | 'decision' | 'preference';
 
+/** Origin channel recorded for each Bot memory ledger event. */
+export type BotMemorySourceType =
+  | 'user_direct'
+  | 'mcp_agent'
+  | 'auto_consolidator'
+  | 'dream'
+  | 'workspace_edit'
+  | 'agenda_resolution'
+  | 'undo';
+
+/** Trust classification attached to a Bot memory record. */
+export type BotMemoryTrustLevel = 'verified' | 'inferred' | 'untrusted_fallback';
+
 /** One inspectable memory record returned by `GET /api/bots/:botId/memory`. */
 export type BotMemoryInspectRecord = {
   recordId: string;
@@ -2553,9 +2566,23 @@ export type BotMemoryInspectRecord = {
   sourceSessionId?: string;
   whenCondition?: string;
   evidenceNote?: string;
+  lastOpId?: string;
+  sourceType?: BotMemorySourceType;
+  principal?: string;
+  trustLevel?: BotMemoryTrustLevel;
   supersedesRecordId?: string;
   recordedAtMs: number;
   invalidated: boolean;
+};
+
+/** Result payload returned by `POST /api/bots/:botId/memory/ops/:opId/undo`. */
+export type UndoBotMemoryOpResult = {
+  undoOpId: string;
+  targetOpId: string;
+  action: 'invalidated_upsert' | 'reverted_supersede' | 'restored_invalidated';
+  restoredRecordId?: string;
+  invalidatedRecordId?: string;
+  deduplicated: boolean;
 };
 
 /** Paginated memory response returned by `GET /api/bots/:botId/memory`. */
@@ -2705,11 +2732,30 @@ export type BotActivityType =
   | 'dream'
   | 'consolidation'
   | 'agenda_check'
+  | 'title_generation'
   | 'archive'
   | 'scheduled_job';
 
 /** Outcome status of one Bot background activity entry. */
 export type BotActivityStatus = 'running' | 'completed' | 'skipped' | 'preempted' | 'failed';
+
+/** Token and cost usage reported for one background Bot activity entry. */
+export type BotActivityUsage = {
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cacheReadTokens?: number | null;
+  totalTokens?: number | null;
+  costUsd?: number | null;
+};
+
+/** 7-day rolling usage rollup returned by `GET /api/bots/:botId/activity`. */
+export type BotActivitySummary = {
+  windowDays: number;
+  totalRuns: number;
+  totalTokens: number;
+  totalCostUsd: number;
+  byType: Partial<Record<BotActivityType, { runs: number; totalTokens: number; costUsd: number }>>;
+};
 
 /** Single timeline entry returned by `GET /api/bots/:botId/activity`. */
 export type BotActivityEntry = {
@@ -2725,6 +2771,7 @@ export type BotActivityEntry = {
   summary: string;
   sessionId?: string | null;
   error?: string | null;
+  usage?: BotActivityUsage | null;
   details?: Record<string, unknown> | null;
 };
 
@@ -2733,6 +2780,7 @@ export type BotActivityListResponse = {
   entries: BotActivityEntry[];
   total: number;
   hasMore: boolean;
+  summary: BotActivitySummary;
 };
 
 /** Secret-masked read-only view of external knowledge bases (`/api/bots/settings/external-memory`). */
@@ -2786,6 +2834,25 @@ export type BotDreamLastRunStats = {
   episodesCleaned: number;
 };
 
+/** Risk reason code explaining why a dreaming plan requires manual confirmation. */
+export type BotDreamProposalRiskReason =
+  | 'delete_knowledge_notes'
+  | 'high_core_churn'
+  | 'bulk_episode_cleanup';
+
+/** Pending high-risk dreaming proposal summary shown in `BotMemoryPanel`. */
+export type BotDreamProposalSummary = {
+  proposalId: string;
+  createdAtMs: number;
+  trigger: 'auto' | 'manual';
+  riskReasons: BotDreamProposalRiskReason[];
+  summary: string;
+  stats: BotDreamLastRunStats;
+  deleteKnowledgeSlugs: string[];
+  cleanupEpisodeDateKeys: string[];
+  upsertFactsPreview: string[];
+};
+
 /** Persisted dreaming metadata surfaced in `BotMemoryPanel`. */
 export type BotDreamState = {
   lastDreamAtMs: number | null;
@@ -2794,8 +2861,9 @@ export type BotDreamState = {
   lastSummary: string | null;
   lastStats: BotDreamLastRunStats | null;
   lastBackupDir: string | null;
-  lastStatus: 'completed' | 'skipped' | 'failed' | null;
+  lastStatus: 'completed' | 'skipped' | 'failed' | 'pending_review' | null;
   lastError: string | null;
+  pendingProposal?: BotDreamProposalSummary | null;
 };
 
 /** Response payload returned by `GET /api/bots/:botId/knowledge`. */
@@ -2808,12 +2876,13 @@ export type BotKnowledgeListResponse = {
 
 /** Result returned by `POST /api/bots/:botId/memory/dream`. */
 export type BotDreamRunResult = {
-  status: 'completed' | 'skipped' | 'preempted' | 'failed';
+  status: 'completed' | 'skipped' | 'preempted' | 'failed' | 'pending_review';
   botId: string;
   trigger: 'auto' | 'manual';
   summary: string;
   stats: BotDreamLastRunStats;
   backupDir: string | null;
+  proposal?: BotDreamProposalSummary | null;
   reason?: string;
   ranAtMs: number;
 };

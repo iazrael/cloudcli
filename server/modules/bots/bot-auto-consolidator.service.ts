@@ -21,6 +21,7 @@ import { sessionsService } from '@/modules/providers/index.js';
 import { broadcastBotsChanged } from '@/modules/websocket/index.js';
 import { stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
 import type {
+  BotActivityUsage,
   BotConsolidationContext,
   BotConsolidationExtractor,
   BotConsolidationFact,
@@ -385,8 +386,9 @@ export function defaultExtractConsolidationPlan(
       latestFactsReversed.push({
         content: truncateInline(sentence, MAX_FACT_CHARS),
         category: 'preference',
-        importance: 4,
-        tags: ['auto-consolidated', context.trigger],
+        importance: 3,
+        trustLevel: 'untrusted_fallback',
+        tags: ['auto-consolidated', 'fallback-unverified', context.trigger],
       });
       if (latestFactsReversed.length >= 3) {
         break;
@@ -571,10 +573,24 @@ export function createBotAutoConsolidator(
       const history = await sessionsService.fetchHistory(sessionId);
       return history.messages;
     });
+  const lastExtractionMetaBySession = new Map<string, {
+    provider: string;
+    model: string | null;
+    durationMs: number;
+    usage: BotActivityUsage | null;
+  }>();
   const extractor = options.extractor ?? createAgentConsolidationExtractor({
     runPrompt: options.runAgentPrompt,
     fallbackExtractor: defaultExtractConsolidationPlan,
     timeoutMs: options.agentTimeoutMs,
+    onPromptUsage: (meta) => {
+      lastExtractionMetaBySession.set(meta.sessionId, {
+        provider: meta.provider,
+        model: meta.model,
+        durationMs: meta.durationMs,
+        usage: meta.usage,
+      });
+    },
   });
   const nowFn = options.now ?? (() => new Date());
 
@@ -905,7 +921,11 @@ export function createBotAutoConsolidator(
           ...fact,
           content: fact.content.trim(),
         }))
-        .filter((fact) => fact.content.length > 0 && (fact.importance ?? 4) >= 4);
+        .filter((fact) => (
+          fact.content.length > 0
+          && fact.trustLevel !== 'untrusted_fallback'
+          && (fact.importance ?? 4) >= 4
+        ));
 
       const freshPersonaText = botsService.getMemoryPersona(freshBot);
 
@@ -935,9 +955,12 @@ export function createBotAutoConsolidator(
             tier: 'semantic',
             category: fact.category,
             content: truncateInline(fact.content, 480),
-            importance: fact.importance ?? 4,
+            importance: Math.min(4, fact.importance ?? 4),
             tags: fact.tags ?? ['auto-consolidated', effectiveTrigger],
             sourceSessionId: sessionId,
+            sourceType: 'auto_consolidator',
+            principal: 'system:consolidator',
+            trustLevel: fact.trustLevel ?? 'inferred',
             ...(fact.supersedesRecordId ? { supersedesRecordId: fact.supersedesRecordId } : {}),
             rejectNearDuplicates: true,
             personaText: freshPersonaText,
@@ -1267,9 +1290,27 @@ export function createBotAutoConsolidator(
 
       saveSessionCursor(extractionBot.projectPath, sessionId, allMessages, nowFn().getTime());
 
+      const extractionMeta = lastExtractionMetaBySession.get(sessionId) ?? null;
+      lastExtractionMetaBySession.delete(sessionId);
+
       // Only a run that neither replayed nor extracted anything is "not substantive"; a replayed
       // batch followed by trivial appended messages still counts as consolidated.
       if (!resumable && !extracted) {
+        if (extractionMeta) {
+          appendBotActivity(extractionBot.projectPath, {
+            botId,
+            type: 'consolidation',
+            status: 'skipped',
+            trigger,
+            atMs: nowFn().getTime(),
+            durationMs: extractionMeta.durationMs,
+            provider: extractionMeta.provider,
+            model: extractionMeta.model,
+            summary: '后台增量整理：无新增长期价值内容',
+            sessionId,
+            usage: extractionMeta.usage,
+          });
+        }
         const skipped: BotConsolidationResult = {
           status: 'skipped',
           botId,
@@ -1299,8 +1340,12 @@ export function createBotAutoConsolidator(
           status: 'completed',
           trigger,
           atMs: nowFn().getTime(),
+          durationMs: extractionMeta?.durationMs ?? null,
+          provider: extractionMeta?.provider ?? null,
+          model: extractionMeta?.model ?? null,
           summary: `后台增量整理：${parts.join('、')}`,
           sessionId,
+          usage: extractionMeta?.usage ?? null,
           details: {
             episodeWritten: totals.episodeWritten,
             stateUpdated: totals.stateUpdated,

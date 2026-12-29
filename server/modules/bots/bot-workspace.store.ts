@@ -6,6 +6,8 @@ import type {
   BotConsolidationFact,
   BotConsolidationPlan,
   BotConsolidationTrigger,
+  BotDreamProposal,
+  BotDreamProposalSummary,
   BotDreamState,
   BotKnowledgeNoteDetail,
   BotKnowledgeNoteSummary,
@@ -32,6 +34,7 @@ const EPISODES_DIR_NAME = 'episodes';
 const KNOWLEDGE_DIR_NAME = 'knowledge';
 const MEMORY_ARCHIVE_FILENAME = 'memory-archive.md';
 const DREAM_STATE_FILENAME = 'dream-state.json';
+const DREAM_PROPOSAL_FILENAME = 'dream-proposal.json';
 const DREAM_BACKUPS_DIR_NAME = 'dream-backups';
 const MAX_DREAM_BACKUPS = 5;
 const MEMORY_ARCHIVE_HINT_LINE = '> 更早的长期记忆已自动归档至 .bot/knowledge/memory-archive.md，对话时按语义自动召回。';
@@ -252,6 +255,10 @@ function getKnowledgeDirPath(projectPath: string): string {
 
 function getBotDreamStateFilePath(projectPath: string): string {
   return checkedDreamPath(projectPath, BOT_DIR_NAME, DREAM_STATE_FILENAME);
+}
+
+function getBotDreamProposalFilePath(projectPath: string): string {
+  return checkedDreamPath(projectPath, BOT_DIR_NAME, DREAM_PROPOSAL_FILENAME);
 }
 
 function getBotDreamBackupsDirPath(projectPath: string): string {
@@ -938,7 +945,7 @@ function parseWorkingStateMarkdown(raw: string): BotWorkingState {
 export const botWorkspaceStore = {
   /** Validate roots before Dream reconciles ledger data or reads workspace content. */
   assertDreamPaths(projectPath: string): void {
-    for (const file of [AGENTS_FILENAME, MEMORY_FILENAME, LEDGER_FILENAME, 'index.db', EPISODES_DIR_NAME, DREAM_STATE_FILENAME, DREAM_BACKUPS_DIR_NAME]) {
+    for (const file of [AGENTS_FILENAME, MEMORY_FILENAME, LEDGER_FILENAME, 'index.db', EPISODES_DIR_NAME, DREAM_STATE_FILENAME, DREAM_PROPOSAL_FILENAME, DREAM_BACKUPS_DIR_NAME]) {
       checkedDreamPath(projectPath, BOT_DIR_NAME, file);
     }
     checkedDreamPath(projectPath, BOT_DIR_NAME, KNOWLEDGE_DIR_NAME, MEMORY_ARCHIVE_FILENAME);
@@ -2195,7 +2202,11 @@ export const botWorkspaceStore = {
       const lastStatus = parsed.lastStatus === 'completed'
         || parsed.lastStatus === 'skipped'
         || parsed.lastStatus === 'failed'
+        || parsed.lastStatus === 'pending_review'
         ? parsed.lastStatus
+        : null;
+      const pendingProposal = parsed.pendingProposal && typeof parsed.pendingProposal === 'object' && !Array.isArray(parsed.pendingProposal)
+        ? (parsed.pendingProposal as BotDreamProposalSummary)
         : null;
       const pendingDeleteSlugs = Array.isArray(parsed.pendingDeleteSlugs)
         ? parsed.pendingDeleteSlugs
@@ -2219,6 +2230,7 @@ export const botWorkspaceStore = {
         lastBackupDir: typeof parsed.lastBackupDir === 'string' ? parsed.lastBackupDir : null,
         lastStatus,
         lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
+        ...(pendingProposal ? { pendingProposal } : {}),
         ...(pendingDeleteSlugs.length > 0 ? { pendingDeleteSlugs } : {}),
       };
     } catch (error) {
@@ -2237,15 +2249,68 @@ export const botWorkspaceStore = {
     atomicWriteUtf8(getBotDreamStateFilePath(projectPath), `${JSON.stringify(state, null, 2)}\n`);
   },
 
+  /** Reads pending high-risk dream proposal from `<projectPath>/.bot/dream-proposal.json`. */
+  readDreamProposal(projectPath: string): BotDreamProposal | null {
+    if (!isExistingDirectory(projectPath)) {
+      return null;
+    }
+    const proposalPath = getBotDreamProposalFilePath(projectPath);
+    if (!fs.existsSync(proposalPath)) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(proposalPath, 'utf8')) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return null;
+      }
+      const record = parsed as Partial<BotDreamProposal>;
+      if (typeof record.proposalId !== 'string' || !record.proposalId || !record.plan || typeof record.plan !== 'object') {
+        return null;
+      }
+      return record as BotDreamProposal;
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Failed to read .bot/dream-proposal.json:', {
+        proposalPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  },
+
+  /** Atomically writes a pending high-risk dream proposal to `<projectPath>/.bot/dream-proposal.json`. */
+  writeDreamProposal(projectPath: string, proposal: BotDreamProposal): void {
+    if (!isExistingDirectory(projectPath)) {
+      return;
+    }
+    ensureGitExcludeForBotDir(projectPath);
+    atomicWriteUtf8(getBotDreamProposalFilePath(projectPath), `${JSON.stringify(proposal, null, 2)}\n`);
+  },
+
+  /** Removes `<projectPath>/.bot/dream-proposal.json` if present. */
+  deleteDreamProposal(projectPath: string): void {
+    if (!isExistingDirectory(projectPath)) {
+      return;
+    }
+    const proposalPath = getBotDreamProposalFilePath(projectPath);
+    try {
+      fs.unlinkSync(proposalPath);
+    } catch (error) {
+      if (getErrorCode(error) !== 'ENOENT') {
+        throw error;
+      }
+    }
+  },
+
   /**
    * Creates a rolling pre-mutation snapshot under `<projectPath>/.bot/dream-backups/<stamp>/`
-   * containing `MEMORY.md` and any existing knowledge notes about to be updated/deleted,
-   * pruning older backup directories beyond `MAX_DREAM_BACKUPS` (5).
+   * containing `MEMORY.md`, any existing knowledge notes about to be updated/deleted, and
+   * any episode logs about to be cleaned, pruning older backup directories beyond `MAX_DREAM_BACKUPS` (5).
    */
   createDreamBackup(
     projectPath: string,
     targetKnowledgeSlugs: readonly string[],
     now: Date = new Date(),
+    targetEpisodeDateKeys: readonly string[] = [],
   ): string | null {
     if (!isExistingDirectory(projectPath)) {
       return null;
@@ -2282,6 +2347,29 @@ export const botWorkspaceStore = {
             createdKnowledgeDir = true;
           }
           fs.copyFileSync(src, path.join(backupKnowledgeDir, `${slug}.md`));
+        }
+      }
+    }
+
+    const uniqueEpisodeKeys = Array.from(new Set(targetEpisodeDateKeys)).filter(isRealEpisodeDateKey);
+    if (uniqueEpisodeKeys.length > 0) {
+      const episodesDir = getBotEpisodesDirPath(projectPath);
+      if (fs.existsSync(episodesDir)) {
+        const backupEpisodesDir = path.join(backupDir, EPISODES_DIR_NAME);
+        let createdEpisodesDir = false;
+        for (const dateKey of uniqueEpisodeKeys) {
+          const src = getBotEpisodeFilePath(projectPath, dateKey);
+          if (fs.existsSync(src)) {
+            const epStat = fs.lstatSync(src);
+            if (!epStat.isFile() || epStat.isSymbolicLink()) {
+              continue;
+            }
+            if (!createdEpisodesDir) {
+              fs.mkdirSync(backupEpisodesDir, { recursive: true });
+              createdEpisodesDir = true;
+            }
+            fs.copyFileSync(src, path.join(backupEpisodesDir, `${dateKey}.md`));
+          }
         }
       }
     }

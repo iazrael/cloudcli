@@ -114,6 +114,14 @@ const invalidateMemoryBodySchema = z.object({
   opId: z.string().min(1).max(200).optional(),
 }).strict();
 
+const undoMemoryOpBodySchema = z.object({
+  undoOpId: z.string().min(1).max(200).optional(),
+}).strict();
+
+const dreamProposalActionBodySchema = z.object({
+  proposalId: z.string().min(1).max(200),
+}).strict();
+
 const updateEmbeddingSettingsBodySchema = z.object({
   enabled: z.boolean(),
   endpointUrl: z.string().max(2048),
@@ -568,6 +576,58 @@ export function createBotsRouter(options: {
       const botId = readRequiredParam(req.params.botId, 'botId');
       const result = await dreamService.runDream(botId, { trigger: 'manual' });
       res.json(createApiSuccessResponse({ result }));
+    }),
+  );
+
+  router.post(
+    '/:botId/memory/dream/proposal/apply',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const body = parseBody(dreamProposalActionBodySchema, req.body);
+      if (!dreamService.applyDreamProposal) {
+        throw new AppError('Dream proposal confirmation is unavailable.', {
+          code: 'BOT_DREAM_PROPOSAL_UNAVAILABLE',
+          statusCode: 501,
+        });
+      }
+      const result = await dreamService.applyDreamProposal(botId, body.proposalId);
+      res.json(createApiSuccessResponse({ result }));
+    }),
+  );
+
+  router.post(
+    '/:botId/memory/dream/proposal/dismiss',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const body = parseBody(dreamProposalActionBodySchema, req.body);
+      if (!dreamService.dismissDreamProposal) {
+        throw new AppError('Dream proposal dismissal is unavailable.', {
+          code: 'BOT_DREAM_PROPOSAL_UNAVAILABLE',
+          statusCode: 501,
+        });
+      }
+      const result = await dreamService.dismissDreamProposal(botId, body.proposalId);
+      res.json(createApiSuccessResponse(result));
+    }),
+  );
+
+  router.post(
+    '/:botId/memory/ops/:opId/undo',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const opId = readRequiredParam(req.params.opId, 'opId');
+      const body = parseBody(undoMemoryOpBodySchema, req.body);
+      const userId = (req as Request & { user?: { id?: number } }).user?.id;
+      const result = await botsService.undoBotMemoryOp(
+        botId,
+        opId,
+        {
+          undoOpId: body.undoOpId,
+          principal: typeof userId === 'number' ? `user:${userId}` : 'user:unknown',
+        },
+        memoryManager,
+      );
+      res.json(createApiSuccessResponse(result));
     }),
   );
 

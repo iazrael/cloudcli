@@ -16,7 +16,9 @@ import type {
   BotActivityEntry,
   BotActivityListResponse,
   BotActivityStatus,
+  BotActivitySummary,
   BotActivityType,
+  BotActivityUsage,
 } from '@/shared/types.js';
 import { atomicWriteUtf8 } from '@/shared/index.js';
 import { AppError, isExistingDirectory } from '@/shared/utils.js';
@@ -39,9 +41,74 @@ const VALID_TYPES: ReadonlySet<string> = new Set([
   'dream',
   'consolidation',
   'agenda_check',
+  'title_generation',
   'archive',
   'scheduled_job',
 ]);
+
+const SUMMARY_WINDOW_DAYS = 7;
+
+function readNonNegativeFinite(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function sanitizeActivityUsage(raw: unknown): BotActivityUsage | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const source = raw as Record<string, unknown>;
+  const inputTokens = readNonNegativeFinite(source.inputTokens);
+  const outputTokens = readNonNegativeFinite(source.outputTokens);
+  const cacheReadTokens = readNonNegativeFinite(source.cacheReadTokens);
+  const totalTokens = readNonNegativeFinite(source.totalTokens);
+  const costUsd = readNonNegativeFinite(source.costUsd);
+  if (
+    inputTokens === null
+    && outputTokens === null
+    && cacheReadTokens === null
+    && totalTokens === null
+    && costUsd === null
+  ) {
+    return null;
+  }
+  return {
+    ...(inputTokens !== null ? { inputTokens } : {}),
+    ...(outputTokens !== null ? { outputTokens } : {}),
+    ...(cacheReadTokens !== null ? { cacheReadTokens } : {}),
+    ...(totalTokens !== null ? { totalTokens } : {}),
+    ...(costUsd !== null ? { costUsd } : {}),
+  };
+}
+
+function buildActivitySummary(entries: BotActivityEntry[], nowMs = Date.now()): BotActivitySummary {
+  const cutoffMs = nowMs - SUMMARY_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+  const byType: BotActivitySummary['byType'] = {};
+  let totalRuns = 0;
+  let totalTokens = 0;
+  let totalCostUsd = 0;
+  for (const entry of entries) {
+    if (entry.atMs < cutoffMs) {
+      continue;
+    }
+    const tokens = readNonNegativeFinite(entry.usage?.totalTokens) ?? 0;
+    const cost = readNonNegativeFinite(entry.usage?.costUsd) ?? 0;
+    totalRuns += 1;
+    totalTokens += tokens;
+    totalCostUsd += cost;
+    const bucket = byType[entry.type] ?? { runs: 0, totalTokens: 0, costUsd: 0 };
+    bucket.runs += 1;
+    bucket.totalTokens += tokens;
+    bucket.costUsd += cost;
+    byType[entry.type] = bucket;
+  }
+  return {
+    windowDays: SUMMARY_WINDOW_DAYS,
+    totalRuns,
+    totalTokens,
+    totalCostUsd,
+    byType,
+  };
+}
 
 const VALID_STATUSES: ReadonlySet<string> = new Set([
   'running',
@@ -122,6 +189,7 @@ function parseActivityLine(line: string): BotActivityEntry | null {
       summary: parsed.summary,
       sessionId: typeof parsed.sessionId === 'string' ? parsed.sessionId : null,
       error: typeof parsed.error === 'string' ? parsed.error : null,
+      usage: sanitizeActivityUsage(parsed.usage),
       details: sanitizeActivityDetails(parsed.details),
     };
   } catch {
@@ -206,6 +274,7 @@ export function appendBotActivity(
     summary: input.summary.trim().slice(0, 400),
     sessionId: input.sessionId ?? null,
     error: input.error ? input.error.trim().slice(0, 400) : null,
+    usage: sanitizeActivityUsage(input.usage),
     details: input.details ?? null,
   };
 
@@ -325,9 +394,10 @@ export function listBotActivities(
     || typeFilter.has('archive');
   const includeScheduled = !typeFilter || typeFilter.has('scheduled_job');
 
+  const workspaceEntries = readWorkspaceBotActivities(bot.projectPath);
   const merged: BotActivityEntry[] = [];
   if (includeWorkspace) {
-    merged.push(...readWorkspaceBotActivities(bot.projectPath));
+    merged.push(...workspaceEntries);
   }
   if (includeScheduled) {
     merged.push(...readBoundScheduledJobActivities(botId));
@@ -346,5 +416,6 @@ export function listBotActivities(
     entries,
     total: filtered.length,
     hasMore: offset + entries.length < filtered.length,
+    summary: buildActivitySummary(workspaceEntries),
   };
 }

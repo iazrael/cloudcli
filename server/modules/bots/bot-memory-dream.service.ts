@@ -16,7 +16,7 @@
  * Consumers: `bots-runtime.service.ts`, `bots.routes.ts`, and backend tests.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { z } from 'zod';
 
@@ -30,10 +30,14 @@ import type {
 import { scheduledJobsSettingsService } from '@/modules/scheduled-jobs/index.js';
 import { broadcastBotsChanged } from '@/modules/websocket/index.js';
 import type {
+  BotActivityUsage,
   BotConsolidationSettingsView,
   BotCoordinatorProvider,
   BotDreamLastRunStats,
   BotDreamPendingDeleteNote,
+  BotDreamProposal,
+  BotDreamProposalRiskReason,
+  BotDreamProposalSummary,
   BotDreamRunResult,
   BotDreamState,
   BotDreamTrigger,
@@ -595,13 +599,17 @@ export function parseAndGuardDreamPlan(
     retireRecordIds.push(id);
   }
 
-  // Fail-Closed guard: refuse plans that wipe out all active core memories when >= 3 existed.
+  // Fail-Closed guard: refuse plans that wipe out all active core memories (>= 3 existed)
+  // or drop >75% of active core memories when >= 4 existed.
   const activeCountBefore = bundle.memoryBullets.length;
   const totalRemovedOld = consumedReplaceIds.size + retireRecordIds.length;
   const projectedRemaining = Math.max(0, activeCountBefore - totalRemovedOld) + upsertFacts.length;
-  if (activeCountBefore >= 3 && projectedRemaining === 0) {
+  if (
+    (activeCountBefore >= 3 && projectedRemaining === 0)
+    || (activeCountBefore >= 4 && projectedRemaining < Math.ceil(activeCountBefore * 0.25))
+  ) {
     throw new AppError(
-      'Dreaming plan rejected by safety guard: cannot wipe all active core memories.',
+      'Dreaming plan rejected by safety guard: cannot wipe all active core memories or drop more than 75% of them.',
       { code: 'BOT_DREAM_SAFETY_REJECTED', statusCode: 422 },
     );
   }
@@ -833,7 +841,7 @@ export function createBotMemoryDreamService(
 
   const runDream = async (
     botId: string,
-    runOptions: { trigger?: BotDreamTrigger } = {},
+    runOptions: { trigger?: BotDreamTrigger; applyHighRisk?: boolean } = {},
   ): Promise<BotDreamRunResult> => {
     const trigger: BotDreamTrigger = runOptions.trigger ?? 'manual';
     const startedAt = now();
@@ -1011,6 +1019,7 @@ export function createBotMemoryDreamService(
         timeoutMs,
         signal: controller.signal,
       });
+      const promptUsage: BotActivityUsage | null = promptResult.usage ?? null;
 
       ensureActive();
 
@@ -1023,10 +1032,11 @@ export function createBotMemoryDreamService(
           status: 'skipped',
           trigger,
           atMs: now().getTime(),
-          durationMs: Math.max(0, now().getTime() - startedAtMs),
+          durationMs: promptResult.durationMs ?? Math.max(0, now().getTime() - startedAtMs),
           provider,
           model,
           summary,
+          usage: promptUsage,
           details: { reason },
         });
         return {
@@ -1079,6 +1089,86 @@ export function createBotMemoryDreamService(
       if (current.inputHash !== bundle.inputHash) {
         return skipAfterPrompt('workspace_changed_concurrently', '整理期间工作区内容已更新，跳过写入');
       }
+
+      const riskReasons = evaluateDreamRiskReasons(plan, bundle);
+      if (riskReasons.length > 0 && (trigger === 'auto' || !runOptions.applyHighRisk)) {
+        const proposalStats: BotDreamLastRunStats = {
+          coreUpserted: plan.upsertFacts.length,
+          coreRetired: plan.upsertFacts.reduce((sum, f) => sum + f.replacesRecordIds.length, 0) + plan.retireRecordIds.length,
+          knowledgeUpserted: plan.upsertKnowledgeNotes.length,
+          knowledgeDeleted: plan.deleteKnowledgeSlugs.length,
+          episodesCleaned: plan.cleanupEpisodeDateKeys.length,
+        };
+        const proposalSummary: BotDreamProposalSummary = {
+          proposalId: randomUUID(),
+          createdAtMs: startedAtMs,
+          trigger,
+          riskReasons,
+          summary: plan.summary,
+          stats: proposalStats,
+          deleteKnowledgeSlugs: [...plan.deleteKnowledgeSlugs],
+          cleanupEpisodeDateKeys: [...plan.cleanupEpisodeDateKeys],
+          upsertFactsPreview: plan.upsertFacts.map((fact) => fact.content.slice(0, 120)).slice(0, 6),
+        };
+        const fullProposal: BotDreamProposal = {
+          ...proposalSummary,
+          inputHash: bundle.inputHash,
+          memorySha256: bundle.memorySha256,
+          plan: {
+            skip: false,
+            summary: plan.summary,
+            upsertFacts: plan.upsertFacts,
+            retireRecordIds: plan.retireRecordIds,
+            upsertKnowledgeNotes: plan.upsertKnowledgeNotes,
+            deleteKnowledgeSlugs: plan.deleteKnowledgeSlugs,
+            cleanupEpisodeDateKeys: plan.cleanupEpisodeDateKeys,
+          },
+        };
+        botWorkspaceStore.writeDreamProposal(bot.projectPath, fullProposal);
+        botWorkspaceStore.writeDreamState(bot.projectPath, {
+          ...prevState,
+          lastDreamAtMs: startedAtMs,
+          lastTrigger: trigger,
+          lastInputHash: bundle.inputHash,
+          lastSummary: `高危变更待确认：${plan.summary}`,
+          lastStats: proposalStats,
+          lastStatus: 'pending_review',
+          lastError: null,
+          pendingProposal: proposalSummary,
+        });
+        appendBotActivity(bot.projectPath, {
+          botId,
+          type: 'dream',
+          status: 'skipped',
+          trigger,
+          atMs: now().getTime(),
+          durationMs: promptResult.durationMs ?? Math.max(0, now().getTime() - startedAtMs),
+          provider,
+          model,
+          summary: `梦境提案待确认：${plan.summary}`,
+          usage: promptUsage,
+          details: {
+            reason: 'pending_review',
+            proposalId: proposalSummary.proposalId,
+            riskReasons,
+            deletedNotes: plan.deleteKnowledgeSlugs,
+            cleanedEpisodes: plan.cleanupEpisodeDateKeys,
+          },
+        });
+        broadcastBotsChanged(botId, 'dream_proposal_pending');
+        return {
+          status: 'pending_review',
+          botId,
+          trigger,
+          summary: plan.summary,
+          stats: proposalStats,
+          backupDir: null,
+          proposal: proposalSummary,
+          reason: 'pending_review',
+          ranAtMs: startedAtMs,
+        };
+      }
+
       for (const note of plan.upsertKnowledgeNotes) {
         if (!bundle.knowledgeNotes.some((entry) => entry.slug === note.slug)) {
           botWorkspaceStore.assertNewDreamNote(bot.projectPath, note.slug);
@@ -1089,6 +1179,7 @@ export function createBotMemoryDreamService(
         bot.projectPath,
         affectedSlugs,
         startedAt,
+        plan.cleanupEpisodeDateKeys,
       );
 
       // Publish destinations before writing references, defer deletions until replacements succeed.
@@ -1126,6 +1217,9 @@ export function createBotMemoryDreamService(
           content: fact.content,
           importance: fact.importance,
           tags: ['dream-consolidated', 'dream'],
+          sourceType: 'dream',
+          principal: 'system:dream',
+          trustLevel: 'inferred',
           evidenceNote: `梦境整理 (${trigger}): ${plan.summary}`,
           ...(primaryReplaceId ? { supersedesRecordId: primaryReplaceId } : {}),
           rejectNearDuplicates: true,
@@ -1146,6 +1240,9 @@ export function createBotMemoryDreamService(
             signal: controller.signal,
             botId,
             targetRecordId: extraId,
+            sourceType: 'dream',
+            principal: 'system:dream',
+            trustLevel: 'inferred',
             opId: `dream:${botId}:${runStamp}:merge-retire:${extraId}`,
           });
           ensureActive();
@@ -1164,6 +1261,9 @@ export function createBotMemoryDreamService(
           signal: controller.signal,
           botId,
           targetRecordId: retireId,
+          sourceType: 'dream',
+          principal: 'system:dream',
+          trustLevel: 'inferred',
           opId: `dream:${botId}:${runStamp}:retire:${retireId}`,
         });
         ensureActive();
@@ -1210,6 +1310,7 @@ export function createBotMemoryDreamService(
       ensureActive();
 
       // 6. Recompute post-dream input hash & persist dream-state.json.
+      botWorkspaceStore.deleteDreamProposal(bot.projectPath);
       const postBundle = collectDreamInputs(bot, now());
       lastFailureAtMsByBot.delete(botId);
       const nextState: BotDreamState = {
@@ -1221,6 +1322,7 @@ export function createBotMemoryDreamService(
         lastBackupDir: backupDir,
         lastStatus: 'completed',
         lastError: null,
+        pendingProposal: null,
       };
       botWorkspaceStore.writeDreamState(bot.projectPath, nextState);
       appendBotActivity(bot.projectPath, {
@@ -1229,10 +1331,11 @@ export function createBotMemoryDreamService(
         status: 'completed',
         trigger,
         atMs: now().getTime(),
-        durationMs: Math.max(0, now().getTime() - startedAtMs),
+        durationMs: promptResult.durationMs ?? Math.max(0, now().getTime() - startedAtMs),
         provider,
         model,
         summary: plan.summary,
+        usage: promptUsage,
         details: {
           stats,
           backupDir,
@@ -1453,6 +1556,213 @@ export function createBotMemoryDreamService(
     inFlightByBot.clear();
   };
 
+  const evaluateDreamRiskReasons = (
+    plan: SanitizedDreamPlan,
+    bundle: DreamInputBundle,
+  ): BotDreamProposalRiskReason[] => {
+    const reasons: BotDreamProposalRiskReason[] = [];
+    if (plan.deleteKnowledgeSlugs.length > 0) {
+      reasons.push('delete_knowledge_notes');
+    }
+    const replacedIds = new Set<string>();
+    for (const fact of plan.upsertFacts) {
+      for (const id of fact.replacesRecordIds) {
+        replacedIds.add(id);
+      }
+    }
+    const totalRemoved = replacedIds.size + plan.retireRecordIds.length;
+    if (
+      (bundle.memoryBullets.length >= 4 && totalRemoved / bundle.memoryBullets.length > 0.4)
+      || plan.retireRecordIds.length >= 3
+    ) {
+      reasons.push('high_core_churn');
+    }
+    const nonEmptyCleaned = plan.cleanupEpisodeDateKeys.filter((key) => {
+      const ep = bundle.episodeFiles.find((entry) => entry.dateKey === key);
+      return Boolean(ep && ep.content.trim().length > 0);
+    });
+    if (nonEmptyCleaned.length >= 3) {
+      reasons.push('bulk_episode_cleanup');
+    }
+    return reasons;
+  };
+
+  const applyDreamProposal = async (botId: string, proposalId: string): Promise<BotDreamRunResult> => {
+    const bot = botsService.getBotById(botId);
+    if (!bot || bot.status !== 'active') {
+      throw new AppError('Bot does not exist or is not active.', { code: 'BOT_INACTIVE', statusCode: 404 });
+    }
+    botWorkspaceStore.assertDreamPaths(bot.projectPath);
+    const proposal = botWorkspaceStore.readDreamProposal(bot.projectPath);
+    if (!proposal || proposal.proposalId !== proposalId) {
+      throw new AppError('Dream proposal not found.', { code: 'BOT_DREAM_PROPOSAL_NOT_FOUND', statusCode: 404 });
+    }
+    const startedAt = now();
+    const startedAtMs = startedAt.getTime();
+    const currentBundle = collectDreamInputs(bot, startedAt);
+    if (currentBundle.memorySha256 !== proposal.memorySha256 || currentBundle.inputHash !== proposal.inputHash) {
+      throw new AppError(
+        'Workspace changed since this dream proposal was created; please run dreaming again.',
+        { code: 'BOT_DREAM_PROPOSAL_STALE', statusCode: 409 },
+      );
+    }
+
+    const plan = proposal.plan;
+    const stats: BotDreamLastRunStats = { ...EMPTY_STATS };
+    const affectedSlugs = [
+      ...plan.upsertKnowledgeNotes.map((note) => note.slug),
+      ...plan.deleteKnowledgeSlugs,
+    ];
+    const backupDir = botWorkspaceStore.createDreamBackup(
+      bot.projectPath,
+      affectedSlugs,
+      startedAt,
+      plan.cleanupEpisodeDateKeys,
+    );
+
+    for (const note of plan.upsertKnowledgeNotes) {
+      botWorkspaceStore.writeKnowledgeNote(bot.projectPath, note.slug, note.content);
+      stats.knowledgeUpserted += 1;
+    }
+
+    const alreadyRetired = new Set<string>();
+    for (let i = 0; i < plan.upsertFacts.length; i += 1) {
+      const fact = plan.upsertFacts[i]!;
+      const primaryReplaceId = fact.replacesRecordIds[0];
+      await memoryManager.retain({
+        botId,
+        opId: `dream-proposal:${proposalId}:upsert:${i}`,
+        tier: 'semantic',
+        category: fact.category,
+        content: fact.content,
+        importance: fact.importance,
+        tags: ['dream-consolidated', 'dream'],
+        sourceType: 'dream',
+        principal: 'user:proposal-apply',
+        trustLevel: 'verified',
+        evidenceNote: `确认梦境提案: ${plan.summary}`,
+        ...(primaryReplaceId ? { supersedesRecordId: primaryReplaceId } : {}),
+        rejectNearDuplicates: true,
+        ignoreDuplicateRecordIds: fact.replacesRecordIds,
+        personaText: currentBundle.personaText,
+      });
+      stats.coreUpserted += 1;
+      if (primaryReplaceId) {
+        alreadyRetired.add(primaryReplaceId);
+        stats.coreRetired += 1;
+      }
+      for (const extraId of fact.replacesRecordIds.slice(1)) {
+        if (alreadyRetired.has(extraId)) continue;
+        const inv = await memoryManager.invalidate({
+          botId,
+          targetRecordId: extraId,
+          sourceType: 'dream',
+          principal: 'user:proposal-apply',
+          trustLevel: 'verified',
+          opId: `dream-proposal:${proposalId}:merge-retire:${extraId}`,
+        });
+        alreadyRetired.add(extraId);
+        if (!inv.deduplicated) stats.coreRetired += 1;
+      }
+    }
+    for (const retireId of plan.retireRecordIds) {
+      if (alreadyRetired.has(retireId)) continue;
+      const inv = await memoryManager.invalidate({
+        botId,
+        targetRecordId: retireId,
+        sourceType: 'dream',
+        principal: 'user:proposal-apply',
+        trustLevel: 'verified',
+        opId: `dream-proposal:${proposalId}:retire:${retireId}`,
+      });
+      alreadyRetired.add(retireId);
+      if (!inv.deduplicated) stats.coreRetired += 1;
+    }
+    for (const slug of plan.deleteKnowledgeSlugs) {
+      if (botWorkspaceStore.deleteKnowledgeNote(bot.projectPath, slug)) {
+        stats.knowledgeDeleted += 1;
+      }
+    }
+    for (const dateKey of plan.cleanupEpisodeDateKeys) {
+      if (botWorkspaceStore.deleteEpisodeFile(bot.projectPath, dateKey)) {
+        stats.episodesCleaned += 1;
+      }
+    }
+
+    await memoryManager.syncFromCursor(botId);
+    await memoryManager.syncWorkspaceIndex(botId);
+    botWorkspaceStore.deleteDreamProposal(bot.projectPath);
+
+    const postBundle = collectDreamInputs(bot, now());
+    const nextState: BotDreamState = {
+      lastDreamAtMs: startedAtMs,
+      lastTrigger: proposal.trigger,
+      lastInputHash: postBundle.inputHash,
+      lastSummary: plan.summary,
+      lastStats: stats,
+      lastBackupDir: backupDir,
+      lastStatus: 'completed',
+      lastError: null,
+      pendingProposal: null,
+    };
+    botWorkspaceStore.writeDreamState(bot.projectPath, nextState);
+    appendBotActivity(bot.projectPath, {
+      botId,
+      type: 'dream',
+      status: 'completed',
+      trigger: 'manual',
+      atMs: now().getTime(),
+      durationMs: Math.max(0, now().getTime() - startedAtMs),
+      summary: `已确认应用梦境提案：${plan.summary}`,
+      details: {
+        stats,
+        backupDir,
+        proposalId,
+        upsertedNotes: plan.upsertKnowledgeNotes.map((n) => n.slug),
+        deletedNotes: plan.deleteKnowledgeSlugs,
+        cleanedEpisodes: plan.cleanupEpisodeDateKeys,
+      },
+    });
+    broadcastBotsChanged(botId, 'dream_proposal_applied');
+    return {
+      status: 'completed',
+      botId,
+      trigger: 'manual',
+      summary: plan.summary,
+      stats,
+      backupDir,
+      ranAtMs: startedAtMs,
+    };
+  };
+
+  const dismissDreamProposal = async (
+    botId: string,
+    proposalId: string,
+  ): Promise<{ dismissed: boolean; dreamState: BotDreamState }> => {
+    const bot = botsService.getBotById(botId);
+    if (!bot || bot.status !== 'active') {
+      throw new AppError('Bot does not exist or is not active.', { code: 'BOT_INACTIVE', statusCode: 404 });
+    }
+    botWorkspaceStore.assertDreamPaths(bot.projectPath);
+    const proposal = botWorkspaceStore.readDreamProposal(bot.projectPath);
+    if (!proposal || proposal.proposalId !== proposalId) {
+      throw new AppError('Dream proposal not found.', { code: 'BOT_DREAM_PROPOSAL_NOT_FOUND', statusCode: 404 });
+    }
+    botWorkspaceStore.deleteDreamProposal(bot.projectPath);
+    const prevState = botWorkspaceStore.readDreamState(bot.projectPath);
+    const nextState: BotDreamState = {
+      ...prevState,
+      lastInputHash: proposal.inputHash,
+      lastSummary: `已驳回高危梦境提案：${proposal.summary}`,
+      lastStatus: 'skipped',
+      lastError: null,
+      pendingProposal: null,
+    };
+    botWorkspaceStore.writeDreamState(bot.projectPath, nextState);
+    broadcastBotsChanged(botId, 'dream_proposal_dismissed');
+    return { dismissed: true, dreamState: nextState };
+  };
+
   return {
     noteBotActivity,
     preempt,
@@ -1460,6 +1770,8 @@ export function createBotMemoryDreamService(
     listKnowledge,
     getKnowledgeNote,
     runDream,
+    applyDreamProposal,
+    dismissDreamProposal,
     pollScheduledDreams,
     shutdown,
   };

@@ -839,9 +839,43 @@ export const botsService = {
       botId,
       targetRecordId: trimmedRecordId,
       opId: options.opId,
+      sourceType: 'user_direct',
+      trustLevel: 'verified',
     });
     broadcastBotsChanged(botId, 'memory_invalidated');
     return invalidated;
+  },
+
+  /**
+   * Reverts a previously committed memory ledger operation (`POST /api/bots/:botId/memory/ops/:opId/undo`).
+   */
+  async undoBotMemoryOp(
+    botId: string,
+    targetOpId: string,
+    options: { undoOpId?: string; principal?: string } = {},
+    memoryManager: BotMemoryManager = botMemoryManager,
+  ) {
+    const existing = botsDb.getById(botId);
+    if (!existing) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    if (existing.status !== 'active') {
+      throw new AppError(`Bot "${existing.name}" is ${existing.status} and memory records are read-only.`, {
+        code: 'BOT_INACTIVE',
+        statusCode: 409,
+      });
+    }
+    const result = await memoryManager.undoOp({
+      botId,
+      targetOpId,
+      undoOpId: options.undoOpId,
+      principal: options.principal,
+    });
+    broadcastBotsChanged(botId, 'memory_undo');
+    return result;
   },
 
   /**
