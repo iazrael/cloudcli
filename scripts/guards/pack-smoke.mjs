@@ -81,11 +81,16 @@ try {
   let sha;
   if (values.report) {
     const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+    assert.equal(git('status', '--porcelain'), '', 'use a clean disposable checkout for evidence');
     sha = git('rev-parse', 'HEAD');
+    // dist/build-info.json only identifies the frontend. Never attest an already
+    // existing backend directory: run the repository's full clean/promote build.
+    npm(['run', 'build'], root, true);
+    assert.equal(git('rev-parse', 'HEAD'), sha, 'checkout changed during build');
     const build = await json(path.join(root, 'dist/build-info.json'));
     assert.equal(build.commit, sha, 'rebuild at the revision being measured');
     assert.equal(build.dirty, false, 'clean builds only for A/B evidence');
-    assert.equal(git('status', '--porcelain', '--untracked-files=no'), '', 'uncommitted tracked edits');
+    assert.equal(git('status', '--porcelain'), '', 'working tree changed during build');
   }
   const [tar] = JSON.parse(npm(['pack', '--ignore-scripts', '--json', '--pack-destination', tmp], root));
   assert.equal(tar.name, pkg.name);
