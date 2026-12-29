@@ -16,9 +16,9 @@ env:
   HUSKY: 0
   ELECTRON_SKIP_BINARY_DOWNLOAD: 1
   PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
-  BASE_SHA: 1608dba010239ff72a5b1c09f3789447dba2779b
-  GUARD_SHA: 0e3a7846880108386bc2ae0ac62960d81143683d
-  FIXTURE_SHA: 0e3a7846880108386bc2ae0ac62960d81143683d
+  BASE_SHA: affd43c5a3b08f59d3dded27e35a0d2d70eabf9d
+  GUARD_SHA: 711929489c4a748619f9f916482f1ffab3a2f87a
+  FIXTURE_SHA: 711929489c4a748619f9f916482f1ffab3a2f87a
 
 jobs:
   evidence:
@@ -33,7 +33,7 @@ jobs:
         run: test "$EVENT_BASE_SHA" = "$BASE_SHA"
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
-          ref: 1608dba010239ff72a5b1c09f3789447dba2779b
+          ref: affd43c5a3b08f59d3dded27e35a0d2d70eabf9d
           path: base
           persist-credentials: false
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
