@@ -1,4 +1,4 @@
-import type { LLMProvider } from '@/shared/types.js';
+import type { ActiveLLMProvider } from '@/shared/types.js';
 
 /**
  * Static provider capability catalog: the declaration point for everything
@@ -81,18 +81,6 @@ export const PROVIDER_CATALOG = {
     supportsCompaction: true,
     supportsNativeScheduling: true,
   },
-  cursor: {
-    permissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
-    defaultPermissionMode: 'default',
-    defaultModel: 'auto',
-    supportsImages: true,
-    supportsFiles: true,
-    supportsAbort: true,
-    supportsEffort: false,
-    effortLevels: [],
-    supportsCompaction: false,
-    supportsNativeScheduling: false,
-  },
   codex: {
     permissionModes: ['default', 'acceptEdits', 'bypassPermissions'],
     defaultPermissionMode: 'default',
@@ -154,4 +142,4 @@ export const PROVIDER_CATALOG = {
     supportsCompaction: true,
     supportsNativeScheduling: false,
   },
-} as const satisfies Readonly<Record<LLMProvider, ProviderCatalogEntry>>;
+} as const satisfies Readonly<Record<ActiveLLMProvider, ProviderCatalogEntry>>;

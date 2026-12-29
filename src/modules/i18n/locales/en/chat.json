@@ -1,4 +1,10 @@
 {
+  "retired": {
+    "historyUnavailable": "Could not read this Cursor transcript. Check that its original history file is available.",
+    "history": "Cursor Agent is retired. This conversation is read-only.",
+    "selection": "Cursor Agent is retired. Choose a different model to start a new chat.",
+    "task": "Cursor Agent retired · Cannot run"
+  },
   "imageLoad": {
     "unauthorized": "Sign in again to load this image.",
     "forbidden": "This image is outside the readable directories or access was denied.",
@@ -357,7 +363,6 @@
     },
     "readyPrompt": {
       "claude": "Ready to use Claude with {{model}}. Start typing your message below.",
-      "cursor": "Ready to use Cursor with {{model}}. Start typing your message below.",
       "codex": "Ready to use Codex with {{model}}. Start typing your message below.",
       "opencode": "Ready to use OpenCode with {{model}}. Start typing your message below.",
       "default": "Select a provider above to begin"

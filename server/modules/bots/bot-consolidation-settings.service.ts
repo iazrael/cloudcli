@@ -10,6 +10,7 @@
  * Consumers: `bot-agent-extractor.service.ts`, `bots.routes.ts`, and backend tests.
  */
 
+import { assertProviderNotRetired, isRetiredProvider } from '@/shared/index.js';
 import { appConfigDb } from '@/modules/database/index.js';
 import type {
   BotConsolidationEngineMode,
@@ -65,6 +66,9 @@ function readStoredSettings(): StoredConsolidationSettings | null {
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (parsed?.mode === 'bot_default') return { ...DEFAULT_SETTINGS };
+    // The old id is not an active coordinator. Never reinterpret an explicitly retired
+    // override as permission to send a background job to the Bot's default provider.
+    if (parsed?.mode === 'custom' && isRetiredProvider(parsed.provider)) assertProviderNotRetired(parsed.provider);
     if (parsed?.mode !== 'custom' || !isCoordinatorProvider(parsed.provider)) {
       console.warn('[BotConsolidation] Invalid engine settings, using Bot defaults.');
       return null;
@@ -75,7 +79,8 @@ function readStoredSettings(): StoredConsolidationSettings | null {
       model: normalizeOptionalString(parsed.model),
       effort: normalizeOptionalString(parsed.effort),
     };
-  } catch {
+  } catch (error) {
+    if (getErrorCode(error) === 'PROVIDER_RETIRED') throw error;
     console.warn('[BotConsolidation] Invalid settings JSON, using Bot defaults.');
     return null;
   }
@@ -101,6 +106,7 @@ export function updateBotConsolidationSettings(
     return { ...DEFAULT_SETTINGS };
   }
 
+  assertProviderNotRetired(input.provider);
   if (!isCoordinatorProvider(input.provider)) {
     throw new AppError(`A valid provider (${BOT_COORDINATOR_PROVIDERS.join(', ')}) is required in custom mode.`, {
       code: 'INVALID_BOT_CONSOLIDATION_SETTINGS',

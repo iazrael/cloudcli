@@ -265,7 +265,6 @@ describe('BotMemorySettingsTab', () => {
         codex: installedAuth,
         zcode: installedAuth,
         antigravity: installedAuth,
-        cursor: uninstalledAuth,
         opencode: uninstalledAuth,
       },
       refreshProviderAuthStatuses: async () => undefined,

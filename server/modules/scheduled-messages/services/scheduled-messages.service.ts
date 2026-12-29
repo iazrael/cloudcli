@@ -1,3 +1,4 @@
+import { assertProviderNotRetired } from '@/shared/index.js';
 import { scheduledMessagesDb, sessionsDb } from '@/modules/database/index.js';
 import type { ScheduledMessageRow, ScheduledMessageWithContextRow } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
@@ -100,12 +101,15 @@ export const scheduledMessagesService = {
       });
     }
 
-    if (!sessionsDb.getSessionById(input.sessionId)) {
+    const session = sessionsDb.getSessionById(input.sessionId);
+    if (!session) {
       throw new AppError(`Session "${input.sessionId}" was not found.`, {
         code: 'SESSION_NOT_FOUND',
         statusCode: 404,
       });
     }
+
+    assertProviderNotRetired(session.provider);
 
     const scheduled = toScheduledMessage(scheduledMessagesDb.create({
       userId: input.userId,

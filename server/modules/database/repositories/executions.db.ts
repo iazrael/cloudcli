@@ -26,6 +26,14 @@ type ExecutionBatchRow = {
   sealed_at: string | null;
 };
 
+// A queued/leased event can outlive an upgrade. Leave historical rows on
+// disk but do not claim, coalesce or recover them into new agent turns.
+const RUNNABLE_CALLBACK = `NOT EXISTS (
+  SELECT 1 FROM sessions s WHERE s.session_id = execution_callbacks.coordinator_session_id AND s.provider = 'cursor'
+) AND NOT EXISTS (
+  SELECT 1 FROM execution_tasks t WHERE t.task_id = execution_callbacks.task_id AND t.provider = 'cursor'
+)`;
+
 const TERMINAL_STATES = new Set<ExecutionTaskState>(['succeeded', 'failed', 'cancelled', 'interrupted']);
 
 export function isExecutionTerminalState(state: ExecutionTaskState): boolean {
@@ -578,8 +586,8 @@ export const executionsDb = {
     const db = getConnection();
     return db.prepare(
       `SELECT * FROM execution_callbacks
-       WHERE (status = 'pending' AND created_at <= ?)
-          OR (status = 'claimed' AND lease_expires_at_ms IS NOT NULL AND lease_expires_at_ms <= ?)
+       WHERE ${RUNNABLE_CALLBACK} AND ((status = 'pending' AND created_at <= ?)
+          OR (status = 'claimed' AND lease_expires_at_ms IS NOT NULL AND lease_expires_at_ms <= ?))
        ORDER BY created_at ASC`,
     ).all(debounceCutoffIso, nowMs) as ExecutionCallbackRow[];
   },
@@ -594,7 +602,7 @@ export const executionsDb = {
     const tx = db.transaction(() => {
       const rows = db.prepare(
         `SELECT * FROM execution_callbacks
-         WHERE coordinator_session_id = ? AND status = 'pending'
+         WHERE coordinator_session_id = ? AND status = 'pending' AND ${RUNNABLE_CALLBACK}
          ORDER BY created_at ASC`,
       ).all(coordinatorSessionId) as ExecutionCallbackRow[];
       if (rows.length === 0) return [];
@@ -669,9 +677,11 @@ export const executionsDb = {
     let interruptedTasks = 0;
     let callbacksMarkedNeedsReview = 0;
     let callbacksRequeued = 0;
+    const retiredCoordinator = db.prepare("SELECT 1 FROM sessions WHERE session_id = ? AND provider = 'cursor'");
+
 
     const tx = db.transaction(() => {
-      const queuedTasks = db.prepare("SELECT * FROM execution_tasks WHERE state = 'queued'").all() as ExecutionTaskRow[];
+      const queuedTasks = db.prepare("SELECT * FROM execution_tasks WHERE state = 'queued' AND provider != 'cursor'").all() as ExecutionTaskRow[];
       for (const task of queuedTasks) {
         db.prepare(
           `UPDATE execution_tasks
@@ -685,7 +695,7 @@ export const executionsDb = {
              WHERE run_id = ?`,
           ).run(now, task.current_run_id);
         }
-        if (task.coordinator_session_id && task.notify_mode === 'each') {
+        if (task.coordinator_session_id && task.notify_mode === 'each' && !retiredCoordinator.get(task.coordinator_session_id)) {
           this.insertCallback({
             callback_id: createCallbackId(),
             task_id: task.task_id,
@@ -713,7 +723,7 @@ export const executionsDb = {
       }
 
       const activeTasks = db.prepare(
-        "SELECT * FROM execution_tasks WHERE state IN ('preparing', 'running', 'waiting_approval')",
+        "SELECT * FROM execution_tasks WHERE state IN ('preparing', 'running', 'waiting_approval') AND provider != 'cursor'",
       ).all() as ExecutionTaskRow[];
       for (const task of activeTasks) {
         const message = '执行服务重启，无法确认原执行已停止；请核对引擎与工作树现场';
@@ -729,7 +739,7 @@ export const executionsDb = {
              WHERE run_id = ?`,
           ).run(message, now, task.current_run_id);
         }
-        if (task.coordinator_session_id && task.notify_mode === 'each') {
+        if (task.coordinator_session_id && task.notify_mode === 'each' && !retiredCoordinator.get(task.coordinator_session_id)) {
           this.insertCallback({
             callback_id: createCallbackId(),
             task_id: task.task_id,
@@ -760,13 +770,13 @@ export const executionsDb = {
         `UPDATE execution_callbacks
          SET status = 'needs_review', lease_owner = NULL, lease_expires_at_ms = NULL,
              last_error = '执行服务在投递过程中重启，请人工核对总控会话后决定重投或忽略', updated_at = ?
-         WHERE status = 'sending'`,
+         WHERE status = 'sending' AND ${RUNNABLE_CALLBACK}`,
       ).run(now).changes;
 
       callbacksRequeued = db.prepare(
         `UPDATE execution_callbacks
          SET status = 'pending', lease_owner = NULL, lease_expires_at_ms = NULL, updated_at = ?
-         WHERE status = 'claimed'`,
+         WHERE status = 'claimed' AND ${RUNNABLE_CALLBACK}`,
       ).run(now).changes;
     });
 

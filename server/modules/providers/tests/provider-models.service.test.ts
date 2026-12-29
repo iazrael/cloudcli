@@ -5,6 +5,7 @@ import { createProviderModelsService } from '@/modules/providers/services/provid
 import type {
   CustomProviderModelInput,
   CustomProviderModelRecord,
+  ActiveLLMProvider,
   LLMProvider,
   ProviderCurrentActiveModel,
   ProviderModelsDefinition,
@@ -308,27 +309,27 @@ test('custom-models-only makes the first custom model the session fallback', asy
 
 test('custom-models-only keeps a provider-reported model that equals the built-in default', async () => {
   const { service } = createTestService({
-    sessions: createSessionStore({ 'external': null, 'recorded': 'cursor-default' }),
+    sessions: createSessionStore({ 'external': null, 'recorded': 'claude-default' }),
     // Upstream #1813: an adapter that flags the built-in default asserts the
     // session really runs on it, so the value counts as a provider answer
     // even while only custom models are listed. Unflagged answers keep the
     // fork's "default means no answer" semantics (the tests above).
-    activeModel: () => ({ model: 'cursor-default', isFallback: true }),
+    activeModel: () => ({ model: 'claude-default', isFallback: true }),
   });
-  await service.createCustomModel('cursor', { model: 'Gateway', id: 'gateway/custom' });
-  await service.setCustomModelsOnly('cursor', true);
+  await service.createCustomModel('claude', { model: 'Gateway', id: 'gateway/custom' });
+  await service.setCustomModelsOnly('claude', true);
 
-  const external = await service.resolveSessionModel('cursor', { sessionId: 'external' });
-  assert.equal(external.model, 'cursor-default');
+  const external = await service.resolveSessionModel('claude', { sessionId: 'external' });
+  assert.equal(external.model, 'claude-default');
   assert.equal(external.source, 'provider');
 
-  const recorded = await service.resolveSessionModel('cursor', { sessionId: 'recorded' });
-  assert.equal(recorded.model, 'cursor-default');
+  const recorded = await service.resolveSessionModel('claude', { sessionId: 'recorded' });
+  assert.equal(recorded.model, 'claude-default');
   assert.equal(recorded.source, 'session');
 
-  await service.setCustomModelsOnly('cursor', false);
-  const withoutCustomOnly = await service.resolveSessionModel('cursor', { sessionId: 'external' });
-  assert.equal(withoutCustomOnly.model, 'cursor-default');
+  await service.setCustomModelsOnly('claude', false);
+  const withoutCustomOnly = await service.resolveSessionModel('claude', { sessionId: 'external' });
+  assert.equal(withoutCustomOnly.model, 'claude-default');
   assert.equal(withoutCustomOnly.source, 'provider');
 });
 
@@ -406,17 +407,6 @@ test('custom effort levels must be levels the provider supports', async () => {
       && error.code === 'INVALID_MODEL_EFFORT'
       && error.statusCode === 400,
   );
-
-  await assert.rejects(
-    () => service.createCustomModel('cursor', {
-      model: 'Cursor effort',
-      id: 'cursor-effort',
-      effort: { values: ['low'] },
-    }),
-    (error) => error instanceof AppError
-      && error.code === 'MODEL_EFFORT_NOT_SUPPORTED'
-      && error.statusCode === 400,
-  );
 });
 
 test('allowed effort levels come from the provider, not from the built-in models this machine sees', async () => {
@@ -434,15 +424,14 @@ test('allowed effort levels come from the provider, not from the built-in models
 
   // Every merged catalog carries the provider's levels for the model library,
   // weakest first, and an empty list where effort is unsupported.
-  const expectedLevels: Record<LLMProvider, string[]> = {
+  const expectedLevels: Record<ActiveLLMProvider, string[]> = {
     claude: ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'],
     codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-    cursor: [],
     opencode: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'thinking'],
     zcode: ['low', 'high', 'max'],
     antigravity: ['low', 'medium', 'high', 'xhigh', 'max'],
   };
-  for (const [provider, levels] of Object.entries(expectedLevels) as Array<[LLMProvider, string[]]>) {
+  for (const [provider, levels] of Object.entries(expectedLevels) as Array<[ActiveLLMProvider, string[]]>) {
     assert.deepEqual((await service.getProviderModels(provider)).EFFORT_LEVELS, levels, provider);
   }
   assert.deepEqual(created.models.EFFORT_LEVELS, expectedLevels.opencode);
@@ -450,19 +439,19 @@ test('allowed effort levels come from the provider, not from the built-in models
 
 test('duplicate model ids are rejected within one provider', async () => {
   const { service } = createTestService();
-  await service.createCustomModel('cursor', { model: 'First', id: 'custom-id' });
+  await service.createCustomModel('claude', { model: 'First', id: 'custom-id' });
 
   await assert.rejects(
-    () => service.createCustomModel('cursor', { model: 'Second', id: 'custom-id' }),
+    () => service.createCustomModel('claude', { model: 'Second', id: 'custom-id' }),
     (error) => error instanceof AppError
       && error.code === 'MODEL_ID_ALREADY_EXISTS'
       && error.statusCode === 409,
   );
 
   await assert.rejects(
-    () => service.createCustomModel('cursor', {
+    () => service.createCustomModel('claude', {
       model: 'Duplicate built-in',
-      id: 'cursor-default',
+      id: 'claude-default',
     }),
     (error) => error instanceof AppError
       && error.code === 'MODEL_ID_ALREADY_EXISTS'
@@ -710,11 +699,11 @@ test('resolveSessionModel falls back to the provider adapter default', async () 
 
 test('resolveResumeModel prefers the recorded session model over the requested one', async () => {
   const { service } = createTestService({
-    sessions: createSessionStore({ 'session-456': 'composer-2' }),
+    sessions: createSessionStore({ 'session-456': 'sonnet' }),
   });
 
-  const model = await service.resolveResumeModel('cursor', 'session-456', 'composer-2-fast');
-  assert.equal(model, 'composer-2');
+  const model = await service.resolveResumeModel('claude', 'session-456', 'haiku');
+  assert.equal(model, 'sonnet');
 });
 
 test('resolveResumeModel never consults provider-global state', async () => {

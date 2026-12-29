@@ -46,7 +46,7 @@ import type {
   WorkerPermissionMode,
   WorktreePostCreateHandle,
 } from '@/shared/types.js';
-import { AppError } from '@/shared/utils.js';
+import { AppError, assertProviderNotRetired, isRetiredProvider } from '@/shared/index.js';
 
 import { ExecutionScheduler } from './execution-scheduler.service.js';
 import {
@@ -427,17 +427,20 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     const batch = executionsDb.getBatchById(batchId);
     if (!batch || batch.principal_key !== principalKey || batch.callback_emitted === 1) return;
     const coordinatorId = batch.coordinator_session_id;
-    if (!coordinatorId) return;
+    if (!coordinatorId || isRetiredProvider(dependencies.getSession(coordinatorId)?.provider)) return;
     const tasks = executionsDb.listTasksByBatch(principalKey, batchId);
     if (tasks.length === 0) return;
     const isSealed = batch.sealed === 1;
     const reachedExpected = batch.expected_count !== null && tasks.length >= batch.expected_count;
     if (!isSealed && !reachedExpected) return;
-    if (!tasks.every((task) => isExecutionTerminalState(task.state))) return;
+    // A retired row is not a live worker. It must not hold a mixed batch's
+    // active workers hostage, nor synthesize a completion for an old agent.
+    const activeTasks = tasks.filter(task => !isRetiredProvider(task.provider));
+    if (!activeTasks.length || !activeTasks.every(task => isExecutionTerminalState(task.state))) return;
     const emitted = getConnection().transaction(() => {
       if (!executionsDb.markBatchCallbackEmitted(batchId)) return;
       const consumed = executionsDb.acknowledgedBatchRuns(batchId);
-      const remaining = tasks.filter(task => !task.current_run_id || !consumed.has(task.current_run_id));
+      const remaining = activeTasks.filter(task => !task.current_run_id || !consumed.has(task.current_run_id));
       if (!remaining.length) return;
 
       executionsDb.insertCallback({
@@ -476,7 +479,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
   };
 
   const maybeEmitTaskCallback = (task: ExecutionTaskRow, runId: string | null) => {
-    if (!task.coordinator_session_id) return;
+    if (!task.coordinator_session_id || isRetiredProvider(dependencies.getSession(task.coordinator_session_id)?.provider)) return;
     if (task.notify_mode === 'batch') {
       maybeEmitBatchCallback(task.principal_key, task.batch_id);
       return;
@@ -587,6 +590,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
   };
 
   const getCapabilities = async (providerFilter?: string, caller?: ExecutionCaller) => {
+    assertProviderNotRetired(providerFilter);
     const entries = await dependencies.capabilities(providerFilter);
     const providers = entries.map((entry) => {
       const stats = scheduler.getProviderStats(entry.provider);
@@ -758,6 +762,8 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     try {
       let task = executionsDb.getTaskById(taskId);
       if (!task) return;
+      assertProviderNotRetired(task.provider);
+      if (task.worker_session_id) assertProviderNotRetired(dependencies.getSession(task.worker_session_id)?.provider);
       task = executionsDb.updateTask(taskId, { permission_mode: taskPermission(task) })!;
 
       const deadline = Date.now() + (task.timeout_sec ?? getExecutionSettings().taskTimeoutSec) * 1000;
@@ -1018,6 +1024,8 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     if (caller.callerType === 'session' && (caller.depth ?? 0) !== 0) {
       throw new AppError('Worker 会话禁止递归派发子任务', { code: 'ORCHESTRATION_RECURSION_FORBIDDEN', statusCode: 403 });
     }
+
+    assertProviderNotRetired(rawInput.provider);
 
     // A coordinator may only name its own main project; anything else is out of scope.
     if (caller.callerType === 'session' && rawInput.projectPath !== undefined) {
@@ -1281,6 +1289,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     const initial = assertTaskOwnership(executionsDb.getTaskById(input.taskId), caller);
     return withTaskLock(initial.task_id, async () => {
       const task = assertTaskOwnership(executionsDb.getTaskById(input.taskId), caller);
+      assertProviderNotRetired(task.provider);
       const fingerprint = createHash('sha256').update(JSON.stringify({
         taskId: input.taskId,
         prompt: input.prompt,
@@ -1304,6 +1313,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
 
       assertTaskIdleForMutation(task);
       const session = task.worker_session_id ? dependencies.getSession(task.worker_session_id) : null;
+      assertProviderNotRetired(session?.provider);
       if (!task.worker_session_id || !session?.provider_session_id) {
         throw new AppError('原任务尚未建立原生会话，请重新派发', { code: 'TASK_SESSION_NOT_ESTABLISHED', statusCode: 409 });
       }
@@ -1408,6 +1418,8 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     return withTaskLock(initial.task_id, async () => {
       const task = executionsDb.getTaskById(initial.task_id);
       if (!task) return null;
+      assertProviderNotRetired(task.provider);
+      assertProviderNotRetired(dependencies.getSession(workerSessionId)?.provider);
       assertTaskIdleForMutation(task, true);
       if (task.workspace_mode === 'worktree' && (task.worktree_cleaned_at || !task.worktree_path || !existsSync(task.worktree_path))) {
         throw new AppError('该 Worker 任务的工作树已被清理或不存在', {

@@ -251,9 +251,9 @@
       "usingProvidedToken": "Použije se zadaný token",
       "noAuthentication": "Bez ověření",
       "sshKey": "SSH klíč",
-      "existingInfo": "Pracovní prostor bude přidán do seznamu projektů a bude k dispozici pro relace Claude/Cursor.",
+      "existingInfo": "Pracovní prostor bude přidán do seznamu projektů a bude k dispozici pro relace CloudCLI.",
       "newWithClone": "Repozitář bude naklonován z této složky.",
-      "newEmpty": "Pracovní prostor bude přidán do seznamu projektů a bude k dispozici pro relace Claude/Cursor.",
+      "newEmpty": "Pracovní prostor bude přidán do seznamu projektů a bude k dispozici pro relace CloudCLI.",
       "cloningRepository": "Klonování repozitáře..."
     },
     "buttons": {

@@ -1,3 +1,4 @@
+import { isRetiredProvider } from '@shared/protocol/chatEvents';
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown, Plus } from "lucide-react";
 import { Trans, useTranslation } from "react-i18next";
@@ -76,14 +77,14 @@ export default function ProviderSelectionEmptyState({
 
   // Fall back to the first installed provider if the currently selected provider is not installed
   useEffect(() => {
-    if (!providerAuthStatus || installedProviders.length === 0) return;
+    if (selectedSession || currentSessionId || isRetiredProvider(provider) || !providerAuthStatus || installedProviders.length === 0) return;
     const isCurrentInstalled = providerAuthStatus[provider]?.installed !== false;
     if (!isCurrentInstalled) {
       const fallbackProvider = installedProviders[0];
       setProvider(fallbackProvider);
       writeSelectedProvider(fallbackProvider);
     }
-  }, [provider, providerAuthStatus, installedProviders, setProvider]);
+  }, [currentSessionId, selectedSession, provider, providerAuthStatus, installedProviders, setProvider]);
 
   const currentModel = providerModels[provider] ?? "";
 
@@ -221,9 +222,7 @@ export default function ProviderSelectionEmptyState({
                 claude: t("providerSelection.readyPrompt.claude", {
                   model: providerModels.claude,
                 }),
-                cursor: t("providerSelection.readyPrompt.cursor", {
-                  model: providerModels.cursor,
-                }),
+                cursor: t("retired.selection"),
                 codex: t("providerSelection.readyPrompt.codex", {
                   model: providerModels.codex,
                 }),

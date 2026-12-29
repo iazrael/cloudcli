@@ -15,7 +15,7 @@
  * checkout has no active project row of its own.
  *
  * Every session synchronizer — the SQLite skeleton (antigravity, zcode,
- * opencode) and the file-scanning indexers (claude, codex, cursor) — asks this
+ * opencode) and the file-scanning indexers (claude, codex) — asks this
  * right before `sessionsDb.createSession`, so one rule covers all engines
  * instead of each indexer growing its own workaround.
  *

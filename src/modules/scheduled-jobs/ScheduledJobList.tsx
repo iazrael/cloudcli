@@ -1,3 +1,4 @@
+import { isRetiredProvider } from '@shared/protocol/chatEvents';
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Folder, History, Loader2, Pencil, Play, Power, Trash2 } from 'lucide-react';
@@ -60,6 +61,7 @@ export function ScheduledJobList({
   return (
     <ul className="space-y-2">
       {jobs.map((job) => {
+        const retired = isRetiredProvider(job.provider);
         const isDeleting = confirmingDeleteId === job.id;
         const isHistoryOpen = openHistoryJobId === job.id;
         // A one-off the claim disabled after its run: completed, not paused,
@@ -118,7 +120,7 @@ export function ScheduledJobList({
                           ? t('job.autoReuseSessionRotating', { count: job.rotateAfterDays })
                           : t('job.autoReuseSession')}
                   </span>
-                  {isCompletedOnce ? (
+                  {retired ? <span className="text-xs text-muted-foreground">{t('chat:retired.task')}</span> : isCompletedOnce ? (
                     <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-600 dark:text-emerald-400">
                       {t('job.completed')}
                     </span>
@@ -160,7 +162,7 @@ export function ScheduledJobList({
               </div>
 
               <div className="flex flex-shrink-0 items-center gap-1 self-end sm:self-auto">
-                {!isCompletedOnce && (
+                {!retired && !isCompletedOnce && (
                   <button
                     type="button"
                     onClick={() => onToggleEnabled(job)}
@@ -174,7 +176,7 @@ export function ScheduledJobList({
                 <button
                   type="button"
                   onClick={() => onRunNow(job)}
-                  disabled={runningJobId === job.id}
+                  disabled={retired || runningJobId === job.id}
                   title={t('job.runNow')}
                   aria-label={t('job.runNow')}
                   className="rounded p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40 sm:p-1.5"
@@ -187,6 +189,7 @@ export function ScheduledJobList({
                 </button>
                 <button
                   type="button"
+                  disabled={retired}
                   onClick={() => onEdit(job)}
                   title={t('job.edit')}
                   aria-label={t('job.edit')}

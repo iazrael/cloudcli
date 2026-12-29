@@ -1,3 +1,4 @@
+import { isRetiredProvider } from '@shared/protocol/chatEvents';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -177,6 +178,9 @@ function ChatInterface({
     showThinking: Boolean(showThinking),
     hasPendingPermissions: pendingPermissionRequests.length > 0,
   });
+
+  const retiredSession = isRetiredProvider(selectedSession?.__provider ?? selectedSession?.provider);
+  const retiredSelection = retiredSession || isRetiredProvider(provider);
 
   const namedBackgroundTasks = useMemo(() => {
     if (provider !== 'codex' || !backgroundTasks?.length) return backgroundTasks;
@@ -879,6 +883,7 @@ function ChatInterface({
   // Keep successful PUTs visible when virtualized cards remount before history is fetched again.
   const [appliedProposalIds, setAppliedProposalIds] = useState<ReadonlySet<string>>(() => new Set());
   const botProposalActionsValue = useMemo(() => ({
+    readOnly: retiredSession,
     appliedProposalIds,
     onApplied: (id: string) => setAppliedProposalIds(previous => new Set(previous).add(id)),
     onViewTasks: scheduledJobsEnabled ? onViewTasks : undefined,
@@ -894,6 +899,7 @@ function ChatInterface({
       ? handleStartNewBotSession
       : undefined,
   }), [
+    retiredSession,
     appliedProposalIds,
     onViewTasks,
     scheduledJobsEnabled,
@@ -928,7 +934,7 @@ function ChatInterface({
       <BotProposalActionsContext.Provider value={botProposalActionsValue}>
       <div className="flex h-full min-h-0 flex-1 overflow-hidden">
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
-        {activeBotId && (
+        {activeBotId && !retiredSession && (
           <BotSessionBar
             botId={activeBotId}
             selectedProject={selectedProject}
@@ -946,6 +952,12 @@ function ChatInterface({
                 <div className="h-4 w-4 animate-spin rounded-full border-b-2 border-gray-400" />
                 <p>{t('session.loading.sessionMessages')}</p>
               </div>
+            </div>
+          ) : retiredSession ? (
+            <div className="flex-1 p-4 text-center text-sm text-muted-foreground">
+              {selectedSession && sessionStore.getSessionSlot(selectedSession.id)?.status === 'error' && (
+                <p role="alert">{t('retired.historyUnavailable')}</p>
+              )}
             </div>
           ) : activeBotId ? (
             <BotBootstrapEmptyState
@@ -981,20 +993,20 @@ function ChatInterface({
           chatMessages={chatMessages}
           selectedSession={selectedSession}
           provider={provider}
-          onEditMessage={supportsMessageEditing && !isProcessing && !messageEditingBlockedByBackgroundWork ? beginEditMessage : undefined}
+          onEditMessage={!retiredSelection && supportsMessageEditing && !isProcessing && !messageEditingBlockedByBackgroundWork ? beginEditMessage : undefined}
           editDisabledReason={supportsMessageEditing && messageEditingBlockedByBackgroundWork
             ? t('message.editBlockedByBackgroundWork', {
               defaultValue: "You can't edit a sent message while background work is still running. Wait for it to finish, or stop the background task, then try again.",
             })
             : undefined}
-          onForkFromMessage={supportsSessionForking ? handleForkFromMessage : undefined}
+          onForkFromMessage={!retiredSelection && supportsSessionForking ? handleForkFromMessage : undefined}
           forkingAnchorId={forkingAnchorId}
-          onQuoteInReply={handleQuoteInReply}
-          onQuoteInNewSession={onStartNewSession ? handleQuoteInNewSession : undefined}
+          onQuoteInReply={retiredSelection ? undefined : handleQuoteInReply}
+          onQuoteInNewSession={!retiredSelection && onStartNewSession ? handleQuoteInNewSession : undefined}
           onOpenQuoteSource={handleOpenQuoteSource}
           asyncQuestionAnswers={asyncQuestionAnswers}
           answeringAsyncQuestionIds={answeringAsyncQuestionIds}
-          onAnswerAsyncQuestion={answerOneAsyncQuestion}
+          onAnswerAsyncQuestion={retiredSelection ? undefined : answerOneAsyncQuestion}
           isLoadingMoreMessages={isLoadingMoreMessages}
           createDiff={createDiff}
           onFileOpen={onFileOpen}
@@ -1019,7 +1031,11 @@ function ChatInterface({
             </div>
           )}
 
-          <ChatComposer
+          {retiredSelection ? (
+            <p role="status" className="border-t border-border p-3 text-center text-sm text-muted-foreground">
+              {t(retiredSession ? 'retired.history' : 'retired.selection')}
+            </p>
+          ) : <ChatComposer
           onNavigateToSession={onNavigateToSession}
           pendingPermissionRequests={pendingPermissionRequests}
           handlePermissionDecision={handlePermissionDecision}
@@ -1133,11 +1149,11 @@ function ChatInterface({
           supportsSideQuestions={supportsSideQuestions}
           onAskSideQuestion={supportsSideQuestions ? askSideQuestionFromComposer : undefined}
           sideQuestionSessionId={currentSessionId}
-        />
+        />}
         </div>
       </div>
 
-      {activeBotId && isBotMemoryPanelOpen && (
+      {activeBotId && !retiredSession && isBotMemoryPanelOpen && (
         <BotMemoryPanel
           botId={activeBotId}
           onClose={() => setMemoryPanelBotId(null)}

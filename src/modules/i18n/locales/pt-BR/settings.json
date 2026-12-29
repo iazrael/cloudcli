@@ -415,7 +415,7 @@
     "apiDocsLink": "Documentação da API",
     "documentation": {
       "title": "Documentação da API externa",
-      "description": "Aprenda como usar a API externa para disparar sessões do Claude/Cursor a partir dos seus aplicativos.",
+      "description": "Aprenda como usar a API externa para disparar sessões do Claude a partir dos seus aplicativos.",
       "viewLink": "Ver documentação da API →"
     },
     "loading": "Carregando...",
@@ -436,9 +436,6 @@
     "account": {
       "claude": {
         "description": "Assistente de IA Anthropic Claude"
-      },
-      "cursor": {
-        "description": "Editor de código com IA Cursor"
       },
       "codex": {
         "description": "Assistente de IA OpenAI Codex"
@@ -507,8 +504,7 @@
     "title": "Configurações de permissão",
     "skipPermissions": {
       "label": "Pular solicitações de permissão (use com cautela)",
-      "claudeDescription": "Equivale à flag --dangerously-skip-permissions",
-      "cursorDescription": "Equivale à flag -f no CLI do Cursor"
+      "claudeDescription": "Equivale à flag --dangerously-skip-permissions"
     },
     "allowedTools": {
       "title": "Ferramentas permitidas",
@@ -542,32 +538,12 @@
       "loadFailed": "Não foi possível carregar as regras dos arquivos de configuração do Claude.",
       "projectNote": "O .claude/settings.json e .claude/settings.local.json de um projeto também se aplicam a chats naquele projeto. O CLI do Claude ignora regras allow em .claude/settings.json até que a pasta seja confiável: execute o Claude Code interativamente lá uma vez e aceite o diálogo de confiança."
     },
-    "allowedCommands": {
-      "title": "Comandos de shell permitidos",
-      "description": "Comandos de shell que são permitidos automaticamente sem solicitar permissão",
-      "placeholder": "ex.: \"Shell(ls)\" ou \"Shell(git status)\"",
-      "quickAdd": "Adição rápida de comandos comuns:",
-      "empty": "Nenhum comando permitido configurado"
-    },
-    "blockedCommands": {
-      "title": "Comandos de shell bloqueados",
-      "description": "Comandos de shell que são bloqueados automaticamente",
-      "placeholder": "ex.: \"Shell(rm -rf)\" ou \"Shell(sudo)\"",
-      "empty": "Nenhum comando bloqueado configurado"
-    },
     "toolExamples": {
       "title": "Exemplos de padrões de ferramentas:",
       "bashGitLog": "- Permitir todos os comandos git log",
       "bashGitDiff": "- Permitir todos os comandos git diff",
       "write": "- Permitir todo uso da ferramenta Write",
       "bashRm": "- Bloquear todos os comandos rm (perigoso)"
-    },
-    "shellExamples": {
-      "title": "Exemplos de comandos de shell:",
-      "ls": "- Permitir comando ls",
-      "gitStatus": "- Permitir git status",
-      "npmInstall": "- Permitir npm install",
-      "rmRf": "- Bloquear exclusão recursiva"
     },
     "codex": {
       "permissionMode": "Modo de permissão",
@@ -602,7 +578,6 @@
     "title": "Servidores MCP",
     "description": {
       "claude": "Servidores Model Context Protocol fornecem ferramentas e fontes de dados adicionais ao Claude",
-      "cursor": "Servidores Model Context Protocol fornecem ferramentas e fontes de dados adicionais ao Cursor",
       "codex": "Servidores Model Context Protocol fornecem ferramentas e fontes de dados adicionais ao Codex",
       "opencode": "Servidores Model Context Protocol fornecem ferramentas e fontes de dados adicionais ao OpenCode"
     },
@@ -893,9 +868,9 @@
     "menuLabel": "Adicionar servidor MCP",
     "globalButtonLabel": "Adicionar servidor MCP global",
     "providerButtonLabel": "Adicionar servidor MCP do {{provider}}",
-    "globalAddDescription": "Adicionar servidor MCP global grava um servidor stdio ou HTTP comum no Claude, Cursor, Codex e OpenCode.",
+    "globalAddDescription": "Adicionar servidor MCP global grava um servidor stdio ou HTTP comum no {{providers}}.",
     "providerAddDescription": "{{button}} altera apenas o {{provider}}.",
-    "globalModalDescription": "Adiciona este servidor MCP a todos os provedores: Claude, Cursor, Codex e OpenCode. Apenas transportes stdio e HTTP são suportados porque a mesma configuração deve funcionar em todos os provedores.",
+    "globalModalDescription": "Adiciona este servidor MCP a todos os provedores: {{providers}}. Apenas transportes stdio e HTTP são suportados porque a mesma configuração deve funcionar em todos os provedores.",
     "refreshingScopes": "Atualizando escopos do projeto...",
     "loadingServers": "Carregando servidores MCP...",
     "configCwd": "Cwd",

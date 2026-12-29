@@ -16,15 +16,6 @@ type McpServersProps = {
 
 const MCP_GLOBAL_SUPPORTED_SCOPES: McpScope[] = ['user', 'project'];
 
-const MCP_PROVIDER_BUTTON_CLASSES: Record<McpProvider, string> = {
-  claude: 'bg-primary text-primary-foreground hover:bg-primary/90',
-  cursor: 'bg-primary text-primary-foreground hover:bg-primary/90',
-  codex: 'bg-primary text-primary-foreground hover:bg-primary/90',
-  opencode: 'bg-primary text-primary-foreground hover:bg-primary/90',
-  zcode: 'bg-primary text-primary-foreground hover:bg-primary/90',
-  antigravity: 'bg-primary text-primary-foreground hover:bg-primary/90',
-};
-
 const getTransportIcon = (transport: string | undefined) => {
   if (transport === 'stdio') {
     return <Terminal className="h-4 w-4" />;
@@ -148,9 +139,10 @@ export default function McpServers({ selectedProvider, currentProjects }: McpSer
   });
   const globalButtonLabel = t('mcpServersAdd.globalButtonLabel');
   const providerButtonLabel = t('mcpServersAdd.providerButtonLabel', { provider: providerName });
-  const globalAddDescription = t('mcpServersAdd.globalAddDescription');
+  const providers = Object.values(MCP_PROVIDER_NAMES).join(', ');
+  const globalAddDescription = t('mcpServersAdd.globalAddDescription', { providers });
   const providerAddDescription = t('mcpServersAdd.providerAddDescription', { button: providerButtonLabel, provider: providerName });
-  const globalModalDescription = t('mcpServersAdd.globalModalDescription');
+  const globalModalDescription = t('mcpServersAdd.globalModalDescription', { providers });
 
   return (
     <div className="space-y-4">
@@ -166,7 +158,7 @@ export default function McpServers({ selectedProvider, currentProjects }: McpSer
           label={t('mcpServersAdd.menuLabel')}
           icon={Plus}
           className="w-full sm:w-auto"
-          triggerClassName={`w-full sm:w-auto ${MCP_PROVIDER_BUTTON_CLASSES[selectedProvider]}`}
+          triggerClassName="w-full bg-primary text-primary-foreground hover:bg-primary/90 sm:w-auto"
           items={[
             {
               key: 'global',

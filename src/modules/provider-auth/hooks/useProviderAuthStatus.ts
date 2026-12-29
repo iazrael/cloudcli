@@ -1,23 +1,22 @@
 import { useCallback, useRef, useState } from 'react';
 
+import { ACTIVE_LLM_PROVIDERS } from '@shared/protocol/chatEvents';
 import { api } from '@/shared/api';
 import type {
-  LLMProvider,
+  ActiveLLMProvider,
   ProviderAuthStatus,
   ProviderAuthStatusMap,
   ProviderAuthSubscriptionOverride,
 } from '@/shared/types';
 
-const CLI_PROVIDERS: LLMProvider[] = ['claude', 'cursor', 'codex', 'opencode', 'zcode', 'antigravity'];
-
 // Module-level cache of the last successful probe per provider so remounted
 // dialogs (e.g. Settings) start with the real installed set instead of
-// flashing all 6 providers while probes are in flight.
-const cachedProviderAuthStatus: Partial<Record<LLMProvider, ProviderAuthStatus>> = {};
+// flashing all providers while probes are in flight.
+const cachedProviderAuthStatus: Partial<Record<ActiveLLMProvider, ProviderAuthStatus>> = {};
 
 /** Clears the module-level provider auth cache; intended for unit test isolation. */
 export function resetProviderAuthStatusCache(): void {
-  for (const provider of CLI_PROVIDERS) {
+  for (const provider of ACTIVE_LLM_PROVIDERS) {
     delete cachedProviderAuthStatus[provider];
   }
 }
@@ -36,7 +35,7 @@ const createInitialProviderAuthStatus = (loading = true) => ({
 });
 
 const createInitialProviderAuthStatusFor = (
-  provider: LLMProvider,
+  provider: ActiveLLMProvider,
   loading: boolean,
 ): ProviderAuthStatus => (
   cachedProviderAuthStatus[provider]
@@ -53,7 +52,6 @@ const createInitialProviderAuthStatusFor = (
 
 const createInitialProviderAuthStatusMap = (loading = true): ProviderAuthStatusMap => ({
   claude: createInitialProviderAuthStatusFor('claude', loading),
-  cursor: createInitialProviderAuthStatusFor('cursor', loading),
   codex: createInitialProviderAuthStatusFor('codex', loading),
   opencode: createInitialProviderAuthStatusFor('opencode', loading),
   zcode: createInitialProviderAuthStatusFor('zcode', loading),
@@ -118,7 +116,7 @@ export function useProviderAuthStatus(
 
   const antigravityStatusRevision = useRef(0);
 
-  const setProviderLoading = useCallback((provider: LLMProvider) => {
+  const setProviderLoading = useCallback((provider: ActiveLLMProvider) => {
     setProviderAuthStatus((previous) => ({
       ...previous,
       [provider]: {
@@ -129,14 +127,14 @@ export function useProviderAuthStatus(
     }));
   }, []);
 
-  const setProviderStatus = useCallback((provider: LLMProvider, status: ProviderAuthStatus) => {
+  const setProviderStatus = useCallback((provider: ActiveLLMProvider, status: ProviderAuthStatus) => {
     setProviderAuthStatus((previous) => ({
       ...previous,
       [provider]: status,
     }));
   }, []);
 
-  const checkProviderAuthStatus = useCallback(async (provider: LLMProvider): Promise<ProviderAuthStatus> => {
+  const checkProviderAuthStatus = useCallback(async (provider: ActiveLLMProvider): Promise<ProviderAuthStatus> => {
     const revision = provider === 'antigravity' ? ++antigravityStatusRevision.current : 0;
     const current = () => provider !== 'antigravity' || revision === antigravityStatusRevision.current;
     setProviderLoading(provider);
@@ -181,7 +179,7 @@ export function useProviderAuthStatus(
     }
   }, [setProviderLoading, setProviderStatus]);
 
-  const refreshProviderAuthStatuses = useCallback(async (providers: LLMProvider[] = CLI_PROVIDERS) => {
+  const refreshProviderAuthStatuses = useCallback(async (providers: readonly ActiveLLMProvider[] = ACTIVE_LLM_PROVIDERS) => {
     await Promise.all(providers.map((provider) => checkProviderAuthStatus(provider)));
   }, [checkProviderAuthStatus]);
 

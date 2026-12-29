@@ -2,10 +2,10 @@ import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { LLMProviderLogo } from '@/shared/ui';
-import type { LLMProvider, ProviderAuthStatus } from '@/shared/types';
+import type { ActiveLLMProvider, ProviderAuthStatus } from '@/shared/types';
 
 type AgentConnectionCardProps = {
-  provider: LLMProvider;
+  provider: ActiveLLMProvider;
   title: string;
   status: ProviderAuthStatus;
   connectedClassName: string;

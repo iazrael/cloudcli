@@ -443,7 +443,7 @@
     "apiDocsLink": "API 문서",
     "documentation": {
       "title": "외부 API 문서",
-      "description": "외부 API를 사용하여 애플리케이션에서 Claude/Cursor 세션을 트리거하는 방법을 알아보세요.",
+      "description": "외부 API를 사용하여 애플리케이션에서 Claude 세션을 트리거하는 방법을 알아보세요.",
       "viewLink": "API 문서 보기 →"
     },
     "loading": "로딩 중...",
@@ -464,9 +464,6 @@
     "account": {
       "claude": {
         "description": "Anthropic Claude AI 어시스턴트"
-      },
-      "cursor": {
-        "description": "Cursor AI 기반 코드 에디터"
       },
       "codex": {
         "description": "OpenAI Codex AI 어시스턴트"
@@ -534,8 +531,7 @@
     "title": "권한 설정",
     "skipPermissions": {
       "label": "권한 확인 건너뛰기 (주의해서 사용)",
-      "claudeDescription": "--dangerously-skip-permissions 플래그와 동일",
-      "cursorDescription": "Cursor CLI의 -f 플래그와 동일"
+      "claudeDescription": "--dangerously-skip-permissions 플래그와 동일"
     },
     "allowedTools": {
       "title": "허용된 도구",
@@ -569,32 +565,12 @@
       "loadFailed": "Claude 설정 파일의 규칙을 불러오지 못했습니다.",
       "projectNote": "프로젝트의 .claude/settings.json 및 .claude/settings.local.json도 해당 프로젝트의 채팅에 적용됩니다. 단, 폴더를 신뢰하기 전까지 Claude CLI는 .claude/settings.json의 허용 규칙을 무시합니다. 해당 폴더에서 Claude Code를 대화형으로 한 번 실행하고 신뢰 대화상자를 수락하세요."
     },
-    "allowedCommands": {
-      "title": "허용된 Shell 명령어",
-      "description": "권한 확인 없이 자동으로 허용되는 Shell 명령어",
-      "placeholder": "예: \"Shell(ls)\" 또는 \"Shell(git status)\"",
-      "quickAdd": "자주 쓰는 명령어 빠른 추가:",
-      "empty": "설정된 허용 명령어 없음"
-    },
-    "blockedCommands": {
-      "title": "차단된 Shell 명령어",
-      "description": "자동으로 차단되는 Shell 명령어",
-      "placeholder": "예: \"Shell(rm -rf)\" 또는 \"Shell(sudo)\"",
-      "empty": "설정된 차단 명령어 없음"
-    },
     "toolExamples": {
       "title": "도구 패턴 예시:",
       "bashGitLog": "- 모든 git log 명령어 허용",
       "bashGitDiff": "- 모든 git diff 명령어 허용",
       "write": "- 모든 Write 도구 사용 허용",
       "bashRm": "- 모든 rm 명령어 차단 (위험)"
-    },
-    "shellExamples": {
-      "title": "Shell 명령어 예시:",
-      "ls": "- ls 명령어 허용",
-      "gitStatus": "- git status 허용",
-      "npmInstall": "- npm install 허용",
-      "rmRf": "- 재귀 삭제 차단"
     },
     "codex": {
       "permissionMode": "권한 모드",
@@ -629,7 +605,6 @@
     "title": "MCP 서버",
     "description": {
       "claude": "Model Context Protocol 서버는 Claude에 추가 도구와 데이터 소스를 제공합니다",
-      "cursor": "Model Context Protocol 서버는 Cursor에 추가 도구와 데이터 소스를 제공합니다",
       "codex": "Model Context Protocol 서버는 Codex에 추가 도구와 데이터 소스를 제공합니다",
       "opencode": "Model Context Protocol 서버는 OpenCode에 추가 도구와 데이터 소스를 제공합니다"
     },
@@ -952,9 +927,9 @@
     "menuLabel": "MCP 서버 추가",
     "globalButtonLabel": "공통 MCP 서버 추가",
     "providerButtonLabel": "{{provider}} MCP 서버 추가",
-    "globalAddDescription": "공통 MCP 서버를 추가하면 같은 stdio 또는 HTTP 서버가 Claude, Cursor, Codex, OpenCode에 등록됩니다.",
+    "globalAddDescription": "공통 MCP 서버를 추가하면 같은 stdio 또는 HTTP 서버가 {{providers}}에 등록됩니다.",
     "providerAddDescription": "{{button}}은 {{provider}}에만 적용됩니다.",
-    "globalModalDescription": "이 MCP 서버를 Claude, Cursor, Codex, OpenCode에 추가합니다. 같은 설정을 모든 제공자에서 사용하므로 전송 방식은 stdio와 HTTP만 지원합니다.",
+    "globalModalDescription": "이 MCP 서버를 {{providers}}에 추가합니다. 같은 설정을 모든 제공자에서 사용하므로 전송 방식은 stdio와 HTTP만 지원합니다.",
     "refreshingScopes": "프로젝트 범위 새로고침 중…",
     "loadingServers": "MCP 서버 불러오는 중…",
     "configCwd": "작업 디렉터리",

@@ -247,9 +247,9 @@
       "usingProvidedToken": "Usando token proporcionado",
       "noAuthentication": "Sin autenticación",
       "sshKey": "Clave SSH",
-      "existingInfo": "El espacio de trabajo se añadirá a tu lista de proyectos y estará disponible para sesiones de Claude/Cursor.",
+      "existingInfo": "El espacio de trabajo se añadirá a tu lista de proyectos y estará disponible para sesiones de CloudCLI.",
       "newWithClone": "El repositorio se clonará desde esta carpeta.",
-      "newEmpty": "El espacio de trabajo se añadirá a tu lista de proyectos y estará disponible para sesiones de Claude/Cursor.",
+      "newEmpty": "El espacio de trabajo se añadirá a tu lista de proyectos y estará disponible para sesiones de CloudCLI.",
       "cloningRepository": "Clonando repositorio..."
     },
     "buttons": {

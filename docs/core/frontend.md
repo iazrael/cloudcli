@@ -31,7 +31,7 @@ React 18 + TypeScript + Vite 7（`vite.config.js`，别名 `@` → `src/`，`@sh
 | --- | --- | --- |
 | `WebSocketContext` | `src/shared/context/WebSocketContext.tsx` | WS 单例；帧同步分发给订阅者，**帧不进 React state**；帧类型 `ServerEvent` 定义在 `src/shared/types.ts`，此处只 re-export |
 | `AuthContext` | `src/modules/auth/context/AuthContext.tsx` | token、登录态 |
-| `ThemeContext` / `UiPreferencesContext` | `src/shared/context/` | 主题与 UI 偏好（`userSettings.ts` 统一读写：服务端 `auth.db` 是 source of truth，localStorage 只做首屏镜像；主题、语言、六家引擎权限、代码编辑器设置、`uiPreferences` 开关包、聊天消息字体偏好 `chatFontFamily`、内置终端字号 `terminalFontSize` 都归它） |
+| `ThemeContext` / `UiPreferencesContext` | `src/shared/context/` | 主题与 UI 偏好（`userSettings.ts` 统一读写：服务端 `auth.db` 是 source of truth，localStorage 只做首屏镜像；主题、语言、在役引擎权限、代码编辑器设置、`uiPreferences` 开关包、聊天消息字体偏好 `chatFontFamily`、内置终端字号 `terminalFontSize` 都归它） |
 | `SessionProtectionContext` | `src/shared/context/SessionProtectionContext.tsx` | 会话保护 / PWA 冷启动恢复 |
 | `ProjectsStateContext` | `src/modules/project-workspace/context/ProjectsStateContext.tsx` | 项目/会话列表（消费 `session_upserted` 等侧边栏 WS 帧） |
 | `PermissionContext` | `src/modules/chat/context/PermissionContext.tsx` | 聊天权限批准 |

@@ -95,8 +95,8 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
   const botProposalActions = useBotProposalActions();
   const plugins = useOptionalPlugins();
   const rendererPlugin = useMemo(
-    () => (disablePluginRenderer ? null : findToolRendererPlugin(plugins, toolName)),
-    [disablePluginRenderer, plugins, toolName],
+    () => (disablePluginRenderer || botProposalActions.readOnly ? null : findToolRendererPlugin(plugins, toolName)),
+    [disablePluginRenderer, botProposalActions.readOnly, plugins, toolName],
   );
 
   // These derivations sit above the plugin early return so the hook order is
@@ -194,6 +194,7 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
   // inline approval card so users review and apply persona drafts with one tap.
   if (
     mode === 'input'
+    && !botProposalActions.readOnly
     && isBotProfileProposalTool(toolName, parsedData)
   ) {
     return (

@@ -43,11 +43,10 @@ The services that consume them are:
 Live execution is consumed through `providerRuntimeService`, which resolves the
 provider-owned runtime through the same `providerRegistry` as every other facet.
 
-Current provider ids in this repo are:
+Current executable provider ids are:
 
 - `claude`
 - `codex`
-- `cursor`
 - `opencode`
 - `zcode`
 - `antigravity`
@@ -74,9 +73,7 @@ server/modules/providers/list/<provider>/
   <provider>-session-synchronizer.provider.ts
 ```
 
-The existing provider folders are `claude`, `codex`, `cursor`, `opencode`,
-`zcode`, and `antigravity` (the latter two are TypeScript runtimes with their
-own protocol clients; the first four use legacy `.js` runtime adapters).
+The historical `cursor/` folder is a read-only SQLite transcript reader. It is not a registered provider. Legacy rows keep their original app/native ids; new runs and management requests return `PROVIDER_RETIRED` (410).
 
 Each provider wrapper owns its SDK/CLI runtime alongside its auth, model, and
 session facets. Runtime adapters receive registry-backed model and session
@@ -159,7 +156,6 @@ Current MCP formats in this repo are:
 | --- | --- | --- | --- |
 | Claude | `.mcp.json` in user / local / project locations | `user`, `local`, `project` | `stdio`, `http`, `sse` |
 | Codex | `.codex/config.toml` | `user`, `project` | `stdio`, `http` |
-| Cursor | `.cursor/mcp.json` | `user`, `project` | `stdio`, `http` |
 | OpenCode | `~/.config/opencode/opencode.json` or `<workspace>/opencode.json` (`.jsonc` is read when present) | `user`, `project` | `stdio`, `http` |
 | ZCode | `<workspace>/zcode.json` or `<workspace>/.zcode/config.json` (project), `~/.zcode/cli/config.json` (user) | `user`, `project` | `stdio`, `http` |
 | Antigravity | `<workspace>/.gemini/mcp_config.json` (project), `~/.gemini/config/mcp_config.json` (user) | `user`, `project` | `stdio`, `http` |
@@ -181,7 +177,6 @@ Current skill discovery roots are:
 | --- | --- | --- | --- | --- |
 | Claude | `~/.claude/skills` | `<workspace>/.claude/skills` | `/` | Also discovers Claude plugin skills from enabled plugin installs. Command skills live under `commands/`; markdown skills live under `skills/` and are scanned recursively. |
 | Codex | `~/.agents/skills`, `~/.codex/skills/.system`, `/etc/codex/skills` | `<workspace>/.agents/skills`, `path.dirname(workspacePath)/.agents/skills`, topmost git root `.agents/skills` | `$` | Overlapping roots are deduplicated before scanning. |
-| Cursor | `~/.cursor/skills` | `<workspace>/.cursor/skills`, `<workspace>/.agents/skills` | `/` | Uses slash-style commands. |
 | OpenCode | `~/.config/opencode/skills`, `~/.claude/skills`, `~/.agents/skills` | Cwd-to-topmost-git-root `.opencode/skills`, `.claude/skills`, and `.agents/skills` | `/` | Reuses OpenCode, Claude, and Agents skill locations. Overlapping roots are deduplicated before scanning. |
 | ZCode | `~/.agents/skills` | `<workspace>/.agents/skills` | `/` | Reuses the shared `.agents` skill locations. |
 | Antigravity | `~/.gemini/config/skills`, `~/.agents/skills` | `<workspace>/.agents/skills` | `/` | Also reuses the shared `.agents` skill locations. |
@@ -191,7 +186,6 @@ Command forms currently used by the providers are:
 - Claude user/project skills: `/skill-name`
 - Claude plugin skills: `/plugin-name:skill-name`
 - Codex skills: `$skill-name`
-- Cursor skills: `/skill-name`
 - OpenCode skills: `/skill-name`
 
 6. Implement sessions.
@@ -228,7 +222,6 @@ Current session sync roots are:
 | --- | --- | --- |
 | Claude | `~/.claude/projects/**/*.jsonl` | Uses `~/.claude/history.jsonl` for name lookup and the trailing `ai-title`, `last-prompt`, or `custom-title` entries for title recovery. |
 | Codex | `~/.codex/sessions/**/*.jsonl` | Uses `~/.codex/session_index.jsonl` for title lookup and the last `task_complete` message for a fallback title. |
-| Cursor | `~/.cursor/projects/**/*.jsonl` | Uses sibling `worker.log` to recover `workspacePath`, then derives the session title from the first user prompt. |
 | OpenCode | `~/.local/share/opencode/opencode.db` | Reads active sessions/messages/parts from OpenCode's shared SQLite database and stores `jsonl_path` as `null` so deleting one app session cannot remove the shared DB. |
 | ZCode | `~/.zcode/cli/db/db.sqlite` (see `zcode-data-root.ts`) | Reads the engine's own SQLite session store; the synchronizer extends the shared `SqliteSessionSynchronizer` base. |
 | Antigravity | `conversation_summaries.db` under `~/.gemini/antigravity-cli` (see `antigravity-data-root.ts`) | Each summary row carries the path of its per-session brain transcript (`~/.gemini/antigravity/brain/.../transcript.jsonl`); also extends the shared SQLite synchronizer base. |

@@ -3,7 +3,7 @@ import { providerModelsService } from '@/modules/providers/services/provider-mod
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 import { keepAwakeService } from '@/modules/system/index.js';
 import type { IProvider } from '@/shared/interfaces.js';
-import { errorMessage, permissionDecisionReceipt } from '@/shared/utils.js';
+import { assertProviderNotRetired, errorMessage, permissionDecisionReceipt } from '@/shared/utils.js';
 import type {
   ActiveBackgroundTask,
   ApprovalNoteStatus,
@@ -23,6 +23,7 @@ import type {
 
 type ProviderRuntimeServiceDependencies = {
   listProviders(): IProvider[];
+  assertSessionExecutable(sessionId: string): void;
   resolveProvider(provider: string): IProvider;
   resolveProviderSessionId(sessionId: string | null | undefined): string | null;
   resolveTranscriptPath(sessionId: string): string | null;
@@ -38,6 +39,7 @@ type ProviderRuntimeServiceDependencies = {
 
 const defaultDependencies: ProviderRuntimeServiceDependencies = {
   listProviders: () => providerRegistry.listProviders(),
+  assertSessionExecutable: (sessionId) => sessionsService.assertSessionExecutable(sessionId),
   resolveProvider: (provider) => providerRegistry.resolveProvider(provider),
   resolveProviderSessionId: (sessionId) => sessionsService.resolveProviderSessionId(sessionId),
   resolveTranscriptPath: (sessionId) => sessionsService.resolveTranscriptPath(sessionId),
@@ -127,6 +129,10 @@ export function createProviderRuntimeService(
     options: AnyRecord,
     writer: ProviderRuntimeWriter,
   ): Promise<unknown> => {
+    assertProviderNotRetired(providerName);
+    if (typeof options.sessionId === 'string' && options.sessionId) {
+      dependencies.assertSessionExecutable(options.sessionId);
+    }
     const provider = dependencies.resolveProvider(providerName);
     // Every run passes through here: chat sends and edits, scheduled messages,
     // the external agent API and commit-message generation. A runtime's

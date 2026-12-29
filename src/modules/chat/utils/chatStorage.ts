@@ -58,9 +58,7 @@ export function saveClaudePermissions(permissions: {
  * fallback shape.
  */
 export function readProviderToolsSettings(provider: LLMProvider): Record<string, unknown> {
-  return readUserPreference<Record<string, unknown>>(
-    PROVIDER_PERMISSION_PREFERENCE_KEYS[provider],
-    {},
-  );
+  const key = PROVIDER_PERMISSION_PREFERENCE_KEYS[provider];
+  return key ? readUserPreference<Record<string, unknown>>(key, {}) : {};
 }
 

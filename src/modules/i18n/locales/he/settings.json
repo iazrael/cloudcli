@@ -416,7 +416,7 @@
     "apiDocsLink": "תיעוד API",
     "documentation": {
       "title": "תיעוד ה-API החיצוני",
-      "description": "איך להשתמש ב-API החיצוני כדי להפעיל סשנים של Claude/Cursor מאפליקציות אחרות.",
+      "description": "איך להשתמש ב-API החיצוני כדי להפעיל סשנים של Claude מאפליקציות אחרות.",
       "viewLink": "צפייה בתיעוד ה-API ←"
     },
     "loading": "טוען…",
@@ -437,9 +437,6 @@
     "account": {
       "claude": {
         "description": "Claude, עוזר ה-AI של Anthropic"
-      },
-      "cursor": {
-        "description": "Cursor, עורך קוד מבוסס AI"
       },
       "codex": {
         "description": "Codex, עוזר ה-AI של OpenAI"
@@ -508,8 +505,7 @@
     "title": "הגדרות הרשאות",
     "skipPermissions": {
       "label": "דילוג על בקשות הרשאה (בזהירות)",
-      "claudeDescription": "שקול לדגל --dangerously-skip-permissions",
-      "cursorDescription": "שקול לדגל -f ב-Cursor CLI"
+      "claudeDescription": "שקול לדגל --dangerously-skip-permissions"
     },
     "allowedTools": {
       "title": "כלים מאושרים",
@@ -524,32 +520,12 @@
       "placeholder": "למשל, \"Bash(rm:*)\"",
       "empty": "לא הוגדרו כלים חסומים"
     },
-    "allowedCommands": {
-      "title": "פקודות shell מאושרות",
-      "description": "פקודות shell שמאושרות אוטומטית בלי לבקש אישור",
-      "placeholder": "למשל, \"Shell(ls)\" או \"Shell(git status)\"",
-      "quickAdd": "הוספה מהירה של פקודות נפוצות:",
-      "empty": "לא הוגדרו פקודות מאושרות"
-    },
-    "blockedCommands": {
-      "title": "פקודות shell חסומות",
-      "description": "פקודות shell שנחסמות אוטומטית",
-      "placeholder": "למשל, \"Shell(rm -rf)\" או \"Shell(sudo)\"",
-      "empty": "לא הוגדרו פקודות חסומות"
-    },
     "toolExamples": {
       "title": "דוגמאות לתבניות כלים:",
       "bashGitLog": "- אישור כל פקודות git log",
       "bashGitDiff": "- אישור כל פקודות git diff",
       "write": "- אישור כל שימוש בכלי Write",
       "bashRm": "- חסימת כל פקודות rm (מסוכן)"
-    },
-    "shellExamples": {
-      "title": "דוגמאות לפקודות shell:",
-      "ls": "- אישור הפקודה ls",
-      "gitStatus": "- אישור git status",
-      "npmInstall": "- אישור npm install",
-      "rmRf": "- חסימת מחיקה רקורסיבית"
     },
     "codex": {
       "permissionMode": "מצב הרשאות",
@@ -584,7 +560,6 @@
     "title": "שרתי MCP",
     "description": {
       "claude": "שרתי Model Context Protocol מספקים ל-Claude כלים ומקורות מידע נוספים",
-      "cursor": "שרתי Model Context Protocol מספקים ל-Cursor כלים ומקורות מידע נוספים",
       "codex": "שרתי Model Context Protocol מספקים ל-Codex כלים ומקורות מידע נוספים",
       "opencode": "שרתי Model Context Protocol מספקים ל-OpenCode כלים ומקורות מידע נוספים"
     },
@@ -873,9 +848,9 @@
     "menuLabel": "הוספת שרת MCP",
     "globalButtonLabel": "הוספת שרת MCP גלובלי",
     "providerButtonLabel": "הוספת שרת MCP ל-{{provider}}",
-    "globalAddDescription": "הוספת שרת MCP גלובלי כותבת שרת stdio או HTTP משותף אחד ל-Claude, Cursor, Codex ו-OpenCode.",
+    "globalAddDescription": "הוספת שרת MCP גלובלי כותבת שרת stdio או HTTP משותף אחד ל-{{providers}}.",
     "providerAddDescription": "{{button}} משנה רק את {{provider}}.",
-    "globalModalDescription": "מוסיף את שרת ה-MCP הזה לכל הספקים: Claude, Cursor, Codex ו-OpenCode. נתמכות רק תעבורות stdio ו-HTTP, כי אותה תצורה צריכה לעבוד בכל הספקים.",
+    "globalModalDescription": "מוסיף את שרת ה-MCP הזה לכל הספקים: {{providers}}. נתמכות רק תעבורות stdio ו-HTTP, כי אותה תצורה צריכה לעבוד בכל הספקים.",
     "refreshingScopes": "מרענן את היקפי הפרויקט…",
     "loadingServers": "טוען שרתי MCP…",
     "configCwd": "Cwd",

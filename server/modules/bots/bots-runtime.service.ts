@@ -10,6 +10,7 @@
  * Consumers: `server/index.ts`, `server/modules/bots/index.ts`, and Batch 2a tests.
  */
 
+import { assertProviderNotRetired, isRetiredProvider, PROVIDER_RETIRED_MESSAGE } from '@/shared/index.js';
 import type express from 'express';
 
 import {
@@ -212,13 +213,16 @@ export function resolveImPermissionCeiling(
     return safeBotRank < cappedRank ? safeBotMode : cappedRequest;
 }
 
-function verifyBotActiveForRun(botId: string): { allowed: true; bot: BotRecord } | { allowed: false; reason: string } {
+function verifyBotActiveForRun(botId: string): { allowed: true; bot: BotRecord } | { allowed: false; reason: string; code?: 'PROVIDER_RETIRED' } {
     const bot = botsService.getBotById(botId);
     if (!bot) {
         return { allowed: false, reason: 'Target Bot no longer exists.' };
     }
     if (bot.status !== 'active') {
         return { allowed: false, reason: `Bot "${bot.name}" is ${bot.status} and cannot start new runs.` };
+    }
+    if (isRetiredProvider(bot.defaultProvider)) {
+        return { allowed: false, code: 'PROVIDER_RETIRED', reason: PROVIDER_RETIRED_MESSAGE };
     }
     const project = projectsDb.getProjectPath(bot.projectPath);
     if (!project || project.isArchived) {
@@ -430,12 +434,15 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
     const prepareSessionTurn: BotSessionTurnHook = async (
         input: BotSessionTurnInput,
     ): Promise<BotSessionTurnPreparation> => {
+        if (isRetiredProvider(input.provider)) {
+            return { allowed: false, busy: false, code: 'PROVIDER_RETIRED', error: PROVIDER_RETIRED_MESSAGE };
+        }
         const verification = verifyBotActiveForRun(input.botId);
         if (!verification.allowed) {
             return {
                 allowed: false,
                 busy: false,
-                code: 'BOT_INACTIVE',
+                code: verification.code ?? 'BOT_INACTIVE',
                 error: verification.reason,
             };
         }
@@ -586,7 +593,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                     return {
                         allowed: false,
                         busy: false,
-                        code: 'BOT_INACTIVE',
+                        code: postWakeupVerification.code ?? 'BOT_INACTIVE',
                         error: postWakeupVerification.reason,
                     };
                 }
@@ -735,13 +742,14 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         const verification = verifyBotActiveForRun(input.botId);
         if (!verification.allowed) {
             throw new AppError(verification.reason, {
-                code: 'BOT_INACTIVE',
-                statusCode: 403,
+                code: verification.code ?? 'BOT_INACTIVE',
+                statusCode: verification.code ? 410 : 403,
             });
         }
 
         const { bot } = verification;
         const provider = input.provider ?? bot.defaultProvider;
+        assertProviderNotRetired(provider);
         const resolvedModel = input.model !== undefined ? input.model : (bot.defaultModel ?? null);
         const resolvedEffort = input.effort !== undefined ? input.effort : (bot.defaultEffort ?? null);
         const effectiveCeiling = input.permissionCeiling
@@ -856,8 +864,8 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             const verification = verifyBotActiveForRun(input.botId);
             if (!verification.allowed) {
                 throw new AppError(verification.reason, {
-                    code: 'BOT_INACTIVE',
-                    statusCode: 403,
+                    code: verification.code ?? 'BOT_INACTIVE',
+                    statusCode: verification.code ? 410 : 403,
                 });
             }
 

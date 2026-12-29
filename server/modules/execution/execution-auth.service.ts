@@ -10,6 +10,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 import { executionsDb, sessionsDb } from '@/modules/database/index.js';
+import { isRetiredProvider } from '@/shared/index.js';
 import type { ExecutionCaller } from '@/shared/types.js';
 
 import { getExecutionSettings, permissionModeSchema } from './execution-settings.service.js';
@@ -43,7 +44,7 @@ export function issueCoordinatorToken(input: {
   depth?: number;
 }): { token: string; generation: number } | null {
   const depth = input.depth ?? 0;
-  if (depth > 0) {
+  if (depth > 0 || isRetiredProvider(sessionsDb.getSessionById(input.coordinatorSessionId)?.provider)) {
     return null;
   }
   const existing = tokenBySession.get(input.coordinatorSessionId);
@@ -89,7 +90,7 @@ export function resolveManagedSessionCaller(input: {
     return null;
   }
   const row = sessionsDb.getSessionById(input.sessionId);
-  if (!row || row.isArchived || !row.project_path) {
+  if (!row || row.isArchived || isRetiredProvider(row.provider) || !row.project_path) {
     return null;
   }
   // Worker sessions never act as coordinators, regardless of task state.
@@ -171,7 +172,7 @@ export function resolveMcpCaller(input: {
   if (entry) {
     const row = sessionsDb.getSessionById(entry.coordinatorSessionId);
     const settings = getExecutionSettings();
-    if (!row || row.isArchived || Date.now() - entry.issuedAt >= TOKEN_LIFETIME_MS
+    if (!row || row.isArchived || isRetiredProvider(row.provider) || Date.now() - entry.issuedAt >= TOKEN_LIFETIME_MS
       || !settings.enabled || row.project_path !== entry.projectPath || !permissionModeSchema.safeParse(row.permission_mode ?? 'default').success) {
       revokeCoordinatorToken(entry.coordinatorSessionId);
       return null;
@@ -203,7 +204,7 @@ export function renewCoordinatorTokens(busy: (id: string) => boolean): void {
   for (const entry of sessionTokens.values()) {
     const id = entry.coordinatorSessionId;
     const row = sessionsDb.getSessionById(id);
-    if (!row || row.isArchived || row.project_path !== entry.projectPath
+    if (!row || row.isArchived || isRetiredProvider(row.provider) || row.project_path !== entry.projectPath
         || tokenBySession.get(id)?.generation !== entry.generation
         || Date.now() - entry.issuedAt >= TOKEN_LIFETIME_MS
         || !permissionModeSchema.safeParse(row.permission_mode ?? 'default').success) {

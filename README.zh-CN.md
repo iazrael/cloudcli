@@ -56,7 +56,7 @@ npm run server
 
 ## 引擎能力
 
-支持六种编码引擎：前五种均支持独立对话、多代理编排（总控与执行）及工作区 Bot，Cursor 支持独立对话，按需安装即可（[接入方式](https://github.com/iazrael/cloudcli/blob/main/docs/guide.zh-CN.md#引擎接入)）。
+以下五种编码引擎均支持独立对话、多代理编排（总控与执行）及工作区 Bot。按需安装即可（[接入方式](https://github.com/iazrael/cloudcli/blob/main/docs/guide.zh-CN.md#引擎接入)）。
 
 | 引擎 | 总控 | 执行 | Bot |
 | --- | :---: | :---: | :---: |
@@ -65,7 +65,8 @@ npm run server
 | ZCode | ✓ | ✓ | ✓ |
 | Antigravity | ✓ | ✓ | ✓ |
 | OpenCode | ✓ | ✓ | ✓ |
-| Cursor | — | — | — |
+
+已有的 Cursor Agent 对话仍可只读查看。不会删除原生记录，也不影响桌面端「用 Cursor 编辑器打开」。
 
 ## 文档与许可
 

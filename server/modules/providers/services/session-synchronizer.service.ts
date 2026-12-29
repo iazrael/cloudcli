@@ -11,7 +11,7 @@ import type { LLMProvider, ProviderSessionFileSynchronizationDelta } from '@/sha
 import { sanitizeLeafDirectoryName } from '@/shared/utils.js';
 
 type SessionSynchronizeResult = {
-  processedByProvider: Record<LLMProvider, number>;
+  processedByProvider: Partial<Record<LLMProvider, number>>;
   /** Indexed sessions dropped because their transcript file no longer exists. */
   prunedOrphans: number;
   failures: string[];
@@ -94,7 +94,8 @@ const pruneOrphanedSessions = async (): Promise<number> => {
     provider_session_id: providerSessionId,
     jsonl_path: jsonlPath,
   } of sessionsDb.getSessionsWithTranscriptPath()) {
-    if (await pathExists(jsonlPath)) {
+    // Retired rows are historical metadata. Never infer deletion from a missing native file.
+    if (provider === 'cursor' || await pathExists(jsonlPath)) {
       continue;
     }
 
@@ -143,7 +144,7 @@ async function runSessionSynchronization(): Promise<SessionSynchronizeResult> {
   // entry here.
   const processedByProvider = Object.fromEntries(
     providerRegistry.listProviders().map((provider) => [provider.id, 0]),
-  ) as Record<LLMProvider, number>;
+  ) as Partial<Record<LLMProvider, number>>;
   const failures: string[] = [];
 
   const results = await Promise.allSettled(

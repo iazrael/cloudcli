@@ -7,6 +7,8 @@
 
 ## 定位与物理隔离
 
+- **历史绑定不换引擎**：Slack/微信入站和已入队消息派发都会检查绑定的会话、有效引擎（连接自选或 Bot 默认）。遇到已退役的 Cursor 时，给出未执行提示，不另建会话或将消息投给其他引擎；原绑定和历史不因升级被迁移。
+
 - **启停顺序**：HTTP 监听前初始化 `im.db`、派发器并恢复任务；监听后顺序自动连接启用通道（单次独立计时）；关停时跳过剩余自动连接、等待进行中的启动停止后再关库。
 - **隔离存储**：独立 `im.db`（`IM_DATABASE_PATH` 或 `DATABASE_PATH` 同目录，POSIX 下主库与 WAL/SHM 权限 `0600`）+ 独立 `<imDbPath>.runtime.lock` + `im-credentials.json`（`0600`，支持 `CLOUDCLI_IM_*`/`SLACK_*` 前缀的 `env:` 引用）。损坏或被锁时 Fail-Closed 停用 IM，不影响主站。
 - **自动连接守卫（`isImAutoConnectEnabled`）**：`CLOUDCLI_DISABLE_IM=1|true` 优先级最高；`NODE_ENV=test` 与 `CLOUDCLI_SMOKE_DEV=1` 默认禁用；`installMode === 'git'` 默认不自动连接，需显式设 `CLOUDCLI_ENABLE_IM=1|true`。

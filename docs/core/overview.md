@@ -19,7 +19,7 @@ flowchart LR
   S["Express · server/index.ts · :3001"]
   S -->|"spawn / SDK"| E1["claude SDK"]
   S -->|stdio JSONRPC| E2["codex app-server"]
-  S -->|CLI| E3["cursor / opencode"]
+  S -->|CLI| E3["opencode"]
   S -->|协议客户端| E4["zcode 引擎"]
   S -->|CLI print / ACP| E5["agy (Antigravity)"]
   S -->|本轮 stdio MCP| M["Codex task bridge"]
@@ -39,7 +39,7 @@ flowchart LR
 - HTTP 监听前完成数据库、会话恢复、Bot 和 IM 本地初始化。监听后才在后台发起 IM 自动连接。启动日志用 `[Startup]` 标记阶段耗时和进程累计耗时。
 - 旧会话的项目路径修复每次初始化均可运行；仅为缺失且非空白的不同路径生成项目 ID，保持已有项目名称、ID、归档与星标。
 - 启动标记：`<CLOUDCLI_DATA_DIR>/local-server.json`（生产默认 `~/.cloudcli/local-server.json`，包含 host/port/pid/appRoot），用于 CLI 与健康检查定位实例。
-- **DEV 环境默认隔离**（`server/load-env.ts` 的 `applyRuntimeEnvironmentDefaults` + `server/shared/utils.ts` 的 `getCloudCliDataDir`）：`git` 检出（`npm run dev`、worktree、`dev-smoke.mjs`）默认不共享 `~/.cloudcli/` 与宿主引擎目录；未显式设置 `CLOUDCLI_DEV_SHARED_HOME=1` 时，`CLOUDCLI_DATA_DIR` 默认落到 `<APP_ROOT>/.dev-runtime`（或显式 `DATABASE_PATH` 所在目录），`auth.db`、`im.db`、`local-server.json`、`assets`、`executions`、`tasks`、`browser-use/profiles` 与六家引擎根目录（`CLOUDCLI_ANTIGRAVITY_DATA_DIR`、`ZCODE_STORAGE_DIR`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`XDG_DATA_HOME`、`CLOUDCLI_CURSOR_DATA_DIR`）全部收口于该隔离目录，避免开发实例覆盖生产标记或向共享引擎目录写入临时会话。`npm` 生产安装维持 `~/.cloudcli` 与默认引擎目录不变。
+- **DEV 环境默认隔离**（`server/load-env.ts` 的 `applyRuntimeEnvironmentDefaults` + `server/shared/utils.ts` 的 `getCloudCliDataDir`）：`git` 检出（`npm run dev`、worktree、`dev-smoke.mjs`）默认不共享 `~/.cloudcli/` 与宿主引擎目录；未显式设置 `CLOUDCLI_DEV_SHARED_HOME=1` 时，`CLOUDCLI_DATA_DIR` 默认落到 `<APP_ROOT>/.dev-runtime`（或显式 `DATABASE_PATH` 所在目录），`auth.db`、`im.db`、`local-server.json`、`assets`、`executions`、`tasks`、`browser-use/profiles` 与五个在役引擎及 Cursor 只读历史目录（`CLOUDCLI_ANTIGRAVITY_DATA_DIR`、`ZCODE_STORAGE_DIR`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`XDG_DATA_HOME`、`CLOUDCLI_CURSOR_DATA_DIR`）全部收口于该隔离目录，避免开发实例覆盖生产标记或向共享引擎目录写入临时会话。`npm` 生产安装维持 `~/.cloudcli` 与默认引擎目录不变。
 - 异步任务入口只在本次 Codex 运行配置 stdio MCP；宿主凭可信运行上下文登记任务，再以独立 app-server `command/exec` 按原沙箱执行。敏感运行凭证只进 MCP 子进程环境，并从命令环境排除。管理 CLI 使用用户 JWT 调用认证接口。
 
 ## 目录地图（两层）
@@ -96,7 +96,7 @@ docs/
 | 异步任务目录与产物 | `~/.cloudcli/tasks/<taskId>` | 后台命令日志 `output.log` 与原子结果 `result.json`，支持宿主断电/崩溃重启后自动扫描补录入库 |
 | 聊天上传资产 | `~/.cloudcli/assets` | 存储清理开启时，`inline-*`、`zcode-*` 按时间清理（读历史时重新生成），上传文件只在选中“同时删除对话”且无人引用时清理。`server/modules/assets`；聊天发送只信任该目录**直接子文件**（`chat-websocket.service.ts` 过滤） |
 | 插件本体与启用状态 | `~/.cloudcli/plugins` + `~/.cloudcli/plugins.json` | `server/modules/plugins`（注册表扫描 + 子进程管理）；首次访问时从旧 `~/.claude-code-ui` 一次性自动迁移（`migrateLegacyPluginPaths`）；生产安装用 `npm install --ignore-scripts --include=dev` 补齐构建依赖，装完对 `node-pty` 等原生模块 `npm rebuild`（`plugin-registry.service.ts`） |
-| 各引擎会话原件 | `~/.claude` / `~/.codex` / `~/.cursor` / `~/.local/share/opencode` / `~/.zcode` / `~/.gemini/antigravity*` | 云 CLI 不复制、不改写；同步器只读解析后把元数据 upsert 进 SQLite（`sessions` 表含 `jsonl_path`、`title_source`、`name_locked` 与 `auto_title_status`）；所有标题写入统一经 `sessionsDb.applySessionTitle()`（及 `createSession()` 事务内同构裁决）按 `placeholder < content < engine < ai < engine_user < user` 优先级原子执行并输出 `[SessionTitle]` 日志；`name_locked=1` 兼容标记 `title_source='user'`；`auto_title_status` 仅记录本地一次性自动命名任务的执行结果（`NULL`/`generated`/`failed`/`legacy`），不再负责拦截同步器；用户置顶的行带 `isPinned=1`，项目内会话分页和跨项目「对话」流都由服务端按「置顶优先、再按活跃时间倒序」分页，前端排序必须与之一致，否则翻页会错位。fork 出的会话带祖先链上下文（`getForkAncestors` 递归 CTE 沿 `forked_from_session_id` 同项目同 provider 上溯，止于归档、缺失、跨项目或跨 provider 的祖先，UNION 去重防环）；项目会话接口与 WS 摘要携带该上下文，侧栏把 fork 会话缩进挂到祖先树下，祖先不占分页位；祖先被删除、改名或行 upsert 时上下文实时保活 |
+| 各引擎会话原件 | `~/.claude` / `~/.codex` / `~/.cursor` / `~/.local/share/opencode` / `~/.zcode` / `~/.gemini/antigravity*` | CloudCLI 不复制原件。Cursor 仅按既有索引读原生正文，不再扫描；在役引擎的同步器解析后把元数据 upsert 进 SQLite（`sessions` 表含 `jsonl_path`、`title_source`、`name_locked` 与 `auto_title_status`）；所有标题写入统一经 `sessionsDb.applySessionTitle()`（及 `createSession()` 事务内同构裁决）按 `placeholder < content < engine < ai < engine_user < user` 优先级原子执行并输出 `[SessionTitle]` 日志；`name_locked=1` 兼容标记 `title_source='user'`；`auto_title_status` 仅记录本地一次性自动命名任务的执行结果（`NULL`/`generated`/`failed`/`legacy`），不再负责拦截同步器；用户置顶的行带 `isPinned=1`，项目内会话分页和跨项目「对话」流都由服务端按「置顶优先、再按活跃时间倒序」分页，前端排序必须与之一致，否则翻页会错位。fork 出的会话带祖先链上下文（`getForkAncestors` 递归 CTE 沿 `forked_from_session_id` 同项目同 provider 上溯，止于归档、缺失、跨项目或跨 provider 的祖先，UNION 去重防环）；项目会话接口与 WS 摘要携带该上下文，侧栏把 fork 会话缩进挂到祖先树下，祖先不占分页位；祖先被删除、改名或行 upsert 时上下文实时保活 |
 | 运行结束记录 | 服务进程内存（有界，约百条） | `server/modules/diagnostics`：每个 run 为什么结束（见 [chat.md](./chat.md)）。刻意不入库——它服务于"刚刚出了什么事"，重启即弃；`GET /api/diagnostics/runs` 读出，前端诊断报告把它和浏览器侧证据合成一份文件 |
 | 回合失败最终错误（每会话一行） | `session_turn_failures` 表 | 通知编排层 `notifyRunFailed` 落库（引擎转录普遍只留逐次重试行、不留最终错误）；agy 历史读取用它把重载后时间线末尾的折叠错误行改写为用户在推送里看到的最终错误（`antigravity-sessions.provider.ts` 的 `overlayStoredTurnFailure`，仅末行为错误且记录更新时生效）；会话删除不级联清理，孤儿行无害 |
 | 进行中的会话工作与重启中断记录 | `session_work` 表 | 工作结束即删；服务启动时仍未结束的行记为中断，历史在该处显示提示（见 providers.md「服务重启中断提示」）；随会话级联删除 |

@@ -422,7 +422,7 @@
     "apiDocsLink": "API Dokümantasyonu",
     "documentation": {
       "title": "Harici API Dokümantasyonu",
-      "description": "Uygulamalarından Claude/Cursor oturumları tetiklemek için harici API'nin nasıl kullanılacağını öğren.",
+      "description": "Uygulamalarından Claude oturumları tetiklemek için harici API'nin nasıl kullanılacağını öğren.",
       "viewLink": "API Dokümantasyonunu Görüntüle →"
     },
     "loading": "Yükleniyor...",
@@ -462,9 +462,6 @@
     "account": {
       "claude": {
         "description": "Anthropic Claude AI asistanı"
-      },
-      "cursor": {
-        "description": "Cursor AI destekli kod editörü"
       },
       "codex": {
         "description": "OpenAI Codex AI asistanı"
@@ -533,8 +530,7 @@
     "title": "İzin Ayarları",
     "skipPermissions": {
       "label": "İzin istemlerini atla (dikkatli kullan)",
-      "claudeDescription": "--dangerously-skip-permissions bayrağının eşdeğeri",
-      "cursorDescription": "Cursor CLI'daki -f bayrağının eşdeğeri"
+      "claudeDescription": "--dangerously-skip-permissions bayrağının eşdeğeri"
     },
     "allowedTools": {
       "title": "İzin Verilen Araçlar",
@@ -568,32 +564,12 @@
       "loadFailed": "Claude ayar dosyalarındaki kurallar yüklenemedi.",
       "projectNote": "Bir projenin kendi .claude/settings.json ve .claude/settings.local.json dosyaları da o projedeki sohbetlere uygulanır. Claude CLI, klasöre güvenilene kadar .claude/settings.json içindeki izin kurallarını yok sayar: Claude Code'u orada bir kez etkileşimli olarak çalıştırın ve güven iletişim kutusunu kabul edin."
     },
-    "allowedCommands": {
-      "title": "İzin Verilen Shell Komutları",
-      "description": "İzin istemeden otomatik olarak izin verilen shell komutları",
-      "placeholder": "ör. \"Shell(ls)\" veya \"Shell(git status)\"",
-      "quickAdd": "Yaygın komutları hızlı ekle:",
-      "empty": "İzin verilen komut yapılandırılmamış"
-    },
-    "blockedCommands": {
-      "title": "Engellenen Shell Komutları",
-      "description": "Otomatik olarak engellenen shell komutları",
-      "placeholder": "ör. \"Shell(rm -rf)\" veya \"Shell(sudo)\"",
-      "empty": "Engellenen komut yapılandırılmamış"
-    },
     "toolExamples": {
       "title": "Araç Desen Örnekleri:",
       "bashGitLog": "- Tüm git log komutlarına izin ver",
       "bashGitDiff": "- Tüm git diff komutlarına izin ver",
       "write": "- Tüm Write aracı kullanımına izin ver",
       "bashRm": "- Tüm rm komutlarını engelle (tehlikeli)"
-    },
-    "shellExamples": {
-      "title": "Shell Komut Örnekleri:",
-      "ls": "- ls komutuna izin ver",
-      "gitStatus": "- git status'a izin ver",
-      "npmInstall": "- npm install'a izin ver",
-      "rmRf": "- Özyinelemeli silmeyi engelle"
     },
     "codex": {
       "permissionMode": "İzin Modu",
@@ -628,7 +604,6 @@
     "title": "MCP Sunucuları",
     "description": {
       "claude": "Model Context Protocol sunucuları Claude'a ek araçlar ve veri kaynakları sağlar",
-      "cursor": "Model Context Protocol sunucuları Cursor'a ek araçlar ve veri kaynakları sağlar",
       "codex": "Model Context Protocol sunucuları Codex'e ek araçlar ve veri kaynakları sağlar",
       "opencode": "Model Context Protocol sunucuları OpenCode'a ek araçlar ve veri kaynakları sağlar"
     },
@@ -923,9 +898,9 @@
     "menuLabel": "MCP Sunucusu Ekle",
     "globalButtonLabel": "Genel MCP Sunucusu Ekle",
     "providerButtonLabel": "{{provider}} MCP Sunucusu Ekle",
-    "globalAddDescription": "Genel MCP Sunucusu Ekle; Claude, Cursor, Codex ve OpenCode'a ortak bir stdio veya HTTP sunucusu yazar.",
+    "globalAddDescription": "Genel MCP Sunucusu Ekle; {{providers}}'a ortak bir stdio veya HTTP sunucusu yazar.",
     "providerAddDescription": "{{button}} yalnızca {{provider}} ayarını değiştirir.",
-    "globalModalDescription": "Bu MCP sunucusunu tüm sağlayıcılara ekler: Claude, Cursor, Codex ve OpenCode. Aynı ayarın tüm sağlayıcılarda çalışması gerektiğinden yalnızca stdio ve HTTP desteklenir.",
+    "globalModalDescription": "Bu MCP sunucusunu tüm sağlayıcılara ekler: {{providers}}. Aynı ayarın tüm sağlayıcılarda çalışması gerektiğinden yalnızca stdio ve HTTP desteklenir.",
     "refreshingScopes": "Proje kapsamları yenileniyor...",
     "loadingServers": "MCP sunucuları yükleniyor...",
     "configCwd": "Çalışma dizini",

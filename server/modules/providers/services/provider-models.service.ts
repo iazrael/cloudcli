@@ -11,7 +11,7 @@ import type {
   ProviderModelsDefinition,
   ProviderSessionModel,
 } from '@/shared/types.js';
-import { AppError } from '@/shared/utils.js';
+import { AppError, assertProviderNotRetired } from '@/shared/utils.js';
 
 /** Session-row access the service needs, narrowed so tests can stub it. */
 type ProviderModelsSessionStore = {
@@ -376,13 +376,14 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
 
   const readRecordedSessionSelection = (
     sessionId: string,
-  ): { model: string | null; effort: string | null } | null => {
+  ): { model: string | null; effort: string | null; provider?: string | null } | null => {
     const session = sessions.getSessionById(sessionId);
     if (!session) {
       return null;
     }
 
     return {
+      provider: session.provider,
       model: session.model?.trim() || null,
       effort: session.effort?.trim() || null,
     };
@@ -408,7 +409,9 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
       return null;
     }
 
+    assertProviderNotRetired(provider);
     const recordedSelection = readRecordedSessionSelection(normalizedSessionId);
+    assertProviderNotRetired(recordedSelection?.provider);
     if (!recordedSelection) {
       return null;
     }
@@ -441,7 +444,10 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
       return null;
     }
 
-    if (!readRecordedSessionSelection(normalizedSessionId)) {
+    assertProviderNotRetired(provider);
+    const recordedSelection = readRecordedSessionSelection(normalizedSessionId);
+    assertProviderNotRetired(recordedSelection?.provider);
+    if (!recordedSelection) {
       return null;
     }
 
@@ -469,6 +475,8 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     const normalizedSessionId = sessionId.trim();
     const row = normalizedSessionId ? sessions.getSessionById(normalizedSessionId) : null;
     // Checked against the session's own provider: the URL's can name another one.
+    assertProviderNotRetired(provider);
+    assertProviderNotRetired(row?.provider);
     const rowProvider = (row?.provider || provider) as LLMProvider;
     if (!row || !providerCapabilitiesService.getProviderCapabilities(rowProvider).permissionModes.includes(permissionMode)) {
       return null;

@@ -184,6 +184,18 @@ describe('managedMcpTools presentation & PermissionRequestsBanner', () => {
     expect(screen.getByRole('button', { name: '应用此人设' })).toBeTruthy();
   });
 
+  it('renders archived tool evidence without a live Apply action even with a Bot id in the payload', () => {
+    render(
+      <BotProposalActionsContext.Provider value={{ activeBotId: null, readOnly: true }}>
+        <ToolRenderer toolName="mcp__cloudcli-bot__bot_profile_propose" mode="input"
+          toolInput={{ summary: 'Historical proposal' }}
+          toolResult={{ content: JSON.stringify({ status: 'proposed', botId: 'archived-bot', soulPrompt: 'archived' }) }}
+        />
+      </BotProposalActionsContext.Provider>,
+    );
+    expect(screen.queryByTestId('bot-profile-proposal-card')).toBeNull();
+  });
+
   it('renders Antigravity call_mcp_tool bot_profile_propose wrapper as an interactive proposal card', async () => {
     await switchLanguage('zh-CN');
 

@@ -1,3 +1,4 @@
+import { isRetiredProvider } from '@shared/protocol/chatEvents';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -69,7 +70,7 @@ export default function ModelLibraryPanel({
   }, [providerAuthStatus]);
 
   const [selectedProvider, setSelectedProvider] = useState<LLMProvider>(() => {
-    if (isInstallMissing(providerAuthStatus?.[initialProvider])) {
+    if (isRetiredProvider(initialProvider) || isInstallMissing(providerAuthStatus?.[initialProvider])) {
       const fallback = visibleProviders[0]?.id;
       if (fallback) return fallback;
     }
@@ -98,7 +99,7 @@ export default function ModelLibraryPanel({
   const [customModelsOnlyErrors, setCustomModelsOnlyErrors] = useState<Partial<Record<LLMProvider, string>>>({});
 
   useEffect(() => {
-    if (isInstallMissing(providerAuthStatus?.[initialProvider])) {
+    if (isRetiredProvider(initialProvider) || isInstallMissing(providerAuthStatus?.[initialProvider])) {
       const fallback = visibleProviders[0]?.id;
       if (fallback) {
         setSelectedProvider(fallback);

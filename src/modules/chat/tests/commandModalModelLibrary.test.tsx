@@ -31,7 +31,7 @@ vi.mock('@/shared/hooks/useProviderCapabilities', () => ({
   useProviderCapabilitiesMap: () => ({ capabilities: {} }),
 }));
 
-const ALL_PROVIDERS: LLMProvider[] = ['claude', 'cursor', 'codex', 'opencode', 'zcode', 'antigravity'];
+const ALL_PROVIDERS = ['claude', 'codex', 'opencode', 'zcode', 'antigravity'] as const;
 
 const status = (patch: Partial<ProviderAuthStatus>): ProviderAuthStatus => ({
   installed: true,
@@ -47,9 +47,13 @@ const status = (patch: Partial<ProviderAuthStatus>): ProviderAuthStatus => ({
 const statusMap = (
   patchByProvider: Partial<Record<LLMProvider, Partial<ProviderAuthStatus>>>,
 ): ProviderAuthStatusMap =>
-  Object.fromEntries(
-    ALL_PROVIDERS.map((provider) => [provider, status(patchByProvider[provider] ?? {})]),
-  ) as ProviderAuthStatusMap;
+  ({
+    claude: status(patchByProvider.claude ?? {}),
+    codex: status(patchByProvider.codex ?? {}),
+    opencode: status(patchByProvider.opencode ?? {}),
+    zcode: status(patchByProvider.zcode ?? {}),
+    antigravity: status(patchByProvider.antigravity ?? {}),
+  });
 
 const noopActions: ProviderModelActions = {
   create: vi.fn(() => Promise.resolve()),
@@ -99,11 +103,11 @@ describe('CommandResultModal → ModelLibraryPanel provider visibility', () => {
     expect(screen.getByText('Codex')).toBeTruthy();
   });
 
-  it('still shows every provider tab when no auth status is provided', () => {
+  it('shows only active provider tabs when no auth status is provided', () => {
     openManageModels({});
 
     expect(screen.getByText('Claude')).toBeTruthy();
-    expect(screen.getByText('Cursor')).toBeTruthy();
+    expect(screen.queryByText('Cursor')).toBeNull();
     expect(screen.getByText('OpenCode')).toBeTruthy();
   });
 

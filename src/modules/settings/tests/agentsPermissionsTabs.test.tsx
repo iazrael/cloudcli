@@ -17,7 +17,7 @@ await initI18n();
  * provider through the tab and fail when the pane has no content.
  */
 
-const PROVIDERS: AgentProvider[] = ['claude', 'cursor', 'codex', 'opencode', 'zcode', 'antigravity'];
+const PROVIDERS: AgentProvider[] = ['claude', 'codex', 'opencode', 'zcode', 'antigravity'];
 
 /**
  * A sentence only that provider's panel can contain. Asserting it (rather than
@@ -26,7 +26,6 @@ const PROVIDERS: AgentProvider[] = ['claude', 'cursor', 'codex', 'opencode', 'zc
  */
 const PROVIDER_ONLY_TEXT: Record<AgentProvider, string> = {
   claude: 'Controls how Claude asks for approval',
-  cursor: 'Skip permission prompts',
   codex: 'Controls how Codex handles file modifications',
   opencode: 'Controls which OpenCode actions need your approval',
   zcode: 'Controls how ZCode handles file edits',
@@ -56,8 +55,6 @@ const renderPermissionsTab = (provider: AgentProvider, allowedTools: string[] = 
       onProviderLogin={() => {}}
       claudePermissions={{ permissionMode: 'default', allowedTools, disallowedTools: [] }}
       onClaudePermissionsChange={() => {}}
-      cursorPermissions={{ skipPermissions: false, allowedCommands: [], disallowedCommands: [] }}
-      onCursorPermissionsChange={() => {}}
       codexPermissionMode="default"
       onCodexPermissionModeChange={() => {}}
       antigravityPermissionMode="default"

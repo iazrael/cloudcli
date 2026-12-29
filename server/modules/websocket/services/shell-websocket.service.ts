@@ -7,6 +7,7 @@ import pty, { type IPty } from 'node-pty';
 import { WebSocket, type RawData } from 'ws';
 
 import { resolveCodexCliLaunchSpec } from '@/modules/providers/index.js';
+import { isRetiredProvider, PROVIDER_RETIRED_MESSAGE } from '@/shared/index.js';
 import type { AuthenticatedWebSocketRequest } from '@/shared/types.js';
 import { getCloudCliDataDir, parseIncomingJsonObject, stripAnsiSequences } from '@/shared/utils.js';
 
@@ -59,7 +60,7 @@ const TRAILING_URL_PUNCTUATION_REGEX = /[)\]}>.,;:!?]+$/;
 /**
  * Decides whether a shell init's `initialCommand` is a provider login flow:
  * `agy`, `claude ... /login`, `claude setup-token`, `codex login`,
- * `zcode login`, `cursor-agent login`, `opencode auth login`. Login shells
+ * `zcode login`, `opencode auth login`. Login shells
  * must always start a fresh PTY instead of reconnecting to a retained one —
  * a retained login CLI can be stuck in a dead OAuth/state screen, and then
  * every login click would silently reconnect to that broken process.
@@ -152,6 +153,8 @@ type CodexCliCommandSpec = {
 type ShellFsOperations = Pick<typeof fs, 'statSync' | 'accessSync' | 'realpathSync'>;
 
 type ShellWebSocketDependencies = {
+  /** Checks the persisted owner before attaching a PTY, independent of client-supplied provider. */
+  getSessionProvider?: (sessionId: string) => string | undefined;
   resolveProviderSessionId: (
     sessionId: string,
     provider: string,
@@ -574,11 +577,6 @@ const SHELL_PROVIDER_CLI: Record<string, {
     name: 'Claude',
     launch: 'claude',
     resume: (id, extraArgs) => withExitFallback(`claude --resume "${id}"${extraArgs}`, `claude${extraArgs}`),
-  },
-  cursor: {
-    name: 'Cursor',
-    launch: 'cursor-agent',
-    resume: (id) => `cursor-agent --resume="${id}"`,
   },
   codex: {
     name: 'Codex',
@@ -1066,6 +1064,15 @@ export function handleShellConnection(
       if (data.type === 'init') {
         const fsOps = dependencies.fsOps ?? fs;
         const mode = resolveShellLaunchMode(data);
+        const ownerSessionId = mode === 'agent' ? readString(data.sessionId) : '';
+        // The retired settings UI sent the login command without a provider id.
+        // Match that exact managed command, never inspect input typed in a plain shell.
+        const retiredLogin = mode === 'command' && readString(data.initialCommand).trim() === 'cursor-agent login';
+        if (retiredLogin || (mode !== 'interactive' && isRetiredProvider(data.provider))
+          || (ownerSessionId && isRetiredProvider(dependencies.getSessionProvider?.(ownerSessionId)))) {
+          ws.send(JSON.stringify({ type: 'error', code: 'PROVIDER_RETIRED', message: PROVIDER_RETIRED_MESSAGE }));
+          return;
+        }
         const rawProjectPath = data.projectPath;
         const dirValidation = resolveValidatedProjectDirectory(rawProjectPath, mode, fsOps);
         if (!dirValidation.ok) {

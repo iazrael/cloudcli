@@ -58,7 +58,7 @@ const CATALOG: Partial<Record<LLMProvider, ProviderModelsDefinition>> = {
     DEFAULT: 'default',
     EFFORT_LEVELS: ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'],
   },
-  cursor: {
+  zcode: {
     OPTIONS: [{ value: 'auto', label: 'Auto', isCustom: false }],
     DEFAULT: 'auto',
     EFFORT_LEVELS: [],
@@ -208,11 +208,11 @@ test('OpenCode offers its effort levels even when no visible built-in model decl
 
 test('providers without effort support show no effort levels and send none', async () => {
   const { actions, created } = createActions();
-  render(<ModelLibraryPanel initialProvider="cursor" providerModelCatalog={CATALOG} actions={actions} />);
+  render(<ModelLibraryPanel initialProvider="zcode" providerModelCatalog={CATALOG} actions={actions} />);
 
   assert.equal(screen.queryByText('Reasoning effort levels'), null);
-  fireEvent.change(screen.getByLabelText('Model name'), { target: { value: 'Cursor Custom' } });
-  fireEvent.change(screen.getByLabelText('Model ID'), { target: { value: 'cursor-custom' } });
+  fireEvent.change(screen.getByLabelText('Model name'), { target: { value: 'Fast custom' } });
+  fireEvent.change(screen.getByLabelText('Model ID'), { target: { value: 'fast-custom' } });
   fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
 
   await waitFor(() => assert.equal(created.length, 1));

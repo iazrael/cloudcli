@@ -3,6 +3,8 @@ import { createContext, useContext } from 'react';
 type BotProposalActionsContextValue = {
   /** Owning Bot id of the open session, used as fallback while streaming. */
   activeBotId: string | null;
+  /** Historical transcripts may display tool evidence, never interactive execution cards. */
+  readOnly?: boolean;
   appliedProposalIds?: ReadonlySet<string>;
   onApplied?: (proposalId: string) => void;
   onViewTasks?: () => void;

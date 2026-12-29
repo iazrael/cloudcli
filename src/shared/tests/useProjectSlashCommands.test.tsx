@@ -168,7 +168,8 @@ test('/compact is not offered before the matrix loads, nor by a provider that ca
   capabilityMap.mockReturnValue({ capabilities: { cursor: { supportsCompaction: false } }, loaded: true });
   const cursor = renderHook(() => useProjectSlashCommands(project, 'cursor'));
   await waitFor(() => assert.equal(cursor.result.current.isLoading, false));
-  assert.deepEqual(cursor.result.current.commands.map((command) => command.name), ['/help']);
+  assert.deepEqual(cursor.result.current.commands, []);
+  assert.equal(listSkills.mock.calls.length, 1, 'retired session does not probe its CLI skills');
 });
 
 test('a project command of the same name keeps /compact and the engine entry is not added twice', async () => {

@@ -8,6 +8,8 @@
 
 ## 模块边界
 
+指定已退役的 Cursor，不能创建或恢复执行任务。内核在派发前核对任务和已绑定 Worker 会话的实际引擎；旧的异步接续返回 `invalid` 并标明 `PROVIDER_RETIRED`，不会以其他引擎接管原线程。历史任务仍按自身身份保留。
+
 | 子系统 | 位置 | 策略 |
 | --- | --- | --- |
 | 多代理编排（Execution） | `server/modules/execution/` + `src/modules/executions/` | 一个总控会话经 MCP/REST 派发多个隔离工作树 Worker，完成/批次封存后非抢断回投总控 |

@@ -9,6 +9,7 @@
  * Consumers: `server/index.ts`, `server/modules/bots/index.ts`, and `tests/bots.routes.test.ts`.
  */
 
+import { assertProviderNotRetired } from '@/shared/index.js';
 import express from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -421,6 +422,7 @@ export function createBotsRouter(options: {
   router.put(
     '/settings/consolidation',
     asyncHandler(async (req: Request, res: Response) => {
+      assertProviderNotRetired(req.body?.provider);
       const body = parseBody(updateConsolidationSettingsBodySchema, req.body);
       const settings = updateBotConsolidationSettings({
         mode: body.mode,

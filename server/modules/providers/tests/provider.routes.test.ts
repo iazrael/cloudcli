@@ -19,12 +19,12 @@ import { AppError } from '@/shared/utils.js';
 
 /**
  * Swaps the named providers' model catalogs for static ones and returns a
- * restore handle. Claude and OpenCode list models from their installed CLIs —
+ * restore handle. The active adapters list models from their installed CLIs —
  * a first load that fails throws by design — so any test that only exercises
  * the route logic around the catalog pins the catalog instead of depending on
  * whichever CLI binaries this machine happens to have.
  */
-function stubModelCatalogs(providers: Array<'claude' | 'opencode'>): { restore: () => void } {
+function stubModelCatalogs(providers: Array<'claude' | 'opencode' | 'codex'>): { restore: () => void } {
   const staticCatalog: ProviderModelsDefinition = {
     OPTIONS: [{ value: 'default', label: 'Default' }],
     DEFAULT: 'default',
@@ -159,11 +159,53 @@ test('an existing Cursor session deep link reads the native transcript without c
         assert.deepEqual([data.total, data.limit, data.offset, data.hasMore], [2, 1, offset, hasMore]);
         assert.deepEqual(data.messages.map((m) => [m.sessionId, m.provider, m.content]), [[appId, 'cursor', content]]);
       }
+      // An old app ID cannot be made writable by substituting an active engine in the URL.
+      for (const [field, input] of [
+        ['active-model', { model: 'changed' }],
+        ['active-effort', { effort: 'high' }],
+        ['active-permission-mode', { permissionMode: 'default' }],
+      ] as const) {
+        const res = await fetch(`${baseUrl}/api/providers/codex/sessions/${appId}/${field}`, {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+        });
+        assert.equal(res.status, 410, field);
+        assert.equal((await res.json() as { error: { code: string } }).error.code, 'PROVIDER_RETIRED');
+      }
       assert.deepEqual(sessionsDb.getSessionById(appId), row);
       assert.deepEqual(await readFile(storePath), originalStore);
+      // A failed read must not erase or silently reassign an existing session.
+      await rm(storePath);
+      for (const damaged of [false, true]) {
+        if (damaged) await writeFile(storePath, 'not a database');
+        const res = await fetch(`${baseUrl}/api/providers/sessions/${appId}/messages`);
+        assert.equal(res.status, 422);
+        assert.equal((await res.json() as { error: { code: string } }).error.code, 'CURSOR_HISTORY_UNAVAILABLE');
+        assert.deepEqual(sessionsDb.getSessionById(appId), row);
+        if (damaged) assert.equal(await readFile(storePath, 'utf8'), 'not a database');
+        else await assert.rejects(readFile(storePath), { code: 'ENOENT' });
+      }
     } finally {
       if (priorRoot === undefined) delete process.env.CLOUDCLI_CURSOR_DATA_DIR;
       else process.env.CLOUDCLI_CURSOR_DATA_DIR = priorRoot;
+    }
+  });
+});
+
+test('retired provider endpoints reject old clients without activating another engine', async () => {
+  await withProviderServer(async (baseUrl, projectPath) => {
+    const cases = [
+      ['POST', 'sessions', { provider: 'cursor', projectPath }],
+      ['GET', 'cursor/capabilities'], ['GET', 'cursor/auth/status'],
+      ['GET', 'cursor/cli'], ['POST', 'cursor/cli/update'],
+      ['GET', 'cursor/models'], ['POST', 'cursor/models', { id: 'blocked', model: 'Blocked' }],
+      ['GET', 'cursor/skills'], ['GET', 'cursor/mcp/servers'],
+    ] as const;
+    for (const [method, endpoint, body] of cases) {
+      const response = await fetch(`${baseUrl}/api/providers/${endpoint}`, {
+        method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const { error } = await response.json() as { error?: { code: string } };
+      assert.deepEqual([response.status, error?.code], [410, 'PROVIDER_RETIRED'], `${method} ${endpoint}`);
     }
   });
 });
@@ -232,7 +274,8 @@ test('conversation search streams title matches before transcript results', asyn
   });
 });
 
-test('reasoning effort is persisted and returned with the active session model', async () => {
+test('reasoning effort is persisted and returned with the active session model', async (t) => {
+  t.after(stubModelCatalogs(['codex', 'claude']).restore);
   await withProviderServer(async (baseUrl, workspacePath) => {
     sessionsDb.createAppSession('effort-session', 'codex', workspacePath);
 
@@ -265,7 +308,8 @@ test('reasoning effort is persisted and returned with the active session model',
   });
 });
 
-test('model routes expose immutable defaults and full custom model CRUD', async () => {
+test('model routes expose immutable defaults and full custom model CRUD', async (t) => {
+  t.after(stubModelCatalogs(['codex', 'claude']).restore);
   await withProviderServer(async (baseUrl) => {
     const initialResponse = await fetch(`${baseUrl}/api/providers/codex/models`);
     const initialPayload = await initialResponse.json() as {
@@ -336,7 +380,8 @@ test('model routes expose immutable defaults and full custom model CRUD', async 
   });
 });
 
-test('the custom-only route restricts a provider catalog to its custom models', async () => {
+test('the custom-only route restricts a provider catalog to its custom models', async (t) => {
+  t.after(stubModelCatalogs(['codex', 'claude']).restore);
   await withProviderServer(async (baseUrl) => {
     type Catalog = {
       OPTIONS: Array<{ value: string; isCustom: boolean }>;
@@ -386,7 +431,7 @@ test('the custom-only route restricts a provider catalog to its custom models', 
     assert.equal(enabled.payload.data?.models.CUSTOM_MODELS_ONLY, true);
     // Persisted, and scoped to the one provider.
     assert.deepEqual(await readCatalog('codex'), enabled.payload.data?.models);
-    assert.equal((await readCatalog('cursor')).CUSTOM_MODELS_ONLY, false);
+    assert.equal((await readCatalog('claude')).CUSTOM_MODELS_ONLY, false);
 
     for (const invalid of [{}, { enabled: 'true' }, { enabled: 1 }, []]) {
       const rejected = await putCustomOnly('codex', invalid);
@@ -484,7 +529,6 @@ test('custom model routes accept, validate, and return reasoning-effort levels',
       { provider: 'claude', effort: { values: ['low'], default: 'high' }, code: 'INVALID_MODEL_EFFORT' },
       { provider: 'claude', effort: { values: ['turbo'] }, code: 'INVALID_MODEL_EFFORT' },
       { provider: 'claude', effort: 'high', code: 'INVALID_MODEL_EFFORT' },
-      { provider: 'cursor', effort: { values: ['low'] }, code: 'MODEL_EFFORT_NOT_SUPPORTED' },
     ];
     for (const [index, invalid] of invalidPayloads.entries()) {
       const rejected = await postModel(invalid.provider, {
