@@ -2010,7 +2010,7 @@ test('QmdExternalMemoryProvider qmd 2.9+ protocol hardening: sanitizes multiline
 
 test('QmdExternalMemoryProvider backfills lead prose via /mcp get when /query snippet lands inside YAML frontmatter, caches it, and fails open on error', async () => {
   let mcpGetCalls = 0;
-  const provider = createQmdExternalMemoryProvider({
+  const createProvider = () => createQmdExternalMemoryProvider({
     baseUrl: 'http://127.0.0.1:8181',
     collections: ['nexus-kb'],
     searchMode: 'hybrid',
@@ -2078,6 +2078,7 @@ test('QmdExternalMemoryProvider backfills lead prose via /mcp get when /query sn
     }) as typeof fetch,
   });
 
+  const provider = createProvider();
   try {
     const hits1 = await provider.recall({
       botId: 'bot-1',
@@ -2129,9 +2130,44 @@ test('QmdExternalMemoryProvider backfills lead prose via /mcp get when /query sn
     assert.equal(truncatedDoc.returnedLines, truncatedDoc.content.split('\n').length);
     assert.ok(truncatedDoc.returnedLines < doc.returnedLines);
 
+    const localUri = 'kb://guides/example.md';
+    const localDocument = {
+      uri: localUri,
+      content: 'Local guide',
+      fromLine: 1,
+      returnedLines: 1,
+      truncated: false,
+    };
+    const localProvider: BotExternalMemoryProvider = {
+      id: 'local-kb',
+      recall: async () => [],
+      readDocument: async ({ uri }) => uri === localUri ? localDocument : null,
+    };
+    const callsBeforeForeignRead = mcpGetCalls;
+    assert.equal(await provider.readDocument!({ uri: 'file:///tmp/example.md', projectPath: null }), null);
+    assert.equal(mcpGetCalls, callsBeforeForeignRead);
+
+    for (const qmdFirst of [true, false]) {
+      const qmd = createProvider();
+      const manager = createBotMemoryManager({
+        externalProviders: qmdFirst ? [qmd, localProvider] : [localProvider, qmd],
+        resolveBotMeta: () => null,
+      });
+      try {
+        const callsBeforeLocalRead: number = mcpGetCalls;
+        assert.deepEqual(await manager.readExternalDocument({ botId: 'uri-routing', uri: localUri }), localDocument);
+        assert.equal(mcpGetCalls, callsBeforeLocalRead);
+        const qmdDocument = await manager.readExternalDocument({ botId: 'uri-routing', uri: doc.uri });
+        assert.equal(qmdDocument?.uri, doc.uri);
+        assert.equal(mcpGetCalls, callsBeforeLocalRead + 1);
+      } finally {
+        manager.close();
+      }
+    }
+
     await assert.rejects(
-      () => provider.readDocument!({ uri: 'file:///etc/passwd', projectPath: null }),
-      /Only qmd:\/\//,
+      () => provider.readDocument!({ uri: 'qmd:nexus-kb/doc.md', projectPath: null }),
+      { code: 'INVALID_QMD_URI' },
     );
     await assert.rejects(
       () => provider.readDocument!({ uri: 'qmd://nexus-kb/../../secret.md', projectPath: null }),

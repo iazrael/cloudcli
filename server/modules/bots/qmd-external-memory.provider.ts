@@ -1294,6 +1294,9 @@ export function createQmdExternalMemoryProvider(
     },
 
     async readDocument(input, signal): Promise<BotExternalDocumentReadResult | null> {
+      if (!/^qmd:/i.test(input.uri.trim())) {
+        return null;
+      }
       const parsed = parseStrictQmdDocumentUri(input.uri, collections);
       const fromLine = typeof input.fromLine === 'number' && Number.isFinite(input.fromLine) && input.fromLine >= 1
         ? Math.floor(input.fromLine)

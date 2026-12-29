@@ -2664,7 +2664,10 @@ export type BotExternalMemoryProvider = {
     },
     signal?: AbortSignal,
   ): Promise<BotMemoryRecallHit[]>;
-  /** Optional read-only document fetch by external URI (e.g. `qmd://<collection>/<relPath>`). */
+  /**
+   * Optionally reads a document identified by an external URI (e.g. `qmd://<collection>/<relPath>`).
+   * Return null for URIs owned by another provider or for missing documents. Validate owned URIs before reading.
+   */
   readDocument?(
     input: {
       uri: string;

@@ -70,7 +70,7 @@
 
 ### 外部知识库
 
-- Bot 通过 `BotExternalMemoryProvider` 召回外部记忆和读取原文。未配置 provider 时，外部召回返回空列表，外部原文读取返回 `null`。
+- Bot 通过 `BotExternalMemoryProvider` 召回外部记忆和读取原文。未配置 provider 时，外部召回返回空列表，外部原文读取返回 `null`。 provider 遇到不归自己处理的 URI 时返回 `null`，让下一个 provider 尝试。归属自己的 URI 仍按各自规则校验。
 - `CLOUDCLI_BOT_QMD_URL` 启用内置只读 QMD provider，例如 `http://127.0.0.1:8181`。provider 直接调用 QMD 的 `POST /query` 检索和 `POST /mcp` 的 `get` 读取 `qmd://` 文档。`CLOUDCLI_BOT_QMD_{COLLECTIONS,SEARCH_MODE,TIMEOUT_MS,SCORE_DISCOUNT,API_KEY}` 可配置集合、检索模式、超时、分数折扣和上游凭据。
 - 外部召回采用独立子超时（默认 `600ms`，可由 `provider.recallTimeoutMs` 覆盖）。超时或故障时保留本地命中。外部结果带 `external-ref` 和来源标注。
 - `GET /api/bots/settings/external-memory` 返回脱敏的 QMD 配置，`POST /api/bots/settings/external-memory/test` 执行实时检索探测。
