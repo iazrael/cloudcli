@@ -157,3 +157,28 @@ test('a queued message waits while a scheduled send is in flight, then goes afte
     assert.equal(runs.length, 2, 'the queued message went once the scheduled chain settled');
   });
 });
+
+test('a resolved engine failure marks the scheduled message failed with its reason', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const sessionId = 'scheduled-codex';
+    sessionsDb.createAppSession(sessionId, 'codex', process.cwd(), 'Scheduled');
+    scheduledMessagesService.schedule({
+      userId, sessionId, content: 'test', scheduledFor: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const runtime = {
+      hasRuntime: () => true,
+      hasBackgroundWork: () => false,
+      run: async (_provider: string, _command: string, _options: unknown, writer: { send: (message: unknown) => void }) => {
+        writer.send({
+          kind: 'error', provider: 'codex', content: 'no rollout found', timestamp: new Date().toISOString(),
+        });
+        return { terminalStatus: 'failed' };
+      },
+    } as never;
+    await dispatchDueScheduledMessages(runtime);
+    await settle();
+    const [row] = scheduledMessagesDb.listForSession(userId, sessionId);
+    assert.equal(row.status, 'failed');
+    assert.equal(row.failure_reason, 'no rollout found');
+  });
+});

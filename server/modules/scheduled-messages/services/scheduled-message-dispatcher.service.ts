@@ -238,9 +238,15 @@ function startClaimedMessage(
     };
   });
 
+  let engineError: string | undefined;
   const completed = runDetachedChatTurn(
     {
       sessionId: row.session_id,
+      onOutboundEvent: (message) => {
+        if (message.kind === 'error' && typeof message.content === 'string') {
+          engineError = message.content;
+        }
+      },
       userId: row.user_id,
       content: row.content,
       options: readOptions(row.options),
@@ -272,8 +278,11 @@ function startClaimedMessage(
       // (deleted session, unavailable provider) or started and then failed.
       // Silently dropping a message the user scheduled is worse than telling
       // them it did not go.
-      if (!result.started || result.error) {
-        scheduledMessagesDb.markFailed(row.id, result.error ?? 'The session was unavailable when this was due.');
+      if (!result.started || result.error || result.terminalStatus === 'failed') {
+        const reason = result.error || engineError || (result.started
+          ? 'The engine failed to run the scheduled message.'
+          : 'The session was unavailable when this was due.');
+        scheduledMessagesDb.markFailed(row.id, reason);
         broadcastScheduledMessagesChanged(row.session_id);
       }
     })
