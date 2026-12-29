@@ -1,5 +1,5 @@
 # Provider 架构与接入指南
-> 基准：131b4bdc8 / 2026-12-28
+> 基准：938564151 / 2026-12-29
 > **核心文档**：改动 `server/modules/providers/**` 或 `server/shared/{types,interfaces}.ts` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 > 引用一律给"文件路径 + 符号名"，不用行号。
@@ -685,6 +685,7 @@ Claude、Codex 的全历史缓存按归一化结果的序列化大小、字符�
 
 - 五家核心引擎（`claude`、`codex`、`zcode`、`opencode`、`antigravity`）均声明 `supportsTaskExecution = true` 与 `supportsCoordinator = true`；引擎常驻容量由 `IProviderRuntime.getExecutionMaxConcurrency` 实时读取（`AntigravityAcpSessionManager` 上限由 `CLOUDCLI_ANTIGRAVITY_ACP_MAX_RESIDENT` 控制，默认 4）。
 - 会话身份通道（`CLOUDCLI_EXECUTION_SESSION` → `x-cloudcli-execution-session`）：Claude 走 `sdkOptions.env`；Codex 走每连接 env 并声明 `envVars: ['CLOUDCLI_EXECUTION_SESSION']`（且在 shell 命令环境中排除受管变量 `MANAGED_SESSION_SHELL_ENV_EXCLUDES`）；Antigravity 走每会话 ACP 进程 env；ZCode 经每会话 `mcpServers` 条目 env（`isolation: 'session'`）；OpenCode 为每会话另起一份带会话 ID 的桥并隐藏用户配置里的共享桥。
+- 各引擎总控通过同一执行桥调用 `task_ack`。共享类型 `ExecutionCallbackStatus` 的 `acknowledged` 只表示总控已处理结果。Worker 的停机确认仍由引擎提供，不能据此设置 `stopConfirmed`。
 - 停机确认差异：OpenCode 独立 Worker 取消仅凭引擎终态事件确认；ZCode 已取消终帧带 `aborted: true`，停止受理时拒绝并撤回遗留权限/提问卡，`turn_cancelled`/`turn.cancelled` 计为终止；Claude 错误结果以 `exitCode 1` 收尾且不触发空闲重发。
 - `/api/agent` 与执行 MCP 共用调度层，起跑前将 `model`/`effort` 写进会话行，续跑未显式传 `effort` 时沿用会话已记录值。
 

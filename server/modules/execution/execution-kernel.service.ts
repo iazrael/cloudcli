@@ -436,6 +436,9 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     if (!tasks.every((task) => isExecutionTerminalState(task.state))) return;
     const emitted = getConnection().transaction(() => {
       if (!executionsDb.markBatchCallbackEmitted(batchId)) return;
+      const consumed = executionsDb.acknowledgedBatchRuns(batchId);
+      const remaining = tasks.filter(task => !task.current_run_id || !consumed.has(task.current_run_id));
+      if (!remaining.length) return;
 
       executionsDb.insertCallback({
         callback_id: randomUUID(),
@@ -446,8 +449,9 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         payload_json: JSON.stringify({
           type: 'batch_completed',
           batchId,
-          totalTasks: tasks.length,
-          tasks: tasks.map((task) => ({
+          totalTasks: remaining.length,
+          tasks: remaining.map((task) => ({
+            runId: task.current_run_id,
             taskId: task.task_id,
             provider: task.provider,
             branch: task.worktree_branch,
@@ -554,6 +558,23 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       throw new AppError('任务不存在', { code: 'TASK_NOT_FOUND', statusCode: 404 });
     }
     return task;
+  };
+
+  const acknowledgeResults = (results: { taskId: string; runId: string }[], caller: ExecutionCaller) => {
+    initialize();
+    return getConnection().transaction(() => ({
+      results: results.map(({ taskId, runId }) => {
+        const task = assertTaskOwnership(executionsDb.getTaskById(taskId), caller);
+        const run = executionsDb.getRunById(runId);
+        if (!run || run.task_id !== taskId) {
+          throw new AppError('任务轮次不存在', { code: 'RUN_NOT_FOUND', statusCode: 404 });
+        }
+        if (!isExecutionTerminalState(run.state)) {
+          throw new AppError('任务轮次尚未结束', { code: 'RUN_NOT_TERMINAL', statusCode: 409 });
+        }
+        return { taskId, runId, changed: executionsDb.acknowledgeResult(task, runId) };
+      }),
+    }))();
   };
 
   const assertTaskIdleForMutation = (task: ExecutionTaskRow, manualTurn = false) => {
@@ -1340,6 +1361,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
           ended_at: null,
         });
 
+        if (task.current_run_id) executionsDb.acknowledgeResult(task, task.current_run_id);
         const updated = executionsDb.updateTask(task.task_id, {
           state: 'queued',
           stop_confirmed: 0,
@@ -1736,6 +1758,8 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         removeAfterMerge: input.removeAfterMerge,
         deleteBranch: input.deleteBranch ?? false,
       });
+      // Both outcomes have landed the commit, even if optional cleanup failed.
+      if (task.current_run_id) executionsDb.acknowledgeResult(task, task.current_run_id);
       if (input.removeAfterMerge && outcome.outcome === 'merged') {
         executionsDb.updateTask(task.task_id, { worktree_cleaned_at: new Date().toISOString() });
         notifyChanged(executionsDb.getTaskById(task.task_id));
@@ -1765,6 +1789,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         deleteBranch: input.deleteBranch ?? false,
         force: input.force ?? false,
       });
+      if (task.current_run_id) executionsDb.acknowledgeResult(task, task.current_run_id);
       const cleanedAt = new Date().toISOString();
       const updated = executionsDb.updateTask(task.task_id, { worktree_cleaned_at: cleanedAt });
       notifyChanged(updated);
@@ -1917,6 +1942,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     dispatchTask,
     dispatchBatch,
     sealBatch,
+    acknowledgeResults,
     continueTask,
     getTask,
     listTasks,

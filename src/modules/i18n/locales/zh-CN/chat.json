@@ -940,6 +940,10 @@
         "title": "派发编排任务",
         "description": "按当前会话权限上限派发一个或多个独立后台 Worker 任务。"
       },
+      "task_ack": {
+        "title": "确认任务结果",
+        "description": "停止发送已处理结果的待发通知。"
+      },
       "task_batch_seal": {
         "title": "封存任务批次",
         "description": "封存任务批次，待全部子任务结束后统一汇总回投。"

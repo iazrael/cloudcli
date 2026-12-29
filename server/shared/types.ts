@@ -2284,6 +2284,7 @@ export type ExecutionRunTrigger = 'dispatch' | 'continue' | 'manual_chat';
 
 /** Outbox delivery state. Uncertain delivery requires review before retry. */
 export type ExecutionCallbackStatus =
+  | 'acknowledged'
   | 'pending'
   | 'claimed'
   | 'sending'

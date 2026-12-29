@@ -812,6 +812,10 @@
         "title": "派發編排任務",
         "description": "按目前對話權限上限派發一個或多個獨立背景 Worker 任務。"
       },
+      "task_ack": {
+        "title": "確認任務結果",
+        "description": "停止傳送已處理結果的待發通知。"
+      },
       "task_batch_seal": {
         "title": "封存任務批次",
         "description": "封存任務批次，待全部子任務結束後統一彙總回報。"

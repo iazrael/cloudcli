@@ -930,6 +930,10 @@
         "title": "Dispatch Worker Task",
         "description": "Dispatch one or more isolated background worker tasks under the session permission limit."
       },
+      "task_ack": {
+        "title": "Acknowledge Task Results",
+        "description": "Stop pending notifications for results already handled."
+      },
       "task_batch_seal": {
         "title": "Seal Task Batch",
         "description": "Seal a batch so all finished worker tasks report back together."
