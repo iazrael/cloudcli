@@ -175,3 +175,51 @@ it('surfaces callback retry failures through the shared feedback line', async ()
   fireEvent.click(await screen.findByText('execution.retry'));
   expect(await screen.findByText('execution.actionFailed')).toBeTruthy();
 });
+
+it('collapses non-empty git diff lists by default and toggles on click while keeping empty summaries static', async () => {
+  vi.spyOn(api.executions, 'list').mockResolvedValueOnce(Response.json({ tasks: [
+    {
+      taskId: 'with-diff',
+      state: 'succeeded',
+      stopConfirmed: true,
+      provider: 'codex',
+      summary: {
+        headCommitSha: 'cf52886b1234',
+        commitsAhead: 2,
+        uncommittedFilesCount: 0,
+        diffStat: 'server/a.ts | 10 +++++\nserver/b.ts | 2 +-',
+        responseExcerpt: '',
+      },
+    },
+    {
+      taskId: 'empty-diff',
+      state: 'succeeded',
+      stopConfirmed: true,
+      provider: 'codex',
+      summary: {
+        headCommitSha: 'dccc95e91234',
+        commitsAhead: 0,
+        uncommittedFilesCount: 0,
+        diffStat: '   ',
+        responseExcerpt: '',
+      },
+    },
+  ] }));
+  render(<ExecutionsPanel projectPath="/repo" />);
+
+  const toggle = await screen.findByRole('button', { name: /HEAD: cf52886b/ });
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByText(/server\/a\.ts/)).toBeNull();
+
+  // Empty/whitespace diff list renders as a static summary without a toggle button.
+  expect(screen.getByText(/HEAD: dccc95e9/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /HEAD: dccc95e9/ })).toBeNull();
+
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByText(/server\/a\.ts/)).toBeTruthy();
+
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByText(/server\/a\.ts/)).toBeNull();
+});
