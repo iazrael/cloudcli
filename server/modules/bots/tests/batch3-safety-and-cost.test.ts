@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import express, { type NextFunction, type Request, type Response } from 'express';
+
 import {
   appConfigDb,
   closeConnection,
@@ -23,6 +25,7 @@ import { buildInteractiveFirstTurnCommand } from '../bot-context.service.js';
 import { createBotMemoryDreamService } from '../bot-memory-dream.service.js';
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import { createBotRunRegistry } from '../bot-run-registry.service.js';
+import { createBotsRouter } from '../bots.routes.js';
 import { createBotTitleGenerator } from '../bot-title-generator.service.js';
 import { botWorkspaceStore, getBotEpisodeFilePath, getBotMemoryFilePath } from '../bot-workspace.store.js';
 import { botsService } from '../bots.service.js';
@@ -466,5 +469,47 @@ test('title generator and agenda check record usage and 7-day rolling summary ag
     assert.equal(listed.summary.windowDays, 7);
     assert.equal(listed.summary.totalTokens, 342);
     assert.ok(Math.abs(listed.summary.totalCostUsd - 0.005) < 1e-6);
+
+    // Filtered query by `title_generation` must work in both store and HTTP route layers.
+    const titleOnly = listBotActivities(bot.botId, { types: ['title_generation'] });
+    assert.equal(titleOnly.total, 1);
+    assert.equal(titleOnly.entries[0]?.type, 'title_generation');
+    assert.equal(titleOnly.entries[0]?.usage?.totalTokens, 92);
+
+    const routeMemory = createBotMemoryManager({ externalProviders: [] });
+    const app = express();
+    app.use(express.json());
+    app.use((req: Request, _res: Response, next: NextFunction) => {
+      (req as Request & { user?: { id: number } }).user = { id: userId };
+      next();
+    });
+    app.use('/api/bots', createBotsRouter({ memoryManager: routeMemory }));
+    app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+      if (err instanceof AppError) {
+        res.status(err.statusCode).json({ success: false, error: err.message, code: err.code });
+        return;
+      }
+      res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+    });
+    const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const addr = server.address();
+      assert.ok(addr && typeof addr !== 'string');
+      const res = await fetch(`http://127.0.0.1:${addr.port}/api/bots/${bot.botId}/activity?types=title_generation`);
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as {
+        success: boolean;
+        data: { entries: Array<{ type: string; usage?: { totalTokens?: number } }>; total: number };
+      };
+      assert.equal(body.success, true);
+      assert.equal(body.data.total, 1);
+      assert.equal(body.data.entries[0]?.type, 'title_generation');
+      assert.equal(body.data.entries[0]?.usage?.totalTokens, 92);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      routeMemory.close();
+    }
   });
 });

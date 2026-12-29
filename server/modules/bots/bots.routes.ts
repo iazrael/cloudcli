@@ -66,6 +66,7 @@ const VALID_ACTIVITY_TYPES: ReadonlySet<BotActivityType> = new Set([
   'dream',
   'consolidation',
   'agenda_check',
+  'title_generation',
   'archive',
   'scheduled_job',
 ]);

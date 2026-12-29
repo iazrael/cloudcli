@@ -391,6 +391,7 @@ export function listBotActivities(
     || typeFilter.has('dream')
     || typeFilter.has('consolidation')
     || typeFilter.has('agenda_check')
+    || typeFilter.has('title_generation')
     || typeFilter.has('archive');
   const includeScheduled = !typeFilter || typeFilter.has('scheduled_job');
 
