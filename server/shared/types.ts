@@ -3475,6 +3475,8 @@ export type ImConnectionRow = {
   max_queue_depth: number;
   inbox_ttl_ms: number;
   config_version: number;
+  last_connected_at: string | null;
+  last_disconnected_at: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -3621,6 +3623,105 @@ export type ImOutboxIssueRecord = {
   lastError: string | null;
   createdAt: number;
   updatedAt: number;
+};
+
+/** Counter fields aggregated per minute in memory and flushed hourly into `im_metrics_hourly`. */
+export type ImMetricsCounters = {
+  inboxAccepted: number;
+  inboxMerged: number;
+  turnsStarted: number;
+  turnsCompleted: number;
+  turnsFailed: number;
+  supersededTerminal: number;
+  supersededRequeued: number;
+  coalesceBounced: number;
+  fairnessSkipped: number;
+  outboxAttempts: number;
+  outboxSent: number;
+  outboxRateLimited: number;
+  outboxRetries: number;
+  outboxFailedPermanent: number;
+  outboxUncertain: number;
+};
+
+/** Hourly delta row persisted in `im_metrics_hourly` keyed by `(hourUtc, connectionId, botId)`. */
+export type ImMetricsHourlyDelta = ImMetricsCounters & {
+  hourUtc: string;
+  connectionId: string;
+  botId: string;
+};
+
+/** Active `im_inbox` queue depth counts across non-terminal or reconciliation states. */
+export type ImInboxQueueSnapshot = {
+  queued: number;
+  awaitingInstruction: number;
+  dispatching: number;
+  running: number;
+  needsReconciliation: number;
+};
+
+/** Active or unresolved `im_outbox` counts requiring monitoring or operator attention. */
+export type ImOutboxQueueSnapshot = {
+  pending: number;
+  sending: number;
+  uncertain: number;
+  failedPermanent: number;
+};
+
+/** Percentile summary computed from bounded in-memory latency samples. Returns nulls when empty. */
+export type ImLatencySummary = {
+  sampleCount: number;
+  p50Ms: number | null;
+  p95Ms: number | null;
+  maxMs: number | null;
+};
+
+/** Sliding-window operational metrics for IM channels over either 1h (60m) or 24h (1440m). */
+export type ImWindowMetrics = ImMetricsCounters & {
+  windowMinutes: 60 | 1440;
+  coalesceRate: number | null;
+  outboxRateLimitRate: number | null;
+  outboxRetryRate: number | null;
+  queueWaitLatency: ImLatencySummary;
+  turnDurationLatency: ImLatencySummary;
+};
+
+/** Per-connection realtime operational status and queue depth visible to the requesting principal. */
+export type ImOpsConnectionSnapshot = {
+  connectionId: string;
+  botId: string;
+  platform: ImPlatform;
+  displayName: string;
+  enabled: boolean;
+  status: ImConnectionStatus;
+  transportActive: boolean;
+  lastConnectedAt: string | null;
+  lastDisconnectedAt: string | null;
+  lastError: string | null;
+  inbox: ImInboxQueueSnapshot;
+  outbox: ImOutboxQueueSnapshot;
+};
+
+/** Per-bot aggregated realtime queue depth across visible IM connections. */
+export type ImOpsBotSnapshot = {
+  botId: string;
+  inbox: ImInboxQueueSnapshot;
+  outbox: ImOutboxQueueSnapshot;
+};
+
+/** Local-only operational snapshot returned as top-level `metrics` by `GET /api/im-channels/health`. */
+export type ImOpsMetricsSnapshot = {
+  generatedAt: string;
+  realtime: {
+    inboxTotal: ImInboxQueueSnapshot;
+    outboxTotal: ImOutboxQueueSnapshot;
+    byConnection: ImOpsConnectionSnapshot[];
+    byBot: ImOpsBotSnapshot[];
+  };
+  windows: {
+    '1h': ImWindowMetrics;
+    '24h': ImWindowMetrics;
+  };
 };
 
 // ---------------------------

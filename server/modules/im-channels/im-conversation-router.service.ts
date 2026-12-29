@@ -20,6 +20,7 @@ import type { ImCommandRouter } from './im-command-router.service.js';
 import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
 import { IM_DEFAULT_SEGMENT_LIMITS } from './im-dispatcher.service.js';
+import type { ImMetricsService } from './im-metrics.service.js';
 import { splitReadableMessage } from './im-message-segments.js';
 import { getImPlatformDriver } from './im-platform-registry.service.js';
 
@@ -63,6 +64,7 @@ export function createImConversationRouter(dependencies: {
   botsRuntime: BotsRuntime;
   runtime?: ProviderRuntimeGateway;
   dispatcher: ImConversationRouterDispatcherBridge;
+  metrics?: ImMetricsService;
   /** Debounce window (ms) for plain messages on platforms using inbox debounce (default 3000; 0 disables). */
   plainMessageDebounceMs?: number;
   /** Hard cap (ms) from the first message in a plain debounce group (default 8000). */
@@ -681,7 +683,7 @@ export function createImConversationRouter(dependencies: {
       const applyInboxDebounce = !isCommandTurn
         && caps.ingressDebounce !== 'transport'
         && plainMessageDebounceMs > 0;
-      const { inserted, row } = dependencies.db.insertInboxIdempotent({
+      const { inserted, row, absorbedAwaitingCount } = dependencies.db.insertInboxIdempotent({
         connectionId: connection.connection_id,
         idempotencyKey,
         workspaceId: event.workspaceId,
@@ -706,6 +708,11 @@ export function createImConversationRouter(dependencies: {
 
       if (!inserted) {
         return { accepted: false, reason: 'duplicate_event', inboxId: row.inbox_id };
+      }
+
+      dependencies.metrics?.recordInboxAccepted(row.connection_id, row.bot_id);
+      if (absorbedAwaitingCount > 0) {
+        dependencies.metrics?.recordInboxMerged(row.connection_id, row.bot_id, absorbedAwaitingCount);
       }
 
       reactReceivedBestEffort(connection.connection_id, event);

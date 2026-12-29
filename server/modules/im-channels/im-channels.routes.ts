@@ -22,6 +22,7 @@ import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImCredentialsService } from './im-credentials.service.js';
 import { mapImConnectionRow, mapImConversationRow, mapImIdentityBindingRow } from './im-database.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
+import type { ImMetricsService } from './im-metrics.service.js';
 import type { ImPlatformDriverOverridesMap } from './im-platform-registry.service.js';
 
 function mapInboxItem(row: ImInboxRow) {
@@ -81,6 +82,7 @@ export function createImChannelsRouter(dependencies: {
   connectionManager: ImConnectionManager;
   botsRuntime: BotsRuntime;
   getHealthStatus: () => ImModuleHealthStatus;
+  metrics?: ImMetricsService;
   driverOverrides?: ImPlatformDriverOverridesMap;
   /** Test-only injection of an isolated login transport; never read from HTTP. */
   weixinLogin?: Pick<Parameters<typeof createWeixinLoginService>[0], 'loadLogin' | 'canManage'>;
@@ -144,8 +146,27 @@ export function createImChannelsRouter(dependencies: {
     try { res.json(await wx.commit(...identity(req), String(req.params.id))); } catch (e) { next(e); }
   });
 
-  router.get('/health', (_req, res) => {
-    res.json({ health: dependencies.getHealthStatus() });
+  router.get('/health', (req, res) => {
+    const health = dependencies.getHealthStatus();
+    if (req.query.includeMetrics === '0') {
+      res.json({ health });
+      return;
+    }
+    if (!dependencies.db.isHealthy() || !dependencies.metrics) {
+      res.json({ health, metrics: null });
+      return;
+    }
+    try {
+      const visibleConnections = connections.listVisibleByPrincipal(principalId(req));
+      const metrics = dependencies.metrics.getSnapshot({
+        visibleConnections,
+        isTransportActive: (connectionId) => Boolean(dependencies.connectionManager.getActiveTransport(connectionId)),
+      });
+      res.json({ health, metrics });
+    } catch (error) {
+      console.warn('[ImChannels] Failed to collect operational metrics snapshot:', error instanceof Error ? error.message : String(error));
+      res.json({ health, metrics: null });
+    }
   });
 
   router.get('/bots/:botId/connections', (req, res, next) => {

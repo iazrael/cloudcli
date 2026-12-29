@@ -476,7 +476,7 @@ test('schema v8 migration promotes legacy default connections without bumping co
       assert.equal(inboxIdx.some((i) => i.name === 'idx_im_inbox_merged_into'), true);
       assert.equal(outboxIdx.some((i) => i.name === 'idx_im_outbox_conn_pending'), true);
       const version = rawCheck.prepare('SELECT MAX(version) as v FROM im_schema_migrations').get() as { v: number };
-      assert.equal(version.v, 8);
+      assert.equal(version.v, 9);
       const savedPerm = rawCheck.prepare("SELECT remote_permission_mode FROM im_connections WHERE connection_id = 'conn-v7'").get() as { remote_permission_mode: string };
       assert.equal(savedPerm.remote_permission_mode, 'default');
     } finally {

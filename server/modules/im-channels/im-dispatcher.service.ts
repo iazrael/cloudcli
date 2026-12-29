@@ -36,6 +36,7 @@ import { collectImInboxSourceKeys, hasVisibleText, resolveImConnectionModelTarge
 import type { ImCommandRouter } from './im-command-router.service.js';
 import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
+import type { ImMetricsService } from './im-metrics.service.js';
 import { splitReadableMessage } from './im-message-segments.js';
 import { createImMcp } from './im-mcp.service.js';
 import { getImPlatformDriver } from './im-platform-registry.service.js';
@@ -479,6 +480,7 @@ export function createImDispatcher(dependencies: {
   connectionManager: ImConnectionManager;
   botsRuntime: BotsRuntime;
   runtime: ProviderRuntimeGateway;
+  metrics?: ImMetricsService;
   /** Throttle interval in ms for best-effort in-flight streaming preview edits (default 1500ms; 0 disables). */
   previewThrottleMs?: number;
   /** Minimum elapsed ms after engine launch before an automatic phase-aware interrupt may fire (default 1000ms). */
@@ -749,7 +751,9 @@ export function createImDispatcher(dependencies: {
   const handlePermanentOutboxFailure = (
     item: ReturnType<ImDatabaseService['claimDueOutbox']>[number],
     error: string,
+    botId: string,
   ): void => {
+    dependencies.metrics?.recordOutboxFailedPermanent(item.connection_id, botId);
     const outcome = dependencies.db.markOutboxFailedPermanent(item.outbox_id, error);
     const isFinalSegment = Boolean(outcome.segmentKey?.startsWith('final:'));
     const replyIncomplete = isFinalSegment && (outcome.cancelledRemainingCount > 0 || outcome.segmentKey !== 'final:0');
@@ -847,13 +851,15 @@ export function createImDispatcher(dependencies: {
               continue;
             }
           }
+          const outboxBotId = authCheck.connection.bot_id;
           const snapshot = item.segment_key.startsWith('tool:file:')
             ? dependencies.db.sdkStateGet('conn:' + item.connection_id + ':im-out', item.outbox_id) : undefined;
           if (snapshot === null) {
-            handlePermanentOutboxFailure(item, '附件快照不可用。');
+            handlePermanentOutboxFailure(item, '附件快照不可用。', outboxBotId);
             anyProgressed = true;
             continue;
           }
+          dependencies.metrics?.recordOutboxAttempt(item.connection_id, outboxBotId);
           const result = item.target_message_ts
             ? await dependencies.connectionManager.editMessage(item.connection_id, {
                 channelId: item.channel_id,
@@ -870,6 +876,7 @@ export function createImDispatcher(dependencies: {
               });
 
           if (result.ok) {
+            dependencies.metrics?.recordOutboxSent(item.connection_id, outboxBotId);
             dependencies.db.markOutboxSent(item.outbox_id, result.messageTs);
             anyProgressed = true;
             continue;
@@ -877,6 +884,7 @@ export function createImDispatcher(dependencies: {
 
           // If editing a preview message fails because it was deleted, clear target_message_ts and fall back to posting.
           if (item.target_message_ts && /message_not_found/i.test(result.error)) {
+            dependencies.metrics?.recordOutboxRetry(item.connection_id, outboxBotId);
             dependencies.db.scheduleOutboxRetry(
               item.outbox_id,
               Date.now() + 200,
@@ -888,23 +896,26 @@ export function createImDispatcher(dependencies: {
           }
 
           if (result.uncertain) {
+            dependencies.metrics?.recordOutboxUncertain(item.connection_id, outboxBotId);
             dependencies.db.markOutboxUncertain(item.outbox_id, result.error);
             anyProgressed = true;
             continue;
           }
           if (result.permanent) {
-            handlePermanentOutboxFailure(item, result.error);
+            handlePermanentOutboxFailure(item, result.error, outboxBotId);
             anyProgressed = true;
             continue;
           }
           // Handle 429 independently before the generic attempt cap so rate limiting
           // does not prematurely drop replies; still bound total wait by a max age window.
           if (result.rateLimited) {
+            dependencies.metrics?.recordOutboxRateLimited(item.connection_id, outboxBotId);
             if (Date.now() - item.created_at >= outboxRateLimitMaxWindowMs) {
-              handlePermanentOutboxFailure(item, result.error);
+              handlePermanentOutboxFailure(item, result.error, outboxBotId);
               anyProgressed = true;
               continue;
             }
+            dependencies.metrics?.recordOutboxRetry(item.connection_id, outboxBotId);
             const backoffMs = Math.min(300_000, Math.max(1000, result.retryAfterMs ?? 5000));
             dependencies.db.scheduleOutboxRetry(
               item.outbox_id,
@@ -916,11 +927,12 @@ export function createImDispatcher(dependencies: {
             continue;
           }
           if (item.attempt_count >= OUTBOX_MAX_ATTEMPTS) {
-            handlePermanentOutboxFailure(item, result.error);
+            handlePermanentOutboxFailure(item, result.error, outboxBotId);
             anyProgressed = true;
             continue;
           }
 
+          dependencies.metrics?.recordOutboxRetry(item.connection_id, outboxBotId);
           const backoffMs = Math.min(60_000, 1000 * 2 ** Math.min(item.attempt_count, 5));
           dependencies.db.scheduleOutboxRetry(item.outbox_id, Date.now() + backoffMs, result.error);
         }
@@ -1107,9 +1119,13 @@ export function createImDispatcher(dependencies: {
     let transitionReaction: (nextEmoji: string | null) => void = () => {};
     let previewMessageTs: string | null = null;
     let observedRunId: string | null = null;
+    let launchedAt: number | null = null;
     try {
       claimed = dependencies.db.claimNextQueuedInboxBatchForBot(botId, {
         excludeConversations: excludedConversations,
+        onMerged: (mergedCount, lead) => {
+          dependencies.metrics?.recordInboxMerged(lead.connection_id, lead.bot_id, mergedCount);
+        },
       });
       if (!claimed) {
         return { outcome: 'idle' };
@@ -1706,6 +1722,9 @@ export function createImDispatcher(dependencies: {
               }
               activeTurn.engineLaunched = true;
               activeTurn.startedAt = Date.now();
+              launchedAt = activeTurn.startedAt;
+              const queueWaitMs = Math.max(0, activeTurn.startedAt - claimed!.created_at);
+              dependencies.metrics?.recordTurnStarted(claimed!.connection_id, claimed!.bot_id, queueWaitMs);
               transitionReaction('thinking_face');
               beginTyping();
               return { allowed: true };
@@ -1751,6 +1770,7 @@ export function createImDispatcher(dependencies: {
         if (refreshed && refreshed.engine_launched === 0) {
           const requeued = dependencies.db.requeueInbox(claimed.inbox_id);
           if (requeued) {
+            dependencies.metrics?.recordCoalesceBounced(claimed.connection_id, claimed.bot_id);
             dependencies.db.clearPendingDispatchAfter(claimed.connection_id, claimed.canonical_thread_key);
           }
         }
@@ -1805,6 +1825,7 @@ export function createImDispatcher(dependencies: {
               sealBarrier: !canCoalesceWithNext,
             })
           ) {
+            dependencies.metrics?.recordSupersededRequeued(claimed.connection_id, claimed.bot_id);
             transitionReaction('eyes');
             dependencies.db.clearPendingDispatchAfter(claimed.connection_id, claimed.canonical_thread_key);
             return { outcome: 'progressed' };
@@ -1816,6 +1837,7 @@ export function createImDispatcher(dependencies: {
           'SUPERSEDED_BY_NEW_MESSAGE',
           'Superseded by a newer plain message in the same conversation.',
         )) {
+          dependencies.metrics?.recordSupersededTerminal(claimed.connection_id, claimed.bot_id);
           transitionReaction(null);
           dependencies.db.clearPendingDispatchAfter(claimed.connection_id, claimed.canonical_thread_key);
         }
@@ -1886,6 +1908,12 @@ export function createImDispatcher(dependencies: {
       });
 
       if (committed) {
+        const turnDurationMs = Math.max(0, Date.now() - activeTurn.startedAt);
+        if (failed) {
+          dependencies.metrics?.recordTurnFailed(claimed.connection_id, claimed.bot_id, turnDurationMs);
+        } else if (!wasAborted) {
+          dependencies.metrics?.recordTurnCompleted(claimed.connection_id, claimed.bot_id, turnDurationMs);
+        }
         if (wasAborted) {
           transitionReaction(null);
         } else if (failed) {
@@ -1931,6 +1959,10 @@ export function createImDispatcher(dependencies: {
               : [],
           });
           if (committed) {
+            if (!isPreLaunch) {
+              const turnDurationMs = Math.max(0, Date.now() - (launchedAt ?? claimed.created_at));
+              dependencies.metrics?.recordTurnFailed(claimed.connection_id, claimed.bot_id, turnDurationMs);
+            }
             transitionReaction(canNotify ? 'x' : null);
             if (canNotify) {
               pokeOutbox(claimed.connection_id);
@@ -1959,6 +1991,7 @@ export function createImDispatcher(dependencies: {
           break;
         }
         if (result.outcome === 'skipped_busy' && result.skippedConversation) {
+          dependencies.metrics?.recordFairnessSkipped(result.skippedConversation.connectionId, botId);
           const key = makeConversationKey(
             result.skippedConversation.connectionId,
             result.skippedConversation.canonicalThreadKey,

@@ -18,6 +18,7 @@ import { createImConversationRouter } from './im-conversation-router.service.js'
 import { createImCredentialsService } from './im-credentials.service.js';
 import { createImDatabaseService } from './im-database.service.js';
 import { createImDispatcher } from './im-dispatcher.service.js';
+import { createImMetricsService } from './im-metrics.service.js';
 import { getImPlatformDriver, type ImPlatformDriverOverridesMap } from './im-platform-registry.service.js';
 import type { ImSlackAuthTester, ImSlackTransportFactory } from './im-slack-transport.service.js';
 
@@ -51,6 +52,7 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
     imDatabasePath: dependencies.imDatabasePath,
     skipRuntimeLock: dependencies.skipRuntimeLock,
   });
+  const metrics = createImMetricsService({ db });
   const credentials = createImCredentialsService({
     filePath: dependencies.credentialsFilePath,
   });
@@ -74,6 +76,7 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
     connectionManager,
     botsRuntime: dependencies.botsRuntime,
     runtime: dependencies.runtime,
+    metrics,
     previewThrottleMs: dependencies.previewThrottleMs,
     interruptCooldownMs: dependencies.interruptCooldownMs,
     maxAutoInterrupts: dependencies.maxAutoInterrupts,
@@ -87,6 +90,7 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
     botsRuntime: dependencies.botsRuntime,
     runtime: dependencies.runtime,
     dispatcher,
+    metrics,
     plainMessageDebounceMs: dependencies.plainMessageDebounceMs,
     plainMessageMaxWaitMs: dependencies.plainMessageMaxWaitMs,
   });
@@ -134,12 +138,14 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
     connectionManager,
     botsRuntime: dependencies.botsRuntime,
     getHealthStatus,
+    metrics,
     driverOverrides,
   });
 
   return {
     router,
     db,
+    metrics,
     credentials,
     connectionManager,
     commandRouter,
@@ -152,6 +158,7 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
       if (!initResult.ok) {
         return { ok: false, error: initResult.error };
       }
+      metrics.start();
       dispatcher.start();
       dispatcher.recoverAfterRestart();
       // server/index.ts starts network transports only once HTTP is listening.
@@ -194,6 +201,7 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
     async shutdown(): Promise<void> {
       dispatcher.stop();
       await connectionManager.stopAll();
+      metrics.stop();
       db.close();
       credentials.clearInMemory();
     },

@@ -151,6 +151,12 @@ export function createImConnectionService(dependencies: {
       return rows.filter((row) => !isOwnerOnlyPlatform(row.platform));
     },
 
+    listVisibleByPrincipal(userId: number | undefined) {
+      const rows = dependencies.db.listAllConnections();
+      if (!rows.some((row) => isOwnerOnlyPlatform(row.platform)) || isInstallationOwner(userId)) return rows;
+      return rows.filter((row) => !isOwnerOnlyPlatform(row.platform));
+    },
+
     listConversations(connectionId: string): ImConversationRecord[] {
       const rows = dependencies.db.listConversationsByConnectionId(connectionId);
       return rows.map((row) => {

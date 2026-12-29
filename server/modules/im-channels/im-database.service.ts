@@ -35,7 +35,10 @@ import type {
   ImGroupMode,
   ImIdentityBindingRecord,
   ImIdentityScope,
+  ImInboxQueueSnapshot,
   ImInboxRow,
+  ImMetricsHourlyDelta,
+  ImOutboxQueueSnapshot,
   ImOutboxStatus,
   ImPlatform,
   ImRemotePermissionMode,
@@ -217,6 +220,8 @@ CREATE TABLE IF NOT EXISTS im_connections (
   max_queue_depth INTEGER NOT NULL DEFAULT 5,
   inbox_ttl_ms INTEGER NOT NULL DEFAULT 900000,
   config_version INTEGER NOT NULL DEFAULT 1,
+  last_connected_at TEXT,
+  last_disconnected_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE (platform, external_installation_id)
@@ -284,6 +289,9 @@ CREATE TABLE IF NOT EXISTS im_inbox (
   UNIQUE (connection_id, idempotency_key)
 );
 CREATE INDEX IF NOT EXISTS idx_im_inbox_bot_queue ON im_inbox (bot_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_im_inbox_active_snapshot
+  ON im_inbox (connection_id, bot_id, status)
+  WHERE status IN ('queued', 'awaiting_instruction', 'dispatching', 'running', 'needs_reconciliation');
 
 CREATE TABLE IF NOT EXISTS im_outbox (
   outbox_id TEXT PRIMARY KEY,
@@ -326,6 +334,30 @@ CREATE TABLE IF NOT EXISTS im_sdk_state (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (namespace, state_key)
 );
+
+CREATE TABLE IF NOT EXISTS im_metrics_hourly (
+  hour_utc TEXT NOT NULL,
+  connection_id TEXT NOT NULL,
+  bot_id TEXT NOT NULL,
+  inbox_accepted INTEGER NOT NULL DEFAULT 0,
+  inbox_merged INTEGER NOT NULL DEFAULT 0,
+  turns_started INTEGER NOT NULL DEFAULT 0,
+  turns_completed INTEGER NOT NULL DEFAULT 0,
+  turns_failed INTEGER NOT NULL DEFAULT 0,
+  superseded_terminal INTEGER NOT NULL DEFAULT 0,
+  superseded_requeued INTEGER NOT NULL DEFAULT 0,
+  coalesce_bounced INTEGER NOT NULL DEFAULT 0,
+  fairness_skipped INTEGER NOT NULL DEFAULT 0,
+  outbox_attempts INTEGER NOT NULL DEFAULT 0,
+  outbox_sent INTEGER NOT NULL DEFAULT 0,
+  outbox_rate_limited INTEGER NOT NULL DEFAULT 0,
+  outbox_retries INTEGER NOT NULL DEFAULT 0,
+  outbox_failed_permanent INTEGER NOT NULL DEFAULT 0,
+  outbox_uncertain INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (hour_utc, connection_id, bot_id)
+);
+CREATE INDEX IF NOT EXISTS idx_im_metrics_hourly_hour ON im_metrics_hourly (hour_utc);
 `;
 
 function parseAllowedChannelIds(raw: string): string[] {
@@ -635,6 +667,49 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         });
         migrateToV8();
       }
+      if (!existingVersion?.v || existingVersion.v < 9) {
+        const migrateToV9 = connection.transaction(() => {
+          const connCols = connection.pragma('table_info(im_connections)') as Array<{ name: string }>;
+          if (!connCols.some((col) => col.name === 'last_connected_at')) {
+            connection.exec('ALTER TABLE im_connections ADD COLUMN last_connected_at TEXT');
+          }
+          if (!connCols.some((col) => col.name === 'last_disconnected_at')) {
+            connection.exec('ALTER TABLE im_connections ADD COLUMN last_disconnected_at TEXT');
+          }
+          connection.exec(`
+            CREATE INDEX IF NOT EXISTS idx_im_inbox_active_snapshot
+              ON im_inbox (connection_id, bot_id, status)
+              WHERE status IN ('queued', 'awaiting_instruction', 'dispatching', 'running', 'needs_reconciliation');
+            CREATE TABLE IF NOT EXISTS im_metrics_hourly (
+              hour_utc TEXT NOT NULL,
+              connection_id TEXT NOT NULL,
+              bot_id TEXT NOT NULL,
+              inbox_accepted INTEGER NOT NULL DEFAULT 0,
+              inbox_merged INTEGER NOT NULL DEFAULT 0,
+              turns_started INTEGER NOT NULL DEFAULT 0,
+              turns_completed INTEGER NOT NULL DEFAULT 0,
+              turns_failed INTEGER NOT NULL DEFAULT 0,
+              superseded_terminal INTEGER NOT NULL DEFAULT 0,
+              superseded_requeued INTEGER NOT NULL DEFAULT 0,
+              coalesce_bounced INTEGER NOT NULL DEFAULT 0,
+              fairness_skipped INTEGER NOT NULL DEFAULT 0,
+              outbox_attempts INTEGER NOT NULL DEFAULT 0,
+              outbox_sent INTEGER NOT NULL DEFAULT 0,
+              outbox_rate_limited INTEGER NOT NULL DEFAULT 0,
+              outbox_retries INTEGER NOT NULL DEFAULT 0,
+              outbox_failed_permanent INTEGER NOT NULL DEFAULT 0,
+              outbox_uncertain INTEGER NOT NULL DEFAULT 0,
+              updated_at INTEGER NOT NULL,
+              PRIMARY KEY (hour_utc, connection_id, bot_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_im_metrics_hourly_hour ON im_metrics_hourly (hour_utc);
+          `);
+          connection
+            .prepare('INSERT OR REPLACE INTO im_schema_migrations (version, applied_at) VALUES (9, ?)')
+            .run(new Date().toISOString());
+        });
+        migrateToV9();
+      }
 
       // Only after gaining exclusive ownership of this physical DB, before any transport starts.
       // A process which crashed cannot release its SDK lease. Do not reset replay/cursor data or other platform locks.
@@ -916,9 +991,24 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
     },
 
     setConnectionStatus(connectionId: string, status: ImConnectionStatus, lastError: string | null = null): void {
+      const now = new Date().toISOString();
       ensureOpen()
-        .prepare('UPDATE im_connections SET status = ?, last_error = ?, updated_at = ? WHERE connection_id = ?')
-        .run(status, lastError, new Date().toISOString(), connectionId);
+        .prepare(
+          `UPDATE im_connections
+           SET status = ?,
+               last_error = ?,
+               last_connected_at = CASE
+                 WHEN ? = 'connected' AND status <> 'connected' THEN ?
+                 ELSE last_connected_at
+               END,
+               last_disconnected_at = CASE
+                 WHEN status IN ('connected', 'connecting') AND ? IN ('disconnected', 'error') THEN ?
+                 ELSE last_disconnected_at
+               END,
+               updated_at = ?
+           WHERE connection_id = ?`,
+        )
+        .run(status, lastError, status, now, status, now, now, connectionId);
     },
 
     disableConnectionsByBotId(botId: string, reason: string): ImConnectionRow[] {
@@ -1510,7 +1600,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       expiresAt: number;
       debounceMs?: number;
       maxWaitMs?: number;
-    }): { inserted: boolean; row: ImInboxRow } {
+    }): { inserted: boolean; row: ImInboxRow; absorbedAwaitingCount: number } {
       const conn = ensureOpen();
       const inboxId = input.inboxId ?? randomUUID();
       const allowSlash = Boolean(input.allowSlashPassthrough);
@@ -1522,7 +1612,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
           .prepare('SELECT * FROM im_inbox WHERE connection_id = ? AND idempotency_key = ?')
           .get(input.connectionId, input.idempotencyKey) as ImInboxRow | undefined;
         if (existing) {
-          return { inserted: false, row: existing };
+          return { inserted: false, row: existing, absorbedAwaitingCount: 0 };
         }
         const now = Date.now();
         let effectivePromptText = input.promptText;
@@ -1686,7 +1776,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         const row = conn
           .prepare('SELECT * FROM im_inbox WHERE inbox_id = ?')
           .get(inboxId) as ImInboxRow;
-        return { inserted: true, row };
+        return { inserted: true, row, absorbedAwaitingCount: absorbedAwaiting.length };
       });
       return tx();
     },
@@ -1868,6 +1958,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         maxMessages?: number;
         maxChars?: number;
         excludeConversations?: ReadonlyArray<{ connectionId: string; canonicalThreadKey: string }>;
+        onMerged?: (mergedCount: number, lead: ImInboxRow) => void;
       } = {},
     ): ImInboxRow | null {
       const leaseMs = options.leaseMs ?? 60_000;
@@ -1879,6 +1970,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         ? `AND NOT (${excluded.map(() => '(connection_id = ? AND canonical_thread_key = ?)').join(' OR ')})`
         : '';
       const excludeParams = excluded.flatMap((c) => [c.connectionId, c.canonicalThreadKey]);
+      let mergedCount = 0;
       const conn = ensureOpen();
       const tx = conn.transaction((targetBotId: string) => {
         const lead = conn
@@ -1992,12 +2084,17 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
             mergeStmt.run(lead.inbox_id, now, child.inbox_id);
             repointChildrenStmt.run(lead.inbox_id, now, child.inbox_id);
           }
+          mergedCount = merged.length;
         }
         return conn
           .prepare('SELECT * FROM im_inbox WHERE inbox_id = ?')
           .get(lead.inbox_id) as ImInboxRow;
       });
-      return tx(botId);
+      const result = tx(botId);
+      if (result && mergedCount > 0) {
+        options.onMerged?.(mergedCount, result);
+      }
+      return result;
     },
 
     claimNextQueuedInboxForBot(botId: string, leaseMs = 60_000): ImInboxRow | null {
@@ -2750,6 +2847,194 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         };
       });
       return tx();
+    },
+
+    // --- Operational Metrics Snapshots & Hourly Counters ---
+    getActiveQueueSnapshots(connectionIds?: ReadonlyArray<string>): {
+      inboxByPair: Map<string, ImInboxQueueSnapshot>;
+      outboxByConnection: Map<string, ImOutboxQueueSnapshot>;
+    } {
+      const inboxByPair = new Map<string, ImInboxQueueSnapshot>();
+      const outboxByConnection = new Map<string, ImOutboxQueueSnapshot>();
+      if (connectionIds && connectionIds.length === 0) {
+        return { inboxByPair, outboxByConnection };
+      }
+      const conn = ensureOpen();
+      const hasFilter = Boolean(connectionIds && connectionIds.length > 0);
+      const placeholders = hasFilter ? connectionIds!.map(() => '?').join(', ') : '';
+      const filterArgs = hasFilter ? [...connectionIds!] : [];
+      const inboxRows = conn
+        .prepare(
+          `SELECT connection_id, bot_id, status, COUNT(*) AS c
+           FROM im_inbox
+           WHERE status IN ('queued', 'awaiting_instruction', 'dispatching', 'running', 'needs_reconciliation')
+             ${hasFilter ? `AND connection_id IN (${placeholders})` : ''}
+           GROUP BY connection_id, bot_id, status`,
+        )
+        .all(...filterArgs) as Array<{ connection_id: string; bot_id: string; status: string; c: number }>;
+
+      for (const row of inboxRows) {
+        const key = `${row.connection_id}\0${row.bot_id}`;
+        let snap = inboxByPair.get(key);
+        if (!snap) {
+          snap = { queued: 0, awaitingInstruction: 0, dispatching: 0, running: 0, needsReconciliation: 0 };
+          inboxByPair.set(key, snap);
+        }
+        if (row.status === 'queued') snap.queued += row.c;
+        else if (row.status === 'awaiting_instruction') snap.awaitingInstruction += row.c;
+        else if (row.status === 'dispatching') snap.dispatching += row.c;
+        else if (row.status === 'running') snap.running += row.c;
+        else if (row.status === 'needs_reconciliation') snap.needsReconciliation += row.c;
+      }
+
+      const outboxRows = conn
+        .prepare(
+          `SELECT connection_id, status, COUNT(*) AS c
+           FROM im_outbox
+           WHERE status IN ('pending', 'sending', 'uncertain', 'failed_permanent')
+             ${hasFilter ? `AND connection_id IN (${placeholders})` : ''}
+           GROUP BY connection_id, status`,
+        )
+        .all(...filterArgs) as Array<{ connection_id: string; status: string; c: number }>;
+
+      for (const row of outboxRows) {
+        let snap = outboxByConnection.get(row.connection_id);
+        if (!snap) {
+          snap = { pending: 0, sending: 0, uncertain: 0, failedPermanent: 0 };
+          outboxByConnection.set(row.connection_id, snap);
+        }
+        if (row.status === 'pending') snap.pending += row.c;
+        else if (row.status === 'sending') snap.sending += row.c;
+        else if (row.status === 'uncertain') snap.uncertain += row.c;
+        else if (row.status === 'failed_permanent') snap.failedPermanent += row.c;
+      }
+
+      return { inboxByPair, outboxByConnection };
+    },
+
+    upsertMetricsHourlyDeltas(deltas: ReadonlyArray<ImMetricsHourlyDelta>, now = Date.now()): void {
+      if (deltas.length === 0) {
+        return;
+      }
+      const conn = ensureOpen();
+      const stmt = conn.prepare(
+        `INSERT INTO im_metrics_hourly (
+          hour_utc, connection_id, bot_id,
+          inbox_accepted, inbox_merged, turns_started, turns_completed, turns_failed,
+          superseded_terminal, superseded_requeued, coalesce_bounced, fairness_skipped,
+          outbox_attempts, outbox_sent, outbox_rate_limited, outbox_retries,
+          outbox_failed_permanent, outbox_uncertain, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(hour_utc, connection_id, bot_id) DO UPDATE SET
+          inbox_accepted = inbox_accepted + excluded.inbox_accepted,
+          inbox_merged = inbox_merged + excluded.inbox_merged,
+          turns_started = turns_started + excluded.turns_started,
+          turns_completed = turns_completed + excluded.turns_completed,
+          turns_failed = turns_failed + excluded.turns_failed,
+          superseded_terminal = superseded_terminal + excluded.superseded_terminal,
+          superseded_requeued = superseded_requeued + excluded.superseded_requeued,
+          coalesce_bounced = coalesce_bounced + excluded.coalesce_bounced,
+          fairness_skipped = fairness_skipped + excluded.fairness_skipped,
+          outbox_attempts = outbox_attempts + excluded.outbox_attempts,
+          outbox_sent = outbox_sent + excluded.outbox_sent,
+          outbox_rate_limited = outbox_rate_limited + excluded.outbox_rate_limited,
+          outbox_retries = outbox_retries + excluded.outbox_retries,
+          outbox_failed_permanent = outbox_failed_permanent + excluded.outbox_failed_permanent,
+          outbox_uncertain = outbox_uncertain + excluded.outbox_uncertain,
+          updated_at = excluded.updated_at`,
+      );
+      const tx = conn.transaction(() => {
+        for (const delta of deltas) {
+          stmt.run(
+            delta.hourUtc,
+            delta.connectionId,
+            delta.botId,
+            delta.inboxAccepted,
+            delta.inboxMerged,
+            delta.turnsStarted,
+            delta.turnsCompleted,
+            delta.turnsFailed,
+            delta.supersededTerminal,
+            delta.supersededRequeued,
+            delta.coalesceBounced,
+            delta.fairnessSkipped,
+            delta.outboxAttempts,
+            delta.outboxSent,
+            delta.outboxRateLimited,
+            delta.outboxRetries,
+            delta.outboxFailedPermanent,
+            delta.outboxUncertain,
+            now,
+          );
+        }
+      });
+      tx();
+    },
+
+    queryMetricsHourlySince(cutoffHourUtc: string, connectionIds?: ReadonlyArray<string>): ImMetricsHourlyDelta[] {
+      if (connectionIds && connectionIds.length === 0) {
+        return [];
+      }
+      const conn = ensureOpen();
+      const hasFilter = Boolean(connectionIds && connectionIds.length > 0);
+      const placeholders = hasFilter ? connectionIds!.map(() => '?').join(', ') : '';
+      const rows = conn
+        .prepare(
+          `SELECT hour_utc, connection_id, bot_id,
+                  inbox_accepted, inbox_merged, turns_started, turns_completed, turns_failed,
+                  superseded_terminal, superseded_requeued, coalesce_bounced, fairness_skipped,
+                  outbox_attempts, outbox_sent, outbox_rate_limited, outbox_retries,
+                  outbox_failed_permanent, outbox_uncertain
+           FROM im_metrics_hourly
+           WHERE hour_utc >= ?
+             ${hasFilter ? `AND connection_id IN (${placeholders})` : ''}`,
+        )
+        .all(cutoffHourUtc, ...(hasFilter ? connectionIds! : [])) as Array<{
+          hour_utc: string;
+          connection_id: string;
+          bot_id: string;
+          inbox_accepted: number;
+          inbox_merged: number;
+          turns_started: number;
+          turns_completed: number;
+          turns_failed: number;
+          superseded_terminal: number;
+          superseded_requeued: number;
+          coalesce_bounced: number;
+          fairness_skipped: number;
+          outbox_attempts: number;
+          outbox_sent: number;
+          outbox_rate_limited: number;
+          outbox_retries: number;
+          outbox_failed_permanent: number;
+          outbox_uncertain: number;
+        }>;
+      return rows.map((row) => ({
+        hourUtc: row.hour_utc,
+        connectionId: row.connection_id,
+        botId: row.bot_id,
+        inboxAccepted: row.inbox_accepted,
+        inboxMerged: row.inbox_merged,
+        turnsStarted: row.turns_started,
+        turnsCompleted: row.turns_completed,
+        turnsFailed: row.turns_failed,
+        supersededTerminal: row.superseded_terminal,
+        supersededRequeued: row.superseded_requeued,
+        coalesceBounced: row.coalesce_bounced,
+        fairnessSkipped: row.fairness_skipped,
+        outboxAttempts: row.outbox_attempts,
+        outboxSent: row.outbox_sent,
+        outboxRateLimited: row.outbox_rate_limited,
+        outboxRetries: row.outbox_retries,
+        outboxFailedPermanent: row.outbox_failed_permanent,
+        outboxUncertain: row.outbox_uncertain,
+      }));
+    },
+
+    purgeMetricsHourlyBefore(cutoffHourUtc: string): number {
+      return ensureOpen()
+        .prepare('DELETE FROM im_metrics_hourly WHERE hour_utc < ?')
+        .run(cutoffHourUtc).changes;
     },
 
     // --- SDK State (`im_sdk_state`) ---
