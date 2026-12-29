@@ -659,8 +659,14 @@ const ensureProjectsForSessionPaths = (db: Database): void => {
       NULL,
       0,
       0
-    FROM sessions
-    WHERE project_path IS NOT NULL AND trim(project_path) <> ''
+    FROM (
+      SELECT DISTINCT project_path
+      FROM sessions
+      WHERE project_path IS NOT NULL AND trim(project_path) <> ''
+    ) AS session_paths
+    WHERE NOT EXISTS (
+      SELECT 1 FROM projects WHERE projects.project_path = session_paths.project_path
+    )
     ON CONFLICT(project_path) DO NOTHING
   `);
 };
