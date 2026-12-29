@@ -1824,3 +1824,89 @@ test('resident: editing a skill\'s SKILL.md while idle sends the next turn to a 
     });
   });
 });
+
+test('background voice report: tracked task failure before follow-up result success reports engine_failed before drain', async () => {
+  for (const failureEvent of [
+    { label: 'task_notification failed', event: taskNotification('bg-task-1', 'call-bg-1', 'failed') },
+    {
+      label: 'task_updated patch.status failed',
+      event: { type: 'system', subtype: 'task_updated', task_id: 'bg-task-1', patch: { status: 'failed' } },
+    },
+  ]) {
+    const timeline: string[] = [];
+    await withRun(async ({ script, sent }) => {
+      script.emit(init());
+      script.emit(toolUse('call-bg-1', 'Agent', { run_in_background: true, description: 'bg worker' }));
+      script.emit(ack('call-bg-1', 'started', { isAsync: true, taskId: 'bg-task-1' }));
+      script.emit(taskStarted('bg-task-1', 'call-bg-1', 'local_agent'));
+      script.emit(result());
+      await script.drain();
+      assert.equal(completes(sent).length, 1);
+      assert.equal(lastStatus(sent)?.backgroundWorkPending, true);
+
+      // Untracked and nested task failures must not taint this run.
+      script.emit(taskNotification('untracked-task', 'unknown-call', 'failed'));
+      script.emit({
+        type: 'system',
+        subtype: 'task_updated',
+        task_id: 'nested-task',
+        patch: { status: 'failed' },
+      });
+      await script.drain();
+      assert.deepEqual(timeline, [], `${failureEvent.label}: untracked failures must be ignored`);
+
+      // Tracked main-thread task fails, then the model relays it with a normal result success.
+      script.emit(failureEvent.event);
+      await script.drain();
+      assert.equal(lastStatus(sent)?.backgroundWorkPending, true, `${failureEvent.label}: still waiting for reply turn`);
+      assert.deepEqual(timeline, ['engine_failed'], `${failureEvent.label}: outcome reported before drain`);
+
+      script.emit(result());
+      await script.drain();
+      assert.equal(lastStatus(sent)?.backgroundWorkPending, false);
+      assert.deepEqual(timeline, ['engine_failed'], `${failureEvent.label}: must report engine_failed once`);
+    }, {
+      onBackgroundReportOutcome: (outcome: string) => timeline.push(outcome),
+    });
+  }
+});
+
+test('background voice report: normal tracked task completion does not report failure, and user stop reports client_abort before drain', async () => {
+  // Normal completion + untracked failure stays clean (no failure/abort override).
+  const normalOutcomes: string[] = [];
+  await withRun(async ({ script, sent }) => {
+    script.emit(init());
+    script.emit(toolUse('call-ok-1', 'Agent', { run_in_background: true, description: 'bg ok' }));
+    script.emit(ack('call-ok-1', 'started', { isAsync: true, taskId: 'bg-ok-1' }));
+    script.emit(taskStarted('bg-ok-1', 'call-ok-1', 'local_agent'));
+    script.emit(result());
+    await script.drain();
+
+    script.emit(taskNotification('untracked-fail', 'other-call', 'failed'));
+    script.emit(taskNotification('bg-ok-1', 'call-ok-1', 'completed'));
+    script.emit(result());
+    await script.drain();
+    assert.equal(lastStatus(sent)?.backgroundWorkPending, false);
+    assert.deepEqual(normalOutcomes, []);
+  }, {
+    onBackgroundReportOutcome: (outcome: string) => normalOutcomes.push(outcome),
+  });
+
+  // User stop reports client_abort before the final drained snapshot.
+  const stopOutcomes: string[] = [];
+  await withRun(async ({ script, sent }) => {
+    script.emit(init());
+    script.emit(toolUse('call-stop-1', 'Agent', { run_in_background: true, description: 'bg stop' }));
+    script.emit(ack('call-stop-1', 'started', { isAsync: true, taskId: 'bg-stop-1' }));
+    script.emit(taskStarted('bg-stop-1', 'call-stop-1', 'local_agent'));
+    script.emit(result());
+    await script.drain();
+
+    script.emit(taskNotification('bg-stop-1', 'call-stop-1', 'stopped'));
+    await script.drain();
+    assert.equal(lastStatus(sent)?.backgroundWorkPending, false);
+    assert.deepEqual(stopOutcomes, ['client_abort']);
+  }, {
+    onBackgroundReportOutcome: (outcome: string) => stopOutcomes.push(outcome),
+  });
+});

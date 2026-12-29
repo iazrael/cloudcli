@@ -139,12 +139,14 @@ export default function VoiceReportReceiver() {
     };
     const activity = async (event: Event) => {
       if (!event.isTrusted) return;
-      if (client && Date.now() - lastTouch > 750) {
-        lastTouch = Date.now();
-        interacted = false;
-        void api.voice.delivery('pulse', { client, interacted: true }, loop?.signal).catch((error) => {
-          if (!isAbortError(error)) console.warn('[VoiceReportReceiver] Failed to send interaction pulse:', error);
-        });
+      if (client) {
+        if (Date.now() - lastTouch > 750) {
+          lastTouch = Date.now();
+          interacted = false;
+          void api.voice.delivery('pulse', { client, interacted: true }, loop?.signal).catch((error) => {
+            if (!isAbortError(error)) console.warn('[VoiceReportReceiver] Failed to send interaction pulse:', error);
+          });
+        }
       } else {
         interacted = true;
       }

@@ -184,6 +184,41 @@ test('passive heartbeat and gesture-free re-registration never steal most-recent
   await Promise.all([pollA1, pollA2, pollB]);
 });
 
+test('staggered clicks: A 10s/12s(+throttled 12.2s), B 11s/12.5s, A 14s heartbeat chooses B when false (and would choose A if true)', async () => {
+  for (const heartbeatInteracted of [false, true]) {
+    let now = 10_000;
+    const hub = new ReportHub(() => now);
+    const ctl = new AbortController();
+
+    const a = hub.register(1);
+    const pollA = hub.poll(1, a, false, ctl.signal);
+    now = 11_000;
+    const b = hub.register(1);
+    const pollB = hub.poll(1, b, false, ctl.signal);
+
+    // A clicks at 12.0s (12.2s rapid click is throttled client-side), B clicks at 12.5s.
+    now = 12_000;
+    hub.pulse(1, a, true);
+    now = 12_500;
+    hub.pulse(1, b, true);
+
+    // A's 14.0s heartbeat arrives before 14.1s run settlement.
+    now = 14_000;
+    hub.pulse(1, a, heartbeatInteracted);
+    now = 14_100;
+    hub.begin(1, () => true).finish('engine_completed');
+
+    const winner = await Promise.race([
+      pollA.then((offer) => ({ tab: 'A', offer })),
+      pollB.then((offer) => ({ tab: 'B', offer })),
+    ]);
+    assert.equal(winner.tab, heartbeatInteracted ? 'A' : 'B');
+    assert.ok(winner.offer);
+    ctl.abort();
+    await Promise.all([pollA, pollB]);
+  }
+});
+
 test('LocalTts.command covers download, cancel, and switch failure fallback without losing active model', async (t) => {
   const { mkdir, mkdtemp, readFile, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');

@@ -79,3 +79,37 @@ it('clears interacted after an immediate pulse so the next heartbeat does not st
     .map(([, body]) => (body as { interacted: boolean }).interacted);
   expect(pulses).toEqual([true, false]);
 });
+
+it('drops throttled rapid clicks on a connected client so the next heartbeat never delays stale interaction, while keeping initial unregistered gesture', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(10_000);
+  const subscribe = vi.spyOn(window, 'addEventListener');
+  f.delivery.mockImplementation(async (op: string, _body?: unknown, signal?: AbortSignal) => {
+    if (op === 'register') return Response.json({ client: 'tab-a' });
+    if (op === 'poll') return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted'))));
+    return Response.json({});
+  });
+  render(<VoiceReportReceiver />);
+  const gesture = subscribe.mock.calls.find(([name]) => name === 'pointerdown')?.[1] as EventListener;
+
+  // Initial click before registration must still be reported as interacted=true on the first poll.
+  gesture({ isTrusted: true } as Event);
+  await vi.advanceTimersByTimeAsync(50);
+  const firstPoll = f.delivery.mock.calls.find(([op]) => op === 'poll');
+  expect((firstPoll?.[1] as { interacted?: boolean } | undefined)?.interacted).toBe(true);
+
+  // At t=12.0s click sends immediate pulse(true); at t=12.2s rapid click is within 750ms throttle.
+  vi.advanceTimersByTime(1_950);
+  gesture({ isTrusted: true } as Event);
+  vi.advanceTimersByTime(200);
+  gesture({ isTrusted: true } as Event);
+  await vi.advanceTimersByTimeAsync(0);
+
+  // At t=14.0s heartbeat must send interacted=false, not the throttled 12.2s click.
+  await vi.advanceTimersByTimeAsync(1_850);
+
+  const pulses = f.delivery.mock.calls
+    .filter(([op]) => op === 'pulse')
+    .map(([, body]) => (body as { interacted: boolean }).interacted);
+  expect(pulses).toEqual([true, false]);
+});

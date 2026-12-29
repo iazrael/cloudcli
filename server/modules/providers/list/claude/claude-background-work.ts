@@ -288,6 +288,25 @@ export function createBackgroundWorkTracker() {
       return finished && Boolean(toolUseId && state.records.get(toolUseId)?.card);
     },
 
+    /**
+     * Whether a task event reports a tracked main-thread background task
+     * failing (ask before `apply`, which drops the settled record). Untracked
+     * and nested tasks are ignored.
+     */
+    failsMainThreadWork(sessionKey: string | null, raw: unknown): boolean {
+      const message = object(raw);
+      const state = sessions.get(sessionKey);
+      if (!message || !state || message.type !== 'system' || typeof message.task_id !== 'string') return false;
+      const status = message.subtype === 'task_notification'
+        ? String(message.status)
+        : message.subtype === 'task_updated'
+          ? String(object(message.patch)?.status)
+          : '';
+      if (status !== 'failed') return false;
+      const toolUseId = resolveCall(state, message);
+      return Boolean(toolUseId && state.records.get(toolUseId)?.card);
+    },
+
     /** Called at each `result`: settles work whose triggered turn has now ended. */
     endTurn(sessionKey: string | null): boolean {
       const state = sessions.get(sessionKey);

@@ -2755,11 +2755,15 @@ async function runClaudeProcess(
       // Nested and untracked tasks report elsewhere, so only main-thread work
       // waits for a reply; the check must precede `apply`, which drops the record.
       const expectsBackgroundReply = backgroundWork.settlesMainThreadWork(loopKey, message);
+      const failedMainThreadWork = backgroundWork.failsMainThreadWork(loopKey, message);
       const taskCardsChanged = backgroundWork.apply(loopKey, message);
       const wakeupsExpired = backgroundWork.expireWakeups(loopKey);
       if (wakeupsExpired || expectsBackgroundReply) backgroundReplyPending = true;
-      if (
+      if (turnCompleteSent && failedMainThreadWork) {
+        options.onBackgroundReportOutcome?.('engine_failed');
+      } else if (
         turnCompleteSent
+        && taskCardsChanged
         && endsTaskWithoutReply(message)
         && !backgroundWork.hasPending(loopKey)
         && !backgroundReplyPending
