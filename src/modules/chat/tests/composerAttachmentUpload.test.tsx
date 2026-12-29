@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, test, vi } from 'vitest';
 
 import type * as Api from '@/shared/api';
+import type * as AttachmentTransport from '@/modules/chat/utils/attachmentUpload';
 import type { ChatMessage, Project, ProjectSession } from '@/shared/types';
 
 type UploadCall = {
@@ -303,4 +304,34 @@ test('preparing a voice turn waits for uploads, carries uploaded attachments, an
   assert.equal(result.current.input, 'existing draft');
   assert.equal(result.current.attachments.length, 1);
   assert.equal(sent.length, 0);
+});
+
+test('a pasted file retries a dropped response under the same ID, then submits its descriptor once', async () => {
+  // Drive the live composer, queue, uploader and form-data builder; only the HTTP reply is synthetic.
+  const { uploadAttachmentFiles } = await vi.importActual<typeof AttachmentTransport>(
+    '@/modules/chat/utils/attachmentUpload',
+  );
+  const descriptor = { path: '/assets/example.png', name: 'example.png', mimeType: 'image/png' };
+  const fetchFn = vi.fn()
+    .mockRejectedValueOnce(new TypeError('connection interrupted'))
+    .mockResolvedValue(Response.json({ attachments: [descriptor] }));
+  upload.mockImplementation((files: File[], options: UploadCall['options']) =>
+    uploadAttachmentFiles(files, { ...options, fetchFn, retryDelayMs: 0 }));
+
+  const { attach, result, sent } = await setup();
+  await attach(image('example.png'));
+  await waitFor(() => assert.equal(result.current.attachments[0]?.status, 'done'));
+  assert.equal(fetchFn.mock.calls.length, 2);
+  const requestIds = fetchFn.mock.calls.map(([url, init]) => {
+    assert.equal(url, '/api/assets/files');
+    assert.equal(init.method, 'POST');
+    assert.equal(init.body.getAll('files')[0].name, 'example.png');
+    return init.headers['X-Upload-Request-Id'];
+  });
+  assert.ok(requestIds[0]);
+  assert.equal(requestIds[0], requestIds[1]);
+  await act(async () => { assert.equal(await result.current.handleSubmit(event), true); });
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].options?.attachments, [descriptor]);
+  assert.equal(fetchFn.mock.calls.length, 2);
 });

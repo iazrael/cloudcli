@@ -1926,3 +1926,48 @@ test('task_ack consumes only handled runs, including unsealed batch members', as
     teardownTestEnv(env.root, env.repoDir);
   }
 });
+
+test('JSONL execution journal preserves exact UTF-8 event bytes and truncation', async () => {
+  const env = setupTestEnv();
+  try {
+    const events = [
+      { kind: 'permission_request', requestId: 'fixture' },
+      { kind: 'permission_resolved', requestId: 'fixture' },
+      { kind: 'stream_delta', role: 'assistant', content: '测试🙂\n' },
+      { kind: 'stream_delta', role: 'assistant', content: '' },
+      { kind: 'stream_delta', role: 'assistant', content: '' },
+      { kind: 'stream_delta', role: 'assistant', content: '雨🙂'.repeat(10000) },
+      { kind: 'complete', exitCode: 0 },
+    ];
+    const overhead = Buffer.byteLength(JSON.stringify(events[3]));
+    events[3].content = 'a'.repeat(64000 - overhead);
+    events[4].content = 'a'.repeat(64001 - overhead);
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId, {
+      launchImpl: (input, onEvent) => {
+        sessionsDb.assignProviderSessionId(input.workerSessionId, `native-${input.workerSessionId}`);
+        for (const event of events) onEvent(event);
+        return { done: Promise.resolve({ success: true, stopped: true }), cancel: async () => true };
+      },
+    });
+    const caller: ExecutionCaller = {
+      principalKey: 'session:coord-a', callerType: 'session', userId: env.userId,
+      coordinatorSessionId: 'coord-a', coordinatorPermissionMode: 'bypassPermissions',
+      projectPath: env.repoDir, depth: 0,
+    };
+    const task = await kernel.dispatchTask({
+      requestId: 'exact-jsonl', provider: 'zcode', prompt: 'fixture', workspaceMode: 'inplace',
+    }, caller);
+    await waitUntil(() => kernel.getTask({ taskId: task.taskId }, caller).state === 'succeeded');
+    const view = kernel.getTask({ taskId: task.taskId, includeEvents: true }, caller);
+    // The 64,000-byte event stays intact. Both larger events use a UTF-16 preview.
+    const expected = [
+      ...events.slice(0, 4),
+      { kind: 'stream_delta', truncated: true, preview: JSON.stringify(events[4]).slice(0, 8000) },
+      { kind: 'stream_delta', truncated: true, preview: JSON.stringify(events[5]).slice(0, 8000) },
+      events[6],
+    ].map(event => JSON.stringify(event)).join('\n') + '\n';
+    assert.equal(readFileSync(path.join(env.execDir, view.currentRunId!, 'events.jsonl'), 'utf8'), expected);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});

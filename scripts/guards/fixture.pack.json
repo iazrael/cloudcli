@@ -1,0 +1,7 @@
+{
+  "case": "fresh-single-account",
+  "username": "packsmoke",
+  "protectedRoute": "/api/auth/user",
+  "password": "random-per-run",
+  "lifecycle": ["register", "connect-websocket", "restart-same-store", "login"]
+}

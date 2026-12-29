@@ -249,6 +249,28 @@ export const executionsDb = {
     ).get(workerSessionId) as ExecutionTaskRow | undefined) ?? null;
   },
 
+  /**
+   * Resolves the same globally unique worker-to-coordinator relation as
+   * getTaskByWorkerSessionId, but only for the supplied sidebar page ids.
+   * Missing entries and null coordinator ids both mean no parent.
+   * Consumer: projects-with-sessions-fetch.service.ts.
+   */
+  getCoordinatorSessionIdsByWorkerIds(workerSessionIds: string[]): Map<string, string | null> {
+    const parents = new Map<string, string | null>();
+    if (workerSessionIds.length === 0) return parents;
+    const db = getConnection();
+    // Archived projects return all their sessions, not just a 200-row page.
+    for (let offset = 0; offset < workerSessionIds.length; offset += 500) {
+      const batch = workerSessionIds.slice(offset, offset + 500);
+      const placeholders = batch.map(() => '?').join(',');
+      const rows = db.prepare(
+        `SELECT worker_session_id, coordinator_session_id FROM execution_tasks WHERE worker_session_id IN (${placeholders})`,
+      ).all(...batch) as Array<{ worker_session_id: string; coordinator_session_id: string | null }>;
+      for (const row of rows) parents.set(row.worker_session_id, row.coordinator_session_id);
+    }
+    return parents;
+  },
+
   listTasks(filters: {
     principalKey?: string;
     userId?: number;

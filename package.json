@@ -60,7 +60,7 @@
     "test": "tsx --tsconfig server/tsconfig.json --test \"server/**/*.test.ts\" \"server/**/*.test.js\"",
     "test:asr": "tsx --tsconfig server/tsconfig.json --test \"server/modules/voice/tests/*.test.ts\"",
     "test:client": "vitest run",
-    "test:desktop": "node --test --experimental-test-module-mocks \"electron/**/*.test.js\"",
+    "test:desktop": "node --test --experimental-test-module-mocks \"electron/**/*.test.js\" scripts/release/prepare-desktop-app.test.mjs",
     "smoke:dev": "node scripts/dev/dev-smoke.mjs",
     "lint": "oxlint src/ server/",
     "lint:server": "oxlint server/",
@@ -75,8 +75,7 @@
     "worktree:isolate": "nexus-devflow worktree isolate",
     "prepublishOnly": "npm run build",
     "postinstall": "node scripts/fix-node-pty.js",
-    "prepare": "husky",
-    "update:platform": "./update-platform.sh"
+    "prepare": "husky"
   },
   "build": {
     "appId": "ai.cloudcli.desktop",
@@ -199,7 +198,6 @@
     "dompurify": "^3.4.7",
     "express": "^4.18.2",
     "fast-sha256": "^1.3.0",
-    "fuse.js": "^7.0.0",
     "gray-matter": "^4.0.3",
     "https-proxy-agent": "^7.0.6",
     "i18next": "^25.7.4",
@@ -211,7 +209,6 @@
     "mermaid": "^11.16.1",
     "mime-types": "^3.0.1",
     "multer": "^2.5.0",
-    "node-fetch": "^2.7.0",
     "node-pty": "^1.2.0-beta.12",
     "pdfjs-dist": "^6.5.438",
     "react": "^18.2.0",
@@ -221,10 +218,8 @@
     "react-i18next": "^16.5.3",
     "react-markdown": "^10.1.0",
     "react-router-dom": "^6.8.1",
-    "react-scan": "^0.5.7",
     "react-syntax-highlighter": "^16.1.1",
     "rehype-katex": "^7.0.1",
-    "rehype-raw": "^7.0.0",
     "remark-breaks": "^4.0.0",
     "remark-gfm": "^4.0.0",
     "remark-math": "^6.0.0",
@@ -277,6 +272,7 @@
     "oxlint-tsgolint": "^7.0.2001",
     "postcss": "^8.4.32",
     "qrcode-generator": "2.0.4",
+    "react-scan": "^0.5.7",
     "tailwindcss": "^3.4.0",
     "tsc-alias": "^1.8.16",
     "tsx": "^4.21.0",
@@ -289,8 +285,6 @@
     "server/**/*.{js,ts}": "oxlint"
   },
   "optionalDependencies": {
-    "@nut-tree-fork/nut-js": "^4.2.6",
-    "screenshot-desktop": "^1.15.4",
     "sherpa-onnx-node": "2.0.4"
   },
   "overrides": {

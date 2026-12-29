@@ -37,6 +37,7 @@ flowchart LR
 - **统一的错误响应**：`server/error-response.ts` 把落到全局错误中间件的异常翻成 HTTP 状态与 JSON 体。应用自己抛的 `AppError` 保留自己的状态、code 与 details；请求体本身不合法（body-parser 拒收的坏 JSON、超限的体、被中断的请求）保留它给出的 4xx，不再一律报成 500——手写请求里 Windows 路径的反斜杠没转义，读起来是客户端写错了，不是服务器故障。其余异常一律通用 500，原始消息不进响应体，只进服务端日志。
 - **单实例数据库运行时锁**（`server/bootstrap-runtime-lock.ts` → `server/modules/database/runtime-lock.ts`）：`server/index.ts` 在 `load-env.ts` 之后、任何业务模块（含认证中间件）打开 SQLite 之前，按 `DATABASE_PATH` 原子抢占 `<dbPath>.runtime.lock`（临时文件 + `linkSync`，不支持硬链的文件系统回落 `wx`，记录 `{ pid, token, port, appRoot, startedAt }`；内存库跳过）。锁指向存活进程或文件无法解析时按 fail-closed 报错退出并提示使用独立 `DATABASE_PATH`，死进程遗留的陈旧锁通过 `.reclaim.lock` 串行回收；停机与进程 `exit` 时先关库再校验 PID 与令牌归属后释放。
 - HTTP 监听前完成数据库、会话恢复、Bot 和 IM 本地初始化。监听后才在后台发起 IM 自动连接。启动日志用 `[Startup]` 标记阶段耗时和进程累计耗时。
+- 旧会话的项目路径修复每次初始化均可运行；仅为缺失且非空白的不同路径生成项目 ID，保持已有项目名称、ID、归档与星标。
 - 启动标记：`<CLOUDCLI_DATA_DIR>/local-server.json`（生产默认 `~/.cloudcli/local-server.json`，包含 host/port/pid/appRoot），用于 CLI 与健康检查定位实例。
 - **DEV 环境默认隔离**（`server/load-env.ts` 的 `applyRuntimeEnvironmentDefaults` + `server/shared/utils.ts` 的 `getCloudCliDataDir`）：`git` 检出（`npm run dev`、worktree、`dev-smoke.mjs`）默认不共享 `~/.cloudcli/` 与宿主引擎目录；未显式设置 `CLOUDCLI_DEV_SHARED_HOME=1` 时，`CLOUDCLI_DATA_DIR` 默认落到 `<APP_ROOT>/.dev-runtime`（或显式 `DATABASE_PATH` 所在目录），`auth.db`、`im.db`、`local-server.json`、`assets`、`executions`、`tasks`、`browser-use/profiles` 与六家引擎根目录（`CLOUDCLI_ANTIGRAVITY_DATA_DIR`、`ZCODE_STORAGE_DIR`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`XDG_DATA_HOME`、`CLOUDCLI_CURSOR_DATA_DIR`）全部收口于该隔离目录，避免开发实例覆盖生产标记或向共享引擎目录写入临时会话。`npm` 生产安装维持 `~/.cloudcli` 与默认引擎目录不变。
 - 异步任务入口只在本次 Codex 运行配置 stdio MCP；宿主凭可信运行上下文登记任务，再以独立 app-server `command/exec` 按原沙箱执行。敏感运行凭证只进 MCP 子进程环境，并从命令环境排除。管理 CLI 使用用户 JWT 调用认证接口。
@@ -152,6 +153,8 @@ npm run server       # node dist-server/server/index.js —— 生产启动就�
 npm run dev          # tsx 跑 server(3001) + vite HMR(5173)，开发用
 npm test             # 服务端测试（tsx --test server/**/*.test.ts）
 npm run test:client  # 前端测试（vitest）
+npm run test:desktop # Electron 主进程逻辑，不启动桌面 GUI
+node scripts/guards/pack-smoke.mjs # 构建后验证真实 npm 包安装、登录、WS 与重启；不触碰现有服务
 npm run smoke:dev    # 隔离临时库 + 自动注册测试用户，跑受保护 API 冒烟（--client 同时起 Vite 供 UI 验证）
 npm run lint         # oxlint src/ server/
 npm run typecheck    # 前后端双 tsconfig --noEmit

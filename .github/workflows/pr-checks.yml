@@ -38,6 +38,8 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npm run test:client
+      - name: Pack, install, authenticate and restart a real isolated consumer
+        run: node scripts/guards/pack-smoke.mjs
 
   backend:
     name: Backend tests
@@ -54,3 +56,9 @@ jobs:
       - run: npm ci --no-fund --no-audit
       - run: npm run build:server
       - run: npm test
+      - name: Desktop logic and dependency isolation
+        run: |
+          npm run test:desktop
+          node --test scripts/dev/sync-worktree-deps.test.mjs scripts/guards/pack-provenance.test.mjs
+      - name: Guard comparator (including regression and inconclusive cases)
+        run: python3 scripts/guards/test-compare-guards.py
