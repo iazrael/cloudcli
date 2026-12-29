@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "baseSHA": "6459d147b15d630e06c5b61428781a1a721f7174",
+  "contracts": [
+    "http-auth-and-isolation", "project-git-worktree-shell", "six-provider-capabilities-or-approved-projection", "ws-ordered-replay-and-terminal", "history-live-equivalence", "bot-scheduler-and-im", "asr-once-and-tts-current", "preview-attachment-and-plugin", "desktop-pwa-and-cli-entries", "sqlite-upgrade-and-restart"
+  ],
+  "metrics": {
+    "public-home-first-js.gzipBytes": {"kind":"size"},
+    "npm-archive.bytes": {"kind":"size"},
+    "npm-unpacked.bytes": {"kind":"size"},
+    "cold-spawn-to-auth-ready.ms": {"kind":"paired","q":0.95,"minPairs":100,"margin":0.03},
+    "warm-ws-delivery.ms": {"kind":"paired","q":0.95,"minPairs":100,"margin":0.03},
+    "reload-long-history.ms": {"kind":"paired","q":0.95,"minPairs":100,"margin":0.03},
+    "chat-scroll-frame-gap.ms": {"kind":"paired","q":0.95,"minPairs":100,"margin":0.03},
+    "process-tree-peak-rss.mib": {"kind":"paired","q":0.95,"minPairs":100,"margin":0.03},
+    "scripted-session-cpu.ms": {"kind":"paired","q":0.5,"minPairs":30,"margin":0.03},
+    "im-accept-to-stub-delivery.ms": {"kind":"paired","q":0.95,"minPairs":100,"margin":0.03},
+    "asr-warm-first-partial.ms": {"kind":"paired","q":0.95,"minPairs":100,"margin":0.03}
+  }
+}

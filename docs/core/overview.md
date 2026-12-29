@@ -151,6 +151,8 @@ npm run server       # node dist-server/server/index.js —— 生产启动就�
 npm run dev          # tsx 跑 server(3001) + vite HMR(5173)，开发用
 npm test             # 服务端测试（tsx --test server/**/*.test.ts）
 npm run test:client  # 前端测试（vitest）
+npm run test:desktop # Electron 主进程逻辑，不启动桌面 GUI
+node scripts/guards/pack-smoke.mjs # 构建后验证真实 npm 包安装、登录、WS 与重启；不触碰现有服务
 npm run smoke:dev    # 隔离临时库 + 自动注册测试用户，跑受保护 API 冒烟（--client 同时起 Vite 供 UI 验证）
 npm run lint         # oxlint src/ server/
 npm run typecheck    # 前后端双 tsconfig --noEmit
