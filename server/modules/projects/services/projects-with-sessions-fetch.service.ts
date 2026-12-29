@@ -56,15 +56,19 @@ type ProjectRepositoryRow = {
 type SessionOriginMaps = {
   imPlatforms: Map<string, ImPlatform>;
   scheduledJobIds: Map<string, string>;
+  coordinatorSessionIds: Map<string, string | null>;
 };
 
-/** Batch-resolves the IM and scheduled-job origins for one page of session rows before mapping them into summaries. */
+/** Batch-resolves the IM, scheduled-job and worker origins for one page of session rows before mapping them into summaries. */
 function collectSessionOrigins(rows: SessionRepositoryRow[]): SessionOriginMaps {
   const sessionIds = rows.map((row) => row.session_id);
   const lookup = getImSessionPlatformLookup();
   return {
     imPlatforms: lookup ? lookup(sessionIds) : new Map<string, ImPlatform>(),
     scheduledJobIds: scheduledJobsDb.getScheduledJobSessionIds(sessionIds),
+    coordinatorSessionIds: hasConnection()
+      ? executionsDb.getCoordinatorSessionIdsByWorkerIds(sessionIds)
+      : new Map(),
   };
 }
 
@@ -178,9 +182,7 @@ function mapSessionRowToSummary(row: SessionRepositoryRow, sessionOrigins: Sessi
     isPinned: Boolean(row.isPinned),
     forkedFromSessionId: row.forked_from_session_id ?? null,
     forkAncestors: row.forked_from_session_id ? sessionsDb.getForkAncestors(row.session_id) : [],
-    orchestrationParentSessionId: hasConnection()
-      ? (executionsDb.getTaskByWorkerSessionId(row.session_id)?.coordinator_session_id ?? null)
-      : null,
+    orchestrationParentSessionId: sessionOrigins.coordinatorSessionIds.get(row.session_id) ?? null,
     botId: row.bot_id ?? null,
     imChannelType: sessionOrigins.imPlatforms.get(row.session_id) ?? null,
     scheduledJobId: sessionOrigins.scheduledJobIds.get(row.session_id) ?? null,
