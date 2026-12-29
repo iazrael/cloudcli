@@ -338,7 +338,7 @@ opencode 的自动命名由引擎自己做，CloudCLI 只负责不挡路。引�
 | --- | --- | --- |
 | claude | `~/.claude` | `projects/**/*.jsonl`；`projects/` 作为聊天引用文件的只读根暴露给 file-tree，凭据与设置所在的上层目录不暴露 |
 | codex | `~/.codex` | `sessions/**/*.jsonl` |
-| cursor | `~/.cursor` | `projects/**/*.jsonl` + `store.db` |
+| cursor | `~/.cursor`（`CLOUDCLI_CURSOR_DATA_DIR` 可覆盖） | `projects/**/*.jsonl` 用于索引；历史正文只读打开 `chats/<项目路径 MD5>/<provider_session_id>/store.db`。HTTP 接口里的会话 ID、返回消息的归属仍是应用 `session_id`，不能用它代替原生目录名 |
 | opencode | `~/.local/share/opencode` | `opencode.db`（共享 SQLite，`jsonl_path` 存 null） |
 | zcode | `~/.zcode`（`zcode-data-root.ts`） | 引擎自有会话存储 |
 | antigravity | `~/.gemini/antigravity-cli`（`antigravity-data-root.ts`） | `~/.gemini/cloudcli-acp` 为已停用的托管目录（2026-11-22 前的 ACP 会话，只读保留；设 `CLOUDCLI_ANTIGRAVITY_DATA_DIR` 时随覆盖根移到 `<覆盖根>/cloudcli-acp`，与模块其余位置一致）；其与旧版 `~/.gemini/antigravity/brain` 的 brain 目录均供文件树只读访问 |
