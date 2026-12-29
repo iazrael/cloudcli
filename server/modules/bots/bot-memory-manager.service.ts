@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { botsDb } from '@/modules/database/index.js';
+import { botsDb, hasConnection } from '@/modules/database/index.js';
 import type {
   BotExternalDocumentReadResult,
   BotExternalMemoryProvider,
@@ -689,6 +689,11 @@ export function createBotMemoryManager(options: {
           return null;
         }
         return { projectPath: customPath, name: 'Bot', status: 'active' as BotStatus };
+      }
+      // Skip lookup when no DB connection is open so delayed fire-and-forget
+      // memory reconciles after shutdown/test teardown never spin up auth.db.
+      if (!hasConnection()) {
+        return null;
       }
       const row = botsDb.getById(botId);
       if (!row?.project_path) {

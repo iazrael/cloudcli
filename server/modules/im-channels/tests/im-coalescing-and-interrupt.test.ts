@@ -991,6 +991,7 @@ test('two 8000-char plain messages split across batches and advance without onBe
   process.env.DATABASE_PATH = ':memory:';
   process.env.IM_DATABASE_PATH = path.join(tempDir, 'im.db');
   process.env.CLOUDCLI_DISABLE_IM = '1';
+  closeConnection();
 
   try {
     await initializeDatabase();
