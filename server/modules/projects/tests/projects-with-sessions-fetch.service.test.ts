@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+
+import express from 'express';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { closeConnection, initializeDatabase, projectsDb, scheduledJobsDb, sessionsDb, userDb } from '@/modules/database/index.js';
+import { closeConnection, executionsDb, getConnection, initializeDatabase, projectsDb, scheduledJobsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import {
   getArchivedProjectsWithSessions,
   getProjectsWithSessions,
 } from '@/modules/projects/services/projects-with-sessions-fetch.service.js';
+import projectRoutes from '@/modules/projects/projects.routes.js';
 import { setImSessionPlatformLookup } from '@/modules/providers/index.js';
 import type { ImPlatform } from '@/shared/types.js';
 
@@ -123,5 +128,76 @@ test('project session summaries label IM-bound sessions with their platform via 
     } finally {
       setImSessionPlatformLookup(null);
     }
+  });
+});
+
+test('worker parents preserve the original per-session lookup across HTTP pages and large archives', async (t) => {
+  await withIsolatedDatabase(async () => {
+    const projectPath = path.join(os.homedir(), 'Projects', 'batch-workers');
+    const projectId = projectsDb.ensureProjectPath(projectPath).project_id;
+    const parentPath = path.join(os.homedir(), 'Projects', 'batch-coordinator');
+    sessionsDb.createAppSession('batch-parent', 'codex', parentPath, 'parent');
+    const db = getConnection();
+    const insertTask = db.prepare(`
+      INSERT INTO execution_tasks (
+        task_id, principal_key, request_id, request_fingerprint, caller_type,
+        coordinator_session_id, project_path, workspace_mode, cwd, provider,
+        model, permission_mode, worker_session_id, state, created_at, updated_at
+      ) VALUES (?, 'session:batch-parent', ?, 'fixture', 'session', ?, ?, 'inplace',
+        ?, 'claude', 'fixture', 'default', ?, 'completed', '2026-01-01', '2026-01-01')
+    `);
+    db.transaction(() => {
+      for (let index = 0; index < 520; index++) {
+        const workerId = `worker-${String(index).padStart(3, '0')}`;
+        sessionsDb.createAppSession(workerId, 'claude', projectPath, workerId);
+        db.prepare('UPDATE sessions SET updated_at = ? WHERE session_id = ?')
+          .run(new Date(1700000000000 + index * 1000).toISOString(), workerId);
+        if (index % 3 !== 0) {
+          insertTask.run('task-' + index, 'req-' + index,
+            index % 3 === 1 ? 'batch-parent' : null, projectPath, projectPath, workerId);
+        }
+      }
+    })();
+    // The same lookup for a single session remains the compatibility oracle.
+    const assertParents = (sessions: Array<{ id: string; orchestrationParentSessionId: string | null }>) => {
+      for (const row of sessions) {
+        assert.equal(row.orchestrationParentSessionId,
+          executionsDb.getTaskByWorkerSessionId(row.id)?.coordinator_session_id ?? null);
+      }
+    };
+    const prepare = t.mock.method(db, 'prepare');
+    const countParentQueries = () => prepare.mock.calls.filter(call =>
+      /SELECT .* FROM execution_tasks WHERE worker_session_id (?:=|IN)/i.test(String(call.arguments[0])),
+    ).length;
+    const server = express().use('/api/projects', projectRoutes).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/projects`;
+      let seen = 0;
+      for (const limit of [20, 200]) {
+        const before = countParentQueries();
+        const response = await fetch(`${base}/${projectId}/sessions?limit=${limit}&offset=${seen}`);
+        assert.equal(response.status, 200);
+        const page = await response.json() as { sessions: Array<{ id: string; orchestrationParentSessionId: string | null }>; sessionMeta: { total: number; hasMore: boolean } };
+        assert.equal(page.sessions.length, limit);
+        assert.deepEqual(page.sessionMeta, { total: 520, hasMore: true });
+        assert.equal(countParentQueries() - before, 1, `one parent query for ${limit} rows`);
+        assertParents(page.sessions);
+        seen += limit;
+      }
+      const response = await fetch(`${base}?skipSync=1&sessionsLimit=20`);
+      assert.equal(response.status, 200);
+      const projects = await response.json() as Awaited<ReturnType<typeof getProjectsWithSessions>>;
+      assertParents(projects.find(p => p.projectId === projectId)!.sessions);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+    projectsDb.updateProjectIsArchived(projectPath, true);
+    const before = countParentQueries();
+    const archive = await getArchivedProjectsWithSessions({ skipSynchronization: true });
+    assert.equal(countParentQueries() - before, 2, '520 rows require only two parent queries');
+    const project = archive.find(p => p.projectId === projectId)!;
+    assert.equal(project.sessions.length, 520);
+    assertParents(project.sessions);
   });
 });
