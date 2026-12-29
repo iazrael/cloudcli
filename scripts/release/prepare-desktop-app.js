@@ -46,13 +46,6 @@ async function copyRequired(relativePath) {
   await fs.cp(from, to, { recursive: true });
 }
 
-async function copyIfExists(relativePath) {
-  const from = path.join(rootDir, relativePath);
-  if (!(await pathExists(from))) return false;
-  await fs.cp(from, path.join(stageDir, relativePath), { recursive: true });
-  return true;
-}
-
 async function copyNodeModule(packageName) {
   const parts = packageName.split('/');
   const source = path.join(rootDir, 'node_modules', ...parts);
@@ -133,18 +126,6 @@ for (const [name, version] of Object.entries(packageJson.optionalDependencies ||
   if (await copyNodeModule(name)) {
     copiedOptionalDependencies[name] = version;
   }
-}
-
-for (const name of [
-  '@nut-tree-fork/default-clipboard-provider',
-  '@nut-tree-fork/libnut',
-  '@nut-tree-fork/provider-interfaces',
-  '@nut-tree-fork/shared',
-  'jimp',
-  'node-abort-controller',
-  'temp',
-]) {
-  await copyNodeModule(name);
 }
 
 await fs.writeFile(
