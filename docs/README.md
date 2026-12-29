@@ -11,7 +11,8 @@
 - [Provider 架构](core/providers.md) 六家引擎接入框架、能力矩阵、各引擎协议细节。
 - [聊天链路](core/chat.md) 发送侧 run 旅程、断线恢复、时间线 store 与渲染契约。
 - [前端架构](core/frontend.md) 状态分层、性能守则、i18n、PWA、文件树与编辑器。
-- [工作区 Bot、记忆与 IM 通道](core/bots.md) 多实例 Bot 控制面、工作区记忆与双向对账、工作台议程复查、后台整理与 IM 适配。
+- [工作区 Bot 与记忆系统](core/bots.md) 多实例 Bot 控制面、工作区记忆与检索、工作台议程复查与后台整理。
+- [IM 通道](core/im-channels.md) Slack 与微信双平台驱动、隔离存储、队列合批、阶段感知打断与 IM 会话工具。
 - [统一任务执行与异步接续](core/execution.md) `/mcp/execution` 多代理编排、工作树生命周期、回调发件箱与 Codex 异步任务接续。
 - [定时任务](core/scheduling.md) 延时消息、任务执行、会话复用与 Bot 身份继承。
 

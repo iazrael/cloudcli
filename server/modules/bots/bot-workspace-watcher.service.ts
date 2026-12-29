@@ -1,6 +1,7 @@
 /**
- * Lightweight filesystem watcher for active Bots' workspace Markdown files
- * (`.bot/AGENTS.md`, `.bot/MEMORY.md`, and `.bot/STATE.md`).
+ * Lightweight filesystem watcher for active Bots' editable workspace Markdown files
+ * (`.bot/AGENTS.md` and `.bot/MEMORY.md`).
+ * `.bot/STATE.md` is a one-way read-only export from `auth.db` and is intentionally not watched.
  *
  * When a user or external tool edits those files directly on disk, emits a debounced
  * `bots_changed` WebSocket notification so open Bot workbenches and memory drawers
@@ -17,7 +18,7 @@ import { broadcastBotsChanged } from '@/modules/websocket/index.js';
 import type { BotWorkspaceWatcher } from '@/shared/types.js';
 
 const ROOT_WATCHED_FILES = new Set<string>();
-const BOT_DIR_WATCHED_FILES = new Set(['AGENTS.md', 'MEMORY.md', 'STATE.md']);
+const BOT_DIR_WATCHED_FILES = new Set(['AGENTS.md', 'MEMORY.md']);
 const DEFAULT_DEBOUNCE_MS = 250;
 
 type WatchedBotEntry = {

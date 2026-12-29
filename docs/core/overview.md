@@ -5,7 +5,7 @@
 > 改动 `server/index.ts`、数据库 schema、构建产物结构或部署方式时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
-其他核心文档：[providers.md](./providers.md)（引擎接入）· [chat.md](./chat.md)（聊天链路）· [frontend.md](./frontend.md)（前端架构）· [bots.md](./bots.md)（Bot/记忆/IM）· [execution.md](./execution.md)（多代理编排与异步接续）
+其他核心文档：[providers.md](./providers.md)（引擎接入）· [chat.md](./chat.md)（聊天链路）· [frontend.md](./frontend.md)（前端架构）· [bots.md](./bots.md)（Bot/记忆）· [im-channels.md](./im-channels.md)（IM 通道）· [execution.md](./execution.md)（多代理编排与异步接续）
 
 ## 进程拓扑
 
@@ -57,7 +57,7 @@ server/
     assets/                聊天上传资产（~/.cloudcli/assets）的上传与读取
     agent/                 无头 Agent API（API key / 平台模式鉴权）；回合生命周期端点：abort、状态查询、按 `sessionId` 单独续聊、`wait:false` 异步提交与结果查询（`agent.routes.ts`）
     bots/                  项目级多实例 Bot 服务、工作台议程与工作区记忆内核，见 bots.md
-    im-channels/           Bot IM 通道适配层（Slack 与微信双平台驱动，独立 im.db + 运行时锁），见 bots.md
+    im-channels/           Bot IM 通道适配层（Slack 与微信双平台驱动，独立 im.db + 运行时锁），见 im-channels.md
     execution/             统一任务执行与多代理编排内核（SQLite 五表、工作树、回调发件箱、MCP + REST），见 execution.md
     notifications/         Web Push（VAPID）+ 桌面通知 WS + 出站 Webhook（用户配置 URL + 签名密钥，密钥仅创建时展示；只发 run 生命周期事件，接收方按事件 id 去重；主动停止 `aborted` 不推 Web Push/桌面通知，权限推送正文改用短操作摘要）
     plugins/               插件注册表、插件子进程、WS 代理
@@ -103,7 +103,7 @@ docs/
 | 执行编排索引与发件箱 | `execution_batches` / `execution_tasks` / `execution_runs` / `execution_cancellation_tombstones` / `execution_callbacks`（`auth.db`） + 事件流 `~/.cloudcli/executions/<runId>/events.jsonl` | 详见 [execution.md](./execution.md) |
 | Bot 工作台议程、自主复查与单 Bot 梦境配置 | `auth.db` 的 `bot_agenda_settings`（含单 Bot 免打扰、每日上限、定时梦境窗口与模型配置及归档停用触发器）、`bot_agenda_items`、`bot_agenda_events` | 详见 [bots.md](./bots.md) |
 | 多实例 Bot 控制面与工作区记忆 | `bots` / `bot_profile_proposals` + `sessions.{bot_id,bot_l0_snapshot}` + `scheduled_jobs.bot_id` + `scheduled_job_runs.launched_at` + 工作区 `{AGENTS.md, MEMORY.md, .bot/}` | 严格「一工作目录一专属 Bot」，记忆收归工作区，详见 [bots.md](./bots.md) |
-| Bot IM 通道状态与凭据 | `im.db`（`IM_DATABASE_PATH` 或 `DATABASE_PATH` 同目录）+ `im-credentials.json`（`0600`） | 物理隔离于 `auth.db`，带独立运行时锁与 `CLOUDCLI_ENABLE_IM` / `CLOUDCLI_DISABLE_IM` 守卫，详见 [bots.md](./bots.md#im-通道servermodulesim-channels) |
+| Bot IM 通道状态与凭据 | `im.db`（`IM_DATABASE_PATH` 或 `DATABASE_PATH` 同目录）+ `im-credentials.json`（`0600`） | 物理隔离于 `auth.db`，带独立运行时锁与 `CLOUDCLI_ENABLE_IM` / `CLOUDCLI_DISABLE_IM` 守卫，详见 [im-channels.md](./im-channels.md) |
 | 前端构建产物 | `dist/`（vite build） | Express 静态托管 + SPA fallback |
 | 服务端构建产物 | `dist-server/` | `tsc + tsc-alias` 先产出 `dist-server.next`，`scripts/promote-dist-server.mjs` 原子晋升（保留 `dist-server.old`；`preserver` 钩子启动前自愈） |
 
@@ -114,8 +114,8 @@ docs/
 
 - **JWT**：`server/modules/auth/auth.middleware.ts`。密钥取 env `JWT_SECRET`，否则自动生成入库（`app_config.jwt_secret`）。token 7 天有效，半衰期自动刷新（响应头 `X-Refreshed-Token`）。`/api/*` 一律 `Cache-Control: no-store` 且关闭 ETag——304 会让浏览器把缓存里旧 200 的过期刷新 token 交回前端；前端对响应头 token 也只接受未过期且不早于当前 token 的（`storeRefreshedAuthToken`）。WS 走 query string 或 Authorization 头鉴权（`websocket-auth.service.ts`）。
 - **执行 MCP 与 REST**：`/mcp/execution` 在通用 `/api` 鉴权之外单独挂载，仅接受本机非浏览器请求并校验传输层凭据；`/api/executions` 与 `/api/settings/execution` 挂在 `authenticateToken` + `parseAuthenticatedBody` 之后。详情见 [execution.md](./execution.md)。
-- **IM 会话 MCP**。本机 HTTP 监听就绪后由 IM 调度器注入 `/mcp/im`，只接受本机非浏览器直连和当前 IM 回合的授权。详见 [Bot 与 IM](./bots.md)。
-- **Bot 记忆 MCP、人设确认、REST 与 IM 通道**：`/mcp/bots`（仅本机非浏览器直连、绑定会话代次的不透明令牌）、`/api/bots` 与 `/api/im-channels`（JWT 鉴权、凭据脱敏）以及失活/强删生命周期接线详见 [bots.md](./bots.md)。
+- **IM 会话 MCP**。本机 HTTP 监听就绪后由 IM 调度器注入 `/mcp/im`，只接受本机非浏览器直连和当前 IM 回合的授权。详见 [im-channels.md](./im-channels.md)。
+- **Bot 记忆 MCP、人设确认、REST 与 IM 通道**：`/mcp/bots`（仅本机非浏览器直连、绑定会话代次的不透明令牌）、`/api/bots` 与 `/api/im-channels`（JWT 鉴权、凭据脱敏）以及失活/强删生命周期接线详见 [bots.md](./bots.md) 与 [im-channels.md](./im-channels.md)。
 - Git 面板和编排统一在主仓 `.worktrees/` 创建链接工作树，必要时写入 Git 本地 `info/exclude`。子目录项目保留仓库相对路径。
 - **可选 API key**：普通 `/api` 请求受 `validateApiKey` 保护；任务桥接和签名媒体读取入口在此前挂载并使用各自专用凭据；agent 模块另走 API key / 平台双模鉴权。
 - **请求体在鉴权后解析**（上游 #1805）：`express.json/urlencoded` 不再全局挂载，而是按挂载点跟在鉴权中间件之后（`parseAuthenticatedBody`，50MB）；自鉴权的入口（任务桥、执行 MCP、签名媒体、登录、agent API 的 key 鉴权）用 1MB 的 `parsePublicBody`，未认证客户端无法让服务器缓冲大载荷。
@@ -181,7 +181,7 @@ npm run typecheck    # 前后端双 tsconfig --noEmit
 
 签发和读取都经文件服务校验项目、外部白名单和 realpath；签名读取还校验用户存在、预览时的媒体类型（图片白名单 + 音频/视频前缀，`.mp4` 查表得的 `application/mp4` 在签发前归一为 `video/mp4`，无扩展名的 octet-stream 仍 415）及打开文件的身份。`304` 前也完成授权检查。字节响应允许与票据窗口等长的私有 `max-age` 缓存，到期后浏览器用 ETag 再验证，因此被编辑的文件最迟一个窗口内刷新，且不刷新登录令牌；音视频响应支持 Range 单区间请求（可满足 206 + `Content-Range`，首字节越界 416，语法不合法或 `If-Range` 与当前 ETag 不符时回退 200 全量），并声明 `Accept-Ranges: bytes`，浏览器据此边下边播、拖动进度；SVG 以 sandbox CSP 和 `nosniff` 限制主动内容。持有者在有效期内可访问对应文件，退出登录不主动撤销已签发票据，已传输字节不能收回。路径与文件仍保存在现有位置，不迁移数据。
 
-微信连接的管理权只认最初安装用户且该用户仍启用，不沿用“第一位活跃用户”的普通单用户回退。详见 [Bot/IM 身份边界](./bots.md)。
+微信连接的管理权只认最初安装用户且该用户仍启用，不沿用“第一位活跃用户”的普通单用户回退。详见 [IM 权限与安全边界](./im-channels.md#权限与安全边界)。
 
 ## 本机语音输入
 

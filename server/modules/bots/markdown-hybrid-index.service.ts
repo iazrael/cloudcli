@@ -24,6 +24,7 @@ import Database from 'better-sqlite3';
 
 import type {
   BotEmbeddingProvider,
+  BotExternalDocumentReadResult,
   BotExternalMemoryProvider,
   BotMemoryCategory,
   BotMemoryInspectRecord,
@@ -458,6 +459,84 @@ function parseEmbeddingJson(raw: string | null): number[] | null {
     console.warn('[BotWorkspaceIndex] Invalid stored embedding, skipping vector.');
     return null;
   }
+}
+
+function rankRowsByVectorCosine<
+  Row extends { embedding_json: string | null; recorded_at_ms: number },
+>(
+  rows: Row[],
+  queryVec: number[],
+  minVectorCosine: number,
+  topK: number,
+): Array<{ row: Row; cosine: number }> {
+  return rows
+    .map((row) => {
+      const vec = parseEmbeddingJson(row.embedding_json);
+      const cosine = vec ? computeCosineSimilarity(queryVec, vec) : 0;
+      return { row, cosine };
+    })
+    .filter((item) => item.cosine >= minVectorCosine)
+    .sort((left, right) => right.cosine - left.cosine || right.row.recorded_at_ms - left.row.recorded_at_ms)
+    .slice(0, topK);
+}
+
+function fuseFtsAndVectorRrf<Row>(args: {
+  ftsRanked: Array<{ row: Row; ftsScore: number }>;
+  vectorRanked: Array<{ row: Row; cosine: number }>;
+  getId: (row: Row) => string;
+  getRecordedAtMs: (row: Row) => number;
+  rrfWeight: number;
+  cosineWeight: number;
+  extraScore: (row: Row) => number;
+  limit: number;
+}): Array<{ row: Row; score: number }> {
+  const candidates = new Map<string, {
+    row: Row;
+    ftsRank?: number;
+    vectorRank?: number;
+    cosine?: number;
+  }>();
+
+  args.ftsRanked.forEach((entry, index) => {
+    candidates.set(args.getId(entry.row), {
+      row: entry.row,
+      ftsRank: index + 1,
+    });
+  });
+
+  args.vectorRanked.forEach((entry, index) => {
+    const id = args.getId(entry.row);
+    const existing = candidates.get(id);
+    if (existing) {
+      existing.vectorRank = index + 1;
+      existing.cosine = entry.cosine;
+    } else {
+      candidates.set(id, {
+        row: entry.row,
+        vectorRank: index + 1,
+        cosine: entry.cosine,
+      });
+    }
+  });
+
+  // Normalize RRF onto ~[0, 1] so hybrid hits compare fairly across FTS5 and vector paths.
+  const maxPossibleRrf = (1 / (RRF_K + 1)) * 2;
+  return Array.from(candidates.values())
+    .map((entry) => {
+      const rrf = (entry.ftsRank ? 1 / (RRF_K + entry.ftsRank) : 0)
+        + (entry.vectorRank ? 1 / (RRF_K + entry.vectorRank) : 0);
+      const normalizedRrf = rrf / maxPossibleRrf;
+      const cosineBonus = entry.cosine ? Math.max(0, entry.cosine) * args.cosineWeight : 0;
+      const fused = Math.min(1, normalizedRrf * args.rrfWeight + cosineBonus + args.extraScore(entry.row));
+      return {
+        row: entry.row,
+        score: Number(fused.toFixed(4)),
+      };
+    })
+    .sort((left, right) =>
+      right.score - left.score || args.getRecordedAtMs(right.row) - args.getRecordedAtMs(left.row),
+    )
+    .slice(0, args.limit);
 }
 
 function stripCommentsAndBoilerplate(raw: string): string {
@@ -1540,15 +1619,12 @@ export function createWorkspaceMarkdownIndex(options: {
           )
           .all(embeddingProvider.modelId, ...filterValues) as StoredChunkRow[];
 
-        vectorRanked = embeddedRows
-          .map((row) => {
-            const vec = parseEmbeddingJson(row.embedding_json);
-            const cosine = vec ? computeCosineSimilarity(queryVec, vec) : 0;
-            return { row, cosine };
-          })
-          .filter((item) => item.cosine >= minVectorCosine)
-          .sort((left, right) => right.cosine - left.cosine || right.row.recorded_at_ms - left.row.recorded_at_ms)
-          .slice(0, Math.max(limit * 5, 40));
+        vectorRanked = rankRowsByVectorCosine(
+          embeddedRows,
+          queryVec,
+          minVectorCosine,
+          Math.max(limit * 5, 40),
+        );
       }
     }
 
@@ -1567,57 +1643,25 @@ export function createWorkspaceMarkdownIndex(options: {
     }
 
     // 3. Hybrid Reciprocal Rank Fusion (RRF) combining BM25 ranks + vector cosine ranks.
-    const candidates = new Map<string, {
-      row: StoredChunkRow;
-      ftsRank?: number;
-      vectorRank?: number;
-      cosine?: number;
-    }>();
-
-    ftsRanked.forEach((entry, index) => {
-      candidates.set(entry.row.chunk_id, {
-        row: entry.row,
-        ftsRank: index + 1,
-      });
-    });
-
-    vectorRanked.forEach((entry, index) => {
-      const existing = candidates.get(entry.row.chunk_id);
-      if (existing) {
-        existing.vectorRank = index + 1;
-        existing.cosine = entry.cosine;
-      } else {
-        candidates.set(entry.row.chunk_id, {
-          row: entry.row,
-          vectorRank: index + 1,
-          cosine: entry.cosine,
-        });
-      }
-    });
-
-    // Normalize RRF onto ~[0, 1] so workspace hybrid hits compare fairly with ledger FTS5 scores.
-    const maxPossibleRrf = (1 / (RRF_K + 1)) * 2;
-    return Array.from(candidates.values())
-      .map((entry) => {
-        const rrf = (entry.ftsRank ? 1 / (RRF_K + entry.ftsRank) : 0)
-          + (entry.vectorRank ? 1 / (RRF_K + entry.vectorRank) : 0);
-        const normalizedRrf = rrf / maxPossibleRrf;
-        const cosineBonus = entry.cosine ? Math.max(0, entry.cosine) * 0.25 : 0;
-        const recency = computeRecencyScore(entry.row.recorded_at_ms, nowMs, entry.row.tier);
-        const fused = Math.min(1, normalizedRrf * 0.65 + cosineBonus + recency * 0.15);
-        return {
-          recordId: entry.row.chunk_id,
-          tier: entry.row.tier,
-          category: entry.row.category,
-          content: entry.row.content,
-          importance: entry.row.tier === 'semantic' ? 4 : 3,
-          score: Number(fused.toFixed(4)),
-          evidenceNote: `${entry.row.rel_path} · ${entry.row.heading_path}`,
-          recordedAtMs: entry.row.recorded_at_ms,
-        };
-      })
-      .sort((left, right) => right.score - left.score || right.recordedAtMs - left.recordedAtMs)
-      .slice(0, limit);
+    return fuseFtsAndVectorRrf({
+      ftsRanked,
+      vectorRanked,
+      getId: (row) => row.chunk_id,
+      getRecordedAtMs: (row) => row.recorded_at_ms,
+      rrfWeight: 0.65,
+      cosineWeight: 0.25,
+      extraScore: (row) => computeRecencyScore(row.recorded_at_ms, nowMs, row.tier) * 0.15,
+      limit,
+    }).map(({ row, score }) => ({
+      recordId: row.chunk_id,
+      tier: row.tier,
+      category: row.category,
+      content: row.content,
+      importance: row.tier === 'semantic' ? 4 : 3,
+      score,
+      evidenceNote: `${row.rel_path} · ${row.heading_path}`,
+      recordedAtMs: row.recorded_at_ms,
+    }));
   };
 
   const needsRebuild = async (projectPath: string): Promise<boolean> => {
@@ -1903,15 +1947,12 @@ export function createWorkspaceMarkdownIndex(options: {
           )
           .all(...filterValues, embeddingProvider.modelId) as StoredLedgerRecordRow[];
 
-        vectorRanked = embeddedRows
-          .map((row) => {
-            const vec = parseEmbeddingJson(row.embedding_json);
-            const cosine = vec ? computeCosineSimilarity(queryVec, vec) : 0;
-            return { row, cosine };
-          })
-          .filter((item) => item.cosine >= minVectorCosine)
-          .sort((left, right) => right.cosine - left.cosine || right.row.recorded_at_ms - left.row.recorded_at_ms)
-          .slice(0, Math.max(limit * 5, 50));
+        vectorRanked = rankRowsByVectorCosine(
+          embeddedRows,
+          queryVec,
+          minVectorCosine,
+          Math.max(limit * 5, 50),
+        );
       }
     }
 
@@ -1932,62 +1973,28 @@ export function createWorkspaceMarkdownIndex(options: {
     }
 
     // 3. Hybrid Reciprocal Rank Fusion (RRF) preserving ledger importance + recency.
-    const candidates = new Map<string, {
-      row: StoredLedgerRecordRow;
-      ftsRank?: number;
-      vectorRank?: number;
-      cosine?: number;
-    }>();
-
-    ftsRanked.forEach((entry, index) => {
-      candidates.set(entry.row.record_id, {
-        row: entry.row,
-        ftsRank: index + 1,
-      });
-    });
-
-    vectorRanked.forEach((entry, index) => {
-      const existing = candidates.get(entry.row.record_id);
-      if (existing) {
-        existing.vectorRank = index + 1;
-        existing.cosine = entry.cosine;
-      } else {
-        candidates.set(entry.row.record_id, {
-          row: entry.row,
-          vectorRank: index + 1,
-          cosine: entry.cosine,
-        });
-      }
-    });
-
-    const maxPossibleRrf = (1 / (RRF_K + 1)) * 2;
-    return Array.from(candidates.values())
-      .map((entry) => {
-        const rrf = (entry.ftsRank ? 1 / (RRF_K + entry.ftsRank) : 0)
-          + (entry.vectorRank ? 1 / (RRF_K + entry.vectorRank) : 0);
-        const normalizedRrf = rrf / maxPossibleRrf;
-        const cosineBonus = entry.cosine ? Math.max(0, entry.cosine) * 0.25 : 0;
-        const importanceScore = entry.row.importance / 5;
-        const recencyScore = computeRecencyScore(entry.row.recorded_at_ms, nowMs, entry.row.tier);
-        const fused = Math.min(
-          1,
-          normalizedRrf * 0.55 + cosineBonus + importanceScore * 0.12 + recencyScore * 0.08,
-        );
-        return {
-          recordId: entry.row.record_id,
-          tier: entry.row.tier,
-          category: entry.row.category,
-          content: entry.row.content,
-          importance: entry.row.importance,
-          score: Number(fused.toFixed(4)),
-          ...(entry.row.source_session_id ? { sourceSessionId: entry.row.source_session_id } : {}),
-          ...(entry.row.when_condition ? { whenCondition: entry.row.when_condition } : {}),
-          ...(entry.row.evidence_note ? { evidenceNote: entry.row.evidence_note } : {}),
-          recordedAtMs: entry.row.recorded_at_ms,
-        };
-      })
-      .sort((left, right) => right.score - left.score || right.recordedAtMs - left.recordedAtMs)
-      .slice(0, limit);
+    return fuseFtsAndVectorRrf({
+      ftsRanked,
+      vectorRanked,
+      getId: (row) => row.record_id,
+      getRecordedAtMs: (row) => row.recorded_at_ms,
+      rrfWeight: 0.55,
+      cosineWeight: 0.25,
+      extraScore: (row) =>
+        (row.importance / 5) * 0.12 + computeRecencyScore(row.recorded_at_ms, nowMs, row.tier) * 0.08,
+      limit,
+    }).map(({ row, score }) => ({
+      recordId: row.record_id,
+      tier: row.tier,
+      category: row.category,
+      content: row.content,
+      importance: row.importance,
+      score,
+      ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
+      ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
+      ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
+      recordedAtMs: row.recorded_at_ms,
+    }));
   };
 
   const listLedgerRecords = async (
@@ -2267,10 +2274,12 @@ export function createEnvEmbeddingProvider(): BotEmbeddingProvider | null {
 }
 
 /**
- * Creates a fail-open HTTP external memory provider bridge (e.g. Mem0 / OpenMemory REST wrapper).
+ * Creates a fail-open HTTP external memory provider bridge (e.g. Mem0 / OpenMemory / QMD bridge).
  * Expected endpoints:
  * - `POST <baseUrl>/recall` -> `{ hits: BotMemoryRecallHit[] }`
- * - `POST <baseUrl>/retain` -> `2xx` (optional best-effort mirror)
+ * - `POST <baseUrl>/read` -> `BotExternalDocumentReadResult` (optional; `404`/`501` degrades to `null`)
+ * - `POST <baseUrl>/retain` -> `2xx` (optional best-effort mirror; `404`/`501` ignored)
+ * - `POST <baseUrl>/invalidate` -> `2xx` (optional best-effort mirror; `404`/`501` ignored)
  */
 export function createExternalHttpMemoryProvider(config: {
   id?: string;
@@ -2370,6 +2379,51 @@ export function createExternalHttpMemoryProvider(config: {
         });
       }
       return normalized.slice(0, input.limit);
+    },
+
+    async readDocument(input, signal): Promise<BotExternalDocumentReadResult | null> {
+      const response = await postJson(
+        '/read',
+        {
+          uri: input.uri,
+          projectPath: input.projectPath,
+          ...(input.fromLine !== undefined ? { fromLine: input.fromLine } : {}),
+          ...(input.maxLines !== undefined ? { maxLines: input.maxLines } : {}),
+          ...(input.maxChars !== undefined ? { maxChars: input.maxChars } : {}),
+        },
+        signal,
+      );
+      if (response.status === 404 || response.status === 501) {
+        // Bridges that only implement `/recall` return null cleanly.
+        return null;
+      }
+      if (!response.ok) {
+        throw new Error(`External memory read HTTP ${response.status}`);
+      }
+      const body = (await response.json()) as Record<string, unknown>;
+      const raw = body.doc && typeof body.doc === 'object'
+        ? (body.doc as Record<string, unknown>)
+        : body;
+      if (typeof raw.content !== 'string') {
+        return null;
+      }
+      const uri = typeof raw.uri === 'string' && raw.uri.trim() ? raw.uri.trim() : input.uri;
+      const fromLine = typeof raw.fromLine === 'number' && Number.isFinite(raw.fromLine)
+        ? Math.max(1, Math.floor(raw.fromLine))
+        : Math.max(1, Math.floor(input.fromLine ?? 1));
+      const returnedLines = typeof raw.returnedLines === 'number' && Number.isFinite(raw.returnedLines)
+        ? Math.max(0, Math.floor(raw.returnedLines))
+        : raw.content.length > 0
+          ? raw.content.split(/\r?\n/).length
+          : 0;
+      return {
+        uri,
+        ...(typeof raw.title === 'string' && raw.title.trim() ? { title: raw.title.trim() } : {}),
+        content: raw.content,
+        fromLine,
+        returnedLines,
+        truncated: Boolean(raw.truncated),
+      };
     },
 
     async retain(input, signal): Promise<void> {

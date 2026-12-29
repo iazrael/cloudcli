@@ -8,9 +8,9 @@
  *   non-UI modification of the `enabled` master circuit breaker).
  * - Automatically retains a durable `decision` memory in `.bot/MEMORY.md` / `.bot/ledger.jsonl`
  *   whenever an item is resolved as `dropped` ("不再跟进") or carries an explicit `decisionFact`.
- * - Keeps `.bot/STATE.md` and `bots.working_state_json` deterministically synchronized with
- *   active/waiting agenda items, and reconciles external `.bot/STATE.md` / `patchWorkingState`
- *   updates back into `bot_agenda_items`.
+ * - Writes `bots.working_state_json` first and exports `.bot/STATE.md` as a best-effort
+ *   one-way read-only snapshot so workspace Markdown never diverges from `bot_agenda_items`.
+ * - Reconciles external `patchWorkingState` updates back into `bot_agenda_items`.
  * - Executes due autonomous checks via `runDetachedChatTurn` clamped to the Bot's unattended
  *   permission ceiling with read-only system constraints, daily run budgets, busy yield,
  *   retry backoff, and quiet-hours notification delivery.
@@ -482,9 +482,8 @@ function appendAgendaEvent(input: {
 }
 
 /**
- * Derives `BotWorkingState` from active/waiting agenda rows and mirrors it atomically
- * to `.bot/STATE.md` and `bots.working_state_json` so workspace Markdown and legacy readers
- * never diverge from the single agenda table.
+ * Derives `BotWorkingState` from active/waiting agenda rows, updates `bots.working_state_json`
+ * first in `auth.db`, and then exports `.bot/STATE.md` as a best-effort one-way read-only snapshot.
  */
 function syncDerivedWorkingStateFromAgenda(botId: string): BotWorkingState | null {
   const bot = botsDb.getById(botId);
@@ -534,22 +533,22 @@ function syncDerivedWorkingStateFromAgenda(botId: string): BotWorkingState | nul
   });
 
   const serialized = JSON.stringify(derived);
+  botsDb.updateWorkingStateJson(botId, serialized);
   try {
     botWorkspaceStore.writeWorkingState(bot.project_path, bot.name, derived);
   } catch (error) {
-    console.warn('[BotAgenda] Failed to mirror .bot/STATE.md from agenda:', {
+    console.warn('[BotAgenda] Failed to export .bot/STATE.md from agenda:', {
       botId,
       error: error instanceof Error ? error.message : String(error),
     });
   }
-  botsDb.updateWorkingStateJson(botId, serialized);
   return derived;
 }
 
 /**
  * Reconciles external working-state mutations (initial `createBot` goals, `BotProfileProposalCard`
- * initial goals, `BotAutoConsolidator` patches, or direct user edits to `.bot/STATE.md`) into
- * `bot_agenda_items` so both representations remain backed by the same rows.
+ * initial goals, or `BotAutoConsolidator` / `bot_state_patch` patches) into `bot_agenda_items`
+ * so both representations remain backed by the same DB rows.
  * Consumed by `bots.service.ts`.
  */
 export function reconcileAgendaWithWorkingState(

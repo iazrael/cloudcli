@@ -39,7 +39,11 @@ const RULES = [
   },
   {
     doc: 'docs/core/bots.md',
-    code: ['server/modules/bots/', 'server/modules/im-channels/', 'src/modules/bots/'],
+    code: ['server/modules/bots/', 'src/modules/bots/'],
+  },
+  {
+    doc: 'docs/core/im-channels.md',
+    code: ['server/modules/im-channels/'],
   },
   {
     doc: 'docs/core/scheduling.md',

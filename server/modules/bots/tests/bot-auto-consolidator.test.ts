@@ -8,6 +8,7 @@ import test from 'node:test';
 import {
   appConfigDb,
   closeConnection,
+  getConnection,
   initializeDatabase,
   projectsDb,
   scheduledJobsDb,
@@ -118,15 +119,17 @@ function countOccurrences(text: string, needle: string): number {
   return text.split(needle).length - 1;
 }
 
-/** Replaces `.bot/STATE.md` with a directory so the workbench write throws `EISDIR` after the checkpoint. */
-async function breakWorkbenchFile(projectPath: string): Promise<void> {
-  const statePath = getBotStateFilePath(projectPath);
-  await rm(statePath, { force: true });
-  mkdirSync(statePath, { recursive: true });
+/** Installs a temporary SQLite trigger so DB workbench writes fail after checkpointing. */
+async function breakWorkbenchFile(_projectPath: string): Promise<void> {
+  getConnection().exec(`
+    DROP TRIGGER IF EXISTS fail_workbench_update;
+    CREATE TEMP TRIGGER fail_workbench_update BEFORE UPDATE OF working_state_json ON bots
+    BEGIN SELECT RAISE(ABORT, 'BOT_WORKSPACE_WRITE_FAILED'); END;
+  `);
 }
 
-async function restoreWorkbenchFile(projectPath: string): Promise<void> {
-  await rm(getBotStateFilePath(projectPath), { recursive: true, force: true });
+async function restoreWorkbenchFile(_projectPath: string): Promise<void> {
+  getConnection().exec('DROP TRIGGER IF EXISTS fail_workbench_update;');
 }
 
 test('idle debounce uses local Agent structured JSON extraction to clear resolved goals/blockers, write episodes/MEMORY.md, and never mutate AGENTS.md', async () => {
@@ -679,10 +682,8 @@ test('P1-1: workbench disk write failure aborts without advancing cursor and rec
       name: '写盘失败恢复 Bot',
     });
 
-    const statePath = getBotStateFilePath(projectPath);
-    // Replace `.bot/STATE.md` with a directory so writing STATE.md throws EISDIR (BOT_WORKSPACE_WRITE_FAILED).
-    await rm(statePath, { force: true });
-    mkdirSync(statePath, { recursive: true });
+    // Install a DB trigger so writing working_state_json fails after the checkpoint is saved.
+    await breakWorkbenchFile(projectPath);
 
     let extractorCalls = 0;
     const messages = [
@@ -733,9 +734,9 @@ test('P1-1: workbench disk write failure aborts without advancing cursor and rec
       assert.equal(failedRun.status, 'failed');
       assert.equal(extractorCalls, 1);
 
-      // Restore `.bot/STATE.md`, advance to Day 2, switch trigger (`clear` -> `rotation`), and simulate restart
+      // Drop the failure trigger, advance to Day 2, switch trigger (`clear` -> `rotation`), and simulate restart
       // with a brand new consolidator instance -> MUST reuse checkpointed payload without 409 opId conflict!
-      await rm(statePath, { recursive: true, force: true });
+      await restoreWorkbenchFile(projectPath);
       const recoveredRun = await day2Consolidator.triggerImmediate(bot.botId, 'sess-disk-err', 'rotation');
       assert.equal(recoveredRun.status, 'consolidated');
       if (recoveredRun.status === 'consolidated') {

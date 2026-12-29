@@ -2633,7 +2633,7 @@ export type BotEmbeddingProvider = {
 
 /**
  * Read-only document slice returned by `BotExternalMemoryProvider.readDocument`.
- * Consumed by `qmd-external-memory.provider.ts`, `bot-memory-manager.service.ts`, and `/mcp/bots`.
+ * Consumed by `markdown-hybrid-index.service.ts`, `bot-memory-manager.service.ts`, and `/mcp/bots`.
  */
 export type BotExternalDocumentReadResult = {
   uri: string;
@@ -3125,19 +3125,10 @@ export type BotActivityListResponse = {
 };
 
 /**
- * Read-only, secret-masked status view of configured external read-only knowledge bases
- * (QMD daemon and/or generic HTTP memory bridge) returned by `GET /api/bots/settings/external-memory`.
+ * Read-only, secret-masked status view of the configured generic HTTP external memory bridge
+ * returned by `GET /api/bots/settings/external-memory`.
  */
 export type BotExternalMemoryStatusView = {
-  qmd: {
-    configured: boolean;
-    url: string | null;
-    collections: string[];
-    searchMode: 'lex' | 'hybrid' | 'deep';
-    timeoutMs: number;
-    scoreDiscount: number;
-    hasApiKey: boolean;
-  };
   httpBridge: {
     configured: boolean;
     url: string | null;
@@ -3149,7 +3140,7 @@ export type BotExternalMemoryStatusView = {
 /** Result of `POST /api/bots/settings/external-memory/test`. */
 export type TestBotExternalMemoryResult = {
   ok: boolean;
-  provider: 'qmd' | 'http' | 'none';
+  provider: 'http' | 'none';
   latencyMs: number;
   hitsCount?: number;
   error?: string;

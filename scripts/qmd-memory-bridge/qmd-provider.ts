@@ -17,13 +17,76 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import type {
-  BotExternalDocumentReadResult,
-  BotExternalMemoryProvider,
-  BotMemoryCategory,
-  BotMemoryRecallHit,
-} from '@/shared/types.js';
-import { AppError } from '@/shared/utils.js';
+export type BridgeMemoryTier = 'semantic' | 'episodic';
+export type BridgeMemoryCategory = 'observation' | 'experience' | 'decision' | 'preference';
+
+export type BridgeRecallHit = {
+  recordId: string;
+  tier: BridgeMemoryTier;
+  category: BridgeMemoryCategory;
+  content: string;
+  importance: number;
+  score: number;
+  sourceSessionId?: string;
+  whenCondition?: string;
+  evidenceNote?: string;
+  recordedAtMs: number;
+};
+
+export type BridgeDocumentReadResult = {
+  uri: string;
+  title?: string;
+  content: string;
+  fromLine: number;
+  returnedLines: number;
+  truncated: boolean;
+};
+
+export type BridgeRecallProvider = {
+  readonly id: string;
+  readonly recallTimeoutMs?: number;
+  recall(
+    input: {
+      botId: string;
+      projectPath: string | null;
+      query: string;
+      tiers?: BridgeMemoryTier[];
+      categories?: BridgeMemoryCategory[];
+      limit: number;
+      nowMs: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<BridgeRecallHit[]>;
+  readDocument?(
+    input: {
+      uri: string;
+      projectPath: string | null;
+      fromLine?: number;
+      maxLines?: number;
+      maxChars?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<BridgeDocumentReadResult | null>;
+  close?(): void;
+};
+
+export class BridgeError extends Error {
+  readonly code: string;
+  readonly statusCode: number;
+
+  constructor(message: string, options: { code: string; statusCode: number }) {
+    super(message);
+    this.name = 'BridgeError';
+    this.code = options.code;
+    this.statusCode = options.statusCode;
+  }
+}
+
+type BotMemoryCategory = BridgeMemoryCategory;
+type BotMemoryRecallHit = BridgeRecallHit;
+type BotExternalDocumentReadResult = BridgeDocumentReadResult;
+type BotExternalMemoryProvider = BridgeRecallProvider;
+const AppError = BridgeError;
 
 /** Search tier forwarded to `qmd` `POST /query`. Consumed by `qmd-external-memory.provider.ts` and tests. */
 type QmdSearchMode = 'lex' | 'hybrid' | 'deep';

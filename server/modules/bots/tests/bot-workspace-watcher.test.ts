@@ -31,7 +31,7 @@ async function waitForCondition(
   assert.fail(`Condition not met within ${timeoutMs}ms`);
 }
 
-test('BotWorkspaceWatcher emits debounced change notifications on AGENTS.md and .bot/STATE.md edits and auto-attaches when .bot appears later', async (t) => {
+test('BotWorkspaceWatcher emits debounced change notifications on AGENTS.md/MEMORY.md edits, ignores read-only .bot/STATE.md, and auto-attaches when .bot appears later', async (t) => {
   const watch = t.mock.method(fs, 'watch');
   const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-watch-'));
   const events: Array<{ botId: string; reason: string }> = [];
@@ -61,8 +61,12 @@ test('BotWorkspaceWatcher emits debounced change notifications on AGENTS.md and 
     await waitForCondition(() => events.some((e) => e.reason === 'workspace_file:.bot/AGENTS.md'));
 
     writeFileSync(getBotStateFilePath(tempDir), '# Workbench\n\n## Active Goals\n- [ ] Goal 1\n', 'utf8');
-
-    await waitForCondition(() => events.some((e) => e.reason === 'workspace_file:.bot/STATE.md'));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(
+      events.some((e) => e.reason === 'workspace_file:.bot/STATE.md'),
+      false,
+      '.bot/STATE.md is a read-only export and must not trigger watcher broadcasts',
+    );
     assert.ok(events.every((e) => e.botId === 'bot-watch-1'));
   } finally {
     watcher.close();
@@ -110,8 +114,8 @@ test('BotWorkspaceWatcher closes its handles when watched directories are delete
     mkdirSync(botDir, { recursive: true });
     watcher.watchBot('bot-gone', workspaceDir);
     events.length = 0;
-    writeFileSync(getBotStateFilePath(workspaceDir), '# Workbench\n', 'utf8');
-    await waitForCondition(() => events.includes('workspace_file:.bot/STATE.md'));
+    writeFileSync(getBotAgentsFilePath(workspaceDir), '# Persona restored\n', 'utf8');
+    await waitForCondition(() => events.includes('workspace_file:.bot/AGENTS.md'));
   } finally {
     watcher.close();
     await rm(tempDir, { recursive: true, force: true });
@@ -160,13 +164,13 @@ test('P2: createBotsRuntime immediately watches newly created Bots before their 
       'expected .bot/ watcher to be attached immediately on createBot',
     );
 
-    // Give macOS FSEvents CFRunLoop a brief tick under parallel test load before mutating STATE.md.
+    // Give macOS FSEvents CFRunLoop a brief tick under parallel test load before mutating AGENTS.md.
     await new Promise((resolve) => setTimeout(resolve, 60));
 
-    // Directly edit `.bot/STATE.md` on disk -> watcher must already be active and fire immediately.
+    // Directly edit `.bot/AGENTS.md` on disk -> watcher must already be active and fire immediately.
     writeFileSync(
-      getBotStateFilePath(bot.projectPath),
-      '# Workbench\n\n## Active Goals\n- [ ] 新建后直接改盘\n',
+      getBotAgentsFilePath(bot.projectPath),
+      '# Persona updated after createBot\n',
       'utf8',
     );
     await waitForCondition(() => watchedEvents.some((e) => e.botId === bot.botId));
