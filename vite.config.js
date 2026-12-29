@@ -167,7 +167,6 @@ export default defineConfig(({ mode }) => {
                 id.includes('clsx') ||
                 id.includes('class-variance-authority') ||
                 id.includes('cmdk') ||
-                id.includes('fuse.js') ||
                 id.includes('react-dropzone') ||
                 id.includes('file-selector')
               ) {
