@@ -1152,6 +1152,25 @@ function ChatComposer({
             {voiceErrorText && <p role="alert" className="mt-1 text-destructive">{voiceErrorText}</p>}
             {voice.state === 'idle' && (
               <div className="mt-2 flex flex-wrap gap-3">
+                {voice.error === 'denied' && (
+                  <>
+                    <button
+                      type="button"
+                      className="underline disabled:opacity-50"
+                      disabled={voiceActionDisabled}
+                      onClick={() => void voice.start('retry')}
+                    >
+                      {t('voice.retryPermission')}
+                    </button>
+                    <button
+                      type="button"
+                      className="underline"
+                      onClick={() => window.location.reload()}
+                    >
+                      {t('voice.reloadPage')}
+                    </button>
+                  </>
+                )}
                 <button type="button" className="underline" onClick={voice.dismiss}>{t('voice.dismiss')}</button>
               </div>
             )}

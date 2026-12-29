@@ -8,7 +8,7 @@ import { recordVoiceDiagnostic } from '@/shared/diagnostics/voiceDiagnostics';
 import { closeNotificationAudioContext, IS_PLATFORM, setVoiceCaptureActive } from '@/shared/utils';
 import { getChatDraftSessionGeneration, subscribeToChatDrafts } from '@/shared/chatDrafts';
 import { clearVoiceReceipts, forgetVoiceReceipt, readVoiceReceipt, rememberVoiceReceipt } from '@/shared/voiceReceipts';
-import type { VoiceInputState, VoiceTurnTarget } from '@/shared/types';
+import type { VoiceInputState, VoiceStartTrigger, VoiceTurnTarget } from '@/shared/types';
 import { VOICE_PROTOCOL, VOICE_VERSION, VOICE_FRAME_SAMPLES, VOICE_HEADER_BYTES, VOICE_SAMPLE_RATE, VOICE_MAX_AUDIO_SECONDS, VOICE_MAX_DRAFT_CHARS } from '@shared/protocol/voice';
 import type { VoiceServerMessage } from '@shared/protocol/voice';
 
@@ -215,6 +215,83 @@ function isIosDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
   if (/iPad|iPhone|iPod/i.test(navigator.userAgent || '')) return true;
   return navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1;
+}
+
+function readUserActivation(): 'active' | 'been_active' | 'inactive' | 'unsupported' {
+  if (typeof navigator === 'undefined') return 'unsupported';
+  const activation = (navigator as Navigator & {
+    userActivation?: { isActive?: boolean; hasBeenActive?: boolean };
+  }).userActivation;
+  if (!activation || typeof activation.isActive !== 'boolean') return 'unsupported';
+  if (activation.isActive) return 'active';
+  return activation.hasBeenActive ? 'been_active' : 'inactive';
+}
+
+function readPageContext(): {
+  visibilityState?: string;
+  hasFocus?: boolean;
+  userActivation: 'active' | 'been_active' | 'inactive' | 'unsupported';
+} {
+  const visibilityState = typeof document !== 'undefined' ? document.visibilityState : undefined;
+  const hasFocus = typeof document !== 'undefined' && typeof document.hasFocus === 'function'
+    ? document.hasFocus()
+    : undefined;
+  return {
+    ...(visibilityState ? { visibilityState } : {}),
+    ...(typeof hasFocus === 'boolean' ? { hasFocus } : {}),
+    userActivation: readUserActivation(),
+  };
+}
+
+function sanitizeDiagnosticError(error: unknown): { errorName?: string; errorMessage?: string } {
+  const rawName = typeof (error as { name?: unknown })?.name === 'string'
+    ? (error as { name: string }).name.trim()
+    : '';
+  const rawMessage = typeof (error as { message?: unknown })?.message === 'string'
+    ? (error as { message: string }).message.replace(/\s+/g, ' ').trim()
+    : '';
+  const errorName = rawName ? rawName.slice(0, 64) : undefined;
+  const cleanedMessage = rawMessage
+    .replace(/\b(?:https?|wss?):\/\/\S+/gi, '<url>')
+    .slice(0, 160);
+  return {
+    ...(errorName ? { errorName } : {}),
+    ...(cleanedMessage ? { errorMessage: cleanedMessage } : {}),
+  };
+}
+
+function probeGumFailureContext(startedAt: number, trigger?: VoiceStartTrigger): void {
+  const queryPermission = async (): Promise<string> => {
+    if (typeof navigator === 'undefined') return 'unsupported';
+    const permissions = (navigator as Navigator & {
+      permissions?: { query?: (descriptor: { name: PermissionName }) => Promise<{ state?: string }> };
+    }).permissions;
+    if (!permissions?.query) return 'unsupported';
+    try {
+      const status = await permissions.query({ name: 'microphone' as PermissionName });
+      return typeof status?.state === 'string' ? status.state : 'unknown';
+    } catch {
+      return 'query_failed';
+    }
+  };
+  const countAudioInputs = async (): Promise<number | undefined> => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return undefined;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      return devices.filter((device) => device.kind === 'audioinput').length;
+    } catch {
+      return undefined;
+    }
+  };
+  void Promise.all([queryPermission(), countAudioInputs()]).then(([permissionState, audioInputCount]) => {
+    recordVoiceDiagnostic('gum_fail_probe', {
+      elapsedMs: Math.round(performance.now() - startedAt),
+      ...(trigger ? { trigger } : {}),
+      permissionState,
+      ...(typeof audioInputCount === 'number' ? { audioInputCount } : {}),
+      ...readPageContext(),
+    });
+  });
 }
 
 function packFrame(seq: number, samples: Int16Array): ArrayBuffer {
@@ -625,7 +702,8 @@ export function useVoiceInput(
     };
   }, [interrupt, closeSharedContext, dispose]);
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (trigger?: VoiceStartTrigger) => {
+    const startTrigger = typeof trigger === 'string' ? trigger : undefined;
     const current = turnRef.current;
     if (
       current &&
@@ -688,11 +766,19 @@ export function useVoiceInput(
       void sharedContextRef.current.resume().catch(reportResumeFailure);
     }
     const live = () => turnRef.current === turn && accountRef.current === turn.account && !turn.abort.signal.aborted;
-    const fail = (code: string) => {
+    const fail = (
+      code: string,
+      details?: { phase?: 'gum' | 'audio' | 'target' | 'ws'; errorName?: string; errorMessage?: string },
+    ) => {
       if (!live()) return;
       recordVoiceDiagnostic('fail', {
         elapsedMs: Math.round(performance.now() - turn.startedAt),
         code,
+        ...(startTrigger ? { trigger: startTrigger } : {}),
+        ...(details?.phase ? { phase: details.phase } : {}),
+        ...(details?.errorName ? { errorName: details.errorName } : {}),
+        ...(details?.errorMessage ? { errorMessage: details.errorMessage } : {}),
+        ...readPageContext(),
         seq: turn.seq,
         preBuffer: turn.preBuffer.length,
         bufferedAmount: turn.socket?.bufferedAmount,
@@ -908,7 +994,12 @@ export function useVoiceInput(
       // Request microphone permission first (on iOS PWA, getUserMedia switches the audio
       // session to PlayAndRecord; creating AudioContext / addModule before permission can wedge).
       const reusedContext = Boolean(sharedContextRef.current && sharedContextRef.current.state !== 'closed');
-      recordVoiceDiagnostic('start', { reusedContext, contextState: sharedContextRef.current?.state });
+      recordVoiceDiagnostic('start', {
+        reusedContext,
+        contextState: sharedContextRef.current?.state,
+        ...(startTrigger ? { trigger: startTrigger } : {}),
+        ...readPageContext(),
+      });
       const stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1, echoCancellation:true, noiseSuppression:true}});
       if (!live()) { stream.getTracks().forEach(track => track.stop()); setVoiceCaptureActive(false); return; }
       turn.stream = stream;
@@ -1085,7 +1176,10 @@ export function useVoiceInput(
         dispose(turn);
         return;
       }
-      fail(classifyVoiceError(e, phase));
+      fail(classifyVoiceError(e, phase), { phase, ...sanitizeDiagnosticError(e) });
+      if (phase === 'gum') {
+        probeGumFailureContext(turn.startedAt, startTrigger);
+      }
     }
   }, [prepareTarget, checkReceipt, closeContextInstance, completeFlush, dispose, receiveReceipt, sendFinish, syncTranscript, updateMeter]);
 
@@ -1123,7 +1217,7 @@ export function useVoiceInput(
   }, [clearCaptureTimers, dispose, resetMeter]);
 
   const toggle = useCallback(() => {
-    if (state === 'idle') void start();
+    if (state === 'idle') void start('click');
     else if (state === 'connecting' || state === 'recording') finish();
     else if (state === 'uncertain' && turnRef.current) void checkReceipt(turnRef.current);
   }, [state, start, finish, checkReceipt]);

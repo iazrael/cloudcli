@@ -1083,6 +1083,9 @@ export type VoiceButtonMode = 'primary' | 'secondary' | 'dock';
 /** State of the independent ASR turn; the normal composer owns its draft separately. */
 export type VoiceInputState = 'idle' | 'connecting' | 'recording' | 'finalizing' | 'uncertain';
 
+/** Input event source that initiated a voice turn, used for iOS/PWA gesture diagnostics. */
+export type VoiceStartTrigger = 'touchstart' | 'pointerdown' | 'click' | 'retry';
+
 /** Public metadata of a pinned built-in ASR model; never contains a disk absolute path. */
 export type AsrModelOption = {
   language?: 'zh-en' | 'zh-yue-en';
@@ -3083,6 +3086,15 @@ export type VoiceDiagnosticEvent = {
   event: string;
   elapsedMs?: number;
   code?: string;
+  trigger?: VoiceStartTrigger;
+  phase?: 'gum' | 'audio' | 'target' | 'ws';
+  errorName?: string;
+  errorMessage?: string;
+  visibilityState?: string;
+  hasFocus?: boolean;
+  userActivation?: 'active' | 'been_active' | 'inactive' | 'unsupported';
+  permissionState?: string;
+  audioInputCount?: number;
   seq?: number;
   preBuffer?: number;
   bufferedAmount?: number;

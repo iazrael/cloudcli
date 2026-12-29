@@ -4,7 +4,7 @@ import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import '@/modules/chat/composer/voice-input.css';
-import type { VoiceButtonMode, VoiceInputState } from '@/shared/types';
+import type { VoiceButtonMode, VoiceInputState, VoiceStartTrigger } from '@/shared/types';
 import { cn } from '@/shared/utils';
 
 // Omnidirectional slide-to-cancel (up, left toward `✕`, or natural right-thumb upper-left arc):
@@ -47,7 +47,7 @@ type Props = {
   shake?: boolean;
   meterRef?: RefObject<HTMLSpanElement>;
   error?: string | null;
-  onStart: () => void;
+  onStart: (trigger?: VoiceStartTrigger) => void;
   onFinish: () => void;
   onCancel: () => void;
   onToggle: () => void;
@@ -198,7 +198,7 @@ export default function VoiceInputButton({
     }, delayMs);
   };
 
-  const beginGesture = (pointerId: number, clientX: number, clientY: number) => {
+  const beginGesture = (pointerId: number, clientX: number, clientY: number, trigger: VoiceStartTrigger) => {
     clearHoldTimer();
     clearAmbientSelection();
     setIsPressed(true);
@@ -223,7 +223,7 @@ export default function VoiceInputButton({
     if (startedIdle) {
       scheduleHoldSendTimer(gesture, HOLD_RELEASE_THRESHOLD_MS);
       scheduleHoldVisualTimer(gesture, HOLD_VISUAL_DELAY_MS);
-      onStartRef.current();
+      onStartRef.current(trigger);
     }
   };
 
@@ -362,7 +362,7 @@ export default function VoiceInputButton({
       if (!first) return;
       activeTouchIdRef.current = first.identifier;
       if (!pointer.current) {
-        beginGesture(-1, first.clientX, first.clientY);
+        beginGesture(-1, first.clientX, first.clientY, 'touchstart');
       }
     };
 
@@ -472,7 +472,7 @@ export default function VoiceInputButton({
           return;
         }
         // A fresh primary press can follow an interrupted hold whose end was never delivered.
-        beginGesture(event.pointerId, event.clientX, event.clientY);
+        beginGesture(event.pointerId, event.clientX, event.clientY, 'pointerdown');
       }}
       onPointerMove={event => {
         const current = pointer.current;

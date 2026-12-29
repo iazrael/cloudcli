@@ -170,7 +170,7 @@
     "errors": {
       "mic_not_ready": "Microphone is still initializing. Wait a moment and try again.",
       "interrupted": "Recording was interrupted by an audio or app switch. Tap voice to record again.",
-      "denied": "Microphone permission was denied. Allow microphone access in browser or system settings, then try again.",
+      "denied": "Microphone permission was denied. Allow microphone access in browser or system settings, then try again. If access is already allowed (for example after returning from the background), tap Retry or Refresh page.",
       "microphone_unavailable": "Microphone is unavailable here. Open CloudCLI over HTTPS in a supported browser.",
       "microphone_not_found": "No microphone device was found. Connect a microphone and try again.",
       "microphone": "Microphone capture stopped unexpectedly. Check your microphone and try again.",
@@ -200,6 +200,8 @@
       "uncertain": "Could not confirm delivery. Check the conversation or tap \"Check delivery\" before speaking again."
     },
     "dismiss": "Dismiss",
+    "retryPermission": "Retry",
+    "reloadPage": "Refresh page",
     "checkStatus": "Check delivery",
     "input": "Voice input",
     "stopRecording": "Stop and send",

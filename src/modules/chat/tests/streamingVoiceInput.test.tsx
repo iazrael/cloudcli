@@ -1062,3 +1062,94 @@ test('cancelling before ready sends clientRequestId cancel and passes replaceCli
   act(() => hook.result.current.cancel());
   hook.unmount();
 });
+
+test('records sanitized getUserMedia failure diagnostics, permission probe, and retry trigger', async () => {
+  const originalPermissions = Object.getOwnPropertyDescriptor(navigator, 'permissions');
+  const originalUserActivation = Object.getOwnPropertyDescriptor(navigator, 'userActivation');
+  try {
+    Object.defineProperty(navigator, 'userActivation', {
+      configurable: true,
+      value: { isActive: false, hasBeenActive: true },
+    });
+    Object.defineProperty(navigator, 'permissions', {
+      configurable: true,
+      value: { query: vi.fn(async () => ({ state: 'granted' })) },
+    });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: () => permission,
+        enumerateDevices: vi.fn(async () => [
+          { kind: 'audioinput' },
+          { kind: 'audiooutput' },
+        ]),
+      },
+    });
+
+    permission = Promise.reject(new DOMException('Denied at https://example.com/secret?token=123 in current context', 'NotAllowedError'));
+    permission.catch(() => {});
+
+    const hook = renderHook(() => useVoiceInput('session-1', target, vi.fn(), '1'));
+    await act(async () => { await hook.result.current.start('touchstart'); });
+
+    expect(hook.result.current.state).toBe('idle');
+    expect(hook.result.current.error).toBe('denied');
+    expect(readVoiceDiagnostics()).toContainEqual(expect.objectContaining({
+      event: 'start',
+      trigger: 'touchstart',
+      userActivation: 'been_active',
+      visibilityState: 'visible',
+    }));
+    expect(readVoiceDiagnostics()).toContainEqual(expect.objectContaining({
+      event: 'fail',
+      code: 'denied',
+      phase: 'gum',
+      trigger: 'touchstart',
+      errorName: 'NotAllowedError',
+      errorMessage: 'Denied at <url> in current context',
+      userActivation: 'been_active',
+    }));
+    await waitFor(() => {
+      expect(readVoiceDiagnostics()).toContainEqual(expect.objectContaining({
+        event: 'gum_fail_probe',
+        trigger: 'touchstart',
+        permissionState: 'granted',
+        audioInputCount: 1,
+      }));
+    });
+
+    // Probe gracefully records query_failed when permissions.query rejects, and a native click retry succeeds cleanly.
+    clearVoiceDiagnostics();
+    Object.defineProperty(navigator, 'userActivation', {
+      configurable: true,
+      value: { isActive: true, hasBeenActive: true },
+    });
+    Object.defineProperty(navigator, 'permissions', {
+      configurable: true,
+      value: { query: vi.fn(async () => { throw new TypeError('unsupported descriptor'); }) },
+    });
+    permission = Promise.reject(new DOMException('Platform rejected', 'NotAllowedError'));
+    permission.catch(() => {});
+    await act(async () => { await hook.result.current.start('retry'); });
+    await waitFor(() => {
+      expect(readVoiceDiagnostics()).toContainEqual(expect.objectContaining({
+        event: 'gum_fail_probe',
+        trigger: 'retry',
+        permissionState: 'query_failed',
+        userActivation: 'active',
+      }));
+    });
+
+    permission = Promise.resolve({ getTracks: () => [{ stop: vi.fn() }] } as unknown as MediaStream);
+    await act(async () => { await hook.result.current.start('retry'); });
+    expect(hook.result.current.error).toBeNull();
+    expect(hook.result.current.state).toBe('connecting');
+    act(() => hook.result.current.cancel());
+    hook.unmount();
+  } finally {
+    if (originalPermissions) Object.defineProperty(navigator, 'permissions', originalPermissions);
+    else delete (navigator as { permissions?: unknown }).permissions;
+    if (originalUserActivation) Object.defineProperty(navigator, 'userActivation', originalUserActivation);
+    else delete (navigator as { userActivation?: unknown }).userActivation;
+  }
+});

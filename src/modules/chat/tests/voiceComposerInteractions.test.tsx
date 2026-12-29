@@ -967,11 +967,55 @@ describe('Voice locale coverage for common error codes and hints', () => {
     expect(typeof voice.tapHint).toBe('string');
     expect(typeof voice.timeLimitWarning).toBe('string');
     expect(typeof voice.checkingStatus).toBe('string');
+    expect(typeof voice.retryPermission).toBe('string');
+    expect(typeof voice.reloadPage).toBe('string');
     const errors = voice.errors as Record<string, unknown> | undefined;
     assert.ok(errors, 'missing voice.errors map');
     for (const code of requiredErrorCodes) {
       expect(typeof errors[code], `missing voice.errors.${code}`).toBe('string');
       expect((errors[code] as string).trim().length, `empty voice.errors.${code}`).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('ChatComposer voice denied recovery actions', () => {
+  test('shows native click retry and page reload buttons only for denied errors and respects disabled state', () => {
+    const reloadSpy = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, reload: reloadSpy },
+    });
+
+    try {
+      voiceFixture.state = 'idle';
+      voiceFixture.error = 'denied';
+      const { props, rerender } = renderComposer();
+
+      const retryButton = screen.getByRole('button', { name: 'voice.retryPermission' }) as HTMLButtonElement;
+      const reloadButton = screen.getByRole('button', { name: 'voice.reloadPage' }) as HTMLButtonElement;
+      expect(retryButton.disabled).toBe(false);
+
+      fireEvent.click(retryButton);
+      expect(voiceFixture.start).toHaveBeenCalledWith('retry');
+
+      fireEvent.click(reloadButton);
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+      // While composer input is blocked/loading, retry is disabled while reload and dismiss stay available.
+      rerender(<ChatComposer {...props} isLoading={true} />);
+      expect((screen.getByRole('button', { name: 'voice.retryPermission' }) as HTMLButtonElement).disabled).toBe(true);
+
+      // Non-denied errors do not render permission retry or reload actions.
+      voiceFixture.error = 'connection';
+      rerender(<ChatComposer {...props} isLoading={false} placeholder="rerender" />);
+      expect(screen.queryByRole('button', { name: 'voice.retryPermission' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'voice.reloadPage' })).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      });
     }
   });
 });

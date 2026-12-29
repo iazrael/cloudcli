@@ -628,3 +628,29 @@ test('renders thumb-clear floating hold HUD above the button only during sustain
     vi.useRealTimers();
   }
 });
+
+test('passes touchstart and pointerdown trigger sources to onStart for gesture diagnostics', () => {
+  const touchStartCb = vi.fn();
+  const touchView = render(
+    <VoiceInputButton state="idle" onStart={touchStartCb} onFinish={vi.fn()} onCancel={vi.fn()} onToggle={vi.fn()} />,
+  );
+  const touchButton = touchView.getByRole('button');
+  const touchEvent = new Event('touchstart', { bubbles: true, cancelable: true });
+  Object.defineProperty(touchEvent, 'changedTouches', { value: [{ identifier: 1, clientX: 20, clientY: 20 }] });
+  act(() => {
+    touchButton.dispatchEvent(touchEvent);
+  });
+  expect(touchStartCb).toHaveBeenCalledWith('touchstart');
+  touchView.unmount();
+
+  const pointerStartCb = vi.fn();
+  const pointerView = render(
+    <VoiceInputButton state="idle" onStart={pointerStartCb} onFinish={vi.fn()} onCancel={vi.fn()} onToggle={vi.fn()} />,
+  );
+  const pointerButton = pointerView.getByRole('button');
+  const pointerEvent = new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 20, clientY: 20 });
+  Object.defineProperties(pointerEvent, { pointerId: { value: 2 }, isPrimary: { value: true } });
+  fireEvent(pointerButton, pointerEvent);
+  expect(pointerStartCb).toHaveBeenCalledWith('pointerdown');
+  pointerView.unmount();
+});
