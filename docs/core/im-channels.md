@@ -11,18 +11,19 @@
 - **隔离存储**：独立 `im.db`（`IM_DATABASE_PATH` 或 `DATABASE_PATH` 同目录，POSIX 下主库与 WAL/SHM 权限 `0600`）+ 独立 `<imDbPath>.runtime.lock` + `im-credentials.json`（`0600`，支持 `CLOUDCLI_IM_*`/`SLACK_*` 前缀的 `env:` 引用）。损坏或被锁时 Fail-Closed 停用 IM，不影响主站。
 - **自动连接守卫（`isImAutoConnectEnabled`）**：`CLOUDCLI_DISABLE_IM=1|true` 优先级最高；`NODE_ENV=test` 与 `CLOUDCLI_SMOKE_DEV=1` 默认禁用；`installMode === 'git'` 默认不自动连接，需显式设 `CLOUDCLI_ENABLE_IM=1|true`。
 
-## 表结构（`im.db` schema v8）
+## 表结构（`im.db` schema v9）
 
 | 表名 | 用途 |
 | --- | --- |
-| `im_schema_migrations` | 记录当前 schema 版本（`v8`） |
-| `im_connections` | 连接配置、`remote_permission_mode`（默认 `'acceptEdits'`）、安全代次 `config_version`、单渠道模型覆盖（`model_mode` 与 `custom_*`） |
+| `im_schema_migrations` | 记录当前 schema 版本（`v9`） |
+| `im_connections` | 连接配置、`remote_permission_mode`（默认 `'acceptEdits'`）、安全代次 `config_version`、单渠道模型覆盖（`model_mode` 与 `custom_*`）、连/断线时间戳（`last_connected_at`、`last_disconnected_at`） |
 | `im_identity_bindings` | 外部平台身份与本地用户/Bot 绑定 |
 | `im_conversations` | 频道/线程到 CloudCLI 会话槽位映射 |
-| `im_inbox` | 入站队列、防抖 `dispatch_after`、屏障 `coalesce_barrier`、`attachment_count`、合批字段与 `status`（含 `queued`/`awaiting_instruction`/`merged`/`superseded` 等） |
+| `im_inbox` | 入站队列、防抖 `dispatch_after`、屏障 `coalesce_barrier`、`attachment_count`、合批字段与 `status`（含 `queued`/`awaiting_instruction`/`merged`/`superseded` 等）；含活跃快照部分索引 `idx_im_inbox_active_snapshot` |
 | `im_outbox` | 保序出站队列、流式预览覆盖与分段投递状态 |
 | `im_session_intents` | 孤儿会话创建意图与崩溃回收 |
 | `im_sdk_state` | 连接级私有状态、通用入站附件描述（`in-media`）与出站附件快照（`im-out`） |
+| `im_metrics_hourly` | 按 `(hour_utc, connection_id, bot_id)` 聚合的本地运维计数（保留 7 天，防重启丢失 24h 统计） |
 
 ## 平台驱动与能力注册表
 
@@ -61,11 +62,12 @@
 
 | REST 端点组（`/api/im-channels`，JWT + 掩码凭据摘要） | 主要能力 |
 | --- | --- |
-| 健康与连接 CRUD | `GET /health`、`/bots/:botId/connections`、`/connections/:connectionId`、`/test`、`/test-draft` |
+| 健康与连接 CRUD | `GET /health`（向后兼容 `{ health }`，默认附带顶层 `metrics` 运维快照，`?includeMetrics=0` 省略，`im.db` 不可用为 `null`）、`/bots/:botId/connections`、`/connections/:connectionId`、`/test`、`/test-draft` |
 | 绑定与会话 | `/bindings`、`/conversations/:conversationId/reset` |
 | 队列与对账 | `/inbox`、`/issues`、`/:inboxId/acknowledge`、`/:outboxId/acknowledge` |
 | 微信本人扫码登录 | `/bots/:botId/weixin/login`（启动、轮询、PIN 提交、取消与显式确认） |
 
+- **运维指标（`im-metrics.service.ts`，纯本地零外传）**：热路径 O(1) 写入 60 槽分钟环形缓冲（精确 1h 窗口）与固定容量延迟环形数组（`queueWaitMs`/`turnDurationMs` 近 1h 最多 512、近 24h 最多 1024 样本，计算 `p50Ms`/`p95Ms`/`maxMs`/`sampleCount`）；15s `.unref()` 定时器节流 flush 增量至 `im_metrics_hourly`（查询前与 `stop()` 主动 flush，按日清理 7 天前数据，DB 异常 fail-open 仅打节流告警）。`GET /api/im-channels/health` 按 `listVisibleByPrincipal` 过滤可见连接、`byBot`、实时积压、1h/24h 计数与延迟样本，避免多用户越权泄漏。
 - Bot 或项目失活通过 `setBotDeactivationHook` 与 `setSessionInvalidationHook` 自动停用连接并取消未启动任务。
 
 ## IM 会话工具（`/mcp/im`）
