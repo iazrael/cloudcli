@@ -702,7 +702,9 @@
     "needsInput": "{{agent}} 需要你的輸入",
     "dismiss": "拒絕",
     "alwaysAllow": "一律允許",
-    "alwaysAllowCovers": "「一律允許」適用於"
+    "alwaysAllowCovers": "「一律允許」適用於",
+    "collapse": "收起",
+    "expand": "展開"
   },
   "asyncQuestion": {
     "barTitle": "等你回答",

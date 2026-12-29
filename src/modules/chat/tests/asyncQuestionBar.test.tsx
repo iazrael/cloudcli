@@ -63,4 +63,35 @@ describe('AsyncQuestionBar', () => {
     render(<AsyncQuestionBar questions={[QUESTION]} onAnswer={onAnswer} />);
     expect(screen.getByText('Confirm on the page, then tell me.')).toBeTruthy();
   });
+
+  it('folds to its title row and keeps an in-progress Other draft when reopened', () => {
+    const onAnswer = vi.fn();
+    const second: OpenAsyncQuestion = {
+      id: '["request_user_input_async","call-1",1]',
+      title: 'Second open question',
+      options: ['Yes', 'No'],
+      sourceMessageId: 'assistant-1',
+    };
+    render(<AsyncQuestionBar questions={[QUESTION, second]} onAnswer={onAnswer} />);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Other…' })[0]);
+    const input = screen.getByPlaceholderText('Type your answer') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Partial note' } });
+
+    const collapseButton = screen.getByRole('button', { name: 'Collapse' });
+    expect(collapseButton.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(collapseButton);
+
+    const expandButton = screen.getByRole('button', { name: 'Expand' });
+    expect(expandButton.getAttribute('aria-expanded')).toBe('false');
+    expect(expandButton.textContent).toContain('Waiting for your answer (2)');
+    expect(input.closest('.hidden')).toBeTruthy();
+
+    fireEvent.click(expandButton);
+    expect(input.closest('.hidden')).toBeNull();
+    expect(input.value).toBe('Partial note');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    expect(onAnswer).toHaveBeenCalledWith(QUESTION, 'Partial note');
+  });
 });

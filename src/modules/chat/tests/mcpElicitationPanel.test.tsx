@@ -337,3 +337,30 @@ test('a long form scrolls its fields and keeps its buttons outside the scrolling
   assert.equal(scrollArea?.contains(getByText('Decline')), false);
   assert.equal(scrollArea?.parentElement?.classList.contains('max-h-[70dvh]'), true);
 });
+
+test('collapsing hides the form and keeps typed values when reopened', () => {
+  const { getByRole, getByLabelText, getByText, decisions } = renderBanner(
+    singleField('eli_19', { type: 'string' }),
+  );
+
+  fireEvent.change(getByLabelText(/Answer/), { target: { value: 'draft value' } });
+
+  const collapseButton = getByRole('button', { name: 'Collapse' });
+  assert.equal(collapseButton.getAttribute('aria-expanded'), 'true');
+  fireEvent.click(collapseButton);
+
+  const expandButton = getByRole('button', { name: 'Expand' });
+  assert.equal(expandButton.getAttribute('aria-expanded'), 'false');
+  assert.equal(expandButton.closest('button')?.textContent?.includes('One question'), true);
+  assert.equal(getByLabelText(/Answer/).closest('form')?.classList.contains('hidden'), true);
+
+  fireEvent.click(expandButton);
+  assert.equal(getByLabelText(/Answer/).closest('form')?.classList.contains('hidden'), false);
+  assert.equal(inputValue(getByLabelText(/Answer/)), 'draft value');
+
+  fireEvent.click(getByText('Submit'));
+  assert.deepEqual(decisions, [{
+    ids: 'eli_19',
+    decision: { allow: true, updatedInput: { content: { answer: 'draft value' } } },
+  }]);
+});

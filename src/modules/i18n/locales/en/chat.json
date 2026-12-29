@@ -761,7 +761,9 @@
     "needsInput": "{{agent}} needs your input",
     "dismiss": "Dismiss",
     "alwaysAllow": "Always allow",
-    "alwaysAllowCovers": "Always allow covers"
+    "alwaysAllowCovers": "Always allow covers",
+    "collapse": "Collapse",
+    "expand": "Expand"
   },
   "mcpElicitation": {
     "asks": "{{server}} asks for your input",
