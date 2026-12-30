@@ -9,14 +9,22 @@
  * and module unit/reliability tests.
  */
 
+import { randomUUID } from 'node:crypto';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import https from 'node:https';
+import { isIP } from 'node:net';
+import path from 'node:path';
+
 import { Chat } from 'chat';
-import { createSlackAdapter } from '@chat-adapter/slack';
+import { createSlackAdapter, type AttachmentTransport } from '@chat-adapter/slack';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 
+import { getGlobalImageAssetsDir, type ChatAttachmentDescriptor } from '@/shared/image-attachments.js';
 import type { ImConnectionRow, ImConnectionTestResult, ImInboundEvent } from '@/shared/types.js';
-import { AppError } from '@/shared/utils.js';
+import { AppError, sanitizeStorageFileName } from '@/shared/utils.js';
 
 import type { ResolvedSlackCredentials } from './im-credentials.service.js';
+import type { ImDatabaseService } from './im-database.service.js';
 import type {
   ImOutboundEditInput,
   ImOutboundSendInput,
@@ -27,6 +35,19 @@ import type {
   ImReactionInput,
 } from './im-platform-registry.service.js';
 import { SqliteImStateAdapter } from './im-state-adapter.service.js';
+
+const SLACK_MAX_FILE_BYTES = 20 * 1024 * 1024;
+const SLACK_MAX_BATCH_BYTES = 32 * 1024 * 1024;
+const SLACK_MAX_INBOUND_ATTACHMENTS = 20;
+
+export type SlackInboundAttachment = {
+  type?: string;
+  url?: string;
+  name?: string;
+  mimeType?: string;
+  size?: number;
+  fetchData?: () => Promise<Buffer | ArrayBuffer>;
+};
 
 export type ImSlackTransportFactory = (input: {
   connection: ImConnectionRow;
@@ -41,7 +62,238 @@ export type ImSlackAuthTester = (
 export type SlackDriverOverrides = {
   transportFactory?: ImSlackTransportFactory;
   testAuth?: ImSlackAuthTester;
+  createAdapter?: typeof createSlackAdapter;
+  fileTransport?: AttachmentTransport;
 };
+
+function isBlockedDownloadHostname(hostname: string): boolean {
+  const clean = hostname.replace(/^\[|\]$/g, '').trim().toLowerCase();
+  if (
+    !clean
+    || clean === 'localhost'
+    || clean.endsWith('.localhost')
+    || clean.endsWith('.local')
+    || clean.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipVersion = isIP(clean);
+  if (ipVersion === 4) {
+    const parts = clean.split('.').map((p) => Number.parseInt(p, 10));
+    const [a = 0, b = 0] = parts;
+    return a === 0
+      || a === 10
+      || a === 127
+      || (a === 100 && b >= 64 && b <= 127)
+      || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || a >= 224;
+  }
+  if (ipVersion === 6) {
+    return clean === '::'
+      || clean === '::1'
+      || clean.startsWith('fe80:')
+      || clean.startsWith('fc')
+      || clean.startsWith('fd')
+      || clean.startsWith('::ffff:127.')
+      || clean.startsWith('::ffff:10.')
+      || clean.startsWith('::ffff:192.168.')
+      || /^::ffff:172\.(?:1[6-9]|2\d|3[01])\./.test(clean);
+  }
+  return false;
+}
+
+function createProxySlackFileTransport(agent: HttpsProxyAgent<string>): AttachmentTransport {
+  return (url, signal, headers) => new Promise((resolve, reject) => {
+    if (url.protocol !== 'https:' || isBlockedDownloadHostname(url.hostname)) {
+      reject(new Error(`Refused untrusted Slack attachment download URL: ${url.protocol}//${url.hostname}`));
+      return;
+    }
+    if (signal.aborted) {
+      reject(signal.reason instanceof Error ? signal.reason : new Error('Slack attachment download aborted'));
+      return;
+    }
+    const onAbort = () => {
+      req.destroy(signal.reason instanceof Error ? signal.reason : new Error('Slack attachment download aborted'));
+    };
+    const req = https.request(
+      url,
+      {
+        method: 'GET',
+        headers,
+        agent,
+      },
+      (res) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(res);
+      },
+    );
+    signal.addEventListener('abort', onAbort, { once: true });
+    req.on('error', (err) => {
+      signal.removeEventListener('abort', onAbort);
+      reject(err);
+    });
+    req.end();
+  });
+}
+
+function classifySlackAttachmentDownloadError(error: unknown): {
+  permanent: boolean;
+  notice: string;
+} {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/files:read|HTML login page/i.test(message)) {
+    return {
+      permanent: true,
+      notice: '[Slack 附件无法读取：请确认 Slack App 已授予 files:read 权限]',
+    };
+  }
+  if (/exceeds the download limit|exceeds its declared length/i.test(message)) {
+    return {
+      permanent: true,
+      notice: '[Slack 附件超过 20 MiB 大小限制]',
+    };
+  }
+  if (/Refused untrusted| HTTPS |401|403|404/i.test(message)) {
+    return {
+      permanent: true,
+      notice: '[部分 Slack 附件无法读取]',
+    };
+  }
+  return {
+    permanent: false,
+    notice: '[部分 Slack 附件下载失败]',
+  };
+}
+
+/**
+ * Downloads, validates, and persists inbound Slack attachments into CloudCLI's
+ * global chat assets directory, returning ordered placeholder lines (`[图片 N]` / `[文件 N]`)
+ * and runtime attachment descriptors.
+ *
+ * Transient download errors clean up any partial files from this message and
+ * rethrow so `installPersistBeforeAckSocketHook` skips Socket Mode `ack()` for retry.
+ *
+ * Consumers: `im-slack-transport.service.ts` and `im-slack-delivery.test.ts`.
+ */
+export async function readSlackInboundAttachments(
+  rawText: string,
+  items: ReadonlyArray<SlackInboundAttachment>,
+): Promise<{
+  text: string;
+  attachments: ChatAttachmentDescriptor[];
+  hasFileAttachment: boolean;
+  permanentFailureNotice: string | null;
+}> {
+  const trimmedText = rawText.trim();
+  const attachments: ChatAttachmentDescriptor[] = [];
+  const placeholderLines: string[] = [];
+  const issueLines: string[] = [];
+  let hasFileAttachment = false;
+  let totalBytes = 0;
+
+  try {
+    const cappedItems = items.slice(0, SLACK_MAX_INBOUND_ATTACHMENTS);
+    if (items.length > SLACK_MAX_INBOUND_ATTACHMENTS) {
+      issueLines.push(`[Slack 单条消息最多处理 ${SLACK_MAX_INBOUND_ATTACHMENTS} 个附件，多余附件已忽略]`);
+    }
+
+    for (const item of cappedItems) {
+      const displayName = item.name?.trim() || (item.type === 'image' ? 'image.bin' : 'attachment.bin');
+      if (typeof item.size === 'number' && item.size > SLACK_MAX_FILE_BYTES) {
+        issueLines.push('[Slack 附件超过 20 MiB 大小限制]');
+        continue;
+      }
+      if (!item.fetchData) {
+        issueLines.push('[部分 Slack 附件无法读取]');
+        continue;
+      }
+
+      let bytes: Buffer;
+      try {
+        const rawBytes = await item.fetchData();
+        bytes = Buffer.isBuffer(rawBytes) ? rawBytes : Buffer.from(rawBytes);
+      } catch (error) {
+        const classified = classifySlackAttachmentDownloadError(error);
+        if (!classified.permanent) {
+          throw error;
+        }
+        console.warn('[ImSlackTransport] Permanent Slack attachment download failure:', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        issueLines.push(classified.notice);
+        continue;
+      }
+
+      if (bytes.length > SLACK_MAX_FILE_BYTES) {
+        issueLines.push('[Slack 附件超过 20 MiB 大小限制]');
+        continue;
+      }
+      if (totalBytes + bytes.length > SLACK_MAX_BATCH_BYTES) {
+        issueLines.push('[Slack 单批附件总大小超过 32 MiB 限制，后续附件已忽略]');
+        break;
+      }
+
+      let safeName = sanitizeStorageFileName(displayName).slice(-120) || 'attachment.bin';
+      let mimeType = item.mimeType?.trim() || 'application/octet-stream';
+      const looksLikeImage = item.type === 'image'
+        || mimeType.toLowerCase().startsWith('image/')
+        || /\.(?:png|jpe?g|gif|webp)$/i.test(safeName);
+      let isVerifiedImage = false;
+
+      if (looksLikeImage) {
+        const { default: sharp } = await import('sharp');
+        try {
+          const { format } = await sharp(bytes).metadata();
+          if (!format || !['jpeg', 'png', 'webp', 'gif'].includes(format)) {
+            throw new Error('Unsupported image format');
+          }
+          mimeType = `image/${format}`;
+          safeName = `image.${format}`;
+          isVerifiedImage = true;
+        } catch {
+          console.warn('[IM] Slack image could not be identified.');
+          issueLines.push('[Slack 图片无法识别]');
+          continue;
+        }
+      }
+
+      const directory = getGlobalImageAssetsDir();
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      const filePath = path.join(directory, `${randomUUID()}-${safeName}`);
+      await writeFile(filePath, bytes, { flag: 'wx', mode: 0o600 });
+      totalBytes += bytes.length;
+      attachments.push({
+        path: filePath,
+        name: displayName,
+        mimeType,
+        size: bytes.length,
+      });
+      if (!isVerifiedImage) {
+        hasFileAttachment = true;
+      }
+      placeholderLines.push(`[${isVerifiedImage ? '图片' : '文件'} ${attachments.length}]`);
+    }
+  } catch (error) {
+    await Promise.all(attachments.map((att) => rm(att.path, { force: true }).catch(() => undefined)));
+    throw error;
+  }
+
+  const lines = [
+    ...(trimmedText ? [trimmedText] : []),
+    ...placeholderLines,
+    ...((trimmedText || attachments.length > 0) ? issueLines : []),
+  ];
+  return {
+    text: lines.join('\n').trim(),
+    attachments,
+    hasFileAttachment,
+    permanentFailureNotice: !trimmedText && attachments.length === 0 && issueLines.length > 0
+      ? issueLines.join('\n')
+      : null,
+  };
+}
 
 function resolveProxyAgent(): HttpsProxyAgent<string> | undefined {
   const proxyUrl = process.env.HTTPS_PROXY?.trim()
@@ -333,15 +585,24 @@ const SLACK_CAPABILITIES: ImPlatformCapabilities = {
 };
 
 function createDefaultSlackTransport(
-  input: Parameters<ImSlackTransportFactory>[0] & { state: SqliteImStateAdapter },
+  input: Parameters<ImSlackTransportFactory>[0] & {
+    db: ImDatabaseService;
+    state: SqliteImStateAdapter;
+    createAdapter?: typeof createSlackAdapter;
+    fileTransport?: AttachmentTransport;
+  },
 ): ImPlatformTransport {
-  const { connection, credentials, onInbound, state } = input;
+  const { connection, credentials, db, onInbound, state } = input;
   const agent = resolveProxyAgent();
-  const adapter = createSlackAdapter({
+  const effectiveFileTransport = input.fileTransport
+    ?? (agent ? createProxySlackFileTransport(agent) : undefined);
+  const adapterFactory = input.createAdapter ?? createSlackAdapter;
+  const adapter = adapterFactory({
     mode: 'socket',
     botToken: credentials.botToken,
     appToken: credentials.appToken,
     signingSecret: credentials.signingSecret,
+    ...(effectiveFileTransport ? { fileTransport: effectiveFileTransport } : {}),
     webClientOptions: {
       timeout: 15_000,
       rejectRateLimitedCalls: true,
@@ -359,11 +620,64 @@ function createDefaultSlackTransport(
   });
   installPersistBeforeAckSocketHook(adapter, state);
 
+  type SlackInboundOwnership = {
+    bindingId: string;
+    configVersion: number;
+    conversationId: string | null;
+    sessionId: string | null;
+    resetEpoch: string;
+  };
+  type CachedSlackInboundPayload = {
+    text: string;
+    attachments: ChatAttachmentDescriptor[];
+    hasFileAttachment: boolean;
+    owner?: SlackInboundOwnership;
+  };
+
+  const readOwnership = (
+    workspaceId: string,
+    channelId: string,
+    externalUserId: string,
+    isDM: boolean,
+  ): SlackInboundOwnership | null => {
+    if (!db.isHealthy()) return null;
+    const currentConn = db.getConnectionById(connection.connection_id);
+    if (!currentConn || currentConn.enabled !== 1) return null;
+    if (currentConn.workspace_id && workspaceId !== currentConn.workspace_id) return null;
+    if (!isDM && currentConn.group_mode === 'disabled') return null;
+    const activeBinding = db.findActiveBinding(connection.connection_id, workspaceId, externalUserId);
+    if (!activeBinding) return null;
+    const canonicalThreadKey = `dm:${workspaceId}:${channelId}:${externalUserId}`;
+    const existingConv = db.getConversationByKey(connection.connection_id, canonicalThreadKey);
+    const activeConv = existingConv?.status === 'active' ? existingConv : null;
+    return {
+      bindingId: activeBinding.binding_id,
+      configVersion: currentConn.config_version,
+      conversationId: activeConv?.conversation_id ?? null,
+      sessionId: activeConv?.session_id ?? null,
+      resetEpoch: db.getInboundResetEpoch(connection.connection_id, canonicalThreadKey),
+    };
+  };
+
+  const sameOwnership = (
+    a: SlackInboundOwnership | undefined,
+    b: SlackInboundOwnership | null,
+  ): boolean => Boolean(
+    a
+    && b
+    && a.bindingId === b.bindingId
+    && a.configVersion === b.configVersion
+    && a.conversationId === b.conversationId
+    && a.sessionId === b.sessionId
+    && a.resetEpoch === b.resetEpoch,
+  );
+
   const handleNormalizedMessage = async (
     thread: { id: string; isDM: boolean },
     message: {
       id: string;
       text: string;
+      attachments?: ReadonlyArray<SlackInboundAttachment>;
       author: { userId: string; isMe: boolean; isBot?: boolean | 'unknown' };
       raw?: unknown;
     },
@@ -384,6 +698,111 @@ function createDefaultSlackTransport(
       ? rawObj.client_msg_id
       : null;
     const isThreadReply = Boolean(rawThreadTs && rawThreadTs !== rawTs);
+    const replyThreadTs = isThreadReply ? rawThreadTs : null;
+    const isSelf = message.author.isMe === true || message.author.isBot === true;
+    const isSystemChange = subtype === 'message_changed' || subtype === 'message_deleted';
+
+    const rawText = message.text ?? '';
+    const effectiveText = thread.isDM ? rawText : rawText.replace(/^\s*<@[A-Z0-9]+>\s*/i, '');
+    const rawAttachments = Array.isArray(message.attachments) ? message.attachments : [];
+    const isExplicitCommand = /^[\s\u00a0\u3000]*[!/]/u.test(effectiveText);
+
+    if (isSelf || isSystemChange || isExplicitCommand || rawAttachments.length === 0) {
+      await onInbound({
+        connectionId: connection.connection_id,
+        platform: 'slack',
+        workspaceId: rawTeam,
+        channelId: decoded.channel,
+        messageTs: rawTs,
+        replyThreadTs,
+        eventId,
+        externalUserId: message.author.userId,
+        text: rawText,
+        isDM: thread.isDM,
+        isSelf,
+        isSystemChange,
+      });
+      return;
+    }
+
+    // Enforce authorization before fetching any attachment bytes from Slack CDN.
+    const startOwner = readOwnership(rawTeam, decoded.channel, message.author.userId, thread.isDM);
+    if (!startOwner) {
+      await onInbound({
+        connectionId: connection.connection_id,
+        platform: 'slack',
+        workspaceId: rawTeam,
+        channelId: decoded.channel,
+        messageTs: rawTs,
+        replyThreadTs,
+        eventId,
+        externalUserId: message.author.userId,
+        text: rawText,
+        isDM: thread.isDM,
+        isSelf,
+        isSystemChange,
+      });
+      return;
+    }
+
+    const cachedRaw = db.getInboundMediaSnapshot(connection.connection_id, rawTs);
+    let cachedPayload: CachedSlackInboundPayload | null = null;
+    if (cachedRaw) {
+      try {
+        const parsed = JSON.parse(cachedRaw) as CachedSlackInboundPayload;
+        if (!sameOwnership(parsed.owner, startOwner)) {
+          db.deleteInboundMediaSnapshot(connection.connection_id, rawTs);
+          return;
+        }
+        cachedPayload = parsed;
+      } catch {
+        db.deleteInboundMediaSnapshot(connection.connection_id, rawTs);
+      }
+    }
+
+    let payload: CachedSlackInboundPayload;
+    let permanentFailureNotice: string | null = null;
+    if (cachedPayload) {
+      payload = cachedPayload;
+    } else {
+      const downloaded = await readSlackInboundAttachments(effectiveText, rawAttachments);
+      permanentFailureNotice = downloaded.permanentFailureNotice;
+      payload = {
+        text: downloaded.text,
+        attachments: downloaded.attachments,
+        hasFileAttachment: downloaded.hasFileAttachment,
+      };
+    }
+
+    const afterOwner = readOwnership(rawTeam, decoded.channel, message.author.userId, thread.isDM);
+    if (!afterOwner || !sameOwnership(startOwner, afterOwner)) {
+      if (cachedPayload) {
+        db.deleteInboundMediaSnapshot(connection.connection_id, rawTs);
+      } else {
+        await Promise.all(
+          payload.attachments.map((att) => rm(att.path, { force: true }).catch(() => undefined)),
+        );
+      }
+      return;
+    }
+
+    if (permanentFailureNotice) {
+      await postSlackMessage(adapter, {
+        channelId: decoded.channel,
+        threadTs: replyThreadTs,
+        markdown: permanentFailureNotice,
+      }).catch(() => console.warn('[IM] Could not deliver Slack attachment failure notice.'));
+      return;
+    }
+
+    const hasInstruction = Boolean(effectiveText.trim());
+    if (!payload.text && payload.attachments.length === 0) {
+      return;
+    }
+    if (!cachedPayload && payload.attachments.length > 0) {
+      payload.owner = afterOwner;
+      db.saveInboundMediaSnapshot(connection.connection_id, rawTs, JSON.stringify(payload));
+    }
 
     await onInbound({
       connectionId: connection.connection_id,
@@ -391,13 +810,16 @@ function createDefaultSlackTransport(
       workspaceId: rawTeam,
       channelId: decoded.channel,
       messageTs: rawTs,
-      replyThreadTs: isThreadReply ? rawThreadTs : null,
+      replyThreadTs,
       eventId,
       externalUserId: message.author.userId,
-      text: message.text ?? '',
+      text: payload.text,
+      hasInstruction,
+      hasFileAttachment: payload.hasFileAttachment,
+      attachmentCount: payload.attachments.length,
       isDM: thread.isDM,
-      isSelf: message.author.isMe === true || message.author.isBot === true,
-      isSystemChange: subtype === 'message_changed' || subtype === 'message_deleted',
+      isSelf,
+      isSystemChange,
     });
   };
 
@@ -531,8 +953,11 @@ export const slackPlatformDriver: ImPlatformDriver = {
     return createDefaultSlackTransport({
       connection,
       credentials: resolved,
+      db,
       onInbound,
       state: new SqliteImStateAdapter(db, connection.connection_id),
+      createAdapter: slackOverrides?.createAdapter,
+      fileTransport: slackOverrides?.fileTransport,
     });
   },
   formatStartError(error) {

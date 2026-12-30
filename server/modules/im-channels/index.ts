@@ -33,6 +33,7 @@ export type ImChannelsModuleDependencies = {
   transportFactory?: ImSlackTransportFactory;
   loadWeixin?: typeof import('./im-weixin-transport.service.js').loadWeixinPackage;
   testAuth?: ImSlackAuthTester;
+  driverOverrides?: ImPlatformDriverOverridesMap;
   commandRouterDeps?: ImCommandRouterDependencies;
   previewThrottleMs?: number;
   plainMessageDebounceMs?: number;
@@ -56,9 +57,21 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
   const credentials = createImCredentialsService({
     filePath: dependencies.credentialsFilePath,
   });
+  const existingSlackOverrides = (
+    dependencies.driverOverrides?.slack && typeof dependencies.driverOverrides.slack === 'object'
+  )
+    ? (dependencies.driverOverrides.slack as Record<string, unknown>)
+    : {};
   const driverOverrides: ImPlatformDriverOverridesMap = {
-    ...(dependencies.transportFactory || dependencies.testAuth
-      ? { slack: { transportFactory: dependencies.transportFactory, testAuth: dependencies.testAuth } }
+    ...(dependencies.driverOverrides ?? {}),
+    ...(dependencies.transportFactory || dependencies.testAuth || dependencies.driverOverrides?.slack
+      ? {
+          slack: {
+            ...existingSlackOverrides,
+            ...(dependencies.transportFactory ? { transportFactory: dependencies.transportFactory } : {}),
+            ...(dependencies.testAuth ? { testAuth: dependencies.testAuth } : {}),
+          },
+        }
       : {}),
     ...(dependencies.loadWeixin ? { weixin: { loadWeixin: dependencies.loadWeixin } } : {}),
   };
