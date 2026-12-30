@@ -816,11 +816,12 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
         return readOnlyPath;
       }
 
-      // workspace gateway 的 readOnlyRoot 为 null 表示工作区根读被显式关闭
-      // （WORKSPACES_ROOT 误配系统目录），此时直接落回项目根校验。
-      const workspaceReadOnlyRoot = dependencies.workspace.readOnlyRoot;
-      if (workspaceReadOnlyRoot) {
-        const workspacePath = await resolvePathUnderRoots(targetPath, [workspaceReadOnlyRoot]);
+      // workspace gateway 的 readOnlyRoots 为空（或 readOnlyRoot 为 null）表示工作区根读
+      // 被显式关闭（WORKSPACES_ROOT/WORKSPACES_ROOTS 误配系统目录），此时直接落回项目根校验。
+      const workspaceReadOnlyRoots = dependencies.workspace.readOnlyRoots
+        ?? (dependencies.workspace.readOnlyRoot ? [dependencies.workspace.readOnlyRoot] : []);
+      if (workspaceReadOnlyRoots.length > 0) {
+        const workspacePath = await resolvePathUnderRoots(targetPath, workspaceReadOnlyRoots);
         if (workspacePath) {
           return workspacePath;
         }
@@ -1069,6 +1070,7 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
 
     async resolveMediaPath(input) {
       let canonical: string;
+      let sourcePath: string | undefined;
       if (input.external) {
         canonical = await resolvePathInsideExternalRoots(fileSystem, await resolveExternalAllowedRoots(input.projectId), input.path);
       } else {
@@ -1079,6 +1081,12 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
         // 配置的软链白名单根允许项目内软链媒体预览。
         if (candidate.startsWith(path.resolve(root) + path.sep)) {
           canonical = await resolvePathInsideExternalRoots(fileSystem, [root, ...readableSymlinkRoots], candidate);
+          // 经项目内软链跳到项目根之外时，票据需保留项目内的逻辑路径（candidate），
+          // 避免 read() 阶段拿项目外的 realpath 重验 project 边界被误拒，同时确保软链失效即拒读。
+          const realRoot = await fileSystem.realpath(root);
+          if (!isPathUnderRealRoots(canonical, [realRoot])) {
+            sourcePath = candidate;
+          }
         } else {
           canonical = await fileSystem.realpath(candidate);
           await resolveReadablePath(root, canonical);
@@ -1088,7 +1096,11 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       if ((stats.mode & 0o170000) !== 0o100000) {
         throw createFileTreeError('Image must be a regular file', 403, 'INVALID_MEDIA_FILE');
       }
-      return { path: canonical, contentType: dependencies.resolveMimeType(canonical) };
+      return {
+        path: canonical,
+        ...(sourcePath ? { sourcePath } : {}),
+        contentType: dependencies.resolveMimeType(canonical),
+      };
     },
 
     async openExternalFile(filePath, projectId) {

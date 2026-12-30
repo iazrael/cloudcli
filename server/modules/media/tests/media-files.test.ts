@@ -130,3 +130,63 @@ test('ordinary files are download-only and remain inside the authorized root', a
     await assert.rejects(files.resolveMedia({ ...source, projectId: 'other' }, true), { statusCode: 403 });
   });
 });
+
+test('project-scoped symlink media preserves its logical sourcePath so ticket re-verification succeeds', async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-symlink-media-'));
+  const root = await realpath(temp);
+  const project = path.join(root, 'project');
+  const linkedTarget = path.join(root, 'linked-assets');
+  await mkdir(project);
+  await mkdir(linkedTarget);
+  await writeFile(path.join(linkedTarget, 'card.jpg'), 'JPGBYTES');
+  await symlink(linkedTarget, path.join(project, 'projects'));
+
+  const files = createMediaFiles({
+    resolveAssetPath: () => null,
+    resolveFilePath: async ({ path: filePath, projectId, external }) => {
+      if (external || projectId !== 'p') {
+        throw new AppError('denied', { statusCode: 403 });
+      }
+      const candidate = path.resolve(project, filePath);
+      if (!candidate.startsWith(project + path.sep)) {
+        throw new AppError('outside project', { statusCode: 403 });
+      }
+      const canonical = await realpath(candidate);
+      if (!canonical.startsWith(project + path.sep) && !canonical.startsWith(linkedTarget + path.sep)) {
+        throw new AppError('denied', { statusCode: 403 });
+      }
+      return {
+        path: canonical,
+        sourcePath: canonical.startsWith(project + path.sep) ? undefined : candidate,
+        contentType: mime.lookup(canonical) || 'application/octet-stream',
+      };
+    },
+  });
+
+  try {
+    const inspected = await files.resolveMedia({
+      kind: 'external',
+      path: path.join(project, 'projects', 'card.jpg'),
+      projectId: 'p',
+      projectFallback: true,
+    });
+    assert.deepEqual(inspected.source, {
+      kind: 'project',
+      projectId: 'p',
+      path: path.join(project, 'projects', 'card.jpg'),
+    });
+
+    // Ticket read re-verifies using `inspected.source`, then streams bytes.
+    const verified = await files.resolveMedia(inspected.source);
+    const stream = await files.openMedia(verified);
+    let bytes = '';
+    for await (const chunk of stream) bytes += chunk.toString();
+    assert.equal(bytes, 'JPGBYTES');
+
+    // Removing the project symlink invalidates re-verification immediately.
+    await unlink(path.join(project, 'projects'));
+    await assert.rejects(files.resolveMedia(inspected.source), { statusCode: 404 });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

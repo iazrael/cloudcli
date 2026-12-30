@@ -28,6 +28,7 @@ import type {
 } from '@/shared/types.js';
 import {
   WORKSPACES_ROOT,
+  WORKSPACES_ROOTS,
   createByteLimitTransform,
   getAvailableWindowsDrives,
   getConfiguredWorkspaceRoots,
@@ -66,23 +67,35 @@ function getExternalTempRoots(): string[] {
 }
 
 /**
- * The workspace root joins the external read-only allowlist and the viewer's
- * readable-path policy, so a misconfigured `WORKSPACES_ROOT` (for example
- * `/`) must not widen either into a whole-filesystem read grant. A root
- * inside a system-critical directory disables workspace-root reads (both the
- * external-roots entry and the workspace gateway's `readOnlyRoot`) and is
- * reported at startup. The /var/tmp and /var/folders exceptions mirror
- * `validateWorkspacePath` so macOS scratch roots keep working; the surrounding
- * prefix match is anchored at the separator, so it is stricter than
- * `validateWorkspacePath`'s unanchored `/var/tmp` comparison — keep it that
- * way (`/var/tmpfoo` must not qualify).
+ * Configured workspace roots join the external read-only allowlist and the
+ * viewer's readable-path policy, so a misconfigured entry (for example `/`)
+ * must not widen either into a whole-filesystem read grant. Any root inside a
+ * system-critical directory is dropped individually and reported at startup.
+ * The /var/tmp and /var/folders exceptions mirror `validateWorkspacePath` so
+ * macOS scratch roots keep working; the surrounding prefix match is anchored at
+ * the separator, so it is stricter than `validateWorkspacePath`'s unanchored
+ * `/var/tmp` comparison — keep it that way (`/var/tmpfoo` must not qualify).
  */
-function resolveWorkspaceReadOnlyRoot(): string | null {
-  if (isForbiddenSystemDirectory(WORKSPACES_ROOT).forbidden) {
-    console.error(`WORKSPACES_ROOT "${WORKSPACES_ROOT}" is a system-critical directory; workspace-root file reads stay disabled until it is reconfigured.`);
-    return null;
+function resolveWorkspaceReadOnlyRoots(): string[] {
+  const allowed: string[] = [];
+  for (const rootPath of WORKSPACES_ROOTS) {
+    if (!path.isAbsolute(rootPath)) {
+      console.error(`WORKSPACES_ROOTS entry "${rootPath}" is not an absolute path; workspace-root file reads for this root stay disabled until it is reconfigured.`);
+      continue;
+    }
+    let resolvedRoot = rootPath;
+    try {
+      resolvedRoot = fs.realpathSync(rootPath);
+    } catch {
+      // Root may not exist yet at startup; still check the lexical path below.
+    }
+    if (isForbiddenSystemDirectory(rootPath).forbidden || isForbiddenSystemDirectory(resolvedRoot).forbidden) {
+      console.error(`WORKSPACES_ROOTS entry "${rootPath}" is a system-critical directory; workspace-root file reads for this root stay disabled until it is reconfigured.`);
+      continue;
+    }
+    allowed.push(rootPath);
   }
-  return WORKSPACES_ROOT;
+  return allowed;
 }
 
 /**
@@ -173,7 +186,7 @@ const fileTreeProjects: FileTreeProjectGateway = {
   getProjectPathById: (projectId) => projectsDb.getProjectPathById(projectId),
 };
 
-const workspaceReadOnlyRoot = resolveWorkspaceReadOnlyRoot();
+const workspaceReadOnlyRoots = resolveWorkspaceReadOnlyRoots();
 const configuredExtraReadRoots = getConfiguredExtraReadRoots();
 const configuredSymlinkWritableRoots = getConfiguredSymlinkWritableRoots();
 
@@ -184,7 +197,8 @@ const configuredSymlinkWritableRoots = getConfiguredSymlinkWritableRoots();
  */
 const fileTreeWorkspace: FileTreeWorkspaceGateway = {
   rootPath: WORKSPACES_ROOT,
-  readOnlyRoot: workspaceReadOnlyRoot,
+  readOnlyRoot: workspaceReadOnlyRoots[0] ?? null,
+  readOnlyRoots: workspaceReadOnlyRoots,
   validatePath: (candidatePath, options) => validateWorkspacePath(candidatePath, options),
   resolveReadOnlyRootPath: (candidatePath) => resolveReadOnlyRootPath(candidatePath),
 };
@@ -221,7 +235,7 @@ const fileTreeServices = createFileTreeService({
   // narrowed WORKSPACES_ROOT does not silently lose it. Both stay read-only
   // and realpath-compared like every other external root. A system-critical
   // WORKSPACES_ROOT misconfiguration drops the workspace entry entirely
-  // (resolveWorkspaceReadOnlyRoot logs it) instead of granting the whole disk.
+  // (resolveWorkspaceReadOnlyRoots logs it) instead of granting the whole disk.
   externalReadOnlyRoots: [
     ...getAntigravityBrainRoots(),
     getAntigravitySkillsRoot(),
@@ -230,7 +244,7 @@ const fileTreeServices = createFileTreeService({
     ...getExternalTempRoots(),
     ...getZcodeExternalReadOnlyRoots(),
     ...configuredExtraReadRoots,
-    ...(workspaceReadOnlyRoot ? [workspaceReadOnlyRoot] : []),
+    ...workspaceReadOnlyRoots,
     path.join(os.homedir(), 'Downloads'),
   ],
   symlinkReadOnlyRoots: configuredExtraReadRoots,

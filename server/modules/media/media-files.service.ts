@@ -8,7 +8,7 @@ import { AppError } from '@/shared/utils.js';
 
 /** 供媒体装配解析并流式读取可预览媒体；测试注入路径策略，使用真实文件检查生命周期。 */
 export function createMediaFiles(dependencies: {
-  resolveFilePath: (input: { path: string; projectId?: string; external: boolean }) => Promise<{ path: string; contentType: string }>;
+  resolveFilePath: (input: { path: string; projectId?: string; external: boolean }) => Promise<{ path: string; contentType: string; sourcePath?: string }>;
   resolveAssetPath: (filename: string) => string | null;
 }) {
   const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/apng', 'image/gif', 'image/webp', 'image/svg+xml', 'image/avif', 'image/bmp', 'image/x-icon', 'image/vnd.microsoft.icon']);
@@ -45,9 +45,10 @@ export function createMediaFiles(dependencies: {
         if (source.kind !== 'external' || !source.projectFallback || !source.projectId || !(error instanceof AppError) || error.statusCode !== 403) throw error;
         return locate({ kind: 'project', projectId: source.projectId, path: source.path });
       }
+      const ticketPath = file.sourcePath ?? file.path;
       return { ...file, source: source.kind === 'project'
-        ? { kind: 'project', projectId: source.projectId, path: file.path }
-        : { kind: 'external', path: file.path, ...(source.projectId ? { projectId: source.projectId } : {}) } };
+        ? { kind: 'project', projectId: source.projectId, path: ticketPath }
+        : { kind: 'external', path: ticketPath, ...(source.projectId ? { projectId: source.projectId } : {}) } };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT' || code === 'ENOTDIR') fileError(404);

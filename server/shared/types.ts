@@ -1548,14 +1548,20 @@ export type FileTreeProjectGateway = {
 export type FileTreeWorkspaceGateway = {
   rootPath: string;
   /**
-   * The workspace root the viewer may read from — normally `rootPath`, so
-   * transcript references to sibling workspace folders resolve like the file
-   * browser lists them. `null` disables workspace-root reads entirely: the
+   * Primary workspace root the viewer may read from — normally `rootPath`.
+   * `null` disables workspace-root reads when `readOnlyRoots` is omitted: the
    * composition root injects null when the configured `WORKSPACES_ROOT` is a
    * system-critical directory, and a misconfiguration must not widen the read
    * policy. Write endpoints do not consult this.
    */
   readOnlyRoot: string | null;
+  /**
+   * Optional full list of non-system workspace roots eligible for read-only
+   * file and media access (populated from `WORKSPACES_ROOTS`). When provided,
+   * takes precedence over `readOnlyRoot`; an empty array disables workspace-root
+   * reads. Write endpoints do not consult this.
+   */
+  readOnlyRoots?: string[];
   validatePath(
     candidatePath: string,
     options?: { allowDriveRoot?: boolean },
@@ -1681,7 +1687,7 @@ export type FileTreeServices = {
    */
   openExternalFile(filePath: string, projectId?: string): Promise<{ contentType: string; stream: Readable }>;
   /** 媒体检查重新校验项目和外部目录的规范路径，不创建传输流。 */
-  resolveMediaPath(input: { path: string; projectId?: string; external: boolean }): Promise<{ path: string; contentType: string }>;
+  resolveMediaPath(input: { path: string; projectId?: string; external: boolean }): Promise<{ path: string; contentType: string; sourcePath?: string }>;
   openFile(projectId: string, filePath: string): Promise<{ contentType: string; stream: Readable }>;
   /**
    * Checks whether chat Markdown path references resolve under the same rules

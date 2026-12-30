@@ -963,6 +963,7 @@ function createRealFileSystemService(
   projectRoot: string,
   workspaceRoot = projectRoot,
   options?: {
+    workspaceReadOnlyRoots?: string[];
     symlinkReadOnlyRoots?: string[];
     symlinkWritableRoots?: string[];
     resolveMimeType?: (filePath: string) => string;
@@ -994,6 +995,7 @@ function createRealFileSystemService(
     workspace: {
       rootPath: workspaceRoot,
       readOnlyRoot: workspaceRoot,
+      ...(options?.workspaceReadOnlyRoots ? { readOnlyRoots: options.workspaceReadOnlyRoots } : {}),
       validatePath: (candidatePath) => validateWorkspacePath(candidatePath),
       resolveReadOnlyRootPath: (candidatePath) => resolveReadOnlyRootPath(candidatePath),
     },
@@ -1619,6 +1621,80 @@ test('dangling symlinks and symlinks outside configured roots reject writes and 
       );
     }
     await assert.rejects(() => fsPromises.access(path.join(outside, 'future.txt')));
+  } finally {
+    await fsPromises.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('multi-root workspace readOnlyRoots allow reading files from secondary workspace roots while blocking outside paths', async () => {
+  const base = await fsPromises.mkdtemp(path.join(os.homedir(), 'file-tree-multi-root-'));
+  const primaryRoot = path.join(base, 'primary');
+  const secondaryRoot = path.join(base, 'secondary');
+  const outsideRoot = path.join(base, 'outside');
+  const projectRoot = path.join(primaryRoot, 'repo');
+
+  try {
+    await fsPromises.mkdir(projectRoot, { recursive: true });
+    await fsPromises.mkdir(secondaryRoot, { recursive: true });
+    await fsPromises.mkdir(outsideRoot, { recursive: true });
+    await fsPromises.writeFile(path.join(secondaryRoot, 'asset.png'), 'PNG', 'utf8');
+    await fsPromises.writeFile(path.join(outsideRoot, 'secret.png'), 'NOPE', 'utf8');
+
+    const service = createRealFileSystemService(projectRoot, primaryRoot, {
+      workspaceReadOnlyRoots: [primaryRoot, secondaryRoot],
+      resolveMimeType: () => 'image/png',
+    });
+
+    const secondaryFile = path.join(secondaryRoot, 'asset.png');
+    const media = await service.resolveMediaPath({ projectId: 'project-1', path: secondaryFile, external: false });
+    assert.equal(media.path, await fsPromises.realpath(secondaryFile));
+
+    await assert.rejects(
+      () => service.resolveMediaPath({ projectId: 'project-1', path: path.join(outsideRoot, 'secret.png'), external: false }),
+      (error: unknown) => error instanceof AppError && error.code === 'PATH_OUTSIDE_PROJECT' && error.statusCode === 403,
+    );
+
+    // An explicit empty readOnlyRoots disables workspace-root reads even when readOnlyRoot is set.
+    const disabledService = createRealFileSystemService(projectRoot, primaryRoot, {
+      workspaceReadOnlyRoots: [],
+      resolveMimeType: () => 'image/png',
+    });
+    await assert.rejects(
+      () => disabledService.resolveMediaPath({ projectId: 'project-1', path: secondaryFile, external: false }),
+      (error: unknown) => error instanceof AppError && error.code === 'PATH_OUTSIDE_PROJECT' && error.statusCode === 403,
+    );
+  } finally {
+    await fsPromises.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('resolveMediaPath preserves a project-scoped sourcePath for allowlisted symlinks outside the project', async () => {
+  const base = await fsPromises.mkdtemp(path.join(os.homedir(), 'file-tree-media-symlink-'));
+  const projectRoot = path.join(base, 'project');
+  const extraRoot = path.join(base, 'extra');
+
+  try {
+    await fsPromises.mkdir(projectRoot, { recursive: true });
+    await fsPromises.mkdir(extraRoot, { recursive: true });
+    await fsPromises.writeFile(path.join(extraRoot, 'card.jpg'), 'JPG', 'utf8');
+    await fsPromises.symlink(extraRoot, path.join(projectRoot, 'assets-link'));
+
+    const service = createRealFileSystemService(projectRoot, projectRoot, {
+      symlinkReadOnlyRoots: [extraRoot],
+      resolveMimeType: () => 'image/jpeg',
+    });
+
+    const first = await service.resolveMediaPath({ projectId: 'project-1', path: 'assets-link/card.jpg', external: false });
+    assert.equal(first.path, await fsPromises.realpath(path.join(extraRoot, 'card.jpg')));
+    assert.equal(first.sourcePath, path.resolve(projectRoot, 'assets-link', 'card.jpg'));
+
+    // Re-verifying with the ticket's sourcePath (not the external realpath) must succeed.
+    const second = await service.resolveMediaPath({
+      projectId: 'project-1',
+      path: first.sourcePath ?? first.path,
+      external: false,
+    });
+    assert.equal(second.path, first.path);
   } finally {
     await fsPromises.rm(base, { recursive: true, force: true });
   }
