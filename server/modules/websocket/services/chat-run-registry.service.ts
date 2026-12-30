@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 import { sessionsDb } from '@/modules/database/index.js';
 import { recordRunOutcome } from '@/modules/diagnostics/index.js';
-import { ChatSessionWriter } from '@/modules/websocket/services/chat-session-writer.service.js';
+import { ChatSessionWriter, type DecoratedOutboundEvent } from '@/modules/websocket/services/chat-session-writer.service.js';
 import { broadcastSessionUpserted } from '@/modules/websocket/services/session-upsert-broadcast.service.js';
 import type {
   LLMProvider,
@@ -246,11 +246,13 @@ function evictRunLater(run: ChatRun): void {
  * reconnecting client must fetch its authoritative history instead of
  * silently replaying across the hole.
  */
-function bufferSessionEvent(channel: ChatSessionChannel, outbound: NormalizedMessage): void {
-  const bytes = Buffer.byteLength(JSON.stringify(outbound));
+function bufferSessionEvent(channel: ChatSessionChannel, outbound: NormalizedMessage): DecoratedOutboundEvent {
+  const payload = JSON.stringify(outbound);
+  const bytes = Buffer.byteLength(payload);
+  const decorated = { message: outbound, payload };
   if (bytes > MAX_BUFFERED_EVENT_BYTES) {
     channel.lastDroppedSeq = channel.lastSeq;
-    return;
+    return decorated;
   }
 
   channel.events.push(outbound);
@@ -269,6 +271,7 @@ function bufferSessionEvent(channel: ChatSessionChannel, outbound: NormalizedMes
     if (!candidates[0]) break;
     dropOldestEvent(candidates[0]);
   }
+  return decorated;
 }
 
 /**
@@ -298,7 +301,7 @@ function stampSessionEvent(channel: ChatSessionChannel, message: NormalizedMessa
  * 3. Buffer the event for `chat.subscribe` replay.
  * 4. Flip the run to `completed` when the terminal `complete` event passes by.
  */
-function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): NormalizedMessage | null {
+function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): DecoratedOutboundEvent | null {
   // Exactly-one-complete contract: when a run is aborted the chat handler
   // emits the terminal `complete` immediately, but the killed runtime may
   // still emit its own `complete` from its exit handler moments later.
@@ -334,12 +337,12 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
     evictRunLater(run);
   }
 
-  bufferSessionEvent(run.channel, outbound);
+  const decorated = bufferSessionEvent(run.channel, outbound);
   if (message.kind === 'complete' || isBackgroundTasksSnapshot(message)) {
     onWorkChanged?.();
   }
 
-  return outbound;
+  return decorated;
 }
 
 /**
@@ -349,18 +352,18 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
  * event, but it never flips a run to `completed` and never invents one, so a
  * session with no round in flight does not start looking busy.
  */
-function decorateSessionEvent(channel: ChatSessionChannel, message: NormalizedMessage): NormalizedMessage | null {
+function decorateSessionEvent(channel: ChatSessionChannel, message: NormalizedMessage): DecoratedOutboundEvent | null {
   // A terminal event belongs to a run's contract. A session-level event that
   // carried one would end a round nobody started.
   if (message.kind === 'complete') {
     return null;
   }
   const outbound = stampSessionEvent(channel, message);
-  bufferSessionEvent(channel, outbound);
+  const decorated = bufferSessionEvent(channel, outbound);
   if (isBackgroundTasksSnapshot(message)) {
     onWorkChanged?.();
   }
-  return outbound;
+  return decorated;
 }
 
 /** Reads a terminal event's exit code, defaulting to a failure it cannot read. */
