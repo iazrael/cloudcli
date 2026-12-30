@@ -21,10 +21,13 @@ await initializeDatabase();
 const user=Number(userDb.createUser('runtime-fixture','unused').id);
 const bot=botsDb.create({botId:'fixture-bot',projectPath:dir,slug:'fixture',name:'Fixture',defaultProvider:'claude',permissionMode:'default'});
 const trace:any[]=[];
+const measuredRounds=Number(process.env.BENCH_ROUNDS??1);
+const warmupRounds=Number(process.env.BENCH_WARMUP??0);
+let round=0;
 let next:{caseId:string,provider:string,mode:string,resolveApproval?:(a:boolean)=>void,active?:boolean,allowAbort?:boolean};
 const canonical=(v:any):any=>{
  if(typeof v==='function')return '<callback>';
- if(typeof v==='string')return v.replaceAll(dir,'<fixture>').replaceAll(basename(dir),'<fixture-name>').replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,'<uuid>');
+ if(typeof v==='string')return v.replaceAll(dir,'<fixture>').replaceAll(basename(dir),'<fixture-name>').replaceAll('round'+round+'-','').replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,'<uuid>');
  if(Array.isArray(v))return v.map(canonical);
  if(v&&typeof v==='object')return Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b)).map(([k,val])=>[k,['timestamp','lastActivity'].includes(k) && typeof val==='string' && !Number.isNaN(Date.parse(val)) ? '<time>' : canonical(val)]));
  return v;
@@ -75,20 +78,32 @@ const socket=async()=>{
  return {ws,frames};
 };
 async function waitUntil(fn:()=>boolean,desc:string){for(let i=0;i<2000;i++){if(fn())return; await new Promise(r=>setTimeout(r,1));} throw new Error('Timeout waiting for '+desc);}
+async function waitFrame(s:any,predicate:()=>boolean,desc:string){
+ if(predicate())return;
+ await new Promise<void>((resolve,reject)=>{
+  const timer=setTimeout(()=>{s.ws.off('message',onMessage);reject(new Error('Timeout waiting for '+desc));},5000);
+  function onMessage(){if(predicate()){clearTimeout(timer);s.ws.off('message',onMessage);resolve();}}
+  s.ws.on('message',onMessage);onMessage();
+ });
+}
 async function close(s:any){const closing=once(s.ws,'close');s.ws.close();await closing;}
-const cases:any[]=[];
+const samples:any[]=[]; let cases:any[]=[];
+const digest=(rows:any[])=>createHash('sha256').update(JSON.stringify(rows.map(c=>[c.id,c.item]))).digest('hex');
+let baselineDigest:string|undefined;
 try{
+ for(round=0;round<warmupRounds+measuredRounds;round++){
+ cases=[];
  for(const source of ['web','voice','scheduled','im'] as const){
   for(const mode of ['normal','approval','cancel','error'] as const){
    if(source==='voice'&&(mode==='approval'||mode==='cancel'))continue;
    if(source==='im'&&mode==='approval')continue;
-   const id=source+'-'+mode,provider='claude';next={caseId:id,provider,mode,allowAbort:true};
+   const caseId=source+'-'+mode,id='round'+round+'-'+caseId,provider='claude';next={caseId:id,provider,mode,allowAbort:true};
    sessionsDb.createAppSession(id,provider,dir,'fixture');
    if(source==='im')sessionsDb.setSessionBotId(id,bot.bot_id);
    trace.length=0;
    const first=await socket();
    first.ws.send(JSON.stringify({type:'chat.subscribe',sessions:[{sessionId:id,lastSeq:0}]}));
-   await waitUntil(()=>first.frames.some((f:any)=>f.kind==='chat_subscribed'),'initial subscribe');
+   await waitFrame(first,()=>first.frames.some((f:any)=>f.kind==='chat_subscribed'),'initial subscribe');
    // Control timing starts at the externally visible submit and ends after terminal delivery.
    const start=performance.now();
    let receipt:Promise<any>|undefined;
@@ -107,26 +122,26 @@ try{
    }
    let replay:any[]=[], abortResult:unknown;
    if(mode==='approval'||mode==='cancel'){
-    await waitUntil(()=>first.frames.some((f:any)=>f.kind==='permission_request'),'approval request');
+    await waitFrame(first,()=>first.frames.some((f:any)=>f.kind==='permission_request'),'approval request');
     const lastSeq=first.frames.find((f:any)=>f.kind==='permission_request').seq;
     await close(first);
     const reconnect=await socket();
     reconnect.ws.send(JSON.stringify({type:'chat.subscribe',sessions:[{sessionId:id,lastSeq:lastSeq-1}]}));
-    await waitUntil(()=>reconnect.frames.length>=2,'replay');
+    await waitFrame(reconnect,()=>reconnect.frames.length>=2,'replay');
     assert.ok(reconnect.frames.some((f:any)=>f.kind==='permission_request'));
     if(mode==='cancel'){
      next.allowAbort=false;
      if(source==='web'){
       reconnect.ws.send(JSON.stringify({type:'chat.abort',sessionId:id}));
-      await waitUntil(()=>reconnect.frames.some((f:any)=>f.kind==='protocol_error'),'refused abort');
+      await waitFrame(reconnect,()=>reconnect.frames.some((f:any)=>f.kind==='protocol_error'),'refused abort');
      }else{const rejected=await abortDetachedChatTurn({sessionId:id},deps);assert.equal(rejected.aborted,false);}
      next.allowAbort=true;
      if(source==='web')reconnect.ws.send(JSON.stringify({type:'chat.abort',sessionId:id}));
      else abortResult=await abortDetachedChatTurn({sessionId:id},deps);
     }else reconnect.ws.send(JSON.stringify({type:'chat.permission-response',requestId:'approval-'+id,allow:true}));
-    await waitUntil(()=>reconnect.frames.some((f:any)=>f.kind==='complete'),'terminal after reconnect');
+    await waitFrame(reconnect,()=>reconnect.frames.some((f:any)=>f.kind==='complete'),'terminal after reconnect');
     replay=reconnect.frames;await close(reconnect);
-   }else{await waitUntil(()=>first.frames.some((f:any)=>f.kind==='complete'),'terminal');await close(first);}
+   }else{await waitFrame(first,()=>first.frames.some((f:any)=>f.kind==='complete'),'terminal');await close(first);}
    const elapsedMs=performance.now()-start;
    const result=receipt?await receipt:null;
    await waitUntil(()=>!chatRunRegistry.isProcessing(id),'run settlement');
@@ -134,12 +149,17 @@ try{
    const row=sessionsDb.getSessionById(id);
    const item=canonical({source,mode,trace,first:first.frames,replay,result,abortResult,
       row:{provider:row.provider,providerSessionId:row.provider_session_id,permissionMode:row.permission_mode,model:row.model,effort:row.effort}});
-   cases.push({id,item,elapsedMs});
+   cases.push({id:caseId,item,elapsedMs});
    chatRunRegistry.clearAll();
   }
+ }
+ const hash=digest(cases);
+ if(baselineDigest)assert.equal(hash,baselineDigest,'Repeated behavior trace mismatch');
+ baselineDigest=hash;
+ samples.push({round, warmup:round<warmupRounds, wallMs:cases.filter(c=>c.id==='web-normal'||c.id==='web-approval').reduce((t,c)=>t+c.elapsedMs,0), elapsedMs:Object.fromEntries(cases.map(c=>[c.id,c.elapsedMs]))});
  }
 }finally{
  setExecutionSessionHook(null);setBotSessionTurnHook(null);chatRunRegistry.clearAll();
  await new Promise<void>(r=>wss.close(()=>r()));await new Promise<void>(r=>server.close(()=>r()));closeConnection();await rm(dir,{recursive:true,force:true});console.log=originalConsoleLog;
 }
-console.log(JSON.stringify({digest:createHash('sha256').update(JSON.stringify(cases.map(c=>[c.id,c.item]))).digest('hex'),cases}));
+console.log(JSON.stringify({digest:baselineDigest,cases,samples}));
