@@ -9,7 +9,7 @@ import { closeNotificationAudioContext, IS_PLATFORM, setVoiceCaptureActive } fro
 import { getChatDraftSessionGeneration, subscribeToChatDrafts } from '@/shared/chatDrafts';
 import { clearVoiceReceipts, forgetVoiceReceipt, readVoiceReceipt, rememberVoiceReceipt } from '@/shared/voiceReceipts';
 import type { VoiceInputState, VoiceStartTrigger, VoiceTurnTarget } from '@/shared/types';
-import { VOICE_PROTOCOL, VOICE_VERSION, VOICE_FRAME_SAMPLES, VOICE_HEADER_BYTES, VOICE_SAMPLE_RATE, VOICE_MAX_AUDIO_SECONDS, VOICE_MAX_DRAFT_CHARS } from '@shared/protocol/voice';
+import { joinVoiceSegments, VOICE_PROTOCOL, VOICE_VERSION, VOICE_FRAME_SAMPLES, VOICE_HEADER_BYTES, VOICE_SAMPLE_RATE, VOICE_MAX_AUDIO_SECONDS, VOICE_MAX_DRAFT_CHARS } from '@shared/protocol/voice';
 import type { VoiceServerMessage } from '@shared/protocol/voice';
 
 type Turn = {
@@ -66,7 +66,6 @@ const SILENT_STALL_FRAMES = 80;
 const FLUSH_TIMEOUT_MS = 2_000;
 const RECEIPT_TIMEOUT_MS = 8_000;
 const RECEIPT_POLL_DELAYS_MS = [250, 500, 750, 1000, 1000, 1000, 1000, 1000, 1000];
-const CJK_OR_FULLWIDTH = /[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff01-\uff60]/;
 
 const KNOWN_VOICE_ERROR_CODES = new Set([
   'mic_not_ready',
@@ -177,34 +176,19 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-function joinSegments(parts: string[]): string {
-  let result = '';
-  for (const raw of parts) {
-    const segment = raw.trim();
-    if (!segment) continue;
-    if (!result) {
-      result = segment;
-      continue;
-    }
-    const prevChar = result.at(-1)!;
-    const nextChar = segment[0];
-    result += CJK_OR_FULLWIDTH.test(prevChar) || CJK_OR_FULLWIDTH.test(nextChar) ? segment : ` ${segment}`;
-  }
-  return result;
-}
 
 function splitSubtitles(turn: Turn): { finalText: string; partialText: string } {
   const ordered = [...turn.segments]
     .sort(([a], [b]) => a - b)
     .map(([, segment]) => segment)
     .filter((segment) => segment.text.trim().length > 0);
-  const full = joinSegments(ordered.map((segment) => segment.text));
+  const full = joinVoiceSegments(ordered.map((segment) => segment.text));
   const leadingFinals: string[] = [];
   for (const segment of ordered) {
     if (!segment.final) break;
     leadingFinals.push(segment.text);
   }
-  const finalPrefix = joinSegments(leadingFinals);
+  const finalPrefix = joinVoiceSegments(leadingFinals);
   return {
     finalText: finalPrefix,
     partialText: full.slice(finalPrefix.length),

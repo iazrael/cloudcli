@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { joinVoiceSegments } from '../../../../shared/protocol/voice.js';
 import { defaultModel, findModel } from './model-manifest.js';
 
 type Stream = {
@@ -27,22 +28,6 @@ type Command = {
   turnId: string;
   pcm?: Buffer;
 };
-const CJK_OR_FULLWIDTH = /[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff01-\uff60]/;
-function joinSegments(parts: string[]): string {
-  let result = '';
-  for (const raw of parts) {
-    const segment = raw.trim();
-    if (!segment) continue;
-    if (!result) {
-      result = segment;
-      continue;
-    }
-    const prevChar = result.at(-1)!;
-    const nextChar = segment[0];
-    result += CJK_OR_FULLWIDTH.test(prevChar) || CJK_OR_FULLWIDTH.test(nextChar) ? segment : ` ${segment}`;
-  }
-  return result;
-}
 
 /**
  * Strips sparse streaming-ASR sentence marks so CT-Transformer does not emit
@@ -175,7 +160,7 @@ export function createWorkerCommandHandler(options: {
             turnId,
             event: { type: 'segmentFinal', segment: a.segment, revision: ++a.revision, text: emittedTail },
           });
-        text = joinSegments([...a.texts, emittedTail]);
+        text = joinVoiceSegments([...a.texts, emittedTail]);
         active.delete(turnId);
       } else throw new Error('unknown-command');
       send({ kind: 'ack', turnId, id, text });

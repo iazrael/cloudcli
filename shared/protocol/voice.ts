@@ -42,3 +42,21 @@ export type VoiceServerMessage =
    * submitted message; older hosts omit it, and those turns must not send a draft. */
   | { type: 'ready'; turnId: string; codec: 'pcm_s16le'; rate: 16000; channels: 1; supportsDraft?: true }
   | { type: 'error'; code: string };
+
+const CJK_OR_FULLWIDTH = /[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff01-\uff60]/;
+/** Keep the live preview and worker result identical at language boundaries. */
+export function joinVoiceSegments(parts: readonly string[]): string {
+  let result = '';
+  for (const raw of parts) {
+    const segment = raw.trim();
+    if (!segment) continue;
+    if (!result) {
+      result = segment;
+      continue;
+    }
+    const prevChar = result.at(-1)!;
+    const nextChar = segment[0];
+    result += CJK_OR_FULLWIDTH.test(prevChar) || CJK_OR_FULLWIDTH.test(nextChar) ? segment : ` ${segment}`;
+  }
+  return result;
+}
