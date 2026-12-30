@@ -10,6 +10,8 @@ Bot/IM 的跨端数据类型沿用 shared types 公共入口；完全一致的�
 
 ## 可运行引擎与只读历史
 
+跨 `/clear` 的历史按同一对话倒序分页：清除标记占一行，旧段仍参与总数、按文件状态验证缓存，但仅对本页返回行重写会话 ID 和编辑锚点。不可缓存或已变化的转录仍须读取；不要把热缓存收益当作冷读取收益。
+
 五个可运行引擎：`claude | codex | opencode | zcode | antigravity`。`shared/protocol/chatEvents.ts` 区分持久化身份 `LLMProvider`（仍包含 `cursor`）与 `ActiveLLMProvider`。注册表 `server/modules/providers/provider.registry.ts` 以 `Record<ActiveLLMProvider, IProvider>` 组装五家实例。模型、能力、设置和启动发现遍历活跃注册表，不由历史记录推断。Bot/IM 的协调引擎约束见 `shared/protocol/capabilities.ts` 的 `BOT_COORDINATOR_PROVIDERS`。
 
 **Cursor Agent 不再是可运行引擎。** 原有会话由应用记录的 provider 和 native ID 决定归属；`resolveHistoryReader('cursor')` 只暴露读取，不注册 runtime、模型、认证、CLI 更新或索引器。HTTP 的旧消息地址和分页不变；原生库缺失或损坏返回 `422 CURSOR_HISTORY_UNAVAILABLE`，不是“成功，零条消息”。旧客户端指定 Cursor 执行或修改引擎配置时，返回 `410 PROVIDER_RETIRED`，不改投其他引擎。去掉的是 Agent 支持，不删除用户的 SQLite/原始文件，不迁移历史、任务或配置。只有真正绑定原生 ID 的会话才读取对应转录；从未启动的草稿重启后仍为空历史。含退役历史的项目可软归档并恢复；不允许永久删除，以免连带删除只读原件。桌面端 Cursor 编辑器入口一并移除，历史列表使用通用归档图标、保留原引擎名称。普通项目 Shell 及 VS Code 入口不变。

@@ -386,3 +386,38 @@ test('antigravity registration succeeds over an empty user MCP config file', { c
   }
 });
 
+
+test('ZCode and Antigravity keep distinct JSON envelopes, precedence, and transport support', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'provider-mcp-codecs-'));
+  const restoreHome = patchHomeDir(dir);
+  try {
+    const server = { transport: 'sse', url: ' https://example.test/events ' };
+    const zcode = path.join(dir, 'zcode.json');
+    const agy = path.join(dir, 'mcp_config.json');
+    const legacy = path.join(dir, '.gemini', 'antigravity', 'mcp_config.json');
+    await fs.mkdir(path.dirname(legacy), { recursive: true });
+    await fs.writeFile(legacy, JSON.stringify({ mcp_servers: { legacy: server } }));
+    await fs.writeFile(agy, JSON.stringify({ mcp_servers: { original: server }, other: true }));
+    await fs.writeFile(zcode, JSON.stringify({ mcp: { servers: { original: server }, sibling: 42 }, other: true }));
+
+    for (const [provider, transport] of [['antigravity', 'sse'], ['zcode', 'http']] as const) {
+      const [original] = await providerMcpService.listProviderMcpServersForScope(provider, 'project', { workspacePath: dir });
+      assert.deepEqual(original, { provider, name: 'original', scope: 'project', transport, url: server.url.trim(), headers: undefined });
+      await providerMcpService.upsertProviderMcpServer(provider, {
+        name: 'second', scope: 'project', transport: 'stdio', command: 'node', workspacePath: dir,
+      });
+    }
+    const second = { command: 'node', args: [], env: {} };
+    assert.deepEqual(await readJson(zcode), { mcp: { servers: { original: server, second }, sibling: 42 }, other: true });
+    assert.deepEqual(await readJson(agy), { mcp_servers: { original: server }, mcpServers: { original: server, second }, other: true });
+
+    const listUser = () => providerMcpService.listProviderMcpServersForScope('antigravity', 'user');
+    assert.deepEqual((await listUser()).map(s => s.name), ['legacy']);
+    await providerMcpService.upsertProviderMcpServer('antigravity', { name: 'new', scope: 'user', transport: 'stdio', command: 'node' });
+    assert.deepEqual((await listUser()).map(s => s.name), ['legacy', 'new']);
+    assert.deepEqual(await readJson(legacy), { mcp_servers: { legacy: server } });
+  } finally {
+    restoreHome();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

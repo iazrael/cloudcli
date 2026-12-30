@@ -423,7 +423,7 @@ async function readClearedContextSegment(
   provider: LLMProvider,
   projectPath: string,
   segment: ClearedContextSegment,
-): Promise<NormalizedMessage[]> {
+) {
   const providerSessions = providerRegistry.resolveHistoryReader(provider);
   const loadFull = () => providerSessions.fetchHistory(sessionId, {
     limit: null,
@@ -443,15 +443,8 @@ async function readClearedContextSegment(
       loadFull,
     }) ?? await loadFull();
 
-  const messages: NormalizedMessage[] = (full?.messages ?? [])
-    .map((message) => ({
-      ...message,
-      // Codex ordinals and Antigravity step indices restart in each segment.
-      id: provider === 'codex' || provider === 'antigravity' ? `${segment.providerSessionId}:${message.id}` : message.id,
-      transcriptAnchorId: undefined,
-    }));
-  messages.push(createNormalizedMessage({
-    // Stable across reads, so the client can tell it already has this row.
+  const rows = full?.messages ?? [];
+  const marker = createNormalizedMessage({
     id: `context_cleared_${segment.providerSessionId}`,
     sessionId,
     timestamp: segment.clearedAt,
@@ -460,8 +453,17 @@ async function readClearedContextSegment(
     role: 'assistant',
     content: 'Context cleared',
     contextCleared: true,
-  }));
-  return messages;
+  });
+  return {
+    size: rows.length + 1,
+    at: (i: number) => i === rows.length ? marker : {
+      ...rows[i],
+      sessionId,
+      // Ordinals restart in each Codex/Antigravity transcript; old anchors aren't editable.
+      id: provider === 'codex' || provider === 'antigravity' ? `${segment.providerSessionId}:${rows[i].id}` : rows[i].id,
+      transcriptAnchorId: undefined,
+    },
+  };
 }
 
 /** The row that says a server restart cut the session's work off. */
@@ -595,29 +597,20 @@ async function readCurrentContextHistory(
     loadFull: () => readPage(null, 0),
   });
 
-  let result: FetchHistoryResult;
   if (fullHistory) {
+    if (requestedLimit === null && requestedOffset === 0) return fullHistory;
     // Providers slice with this same helper, so a cached page is identical
     // to what a direct `(limit, offset)` read would have returned.
     const { page, hasMore } = sliceTailPage(fullHistory.messages, requestedLimit, Math.max(0, requestedOffset));
-    result = {
+    return {
       ...fullHistory,
       messages: page,
       hasMore,
       offset: requestedOffset,
       limit: requestedLimit,
     };
-  } else {
-    result = await readPage(requestedLimit, Math.max(0, requestedOffset));
   }
-
-  return {
-    ...result,
-    messages: result.messages.map((message) => ({
-      ...message,
-      sessionId,
-    })),
-  };
+  return readPage(requestedLimit, Math.max(0, requestedOffset));
 }
 
 export const sessionsService = {
@@ -1161,34 +1154,32 @@ export const sessionsService = {
     // A session whose context was cleared reads as one conversation: every
     // earlier part, each closed by its marker, then whatever has run since.
     const clearedSegments = sessionsDb.getClearedContextSegments(sessionId);
-    if (clearedSegments.length > 0) {
-      const messages: NormalizedMessage[] = [];
-      for (const segment of clearedSegments) {
-        messages.push(...await readClearedContextSegment(sessionId, provider, projectPath, segment));
-      }
-
-      // Nothing has run since the last clear until the next run announces its
-      // provider session, and an explicit null usage says so — leaving it out
-      // would let the client keep showing the cleared context's numbers.
-      let tokenUsage: unknown = null;
-      if (session.provider_session_id) {
-        const current = await readCurrentContextHistory(session, null, 0);
-        messages.push(...current.messages);
-        tokenUsage = current.tokenUsage;
-      }
-
-      const { page, hasMore } = sliceTailPage(messages, requestedLimit, Math.max(0, requestedOffset));
-      return withReceipts({
-        messages: page.map((message) => ({ ...message, sessionId })),
-        total: messages.length,
-        hasMore,
-        offset: requestedOffset,
-        limit: requestedLimit,
-        tokenUsage,
-      });
+    if (clearedSegments.length === 0) {
+      const page = await readCurrentContextHistory(session, requestedLimit, requestedOffset);
+      return withReceipts({ ...page, messages: page.messages.map(row => ({ ...row, sessionId })) });
     }
 
-    return withReceipts(await readCurrentContextHistory(session, requestedLimit, requestedOffset));
+    // Count every segment, but only project rows the client will receive.
+    // Do not trust provider.total here: it can count restart notices omitted from a full read.
+    const parts: Array<{ size: number; at: (index: number) => NormalizedMessage }> = [];
+    for (const segment of clearedSegments) {
+      parts.push(await readClearedContextSegment(sessionId, provider, projectPath, segment));
+    }
+    const current = session.provider_session_id ? await readCurrentContextHistory(session, null, 0) : null;
+    if (current) parts.push({ size: current.messages.length, at: i => ({ ...current.messages[i], sessionId }) });
+    const total = parts.reduce((sum, part) => sum + part.size, 0);
+    const end = Math.max(0, total - Math.max(0, requestedOffset));
+    const start = requestedLimit === null ? 0 : Math.max(0, end - Math.max(0, requestedLimit));
+    const messages: NormalizedMessage[] = [];
+    let base = 0;
+    for (const part of parts) {
+      for (let i = Math.max(0, start - base); i < Math.min(part.size, end - base); i++) messages.push(part.at(i));
+      base += part.size;
+    }
+    return withReceipts({
+      messages, total, hasMore: start > 0, offset: requestedOffset, limit: requestedLimit,
+      tokenUsage: current ? current.tokenUsage : null,
+    });
   },
 
   /**
