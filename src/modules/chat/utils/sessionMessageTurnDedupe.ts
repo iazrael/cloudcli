@@ -35,7 +35,27 @@ type ProviderRowTextReconciliation = {
   serverMessageId?: string;
 };
 
-/**
+// History snapshots are replaced on refresh/pagination. Keying by the snapshot itself
+// keeps sessions and older pages isolated; neither an index nor its history is pinned.
+type ProviderIndex = Map<NormalizedMessage['provider'], Map<string, NormalizedMessage | null>>;
+const indexes = new WeakMap<NormalizedMessage[], ProviderIndex>();
+
+function uniqueProviderText(live: NormalizedMessage, page: NormalizedMessage[]) {
+  if (!live.providerRowKey) return undefined;
+  let index = indexes.get(page);
+  if (!index) {
+    index = new Map();
+    for (const row of page) {
+      if (!row.providerRowKey || row.kind !== 'text' || row.role !== 'assistant') continue;
+      let keys = index.get(row.provider);
+      if (!keys) index.set(row.provider, keys = new Map());
+      // Duplicate keys are not identities; a third occurrence must not revive one.
+      keys.set(row.providerRowKey, keys.has(row.providerRowKey) ? null : row);
+    }
+    indexes.set(page, index);
+  }
+  return index.get(live.provider)?.get(live.providerRowKey);
+}
 
 /**
  * Chooses which transport owns a uniquely keyed provider row. The provider
@@ -47,28 +67,8 @@ export function reconcileProviderRowText(
   realtimeMessage: NormalizedMessage,
   serverMessages: NormalizedMessage[],
 ): ProviderRowTextReconciliation {
-  if (!realtimeMessage.providerRowKey) {
-    return { winner: 'distinct' };
-  }
-
-  const keyedServerRows = serverMessages.filter((serverMessage) =>
-    serverMessage.provider === realtimeMessage.provider
-    && serverMessage.kind === 'text'
-    && serverMessage.role === 'assistant'
-    && Boolean(serverMessage.providerRowKey),
-  );
-  if (keyedServerRows.length === 0) {
-    return { winner: 'distinct' };
-  }
-
-  const matchingRows = keyedServerRows.filter(
-    (serverMessage) => serverMessage.providerRowKey === realtimeMessage.providerRowKey,
-  );
-  if (matchingRows.length !== 1) {
-    return { winner: 'distinct' };
-  }
-
-  const serverMessage = matchingRows[0];
+  const serverMessage = uniqueProviderText(realtimeMessage, serverMessages);
+  if (!serverMessage) return { winner: 'distinct' };
   const result = (winner: 'server' | 'realtime'): ProviderRowTextReconciliation => ({
     winner,
     serverMessageId: serverMessage.id,
@@ -86,5 +86,3 @@ export function reconcileProviderRowText(
     ? result('server')
     : result('realtime');
 }
-
-/** The user row that opened this live row's turn, by arrival order alone. */

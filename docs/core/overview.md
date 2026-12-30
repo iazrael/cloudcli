@@ -125,6 +125,7 @@ docs/
 - **凭据比较恒定时间**（上游 #1804）：`secretsMatch`（`server/shared/utils.ts`）用于 `x-api-key` 与 Browser MCP 令牌比较，杜绝时序侧信道。
 - **模型目录的 API key 读取**：`/api/providers` 整体要求 JWT，只有 `GET /:provider/models` 经 `authenticateTokenOrApiKeyWhen` 同时接受用户 API key（`X-API-Key` 或 `Authorization: Bearer ck_…`，不读查询串），供调 `/api/agent` 的自动化查可用模型；该挂载下的写操作与 MCP 配置仍只认 JWT。
 - **上传白名单**：`chat.send` 的附件只放行 `~/.cloudcli/assets` 直接子文件，防止任意路径读。
+- **文件搜索**：在路径索引内按匹配等级、路径长度、字典序取前 K 项，只为入选路径读取文件元数据；返回条数受限不代表索引完整，响应继续区分 `truncated` 与 `indexIncomplete`。
 - **`file:` 链接白名单与项目内软链**：会话里引擎产出的本地文件链接走只读端点，目录白名单含工作区根（`WORKSPACES_ROOTS`，兼容 `WORKSPACES_ROOT`，默认用户主目录）、`~/Downloads`、各引擎数据根（含 Antigravity 用户级技能目录 `~/.gemini/config/skills`，`getAntigravitySkillsRoot`）与系统临时目录（`server/modules/file-tree` 的 `externalReadOnlyRoots` 与 `resolveReadablePath`），以及运维通过 `CLOUDCLI_EXTRA_READ_ROOTS`（按 `path.delimiter` 分隔的绝对路径，Windows 为 `;`）追加的只读根，只应列具体目录、勿放开整个 home，防止越权读盘；这些只读根经 `realpath` 前缀比对防符号链接逃逸，且 `CLOUDCLI_EXTRA_READ_ROOTS` 同样允许项目内软链目录只读展开与预览。项目内软链目录如需像普通子目录一样读写、上传、重命名、删除，须将目标父目录显式配置到 `WORKSPACES_ROOTS`（或 `WORKSPACES_ROOT`，排除系统关键目录，不含默认的 home 回退）；删除软链本身只 `unlink` 链接、不删除目标目录内容。
 - **独立预览源**（`server/modules/local-proxy`）：聊天里的本机 HTTP 链接由主站 JWT 端点换取 60 秒、绑定用户/目标的一次性票据，不能直接在主域服务项目 HTML。独立回环监听器兑换票据，303 跳回原路径；仅在其专属 HTTPS 域名使用 host-only 会话 cookie，最多八小时且不能超过签发 JWT 有效期。主站拒绝预览 Host/Origin 的 HTTP 与 WebSocket。主站无旧代理路径或 Referer 回退。
 - **部署**：设 `CLOUDCLI_PUBLIC_URL=https://app.example.com`（已有公网主站 URL），`CLOUDCLI_PREVIEW_ORIGIN=https://preview.example.com`（优先用独立主机名，只有一个主机名时可只换 HTTPS 端口，见下）、`CLOUDCLI_PREVIEW_PORT=3032`。Cloudflare Tunnel 或反向代理分两条规则：`app.example.com → http://127.0.0.1:3030`（以实际主站端口为准），`preview.example.com → http://127.0.0.1:3032`，保持原始 Host；只信真实 Host，勿把预览转给主站。只有一个主机名时（如 Tailscale），主站与预览都用 HTTPS 且端口不同即可：`CLOUDCLI_PREVIEW_ORIGIN=https://<主机名>:8444`，加 `tailscale serve --bg --https=8444 http://127.0.0.1:3032`。登录令牌存在主站源的 localStorage，浏览器按源（含端口）隔离，主站也不认 cookie，所以预览页读不到登录；此时主站按主机名加端口识别预览流量。**只有该主机名上能访问到的所有 HTTPS 服务都可信时才能这样用**，因为 cookie 不分端口，双向都会暴露：其他端口的服务会随浏览器请求收到 `__Host-cloudcli_preview`（HttpOnly 只挡页面脚本，不挡服务端），在会话到期前可凭它访问当前预览目标，哪怕该服务自己不用 cookie；反过来，预览页能读到其他服务的非 HttpOnly cookie，并能带着 cookie 向它们发请求。做不到就用独立主机名。不需要改主域证书策略或开放第二个公网监听端口。应使用从未托管其他内容的独立主机名；主站 URL 缺失、配置不合法或与预览域同主机名同端口时禁用预览，不影响主站。没有配置/端口占用不影响主站；远程预览不可用，不回退。退出主站不会撤销已签发 JWT 或预览会话（最多八小时或 JWT 到期，重启清空）。Platform 免登录模式没有 JWT 截止时间，不能签发预览票据。本机用户仍可直开 localhost。
@@ -190,6 +191,8 @@ npm run typecheck    # 前后端双 tsconfig --noEmit
 
 ## 本机语音输入
 
+流式字幕和 ASR worker 最终转写共用 `shared/protocol/voice.ts` 的分段拼接语义；只有隔离的 worker 加载原生模型。
+
 本机 ASR 与现有手动朗读互相独立。聊天入口通过同步受理回调写入语音回执（`auth.db` 的 `voice_turn_receipts` 表），供重启后核对。默认未启用，不随安装下载模型。管理员操作经同一主站的已鉴权 REST，内置模型目录只列固定 ID 与版本；官方归档先校验整包再校验必要文件，缓存到 CloudCLI 用户目录。下载权重仅读取显式代理环境变量（`https_proxy`/`HTTPS_PROXY`、`http_proxy`/`HTTP_PROXY`、`no_proxy`/`NO_PROXY`），不读取 macOS 系统代理。DOM、插件和语音请求不能指定下载 URL。切换仅在无活动录音时执行，独立 worker 验证及预热成功后才写入启用标记并释放旧 worker，失败保留旧模型。重启仅恢复已记录版本，不隐式下载。音频走主站同源专用 WebSocket；主进程只协调身份、容量、帧与回执，通过有界 IPC 把音频交给无监听端口的 Node 子进程。只有该进程加载 CPU 原生识别库，崩溃不应影响文字聊天；子进程不继承 provider 凭证。回执存储保留身份、会话、状态、runId 和时间，不保留录音或字幕副本。带时间戳的请求 ID 只接受最近 24 小时；回执保留 48 小时后可清理，且限制每用户 4096 条、整个宿主 32768 条。启动引擎前以 CAS 写入 runId；若未能证明已受理，重启后置为待核对，不会再发。
 
 默认模型为 X-ASR 480ms；旧版仅含 revision 的启用标记仍解析为 Zipformer，重启只恢复已记录版本。X-ASR 160/480/960ms 与 Zipformer 使用 OnlineRecognizer 的 transducer 配置，三档仅 encoder 权重与内部 chunk 长度不同（960ms 精度最高、延迟最大），decoder、joiner 与词表逐字节一致；Paraformer INT8 可选中英或普通话/粤语/英语，仍使用同一工作进程的 OnlineRecognizer，仅切换至 encoder + decoder，无 joiner 或离线二次识别。两款 Paraformer 均按固定 Hugging Face 提交下载三个校验文件（含词表），不下载 FP32；从设置中的导入路径可离线安装。自动分段重置前和手动停止时给 Paraformer 补 1 秒静音作右侧上下文，非额外的实时等待。模型来源：[中英](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/tree/8e40c43232a1c5c66c82111efc5820d3accca11b)、[三语](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en/tree/86931b152d37c908528b44d30b431c24a19770da)（[原始权重及许可证](https://modelscope.cn/models/dengcunqin/speech_paraformer-large_asr_nat-zh-cantonese-en-16k-vocab8501-online)）。
@@ -207,3 +210,7 @@ npm run typecheck    # 前后端双 tsconfig --noEmit
 ## Git 身份
 
 应用身份按用户保存。显式写入和恢复宿主全局配置由 `server/modules/user/user.service.ts` 处理，先记录宿主原值，恢复时区分未设置和有值的字段。首次引导可以跳过 Git 配置。普通保存只更新应用身份。写入全局配置前先保存未提交的表单修改，失败即停止。恢复时移除原来不存在的字段，恢复成功后清除备份，失败时保留重试入口。
+
+### 跨端业务协议
+
+Bot 与 IM 中两端实际一致的线格式类型分别位于 `shared/protocol/bot-contracts.ts` 和 `im-contracts.ts`，经前后端原有的 shared types 入口导出。仅前端使用的展示投影与仅服务端使用的存储记录保持独立；协议类型不负责运行时校验或权限决策。

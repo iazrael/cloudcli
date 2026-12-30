@@ -12,6 +12,7 @@ import type { NextFunction, Request, Response } from 'express';
 import {
   botsDb,
   closeConnection,
+  getConnection,
   initializeDatabase,
   projectsDb,
   scheduledJobsDb,
@@ -140,6 +141,28 @@ async function withBotsRoutes(runTest: (ctx: RoutesTestContext) => Promise<void>
     await rm(tempDir, { recursive: true, force: true });
   }
 }
+
+test('Bot summaries only count own live sessions; UTC-equivalent dates tie by rowid and an archived newer session never wins', async () => {
+  await withBotsRoutes(async ({ projectPath, request }) => {
+    const primary = botsDb.create({ projectPath, name: 'First', slug: 'first' });
+    const otherPath = projectPath + '-other';
+    await mkdir(otherPath);
+    const other = botsDb.create({ projectPath: otherPath, name: 'Other', slug: 'other' });
+    const insert = getConnection().prepare(`
+      INSERT INTO sessions(session_id, project_path, bot_id, isArchived, created_at, updated_at)
+      VALUES(?, ?, ?, ?, ?, ?)`);
+    insert.run('one', projectPath, primary.bot_id, 0, '2024-01-01', '2025-01-02 02:00:00');
+    insert.run('two', projectPath, primary.bot_id, 0, '2025-01-02T03:00:00+01:00', null);
+    insert.run('archived', projectPath, primary.bot_id, 1, '2030-01-01', null);
+    insert.run('other', otherPath, other.bot_id, 0, '2031-01-01', null);
+
+    const detail = readBot((await request('GET', '/api/bots/' + primary.bot_id)).body);
+    const global = readData((await request('GET', '/api/bots')).body).bots as Record<string, unknown>[];
+    assert.deepEqual(global.map(b => [b.botId, b.activeSessionCount, b.latestSessionId]),
+      [[primary.bot_id, 2, 'two'], [other.bot_id, 1, 'other']]);
+    assert.deepEqual(global[0], detail);
+  });
+});
 
 test('/api/bots covers CRUD, cross-project listing, permission elevation guard, working-state patch, and archive/resume lifecycle', async () => {
   await withBotsRoutes(async ({ projectPath, userId, memoryManager, deactivatedEvents, request }) => {

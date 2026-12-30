@@ -1,5 +1,5 @@
 # 前端架构（Frontend）
-> 基准：70b98159a / 2026-12-30
+> 基准：70e4cdee / 2026-12-30
 > **核心文档**：改动 `src/shared/**` 或聊天渲染/性能相关代码时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -103,6 +103,8 @@ Git 面板接近底部时请求[下一页提交](overview.md#git-提交历史)�
 - `NormalizedMessage` = 协议消息换上 `TimelineMessageKind`，再加乐观回显的簿记字段 `replacesAnchorId`。它从不上线，只活在「发出去」与「持久化回合顶替掉它」之间；发送时刻的转录位置不挂在消息上——composer 取 store 的末行持久化 id 作 `turnBaseRowId` 随 `chat.send` 上报（协议协同见 [chat.md](./chat.md)），store 据此把该回合实时层的所有权锚定在 `baseServerRowId`。
 
 新增一个跨端字段时改协议文件，**不要**在前端这边补声明——那正是漂移的来路。
+Bot/IM 响应中与服务端相同的 DTO 由 [shared/protocol](../../shared/protocol/) 提供，界面仍从原 shared types 入口导入。前端特有的展示状态不进入协议。
+
 账号配额的形状（`ProviderQuotaData` 等）同样出自协议（`shared/protocol/quota.ts`），
 此前它在前后端共有三份、命名还不一致。
 
@@ -278,6 +280,10 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 ## 侧边栏与 Git 操作
 
+项目日期排序只比较每个项目最近的会话时间，不应构造会话行或触发会话排序。活动时间按项目对象缓存；变更会话时替换项目对象。
+
+Git 面板按操作语义刷新：fetch 同步本地状态、远程状态和分支引用，pull/push 不重拉分支。暂存/取消暂存的 Promise 等待索引状态刷新完成。
+
 项目会话、最近对话和 Bot 展开的会话都保留引擎图标。仅 Bot 会话额外显示来源。`SessionOriginIcon` 优先显示微信或 Slack，其次是定时任务，其他情况显示 Bot。服务端将 IM 通道与任务绑定或运行记录映射到会话。
 
 手机侧栏在关闭过渡结束后才隐藏整个抽屉，释放遮罩合成层。左边缘手势锁定为水平滑动后才临时显示并测量抽屉，结束后恢复由 React 控制。项目标题仅在展开时吸顶，避免长录音时关闭的侧栏仍参与绘制。
@@ -302,3 +308,5 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 
 `ReasoningEffortControl` 支持点选、拖动、方向键及 Home、End。换模型后不支持原档位时回到默认，执行模式单独显示。权限模式使用 `PermissionModePicker`，默认呈现当前项，展开后才列出可选项。图标和颜色来自共享的 `getPermissionModeAppearance`，可选模式仍由具体场景提供。
+
+Bot 协调引擎的模型选择遵循共用工具文件约定（`src/shared/utils.ts`），不为个别设置页另开 lint 模块边界。

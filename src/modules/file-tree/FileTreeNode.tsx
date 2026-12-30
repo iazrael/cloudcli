@@ -90,34 +90,35 @@ function TreeItemIcon({ item, isOpen, symlinkLabel, renderFileIcon }: TreeItemIc
 }
 
 /** Rendered by FileTreeList for each file or directory row, including its context menu and inline rename input. */
-export default function FileTreeNode({
-  item,
-  level,
-  viewMode,
-  expandedDirs,
-  onItemClick,
-  onRetryDirectory,
-  renderFileIcon,
-  formatFileSize,
-  formatRelativeTime,
-  onRename,
-  onDelete,
-  onNewFile,
-  onNewFolder,
-  onCopyPath,
-  onDownload,
-  onUpload,
-  onRefresh,
-  dropTarget,
-  onItemDragOver,
-  renamingItem,
-  renameValue,
-  setRenameValue,
-  handleConfirmRename,
-  handleCancelRename,
-  renameInputRef,
-  operationLoading,
-}: FileTreeNodeProps) {
+export default function FileTreeNode(props: FileTreeNodeProps) {
+  const {
+    item,
+    level,
+    viewMode,
+    expandedDirs,
+    onItemClick,
+    onRetryDirectory,
+    renderFileIcon,
+    formatFileSize,
+    formatRelativeTime,
+    onRename,
+    onDelete,
+    onNewFile,
+    onNewFolder,
+    onCopyPath,
+    onDownload,
+    onUpload,
+    onRefresh,
+    dropTarget,
+    onItemDragOver,
+    renamingItem,
+    renameValue,
+    setRenameValue,
+    handleConfirmRename,
+    handleCancelRename,
+    renameInputRef,
+    operationLoading,
+  } = props;
   const { t } = useTranslation();
   const symlinkLabel = t('fileTree.symlink', 'Symlink');
   const isDirectory = item.type === 'directory';
@@ -308,35 +309,7 @@ export default function FileTreeNode({
             </div>
           ) : null}
           {item.children?.map((child) => (
-            <FileTreeNode
-              key={child.path}
-              item={child}
-              level={level + 1}
-              viewMode={viewMode}
-              expandedDirs={expandedDirs}
-              onItemClick={onItemClick}
-          onRetryDirectory={onRetryDirectory}
-              renderFileIcon={renderFileIcon}
-              formatFileSize={formatFileSize}
-              formatRelativeTime={formatRelativeTime}
-              onRename={onRename}
-              onDelete={onDelete}
-              onNewFile={onNewFile}
-              onNewFolder={onNewFolder}
-              onCopyPath={onCopyPath}
-              onDownload={onDownload}
-              onUpload={onUpload}
-              onRefresh={onRefresh}
-              dropTarget={dropTarget}
-              onItemDragOver={onItemDragOver}
-              renamingItem={renamingItem}
-              renameValue={renameValue}
-              setRenameValue={setRenameValue}
-              handleConfirmRename={handleConfirmRename}
-              handleCancelRename={handleCancelRename}
-              renameInputRef={renameInputRef}
-              operationLoading={operationLoading}
-            />
+            <FileTreeNode {...props} key={child.path} item={child} level={level + 1} />
           ))}
           {item.childrenTruncated && (
             <div

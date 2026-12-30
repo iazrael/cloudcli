@@ -3,7 +3,7 @@ import { botsDb, projectsDb, scheduledJobsDb, sessionsDb } from '@/modules/datab
 import type { ScheduledJobRow } from '@/modules/database/index.js';
 import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import { providerModelsService, sessionsService } from '@/modules/providers/index.js';
-import { readOptionalString } from '@/shared/utils.js';
+import { readOptionalString, readScheduledOptions } from '@/shared/utils.js';
 import type { LLMProvider } from '@/shared/types.js';
 import { broadcastScheduledJobsChanged, chatRunRegistry, runDetachedChatTurn } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
@@ -98,16 +98,6 @@ export type InitializeScheduledJobDispatcherOptions = {
   pollIntervalMs?: number;
 };
 
-function readOptions(raw: string): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : {};
-  } catch {
-    return {};
-  }
-}
 
 /** A per-run session title that sorts naturally and says which job it belongs to. */
 function buildRunSessionName(job: ScheduledJobRow, startedAt: Date): string {
@@ -258,7 +248,7 @@ function createBoundBotSessionFailClosed(
   }
 
   const previousSession = previousSessionId ? sessionsDb.getSessionById(previousSessionId) : null;
-  const options = readOptions(job.options);
+  const options = readScheduledOptions(job.options);
   const resolvedModel = readOptionalString(options.model)?.trim()
     || previousSession?.model
     || bot.default_model
@@ -528,7 +518,7 @@ async function ensureRunSessionModel(job: ScheduledJobRow, sessionId: string): P
     return;
   }
 
-  const options = readOptions(job.options);
+  const options = readScheduledOptions(job.options);
   const selectedModel = readOptionalString(options.model)?.trim();
   const selectedEffort = readOptionalString(options.effort)?.trim();
 
@@ -685,7 +675,7 @@ export async function executeScheduledJobRun(
       return;
     }
 
-    const turnOptions = readOptions(runJob.options);
+    const turnOptions = readScheduledOptions(runJob.options);
     if (preserveBoundSessionModel) {
       delete turnOptions.model;
       delete turnOptions.effort;

@@ -29,20 +29,8 @@ import {
   authorizeTaskBridgeCall,
 } from '@/modules/task-continuations/services/task-bridge.service.js';
 import type { AsyncTaskRecord, TaskContinuationEventRecord } from '@/shared/types.js';
-import { AppError, asyncHandler, createApiSuccessResponse, readObjectRecord } from '@/shared/utils.js';
+import { AppError, asyncHandler, createApiSuccessResponse, readObjectRecord, requireAuthenticatedUserId } from '@/shared/utils.js';
 
-type AuthenticatedRequest = Request & { user?: { id?: number | string } };
-
-function readUserId(request: Request): number {
-  const userId = Number((request as AuthenticatedRequest).user?.id);
-  if (!Number.isInteger(userId)) {
-    throw new AppError('Authenticated user is required.', {
-      code: 'USER_REQUIRED',
-      statusCode: 401,
-    });
-  }
-  return userId;
-}
 
 function readString(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim()) {
@@ -385,7 +373,7 @@ taskContinuationsRouter.get(
   authenticateToken,
   asyncHandler(async (req: Request, res: Response) => {
     const taskId = readParamId(req.params.id);
-    const result = await handleGetTaskStatus(taskId, { userId: readUserId(req) });
+    const result = await handleGetTaskStatus(taskId, { userId: requireAuthenticatedUserId(req) });
     res.json(createApiSuccessResponse(buildTaskStatusResponse(result.task, result.continuationEvent)));
   }),
 );
@@ -394,7 +382,7 @@ taskContinuationsRouter.get(
   '/:id/output',
   authenticateToken,
   asyncHandler(async (req: Request, res: Response) => {
-    const output = await readTaskOutputForScope(readParamId(req.params.id), { userId: readUserId(req) });
+    const output = await readTaskOutputForScope(readParamId(req.params.id), { userId: requireAuthenticatedUserId(req) });
     res.json(createApiSuccessResponse({ output }));
   }),
 );
@@ -409,7 +397,7 @@ taskContinuationsRouter.post(
     const taskId = readParamId(req.params.id);
     const body = (req.body ?? {}) as Record<string, unknown>;
     const reason = typeof body.reason === 'string' ? body.reason : undefined;
-    const success = await handleCancelTaskNotification(taskId, { userId: readUserId(req) }, reason);
+    const success = await handleCancelTaskNotification(taskId, { userId: requireAuthenticatedUserId(req) }, reason);
     res.json(createApiSuccessResponse({ success }));
   }),
 );
@@ -432,7 +420,7 @@ taskContinuationsRouter.post(
       });
     }
     const requeued = await handleManualRetryTaskNotification(readParamId(req.params.id), {
-      userId: readUserId(req),
+      userId: requireAuthenticatedUserId(req),
     }, reason);
     if (!requeued) {
       throw new AppError('The notification is no longer available for manual retry.', {

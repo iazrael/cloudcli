@@ -322,105 +322,102 @@ function readAgySteps(input: unknown): TodoItem[] | null {
   return todos;
 }
 
+type Input = ToolDisplayConfig['input'];
+type ValueReader = NonNullable<Input['getValue']>;
+
+/** Bash and PowerShell differ only in how their provider names the command fields. */
+function commandCard(getValue: ValueReader, getSecondary: Input['getSecondary']): ToolDisplayConfig {
+  return {
+    input: {
+      type: 'one-line',
+      icon: 'terminal',
+      getValue,
+      getSecondary,
+      action: 'copy',
+      style: 'terminal',
+      wrapText: true,
+      colorScheme: {
+        primary: 'text-green-400 font-mono',
+        secondary: 'text-gray-400',
+        background: '',
+        border: 'border-green-500 dark:border-green-400',
+        icon: 'text-green-500 dark:text-green-400',
+      },
+    },
+    result: { hideOnSuccess: true, type: 'special' },
+  };
+}
+
+function webCard(label: string, title: string, getValue: ValueReader): ToolDisplayConfig {
+  return {
+    input: {
+      type: 'one-line', label, getValue, action: 'none',
+      colorScheme: {
+        primary: 'text-gray-700 dark:text-gray-300',
+        border: 'border-sky-400 dark:border-sky-500',
+        icon: 'text-sky-500 dark:text-sky-400',
+      },
+    },
+    result: {
+      type: 'collapsible', title, defaultOpen: false, contentType: 'text',
+      getContentProps: (result) => ({ content: String(result?.content || ''), format: 'plain' }),
+    },
+  };
+}
+
+function searchCard(
+  label: string, getValue: ValueReader, getSecondary: Input['getSecondary'],
+  result: ToolDisplayConfig['result'] = { hideOnSuccess: true },
+): ToolDisplayConfig {
+  return {
+    input: {
+      type: 'one-line', label, getValue, getSecondary, action: 'jump-to-results',
+      colorScheme: {
+        primary: 'text-gray-700 dark:text-gray-300',
+        secondary: 'text-gray-500 dark:text-gray-400',
+        background: '',
+        border: 'border-gray-400 dark:border-gray-500',
+        icon: 'text-gray-500 dark:text-gray-400',
+      },
+    },
+    result,
+  };
+}
+
+const EXIT_PLAN_CARD: ToolDisplayConfig = {
+  input: {
+    type: 'plan',
+    title: 'Implementation plan',
+    defaultOpen: true,
+    contentType: 'markdown',
+    getContentProps: (input) => ({
+      content: input.plan?.replace(/\\n/g, '\n') || input.plan
+    })
+  },
+  result: {
+    hidden: true
+  }
+};
+
 export const TOOL_CONFIGS: Record<string, ToolDisplayConfig> = {
   // ============================================================================
   // COMMAND TOOLS
   // ============================================================================
 
-  Bash: {
-    input: {
-      type: 'one-line',
-      icon: 'terminal',
-      getValue: (input) => pickCommandField(input),
-      getSecondary: (input) => input.description || input.toolAction || input.toolSummary,
-      action: 'copy',
-      style: 'terminal',
-      wrapText: true,
-      colorScheme: {
-        primary: 'text-green-400 font-mono',
-        secondary: 'text-gray-400',
-        background: '',
-        border: 'border-green-500 dark:border-green-400',
-        icon: 'text-green-500 dark:text-green-400'
-      }
-    },
-    result: {
-      hideOnSuccess: true,
-      type: 'special'
-    }
-  },
+  Bash: commandCard(pickCommandField, (input) => input.description || input.toolAction || input.toolSummary),
 
   // Claude exposes a separate PowerShell tool on Windows. It is the same
   // interaction as Bash, so it gets the same command row rather than falling
   // through to the generic parameter dump.
-  PowerShell: {
-    input: {
-      type: 'one-line',
-      icon: 'terminal',
-      getValue: (input) => input.command,
-      getSecondary: (input) => input.description,
-      action: 'copy',
-      style: 'terminal',
-      wrapText: true,
-      colorScheme: {
-        primary: 'text-green-400 font-mono',
-        secondary: 'text-gray-400',
-        background: '',
-        border: 'border-green-500 dark:border-green-400',
-        icon: 'text-green-500 dark:text-green-400'
-      }
-    },
-    result: {
-      hideOnSuccess: true,
-      type: 'special'
-    }
-  },
+  PowerShell: commandCard((input) => input.command, (input) => input.description),
 
   // ============================================================================
   // WEB TOOLS
   // ============================================================================
 
-  WebSearch: {
-    input: {
-      type: 'one-line',
-      label: 'Search',
-      getValue: (input) => input.query || '',
-      action: 'none',
-      colorScheme: {
-        primary: 'text-gray-700 dark:text-gray-300',
-        border: 'border-sky-400 dark:border-sky-500',
-        icon: 'text-sky-500 dark:text-sky-400'
-      }
-    },
-    result: {
-      type: 'collapsible',
-      title: 'Search results',
-      defaultOpen: false,
-      contentType: 'text',
-      getContentProps: (result) => ({ content: String(result?.content || ''), format: 'plain' })
-    }
-  },
+  WebSearch: webCard('Search', 'Search results', (input) => input.query || ''),
 
-  WebFetch: {
-    input: {
-      type: 'one-line',
-      label: 'Fetch',
-      getValue: (input) => input.url || '',
-      action: 'none',
-      colorScheme: {
-        primary: 'text-gray-700 dark:text-gray-300',
-        border: 'border-sky-400 dark:border-sky-500',
-        icon: 'text-sky-500 dark:text-sky-400'
-      }
-    },
-    result: {
-      type: 'collapsible',
-      title: 'Fetched page',
-      defaultOpen: false,
-      contentType: 'text',
-      getContentProps: (result) => ({ content: String(result?.content || ''), format: 'plain' })
-    }
-  },
+  WebFetch: webCard('Fetch', 'Fetched page', (input) => input.url || ''),
 
   // ============================================================================
   // FILE OPERATION TOOLS
@@ -512,22 +509,11 @@ export const TOOL_CONFIGS: Record<string, ToolDisplayConfig> = {
   // SEARCH TOOLS
   // ============================================================================
 
-  Grep: {
-    input: {
-      type: 'one-line',
-      label: 'Grep',
-      getValue: (input) => input.pattern,
-      getSecondary: (input) => input.path ? `in ${input.path}` : undefined,
-      action: 'jump-to-results',
-      colorScheme: {
-        primary: 'text-gray-700 dark:text-gray-300',
-        secondary: 'text-gray-500 dark:text-gray-400',
-        background: '',
-        border: 'border-gray-400 dark:border-gray-500',
-        icon: 'text-gray-500 dark:text-gray-400'
-      }
-    },
-    result: {
+  Grep: searchCard(
+    'Grep',
+    (input) => input.pattern,
+    (input) => input.path ? `in ${input.path}` : undefined,
+    {
       type: 'collapsible',
       defaultOpen: false,
       title: (result) => {
@@ -542,91 +528,35 @@ export const TOOL_CONFIGS: Record<string, ToolDisplayConfig> = {
           files: toolData.filenames || []
         };
       }
-    }
-  },
-
-  Glob: {
-    input: {
-      type: 'one-line',
-      label: 'Glob',
-      getValue: (input) => input.pattern || input.Pattern || '',
-      getSecondary: (input) => input.path ? `in ${input.path}` : input.SearchDirectory ? `in ${input.SearchDirectory}` : undefined,
-      action: 'jump-to-results',
-      colorScheme: {
-        primary: 'text-gray-700 dark:text-gray-300',
-        secondary: 'text-gray-500 dark:text-gray-400',
-        background: '',
-        border: 'border-gray-400 dark:border-gray-500',
-        icon: 'text-gray-500 dark:text-gray-400'
-      }
     },
-    result: {
-      hideOnSuccess: true
-    }
-  },
+  ),
+
+  Glob: searchCard(
+    'Glob',
+    (input) => input.pattern || input.Pattern || '',
+    (input) => input.path ? `in ${input.path}` : input.SearchDirectory ? `in ${input.SearchDirectory}` : undefined,
+  ),
 
   // opencode's grep shares Grep's row, but its output is plain text rather than
   // Claude's `toolUseResult` file list, which the Grep result card would read
   // as "Found 0 files".
-  grep: {
-    input: {
-      type: 'one-line',
-      label: 'Grep',
-      getValue: (input) => input.pattern || '',
-      getSecondary: (input) => input.path ? `in ${input.path}` : undefined,
-      action: 'jump-to-results',
-      colorScheme: {
-        primary: 'text-gray-700 dark:text-gray-300',
-        secondary: 'text-gray-500 dark:text-gray-400',
-        background: '',
-        border: 'border-gray-400 dark:border-gray-500',
-        icon: 'text-gray-500 dark:text-gray-400'
-      }
-    },
-    result: {
-      hideOnSuccess: true
-    }
-  },
+  grep: searchCard(
+    'Grep',
+    (input) => input.pattern || '',
+    (input) => input.path ? `in ${input.path}` : undefined,
+  ),
 
-  find_by_name: {
-    input: {
-      type: 'one-line',
-      label: 'Glob',
-      getValue: (input) => input.Pattern || input.pattern || '',
-      getSecondary: (input) => input.SearchDirectory ? `in ${input.SearchDirectory}` : input.path ? `in ${input.path}` : undefined,
-      action: 'jump-to-results',
-      colorScheme: {
-        primary: 'text-gray-700 dark:text-gray-300',
-        secondary: 'text-gray-500 dark:text-gray-400',
-        background: '',
-        border: 'border-gray-400 dark:border-gray-500',
-        icon: 'text-gray-500 dark:text-gray-400'
-      }
-    },
-    result: {
-      hideOnSuccess: true
-    }
-  },
+  find_by_name: searchCard(
+    'Glob',
+    (input) => input.Pattern || input.pattern || '',
+    (input) => input.SearchDirectory ? `in ${input.SearchDirectory}` : input.path ? `in ${input.path}` : undefined,
+  ),
 
-  grep_search: {
-    input: {
-      type: 'one-line',
-      label: 'Grep',
-      getValue: (input) => input.Query || input.pattern || '',
-      getSecondary: (input) => input.SearchPath ? `in ${input.SearchPath}` : input.path ? `in ${input.path}` : undefined,
-      action: 'jump-to-results',
-      colorScheme: {
-        primary: 'text-gray-700 dark:text-gray-300',
-        secondary: 'text-gray-500 dark:text-gray-400',
-        background: '',
-        border: 'border-gray-400 dark:border-gray-500',
-        icon: 'text-gray-500 dark:text-gray-400'
-      }
-    },
-    result: {
-      hideOnSuccess: true
-    }
-  },
+  grep_search: searchCard(
+    'Grep',
+    (input) => input.Query || input.pattern || '',
+    (input) => input.SearchPath ? `in ${input.SearchPath}` : input.path ? `in ${input.path}` : undefined,
+  ),
 
   list_dir: {
     input: {
@@ -1111,36 +1041,10 @@ export const TOOL_CONFIGS: Record<string, ToolDisplayConfig> = {
   // PLAN TOOLS
   // ============================================================================
 
-  exit_plan_mode: {
-    input: {
-      type: 'plan',
-      title: 'Implementation plan',
-      defaultOpen: true,
-      contentType: 'markdown',
-      getContentProps: (input) => ({
-        content: input.plan?.replace(/\\n/g, '\n') || input.plan
-      })
-    },
-    result: {
-      hidden: true
-    }
-  },
+  exit_plan_mode: EXIT_PLAN_CARD,
 
   // Also register as ExitPlanMode (the actual tool name used by Claude)
-  ExitPlanMode: {
-    input: {
-      type: 'plan',
-      title: 'Implementation plan',
-      defaultOpen: true,
-      contentType: 'markdown',
-      getContentProps: (input) => ({
-        content: input.plan?.replace(/\\n/g, '\n') || input.plan
-      })
-    },
-    result: {
-      hidden: true
-    }
-  },
+  ExitPlanMode: EXIT_PLAN_CARD,
 
   // An `exec` row only survives translation when nothing in the script was
   // recognized, so show the script as code instead of pretending it is a

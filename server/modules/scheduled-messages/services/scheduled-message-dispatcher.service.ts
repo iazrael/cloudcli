@@ -5,7 +5,7 @@ import { scheduledMessagesDb, sessionDraftsDb, sessionsDb } from '@/modules/data
 import type { QueuedSessionMessageRecord } from '@/modules/database/index.js';
 import { broadcastQueuedMessageDispatched, broadcastScheduledMessagesChanged, chatRunRegistry, runDetachedChatTurn } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
-import { readQueuedChatMessage } from '@/shared/utils.js';
+import { readQueuedChatMessage, readScheduledOptions } from '@/shared/utils.js';
 import type { LLMProvider, ScheduledMessageRow } from '@/shared/types.js';
 
 /**
@@ -43,16 +43,6 @@ const queuedSessionsInFlight = new Set<string>();
 /** Sessions currently running a scheduled message turn, so same-session schedules run one by one without blocking other sessions. */
 const scheduledSessionsInFlight = new Set<string>();
 
-function readOptions(raw: string): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : {};
-  } catch {
-    return {};
-  }
-}
 
 /**
  * Starts one claimed queued message as a turn and resolves as soon as the turn
@@ -249,7 +239,7 @@ function startClaimedMessage(
       },
       userId: row.user_id,
       content: row.content,
-      options: readOptions(row.options),
+      options: readScheduledOptions(row.options),
       // The user picked this time on purpose; a run that happens to be going
       // is aborted so the scheduled message lands when it was due, instead
       // of being recorded as "not sent — session was busy".

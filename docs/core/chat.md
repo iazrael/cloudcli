@@ -313,6 +313,8 @@ flowchart LR
 
 ## 重连缓存的容量
 
+时间线重放只按当前历史页内唯一的「引擎 + 行键」合并助手正文。历史页是不可变快照：刷新或分页必须替换数组，不能原地增删，否则行键索引会失效。
+
 例如一个工具返回一张内嵌截图，writer 广播的是图片资源引用，registry 不保留图片正文。registry 同时限制单条事件、单个运行和所有运行的缓存字节数，并保留条数限制。预算常量以 `chat-run-registry.service.ts` 为准；字节数按序列化消息计费，与 Node 实际堆占用不同。
 
 **会话活动有两种忙。** 运行中的回合，和已提交但引擎还没起回合的等待。引擎是唯一知道排队输入有没有被取走的一方，所以服务端把"在等引擎"和"引擎在跑自己的汇报回合"作为标志带在 `running-sessions` 载荷里，页面据此把等待和干活分开显示：等待时标签是"排队中——等引擎空闲"，停止按钮说明它取消的是排队中的消息。
@@ -362,3 +364,5 @@ Codex 优先按旧段的 JSONL 路径读取，路径缺失时按线程 ID 查找
 - **三级启动契约**：`shell-websocket.service.ts` 区分 `mode: 'interactive' | 'command' | 'agent'`（未携带 `mode` 的旧调用按 `isPlainShell` / `initialCommand` / `provider` 兼容归一化）。`interactive` 直接 spawn 本机可信交互式 Shell（POSIX 校验 `SHELL` 可执行常规文件后按 `/bin/zsh` → `/bin/bash` → `/bin/sh` 回退传 `['-i']`；Windows 探测 `pwsh.exe` 回退 `powershell.exe` 传 `['-NoLogo']`），以 PTY `cwd` 进入项目目录，不走 `-c`/`-Command` 包装、不拼接 `cd`、也不改写 `OPEN_URL:` 输出；`command` 与 `agent` 保留登录每次新建、`auth_url` 提取、Codex CLI 路径解析及 `--resume` 回退链。
 - **服务端派生身份与重连复核**：`websocket-server.service.ts` 将 `AuthenticatedWebSocketRequest` 传入 `handleShellConnection`。无论新建或重连，服务端均先对目录做 `fs.statSync` + `fs.realpathSync` 校验（仅 `command` 模式允许缺失或空 `projectPath` 回退 `process.cwd()`；区分目录缺失 `ENOENT`/`ENOTDIR`/`ELOOP` 与权限异常 `EACCES`/`EPERM` 或临时 I/O 故障——仅在确认底层真实目录也已缺失时回收当前认证主体名下的残留 PTY，若仅历史软链别名被删而真实目录仍存在则仅剔除失效别名；临时文件系统或权限错误保留存活 PTY 并记录日志告警），再按 `principalKey::realCwd::mode`（`command` 附完整命令 SHA-256，`agent` 附 `provider::sessionId`）生成无歧义 PTY 键——同项目切换聊天会话或断网普通重连均复用同一 `interactive` PTY（保持存活子进程 PID 与手动 `cd` 后的内核工作目录，并在重连时按新客户端携带的校验后 `cols/rows` 立即同步 PTY 尺寸），跨用户、跨工作树与跨模式严格隔离。
 - **连接所有权与退出帧**：`input` 与 `resize`（行列钳制 `1..500`）仅放行当前持有 `session.ws === ws` 的活跃连接，阻止已被重连顶替的旧 socket 串写；进程退出时除输出提示行外额外下发结构化 `{ type: 'exit', exitCode, signal }` 帧并移出存活表。
+
+前端流式字幕和 ASR worker 的最终结果使用同一个分段拼接器，保持中英文交界处空格和标点一致。

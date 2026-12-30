@@ -329,9 +329,10 @@ function resolveGitExcludeTarget(projectPath: string): GitExcludeTarget | null {
 
   while (true) {
     const dotGitPath = path.join(current, '.git');
-    let stat: fs.Stats | null = null;
+    let stat: fs.Stats | undefined;
     try {
-      stat = fs.statSync(dotGitPath);
+      // Missing .git is normal when traversing workspaces; avoid throwing once per ancestor.
+      stat = fs.statSync(dotGitPath, { throwIfNoEntry: false });
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') {

@@ -5,7 +5,12 @@ import { initI18n } from '@/modules/i18n';
 import NotificationWebhookCard from '@/modules/settings/tabs/NotificationWebhookCard';
 import type { NotificationWebhookDelivery, NotificationWebhookState } from '@/shared/types';
 
-// Copy assertions need real translations; bundles load per language.
+// Loading real translations may enqueue an unrelated debounced language-preference PATCH.
+// Isolate that preference write, not the webhook requests whose exact sequence we assert.
+vi.mock(import('@/shared/userSettings'), async (original) => ({
+  ...await original(),
+  writeUserPreference: vi.fn(),
+}));
 await initI18n();
 
 /**

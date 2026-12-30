@@ -1,4 +1,6 @@
 # Provider 架构与接入指南
+
+Bot/IM 的跨端数据类型沿用 shared types 公共入口；完全一致的协议声明由 [shared/protocol](../../shared/protocol/) 唯一维护，Provider 内部会话记录与前端展示模型保持独立。
 > 基准：771267fd6 / 2026-12-30
 > **核心文档**：改动 `server/modules/providers/**` 或 `server/shared/{types,interfaces}.ts` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
@@ -7,6 +9,9 @@
 相关文档：[overview.md](./overview.md)（全景）· [chat.md](./chat.md)（运行时事件怎么流向前端）
 
 ## 可运行引擎与只读历史
+
+跨 `/clear` 的历史按同一对话倒序分页：清除标记占一行，旧段仍参与总数、按文件状态验证缓存，但仅对本页返回行重写会话 ID 和编辑锚点。不可缓存或已变化的转录仍须读取；不要把热缓存收益当作冷读取收益。
+Antigravity 历史按原生步骤顺序一次配对工具结果：普通结果归给最早的待完成普通调用，子代理回执单独处理；不要按工具名或步号合并多个结果。
 
 五个可运行引擎：`claude | codex | opencode | zcode | antigravity`。`shared/protocol/chatEvents.ts` 区分持久化身份 `LLMProvider`（仍包含 `cursor`）与 `ActiveLLMProvider`。注册表 `server/modules/providers/provider.registry.ts` 以 `Record<ActiveLLMProvider, IProvider>` 组装五家实例。模型、能力、设置和启动发现遍历活跃注册表，不由历史记录推断。Bot/IM 的协调引擎约束见 `shared/protocol/capabilities.ts` 的 `BOT_COORDINATOR_PROVIDERS`。
 
@@ -55,6 +60,8 @@ Codex 的聊天、认证状态里的版本探测和额度读取共用一个启�
 **Codex 主对话的思考摘要。** 驻留会话在入队前通过 `thread/settings/update` 请求自动摘要，短连接在 `turn/start` 中传入同样的 `summary: "auto"`。模型可能不返回摘要。只有推理条目包含可见文字时，CloudCLI 才显示思考消息。
 
 Codex 历史读取与实时消息共享条目解析器；旧 session 模块仍支持原有的深路径导入，引用提取和统一 diff 重建委托同一份实现，不再维护两套规则。
+
+Codex 没有引擎标题时，会话同步器从滚动日志末尾按 64 KiB 窗口逆向查找最近的有效完成消息。跨窗口的记录按字节边界完整读取；若遇到超长行或文件在读取中发生变化，则退回原有的完整扫描。标题不按路径缓存，原地改写或截断不会复用旧值。单文件监听只查当前会话最后一次引擎改名，采用同样的尾部窗口与完整索引回退；批量扫描仍只构造一次完整索引供所有会话共用。
 
 **回合中途提问与插话。** `request_user_input_async` 让模型在不结束回合的情况下提问：工具立即返回 `{"accepted":true}`，提问作为 `agentMessage`（`delivery: "async"` + `questions[{title, options}]`）下发，正文是引擎自己拼的「标题 + 选项行」。`codex-thread-items.ts` 的两个读取器（rollout 与 app-server 字段名相同）把问题收进 `agent_message.questions`，id 取官方客户端回信信封里的 `questionItemId`（`JSON.stringify(["request_user_input_async", <消息项 id>, <问题下标>])`）；只在正文与引擎拼法完全一致时剥掉选项行，对不上就保留原文（与官方 TUI 一致：元数据与正文分歧就不再修饰）。用户消息是官方应答信封（`<send_user_message_question_reply>` 包 `[{answer, question, questionItemId}]`，单对象或数组都可）时解析成 `answeredQuestions`、正文换成回答本身；信封不完整或前后有别的文字时按普通文字处理。运行时的 `steer` 用 `turn/steer`（`expectedTurnId` 前置条件）把消息写进在途回合，常驻进程经会话管理器在它自己的连接上调用并校验进程代次，短连接用本轮连接；无在途回合、回合已终态或引擎拒绝都返回 false，消息由网关回退成普通发送。发送（`chat.send` 的 `answeredQuestions` 选项）与插话两个方向都由服务端把答案包成官方信封再交引擎，前端只见到友好文本与结构化答案。
 

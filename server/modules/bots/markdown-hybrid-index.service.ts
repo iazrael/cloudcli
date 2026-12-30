@@ -273,6 +273,74 @@ function buildFtsQuery(tokens: readonly string[], operator: 'AND' | 'OR'): strin
   return tokens.map((token) => escapeFtsPhrase(token)).join(` ${operator} `);
 }
 
+// Prefer all tokens; broaden to OR only if the strict query yields no records.
+function searchTokenMatches<Row>(tokens: readonly string[], search: (query: string) => Row[]): Row[] {
+  const strict = buildFtsQuery(tokens, 'AND');
+  if (!strict) return [];
+  const rows = search(strict);
+  if (rows.length) return rows;
+  const relaxed = buildFtsQuery(tokens, 'OR');
+  return relaxed && relaxed !== strict ? search(relaxed) : rows;
+}
+
+function memoryFilters(
+  input: Pick<WorkspaceMarkdownRecallInput, 'tiers' | 'categories'>,
+  alias: 'c' | 'r',
+  activeOnly = false,
+) {
+  const conditions = activeOnly ? ['r.invalidated = 0'] : [];
+  const values: string[] = [];
+  for (const [field, items] of [['tier', input.tiers], ['category', input.categories]] as const) {
+    if (!items?.length) continue;
+    conditions.push(`${alias}.${field} IN (${items.map(() => '?').join(', ')})`);
+    values.push(...items);
+  }
+  return { conditions, values };
+}
+
+function ledgerFtsMatches(
+  db: Database.Database,
+  tokens: readonly string[],
+  conditions: string[],
+  values: string[],
+  cap?: number,
+): FtsLedgerMatchRow[] {
+  return searchTokenMatches(tokens, (matchQuery) => db.prepare(
+    `SELECT r.*, bm25(memory_fts, 0.0, 2.0, 2.5, 1.5, 1.0, 1.5) AS bm25_rank
+     FROM memory_fts JOIN memory_records AS r ON r.record_id = memory_fts.record_id
+     WHERE memory_fts MATCH ? AND ${conditions.join(' AND ')}
+     ORDER BY bm25_rank ASC ${cap === undefined ? '' : 'LIMIT ?'}`,
+  ).all(matchQuery, ...values, ...(cap === undefined ? [] : [cap])) as FtsLedgerMatchRow[]);
+}
+
+function ledgerHit(row: StoredLedgerRecordRow, score: number): BotMemoryRecallHit {
+  return {
+    recordId: row.record_id,
+    tier: row.tier,
+    category: row.category,
+    content: row.content,
+    importance: row.importance,
+    score,
+    ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
+    ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
+    ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
+    recordedAtMs: row.recorded_at_ms,
+  };
+}
+
+function chunkHit(row: StoredChunkRow, score: number): BotMemoryRecallHit {
+  return {
+    recordId: row.chunk_id,
+    tier: row.tier,
+    category: row.category,
+    content: row.content,
+    importance: row.tier === 'semantic' ? 4 : 3,
+    score,
+    evidenceNote: `${row.rel_path} · ${row.heading_path}`,
+    recordedAtMs: row.recorded_at_ms,
+  };
+}
+
 function computeRecencyScore(recordedAtMs: number, nowMs: number, tier: BotMemoryTier): number {
   const ageDays = Math.max(0, (nowMs - recordedAtMs) / DAY_MS);
   const halfLifeDays = tier === 'semantic' ? 120 : 14;
@@ -1530,16 +1598,7 @@ export function createWorkspaceMarkdownIndex(options: {
     const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 8)));
     const nowMs = input.nowMs ?? Date.now();
 
-    const filters: string[] = [];
-    const filterValues: Array<string | number> = [];
-    if (input.tiers && input.tiers.length > 0) {
-      filters.push(`c.tier IN (${input.tiers.map(() => '?').join(', ')})`);
-      filterValues.push(...input.tiers);
-    }
-    if (input.categories && input.categories.length > 0) {
-      filters.push(`c.category IN (${input.categories.map(() => '?').join(', ')})`);
-      filterValues.push(...input.categories);
-    }
+    const { conditions: filters, values: filterValues } = memoryFilters(input, 'c');
     const whereExtra = filters.length > 0 ? `AND ${filters.join(' AND ')}` : '';
     const whereClause = filters.length > 0 ? `WHERE ${filters.join(' AND ')}` : '';
 
@@ -1559,16 +1618,7 @@ export function createWorkspaceMarkdownIndex(options: {
         .map((row) => {
           const importance = row.tier === 'semantic' ? 4 : 3;
           const score = computeTierWeightedFallbackScore(importance, row.recorded_at_ms, nowMs, row.tier);
-          return {
-            recordId: row.chunk_id,
-            tier: row.tier,
-            category: row.category,
-            content: row.content,
-            importance,
-            score,
-            evidenceNote: `${row.rel_path} · ${row.heading_path}`,
-            recordedAtMs: row.recorded_at_ms,
-          };
+          return chunkHit(row, score);
         })
         .sort((left, right) => right.score - left.score || right.recordedAtMs - left.recordedAtMs);
     }
@@ -1587,17 +1637,7 @@ export function createWorkspaceMarkdownIndex(options: {
       )
       .all(matchQuery, ...filterValues, Math.max(limit * 5, 40)) as FtsChunkRow[];
 
-    let ftsRows: FtsChunkRow[] = [];
-    const strictQuery = buildFtsQuery(queryTokens, 'AND');
-    if (strictQuery) {
-      ftsRows = runFts(strictQuery);
-      if (ftsRows.length === 0) {
-        const relaxedQuery = buildFtsQuery(queryTokens, 'OR');
-        if (relaxedQuery && relaxedQuery !== strictQuery) {
-          ftsRows = runFts(relaxedQuery);
-        }
-      }
-    }
+    const ftsRows = searchTokenMatches(queryTokens, runFts);
 
     const ftsRanked = ftsRows
       .map((row) => {
@@ -1643,16 +1683,7 @@ export function createWorkspaceMarkdownIndex(options: {
 
     // Pure FTS5 path when vector leg is unavailable or produced no matches.
     if (vectorRanked.length === 0) {
-      return ftsRanked.slice(0, limit).map(({ row, ftsScore }) => ({
-        recordId: row.chunk_id,
-        tier: row.tier,
-        category: row.category,
-        content: row.content,
-        importance: row.tier === 'semantic' ? 4 : 3,
-        score: Number(ftsScore.toFixed(4)),
-        evidenceNote: `${row.rel_path} · ${row.heading_path}`,
-        recordedAtMs: row.recorded_at_ms,
-      }));
+      return ftsRanked.slice(0, limit).map(({ row, ftsScore }) => chunkHit(row, Number(ftsScore.toFixed(4))));
     }
 
     // 3. Hybrid Reciprocal Rank Fusion (RRF) combining BM25 ranks + vector cosine ranks.
@@ -1665,16 +1696,7 @@ export function createWorkspaceMarkdownIndex(options: {
       cosineWeight: 0.25,
       extraScore: (row) => computeRecencyScore(row.recorded_at_ms, nowMs, row.tier) * 0.15,
       limit,
-    }).map(({ row, score }) => ({
-      recordId: row.chunk_id,
-      tier: row.tier,
-      category: row.category,
-      content: row.content,
-      importance: row.tier === 'semantic' ? 4 : 3,
-      score,
-      evidenceNote: `${row.rel_path} · ${row.heading_path}`,
-      recordedAtMs: row.recorded_at_ms,
-    }));
+    }).map(({ row, score }) => chunkHit(row, score));
   };
 
   const needsRebuild = async (projectPath: string): Promise<boolean> => {
@@ -1863,17 +1885,7 @@ export function createWorkspaceMarkdownIndex(options: {
     const { db } = getDb(input.projectPath);
     const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 8)));
     const nowMs = input.nowMs ?? Date.now();
-    const filters: string[] = ['r.invalidated = 0'];
-    const filterValues: Array<string | number> = [];
-
-    if (input.tiers && input.tiers.length > 0) {
-      filters.push(`r.tier IN (${input.tiers.map(() => '?').join(', ')})`);
-      filterValues.push(...input.tiers);
-    }
-    if (input.categories && input.categories.length > 0) {
-      filters.push(`r.category IN (${input.categories.map(() => '?').join(', ')})`);
-      filterValues.push(...input.categories);
-    }
+    const { conditions: filters, values: filterValues } = memoryFilters(input, 'r', true);
 
     const trimmedQuery = input.query.trim();
     if (!trimmedQuery) {
@@ -1888,18 +1900,7 @@ export function createWorkspaceMarkdownIndex(options: {
         .all(...filterValues, Math.max(limit * 4, 40)) as StoredLedgerRecordRow[];
 
       return rows
-        .map((row) => ({
-          recordId: row.record_id,
-          tier: row.tier,
-          category: row.category,
-          content: row.content,
-          importance: row.importance,
-          score: computeTierWeightedFallbackScore(row.importance, row.recorded_at_ms, nowMs, row.tier),
-          ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
-          ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
-          ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
-          recordedAtMs: row.recorded_at_ms,
-        }))
+        .map((row) => ledgerHit(row, computeTierWeightedFallbackScore(row.importance, row.recorded_at_ms, nowMs, row.tier)))
         .sort((left, right) => right.score - left.score || right.recordedAtMs - left.recordedAtMs)
         .slice(0, limit);
     }
@@ -1911,30 +1912,8 @@ export function createWorkspaceMarkdownIndex(options: {
     }
 
     // 1. FTS5 BM25 retrieval leg (column weights match memory_fts).
-    const runFtsSearch = (matchQuery: string): FtsLedgerMatchRow[] => db
-      .prepare(
-        `SELECT r.*, bm25(memory_fts, 0.0, 2.0, 2.5, 1.5, 1.0, 1.5) AS bm25_rank
-         FROM memory_fts
-         JOIN memory_records AS r ON r.record_id = memory_fts.record_id
-         WHERE memory_fts MATCH ?
-           AND ${filters.join(' AND ')}
-         ORDER BY bm25_rank ASC
-         LIMIT ?`,
-      )
-      .all(matchQuery, ...filterValues, Math.max(limit * 5, 50)) as FtsLedgerMatchRow[];
-
     const queryTokens = extractSearchTokens(trimmedQuery);
-    const strictQuery = buildFtsQuery(queryTokens, 'AND');
-    let matchedRows: FtsLedgerMatchRow[] = [];
-    if (strictQuery) {
-      matchedRows = runFtsSearch(strictQuery);
-      if (matchedRows.length === 0) {
-        const relaxedQuery = buildFtsQuery(queryTokens, 'OR');
-        if (relaxedQuery && relaxedQuery !== strictQuery) {
-          matchedRows = runFtsSearch(relaxedQuery);
-        }
-      }
-    }
+    const matchedRows = ledgerFtsMatches(db, queryTokens, filters, filterValues, Math.max(limit * 5, 50));
 
     const ftsRanked = matchedRows
       .map((row) => ({
@@ -1971,18 +1950,7 @@ export function createWorkspaceMarkdownIndex(options: {
 
     // Pure FTS5 path when vector leg is unavailable or produced no matches.
     if (vectorRanked.length === 0) {
-      return ftsRanked.slice(0, limit).map(({ row, ftsScore }) => ({
-        recordId: row.record_id,
-        tier: row.tier,
-        category: row.category,
-        content: row.content,
-        importance: row.importance,
-        score: ftsScore,
-        ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
-        ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
-        ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
-        recordedAtMs: row.recorded_at_ms,
-      }));
+      return ftsRanked.slice(0, limit).map(({ row, ftsScore }) => ledgerHit(row, ftsScore));
     }
 
     // 3. Hybrid Reciprocal Rank Fusion (RRF) preserving ledger importance + recency.
@@ -1996,18 +1964,7 @@ export function createWorkspaceMarkdownIndex(options: {
       extraScore: (row) =>
         (row.importance / 5) * 0.12 + computeRecencyScore(row.recorded_at_ms, nowMs, row.tier) * 0.08,
       limit,
-    }).map(({ row, score }) => ({
-      recordId: row.record_id,
-      tier: row.tier,
-      category: row.category,
-      content: row.content,
-      importance: row.importance,
-      score,
-      ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
-      ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
-      ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
-      recordedAtMs: row.recorded_at_ms,
-    }));
+    }).map(({ row, score }) => ledgerHit(row, score));
   };
 
   const listLedgerRecords = async (
@@ -2022,43 +1979,12 @@ export function createWorkspaceMarkdownIndex(options: {
     const offset = Math.max(0, Math.floor(listOptions.offset ?? 0));
     const trimmedQuery = listOptions.query?.trim() ?? '';
 
-    const baseConditions: string[] = [];
-    const baseValues: Array<string | number> = [];
-
-    if (!listOptions.includeInvalidated) {
-      baseConditions.push('r.invalidated = 0');
-    }
-    if (listOptions.tiers && listOptions.tiers.length > 0) {
-      baseConditions.push(`r.tier IN (${listOptions.tiers.map(() => '?').join(', ')})`);
-      baseValues.push(...listOptions.tiers);
-    }
-    if (listOptions.categories && listOptions.categories.length > 0) {
-      baseConditions.push(`r.category IN (${listOptions.categories.map(() => '?').join(', ')})`);
-      baseValues.push(...listOptions.categories);
-    }
+    const { conditions: baseConditions, values: baseValues } = memoryFilters(listOptions, 'r', !listOptions.includeInvalidated);
 
     if (trimmedQuery) {
       const queryTokens = extractSearchTokens(trimmedQuery);
       if (!listOptions.includeInvalidated && queryTokens.length > 0) {
-        const runFtsList = (matchQuery: string): FtsLedgerMatchRow[] => db
-          .prepare(
-            `SELECT r.*, bm25(memory_fts, 0.0, 2.0, 2.5, 1.5, 1.0, 1.5) AS bm25_rank
-             FROM memory_fts
-             JOIN memory_records AS r ON r.record_id = memory_fts.record_id
-             WHERE memory_fts MATCH ?
-               AND ${baseConditions.join(' AND ')}
-             ORDER BY bm25_rank ASC`,
-          )
-          .all(matchQuery, ...baseValues) as FtsLedgerMatchRow[];
-
-        const strictQuery = buildFtsQuery(queryTokens, 'AND');
-        let matchedRows = strictQuery ? runFtsList(strictQuery) : [];
-        if (matchedRows.length === 0) {
-          const relaxedQuery = buildFtsQuery(queryTokens, 'OR');
-          if (relaxedQuery && relaxedQuery !== strictQuery) {
-            matchedRows = runFtsList(relaxedQuery);
-          }
-        }
+        const matchedRows = ledgerFtsMatches(db, queryTokens, baseConditions, baseValues);
 
         const nowMs = Date.now();
         const ranked = matchedRows
@@ -2073,29 +1999,8 @@ export function createWorkspaceMarkdownIndex(options: {
 
       const escapedLike = trimmedQuery.replace(/[\\\\%_]/g, '\\$&').toLowerCase();
       const likePattern = `%${escapedLike}%`;
-      const likeConditions = [
-        ...baseConditions,
-        `(lower(r.content) LIKE ? ESCAPE '\\' OR lower(r.tags_json) LIKE ? ESCAPE '\\' OR lower(COALESCE(r.when_condition, '')) LIKE ? ESCAPE '\\' OR lower(COALESCE(r.evidence_note, '')) LIKE ? ESCAPE '\\')`,
-      ];
-      const likeValues = [...baseValues, likePattern, likePattern, likePattern, likePattern];
-      const whereClause = `WHERE ${likeConditions.join(' AND ')}`;
-      const totalRow = db
-        .prepare(`SELECT COUNT(*) AS count FROM memory_records AS r ${whereClause}`)
-        .get(...likeValues) as { count: number };
-      const rows = db
-        .prepare(
-          `SELECT r.*
-           FROM memory_records AS r
-           ${whereClause}
-           ORDER BY r.recorded_at_ms DESC, r.rowid DESC
-           LIMIT ? OFFSET ?`,
-        )
-        .all(...likeValues, limit, offset) as StoredLedgerRecordRow[];
-
-      return {
-        records: rows.map(mapInspectRow),
-        total: totalRow.count,
-      };
+      baseConditions.push(`(lower(r.content) LIKE ? ESCAPE '\\' OR lower(r.tags_json) LIKE ? ESCAPE '\\' OR lower(COALESCE(r.when_condition, '')) LIKE ? ESCAPE '\\' OR lower(COALESCE(r.evidence_note, '')) LIKE ? ESCAPE '\\')`);
+      baseValues.push(likePattern, likePattern, likePattern, likePattern);
     }
 
     const whereClause = baseConditions.length > 0 ? `WHERE ${baseConditions.join(' AND ')}` : '';

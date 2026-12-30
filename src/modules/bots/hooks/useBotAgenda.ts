@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api } from '@/shared/api';
-import { BOTS_CHANGED_EVENT } from '@/shared/constants';
+import { useBotChangeRefresh } from '@/modules/bots/hooks/useBotChangeRefresh';
 import type { BotAgendaBoard } from '@/shared/types';
 import { dispatchBotsChanged, readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 
@@ -83,24 +83,7 @@ export function useBotAgenda(
     void fetchBoard(markRead);
   }, [botId, fetchBoard, isEnabled, markRead]);
 
-  useEffect(() => {
-    if (!botId || !isEnabled || typeof window === 'undefined') {
-      return;
-    }
-    const handleBotsChanged = (event: Event) => {
-      const detail = (event as CustomEvent<{ botId?: string; reason?: string }>).detail;
-      if (detail?.reason === 'agenda_read') {
-        return;
-      }
-      if (!detail?.botId || detail.botId === botId) {
-        void fetchBoard(markRead);
-      }
-    };
-    window.addEventListener(BOTS_CHANGED_EVENT, handleBotsChanged);
-    return () => {
-      window.removeEventListener(BOTS_CHANGED_EVENT, handleBotsChanged);
-    };
-  }, [botId, fetchBoard, isEnabled, markRead]);
+  useBotChangeRefresh(botId, isEnabled, reload, 'agenda_read');
 
   const toggleAutonomousChecks = useCallback(async (nextEnabled: boolean): Promise<boolean> => {
     if (!botId) {

@@ -48,6 +48,7 @@
 | `.bot/consolidation-cursors.json` | 按 `sessionId` 持久化的后台整理增量游标与重试检查点 |
 
 - `.bot/`（子目录工作区写入 `/<rel>/.bot/`）自动加入真实 Git 仓的 `.git/info/exclude`（兼容 linked worktree）。
+- Bot 列表与详情只对已选中的 Bot 汇总任务数、启用任务数、活跃会话数及最近会话 ID；一条 SQLite 读语句取得同一快照，不加载任务提示词或聊天记录。
 - 创建写盘失败自动回滚 `bots` 行；读取/列表按单 Bot 隔离文件系统异常并通过 `workspaceSyncError` 报告。
 - 工作台写操作遵循 DB-first：事务更新 `bots.working_state_json` 与 `bot_agenda_items` 后，再 best-effort 单向导出 `.bot/STATE.md`。
 
@@ -68,6 +69,7 @@
 
 ### 混合索引与向量检索（默认关闭）
 
+- Markdown 与账本先在各自语料的 tier/category 范围内做全词匹配（AND），无命中才回退任一词（OR）；两者共享筛选策略，不共享语料权重或向量候选上限。账本召回排除失效记录，历史查阅可显式包含。
 - 无 UI 配置且未设 `CLOUDCLI_BOT_EMBEDDING_URL` + `MODEL` 时返回 `enabled: false, source: 'none'`，完全跳过向量计算，仅跑 FTS5。
 - 启用 Embedding 后，账本与 Markdown 切片双路共用内部 `rankRowsByVectorCosine` 与 `fuseFtsAndVectorRrf` 辅助函数做余弦过滤与 RRF 融合；单次 `recall()` 只算一次 query 向量。
 - 探测失败单次快速降级 FTS5；嵌入按 32 条切批串行发送。设置页「Bots → 检索与知识库」（`/api/bots/settings/embedding*`）热生效并覆盖环境变量；`clearApiKey` 阻止同源回退 env Key。
@@ -152,6 +154,8 @@
 - 梦境整理仅改写完整读过且未变化的专题；新记忆被拒时停止后续作废；清理非空交接保留最近 1 天记录，未确认结项的至少保留 3 天；备份轮转不沿软链接越界。
 
 ## 前端模块（`src/modules/bots/`）
+
+各 Bot 面板用 `useBotChangeRefresh` 订阅当前 Bot 的变更；无 Bot ID 的变更广播给所有已启用的面板。议程读取产生的 `agenda_read` 不触发议程自刷新。全局设置与 Bot 自动化使用 `src/shared/utils.ts` 中同一份后台模型选择规则；切换模型只保留新模型显式支持的推理档位。
 
 - **共享契约与缓存**：类型与常量收口于 `src/shared/types.ts` 与 `src/shared/constants.ts`，API 收口于 `src/shared/api.ts`（`api.bots.*`、`api.imChannels.*`）；`useBotsList` 提供按 `projectPath + includeArchived` 键控的 SWR 缓存，账号变更/失效时清空。
 - **侧栏与聊天工作台**：`SidebarBotsList` 展示工作区卡片与 `agendaUnread` 徽章；`BotSessionBar` 提供身份、权限上限、归档/恢复/删除与配置入口；`BotMemoryPanel` 为三标签停靠面板（窄屏抽屉）：「工作台」（只读议程与自主复查开关）、「长期记忆」（梦境卡与含待淘汰/晋升明细的提案审阅、专题与冷归档查阅、待观察候选晋升/忽略区、搜索筛选、来源与召回命中徽章、按 `opId` 撤销与重建索引）、「动态」（7 天 token/费用汇总与筛选时间线）。`MessageComponent` 与 `BotReplyAvatarHeader` 展示 `botContextBadge` 与回合级查阅徽章。

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
-import { BOTS_CHANGED_EVENT } from '@/shared/constants';
+import { useBotChangeRefresh } from '@/modules/bots/hooks/useBotChangeRefresh';
 import type {
   BotActivityEntry,
   BotActivityListResponse,
@@ -189,21 +189,7 @@ export function useBotActivity(
     };
   }, [botId, enabled, fetchPage]);
 
-  useEffect(() => {
-    if (!enabled || !botId || typeof window === 'undefined') {
-      return;
-    }
-    const handleBotsChanged = (event: Event) => {
-      const detail = (event as CustomEvent<{ botId?: string }>).detail;
-      if (!detail?.botId || detail.botId === botId) {
-        void reload();
-      }
-    };
-    window.addEventListener(BOTS_CHANGED_EVENT, handleBotsChanged);
-    return () => {
-      window.removeEventListener(BOTS_CHANGED_EVENT, handleBotsChanged);
-    };
-  }, [botId, enabled, reload]);
+  useBotChangeRefresh(botId, enabled, reload);
 
   return {
     entries,

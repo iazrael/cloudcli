@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
-import { BOTS_CHANGED_EVENT } from '@/shared/constants';
+import { useBotChangeRefresh } from '@/modules/bots/hooks/useBotChangeRefresh';
 import type {
   BotDreamRunResult,
   BotDreamState,
@@ -36,6 +36,21 @@ type BotKnowledgeSnapshot = {
   serverDreaming: boolean;
   error: string | null;
 };
+
+// Retain only this Bot's data on error. A note read doesn't stop a server dream;
+// a failed list/trigger/proposal operation resets the old running indicator.
+function snapshotWithError(
+  previous: BotKnowledgeSnapshot | null, botId: string, error: string, keepDreaming = false,
+): BotKnowledgeSnapshot {
+  const current = previous?.botId === botId ? previous : null;
+  return {
+    botId, error,
+    notes: current?.notes ?? [],
+    archiveNote: current?.archiveNote ?? null,
+    dreamState: current?.dreamState ?? null,
+    serverDreaming: keepDreaming && (current?.serverDreaming ?? false),
+  };
+}
 
 /**
  * Manages topic knowledge note inspection, read-only cold archive viewing, and on-demand
@@ -85,14 +100,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
         if (seq === listSeqRef.current && activeBotIdRef.current === targetBotId) {
-          setSnapshot((prev) => ({
-            botId: targetBotId,
-            notes: prev?.botId === targetBotId ? prev.notes : [],
-            archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
-            dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
-            serverDreaming: false,
-            error: message,
-          }));
+          setSnapshot((prev) => snapshotWithError(prev, targetBotId, message));
         }
         return;
       }
@@ -113,14 +121,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
     } catch (err) {
       if (seq === listSeqRef.current && activeBotIdRef.current === targetBotId) {
         const message = err instanceof Error ? err.message : t('drawer.knowledgeLoadFailed');
-        setSnapshot((prev) => ({
-          botId: targetBotId,
-          notes: prev?.botId === targetBotId ? prev.notes : [],
-          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
-          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
-          serverDreaming: false,
-          error: message,
-        }));
+        setSnapshot((prev) => snapshotWithError(prev, targetBotId, message));
       }
     }
   }, [enabled, t]);
@@ -141,21 +142,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
     };
   }, [botId, fetchList]);
 
-  useEffect(() => {
-    if (!enabled || !botId || typeof window === 'undefined') {
-      return;
-    }
-    const handleBotsChanged = (event: Event) => {
-      const detail = (event as CustomEvent<{ botId?: string }>).detail;
-      if (!detail?.botId || detail.botId === botId) {
-        void fetchList(botId);
-      }
-    };
-    window.addEventListener(BOTS_CHANGED_EVENT, handleBotsChanged);
-    return () => {
-      window.removeEventListener(BOTS_CHANGED_EVENT, handleBotsChanged);
-    };
-  }, [botId, enabled, fetchList]);
+  useBotChangeRefresh(botId, enabled, reload);
 
   const selectNote = useCallback(async (slug: string | null) => {
     if (!slug) {
@@ -177,14 +164,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       }
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
-        setSnapshot((prev) => ({
-          botId: targetBotId,
-          notes: prev?.botId === targetBotId ? prev.notes : [],
-          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
-          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
-          serverDreaming: prev?.botId === targetBotId ? prev.serverDreaming : false,
-          error: message,
-        }));
+        setSnapshot((prev) => snapshotWithError(prev, targetBotId, message, true));
         return;
       }
       const payload = (await response.json()) as {
@@ -197,14 +177,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
     } catch (err) {
       if (seq === noteSeqRef.current && activeBotIdRef.current === targetBotId) {
         const message = err instanceof Error ? err.message : t('drawer.knowledgeReadFailed');
-        setSnapshot((prev) => ({
-          botId: targetBotId,
-          notes: prev?.botId === targetBotId ? prev.notes : [],
-          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
-          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
-          serverDreaming: prev?.botId === targetBotId ? prev.serverDreaming : false,
-          error: message,
-        }));
+        setSnapshot((prev) => snapshotWithError(prev, targetBotId, message, true));
       }
     } finally {
       if (seq === noteSeqRef.current) {
@@ -227,14 +200,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       }
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
-        setSnapshot((prev) => ({
-          botId: targetBotId,
-          notes: prev?.botId === targetBotId ? prev.notes : [],
-          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
-          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
-          serverDreaming: false,
-          error: message,
-        }));
+        setSnapshot((prev) => snapshotWithError(prev, targetBotId, message));
         return null;
       }
       const payload = (await response.json()) as {
@@ -249,14 +215,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
     } catch (err) {
       if (activeBotIdRef.current === targetBotId) {
         const message = err instanceof Error ? err.message : t('drawer.dreamTriggerFailed');
-        setSnapshot((prev) => ({
-          botId: targetBotId,
-          notes: prev?.botId === targetBotId ? prev.notes : [],
-          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
-          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
-          serverDreaming: false,
-          error: message,
-        }));
+        setSnapshot((prev) => snapshotWithError(prev, targetBotId, message));
       }
       return null;
     } finally {
@@ -273,14 +232,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       if (activeBotIdRef.current !== targetBotId) return null;
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
-        setSnapshot((prev) => ({
-          botId: targetBotId,
-          notes: prev?.botId === targetBotId ? prev.notes : [],
-          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
-          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
-          serverDreaming: false,
-          error: message,
-        }));
+        setSnapshot((prev) => snapshotWithError(prev, targetBotId, message));
         return null;
       }
       const payload = (await response.json()) as { data?: { result?: BotDreamRunResult } };
@@ -289,14 +241,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
     } catch (err) {
       if (activeBotIdRef.current === targetBotId) {
         const message = err instanceof Error ? err.message : t('drawer.dreamTriggerFailed');
-        setSnapshot((prev) => ({
-          botId: targetBotId,
-          notes: prev?.botId === targetBotId ? prev.notes : [],
-          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
-          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
-          serverDreaming: false,
-          error: message,
-        }));
+        setSnapshot((prev) => snapshotWithError(prev, targetBotId, message));
       }
       return null;
     } finally {
@@ -313,14 +258,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       if (activeBotIdRef.current !== targetBotId) return false;
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
-        setSnapshot((prev) => ({
-          botId: targetBotId,
-          notes: prev?.botId === targetBotId ? prev.notes : [],
-          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
-          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
-          serverDreaming: false,
-          error: message,
-        }));
+        setSnapshot((prev) => snapshotWithError(prev, targetBotId, message));
         return false;
       }
       await fetchList(targetBotId);
@@ -328,14 +266,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
     } catch (err) {
       if (activeBotIdRef.current === targetBotId) {
         const message = err instanceof Error ? err.message : t('drawer.dreamTriggerFailed');
-        setSnapshot((prev) => ({
-          botId: targetBotId,
-          notes: prev?.botId === targetBotId ? prev.notes : [],
-          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
-          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
-          serverDreaming: false,
-          error: message,
-        }));
+        setSnapshot((prev) => snapshotWithError(prev, targetBotId, message));
       }
       return false;
     } finally {

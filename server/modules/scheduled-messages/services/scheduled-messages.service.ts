@@ -1,7 +1,7 @@
 import { assertProviderNotRetired } from '@/shared/index.js';
 import { scheduledMessagesDb, sessionsDb } from '@/modules/database/index.js';
 import type { ScheduledMessageRow, ScheduledMessageWithContextRow } from '@/shared/types.js';
-import { AppError } from '@/shared/utils.js';
+import { AppError, readScheduledOptions } from '@/shared/utils.js';
 import { broadcastScheduledMessagesChanged } from '@/modules/websocket/index.js';
 
 /** How far ahead a message may be scheduled. Beyond this it is almost certainly a mistake. */
@@ -27,17 +27,6 @@ export type ScheduledMessage = {
   createdAt: string;
 };
 
-function readOptions(raw: string): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : {};
-  } catch {
-    // A corrupt options blob must not stop the message from being sent.
-    return {};
-  }
-}
 
 export function toScheduledMessage(
   row: ScheduledMessageRow
@@ -47,7 +36,7 @@ export function toScheduledMessage(
     id: row.id,
     sessionId: row.session_id,
     content: row.content,
-    options: readOptions(row.options),
+    options: readScheduledOptions(row.options),
     scheduledFor: row.scheduled_for,
     status: row.status,
     failureReason: row.failure_reason,

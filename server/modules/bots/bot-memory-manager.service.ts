@@ -1494,6 +1494,36 @@ export function createBotMemoryManager(options: {
     const nowBaseMs = Date.now();
     let opSeq = 0;
 
+    // A split, restore or hand-entered fact starts fresh; only an edit inherits old tags and importance.
+    const queueMarkdownUpsert = (
+      bullet: (typeof doc.bullets)[number],
+      kind: 'retain' | 'restore' | 'split' | 'supersede',
+      previous: BotMemoryInspectRecord | null = null,
+    ) => {
+      const recordId = randomUUID();
+      assignedIdByNormalizedBody.set(bullet.normalizedBody, recordId);
+      ledgerAppends.push({
+        opId: `md-sync:${doc.sha256.slice(0, 16)}:${kind}:${opSeq++}:${recordId}`,
+        recordId,
+        botId,
+        op: 'upsert',
+        tier: 'semantic',
+        category: bullet.category,
+        content: bullet.body.slice(0, MAX_MEMORY_CONTENT_CHARS),
+        importance: previous && previous.importance >= 1 && previous.importance <= 5
+          ? previous.importance as BotMemoryLedgerRecord['importance'] : 4,
+        tags: previous ? normalizeTags([...(previous.tags ?? []), 'workspace-md-sync']) : ['workspace-md-sync'],
+        sourceType: 'workspace_edit',
+        principal: 'workspace:md',
+        trustLevel: 'verified',
+        ...(previous ? { supersedesRecordId: previous.recordId } : {}),
+        recordedAtMs: nowBaseMs + opSeq,
+      });
+      linePatches.set(bullet.lineIndex, { body: bullet.body, recordId });
+      if (previous) supersededCount += 1;
+      else retainedCount += 1;
+    };
+
     for (const bullet of doc.bullets) {
       presentNormalizedBodies.add(bullet.normalizedBody);
 
@@ -1518,28 +1548,7 @@ export function createBotMemoryManager(options: {
             // The anchored record's text was edited in-place -> atomic supersede!
             claimedActiveIds.add(bullet.recordId);
             handledAnchorIds.add(bullet.recordId);
-            const newRecordId = randomUUID();
-            assignedIdByNormalizedBody.set(bullet.normalizedBody, newRecordId);
-            ledgerAppends.push({
-              opId: `md-sync:${doc.sha256.slice(0, 16)}:supersede:${opSeq++}:${newRecordId}`,
-              recordId: newRecordId,
-              botId,
-              op: 'upsert',
-              tier: 'semantic',
-              category: bullet.category,
-              content: bullet.body.slice(0, MAX_MEMORY_CONTENT_CHARS),
-              importance: (knownRecord.importance >= 1 && knownRecord.importance <= 5
-                ? knownRecord.importance
-                : 4) as 1 | 2 | 3 | 4 | 5,
-              tags: normalizeTags([...(knownRecord.tags ?? []), 'workspace-md-sync']),
-              sourceType: 'workspace_edit',
-              principal: 'workspace:md',
-              trustLevel: 'verified',
-              supersedesRecordId: bullet.recordId,
-              recordedAtMs: nowBaseMs + opSeq,
-            });
-            linePatches.set(bullet.lineIndex, { body: bullet.body, recordId: newRecordId });
-            supersededCount += 1;
+            queueMarkdownUpsert(bullet, 'supersede', knownRecord);
             continue;
           }
 
@@ -1547,49 +1556,13 @@ export function createBotMemoryManager(options: {
           if (normalizeMemoryFactBody(knownRecord.content) === bullet.normalizedBody) {
             continue;
           }
-          const splitRecordId = randomUUID();
-          assignedIdByNormalizedBody.set(bullet.normalizedBody, splitRecordId);
-          ledgerAppends.push({
-            opId: `md-sync:${doc.sha256.slice(0, 16)}:split:${opSeq++}:${splitRecordId}`,
-            recordId: splitRecordId,
-            botId,
-            op: 'upsert',
-            tier: 'semantic',
-            category: bullet.category,
-            content: bullet.body.slice(0, MAX_MEMORY_CONTENT_CHARS),
-            importance: 4,
-            tags: ['workspace-md-sync'],
-            sourceType: 'workspace_edit',
-            principal: 'workspace:md',
-            trustLevel: 'verified',
-            recordedAtMs: nowBaseMs + opSeq,
-          });
-          linePatches.set(bullet.lineIndex, { body: bullet.body, recordId: splitRecordId });
-          retainedCount += 1;
+          queueMarkdownUpsert(bullet, 'split');
           continue;
         }
 
         // Known invalidated record re-added to MEMORY.md after baseline (e.g. git restore / undo):
         if (storedSha !== null) {
-          const restoredRecordId = randomUUID();
-          assignedIdByNormalizedBody.set(bullet.normalizedBody, restoredRecordId);
-          ledgerAppends.push({
-            opId: `md-sync:${doc.sha256.slice(0, 16)}:restore:${opSeq++}:${restoredRecordId}`,
-            recordId: restoredRecordId,
-            botId,
-            op: 'upsert',
-            tier: 'semantic',
-            category: bullet.category,
-            content: bullet.body.slice(0, MAX_MEMORY_CONTENT_CHARS),
-            importance: 4,
-            tags: ['workspace-md-sync'],
-            sourceType: 'workspace_edit',
-            principal: 'workspace:md',
-            trustLevel: 'verified',
-            recordedAtMs: nowBaseMs + opSeq,
-          });
-          linePatches.set(bullet.lineIndex, { body: bullet.body, recordId: restoredRecordId });
-          retainedCount += 1;
+          queueMarkdownUpsert(bullet, 'restore');
         }
         continue;
       }
@@ -1610,25 +1583,7 @@ export function createBotMemoryManager(options: {
         continue;
       }
 
-      const freshRecordId = randomUUID();
-      assignedIdByNormalizedBody.set(bullet.normalizedBody, freshRecordId);
-      ledgerAppends.push({
-        opId: `md-sync:${doc.sha256.slice(0, 16)}:retain:${opSeq++}:${freshRecordId}`,
-        recordId: freshRecordId,
-        botId,
-        op: 'upsert',
-        tier: 'semantic',
-        category: bullet.category,
-        content: bullet.body.slice(0, MAX_MEMORY_CONTENT_CHARS),
-        importance: 4,
-        tags: ['workspace-md-sync'],
-        sourceType: 'workspace_edit',
-        principal: 'workspace:md',
-        trustLevel: 'verified',
-        recordedAtMs: nowBaseMs + opSeq,
-      });
-      linePatches.set(bullet.lineIndex, { body: bullet.body, recordId: freshRecordId });
-      retainedCount += 1;
+      queueMarkdownUpsert(bullet, 'retain');
     }
 
     // Distinguish user-deleted lines (was in `previouslyMirroredIds`), cold-archived entries

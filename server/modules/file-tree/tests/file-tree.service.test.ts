@@ -447,6 +447,20 @@ test('searchFiles ranks exact names, then name prefixes, then name substrings, t
   assert.equal(first?.size, 24);
 });
 
+test('ranked search caps equal-length peers only after preserving lexical ties and all higher-priority matches', async () => {
+  const files = ['zz/needle', 'b/needle', 'a/needle', 'e/needle', 'z-needle', 'needle/z', 'needle-target'];
+  const service = createFileTreeService(createDependencies(
+    createTreeFileSystem(fakeProjectRoot, {}, { overrides: { lstat: async () => createStats(false, 0o644) } }),
+    fakeProjectRoot, [], { fileIndexer: createStaticIndexer(files) },
+  ));
+  for (const limit of [1, 2, 3, 4, 5, 6, 7, 8]) {
+    const result = await service.searchFiles({ projectId: 'project-1', query: 'needle', limit, type: 'file' });
+    const ordered = ['a/needle', 'b/needle', 'e/needle', 'zz/needle', 'needle-target', 'z-needle', 'needle/z'];
+    assert.deepEqual(result.results.map(r => r.relativePath), ordered.slice(0, limit));
+    assert.equal(result.truncated, ordered.length > limit);
+  }
+});
+
 test('searchFiles requires every whitespace-separated token somewhere in the path', async () => {
   const fileSystem = createTreeFileSystem(fakeProjectRoot, {}, {
     overrides: { lstat: async () => createStats(false, 0o644) },

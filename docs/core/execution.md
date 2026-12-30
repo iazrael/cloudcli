@@ -68,3 +68,5 @@
 - **窄桥接与隔离 worker**：仅本次 Codex 运行配置 stdio MCP，宿主凭可信运行上下文登记任务，再由脱离宿主的独立 `app-server command/exec` worker 按原沙箱执行；敏感运行凭证只进 MCP 子进程环境并从命令环境排除。桥接入口 `/api/tasks/mcp/invoke` 挂在通用 API Key 中间件之前并自行鉴权；开关关闭时直接返回 `TASK_CONTINUATIONS_DISABLED`（409）。
 - **非抢断派发**：集中开关默认关闭（关闭后不领取新投递，仍保存结果并核对已发回合）。派发器（`task-continuation-dispatcher.service.ts`）领取事件时检查 `chatRunRegistry.isProcessing(sessionId)` 以及 Codex 驻留引擎完整活动状态；忙则释放租约退回 `pending`，空闲时通过一次性进程恢复原生线程并传入 `toolOutput: { name: "cloudcli_task_result", output }`（转录归一化为 `status_note`）。
 - **宿主任务卡片与停止**：`task-host-cards.service.ts` 仅对 `running`、无异常且 `worker.alive` 心跳新鲜（每 5s 刷 mtime，超 60s 视为已死）的任务绘制 `Bash` 卡；通过 `setCodexHostTaskSource` 与 `setTaskActivityListener` 接入 Codex 任务条，宿主任务不计入 `listBackgroundWork`（不阻塞续接派发与新消息）。停止向任务目录写入空文件 `stop`，worker 每 500ms 轮询并发 `command/exec/terminate`（重试 20 次失败则关连接）；宿主写入 `stop` 的 `cancelled` 结果在入库前取消续接通知。
+
+异步接续 REST 与调度 REST 从认证中间件读取同一种用户编号；用户标识缺失时仍为 `401 USER_REQUIRED`，不从请求体补齐，也不改变 MCP 或工作会话的鉴权方式。

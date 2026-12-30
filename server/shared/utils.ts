@@ -2475,6 +2475,37 @@ export function readJsonRecord(value: unknown): AnyRecord | null {
 }
 
 // ---------------------------
+//----------------- SCHEDULED WORK ------------
+
+/**
+ * Reads and validates the authenticated numeric user ID attached to an Express request by auth middleware.
+ *
+ * Consumed by the `scheduled-jobs`, `scheduled-messages`, and `task-continuations` route modules to
+ * enforce per-user ownership without trusting request-body user IDs. Coerces `request.user?.id` via
+ * `Number(...)` and requires an integer; throws `AppError` (`code: 'USER_REQUIRED'`, `statusCode: 401`)
+ * when the user is missing, non-numeric, or non-integer.
+ */
+export function requireAuthenticatedUserId(request: Request): number {
+  const id = Number((request as Request & { user?: { id?: number | string } }).user?.id);
+  if (!Number.isInteger(id)) {
+    throw new AppError('Authenticated user is required.', { code: 'USER_REQUIRED', statusCode: 401 });
+  }
+  return id;
+}
+
+/**
+ * Parses an optional JSON options string stored on persisted schedule rows into a plain object.
+ *
+ * Consumed by the `scheduled-jobs` and `scheduled-messages` services and dispatchers when hydrating
+ * row overrides. Delegates to `readJsonRecord` and falls back to `{}` whenever `raw` is not a string
+ * or does not parse into a plain JSON object (malformed JSON, `null`, arrays, or primitives) so
+ * legacy or corrupt optional fields do not block list reads or dispatch.
+ */
+export function readScheduledOptions(raw: string): Record<string, unknown> {
+  return typeof raw === 'string' ? readJsonRecord(raw) ?? {} : {};
+}
+
+// ---------------------------
 //----------------- AUTH AND CREDENTIAL UTILITIES ------------
 /**
  * Decodes a JWT token string without verification and extracts the user email.

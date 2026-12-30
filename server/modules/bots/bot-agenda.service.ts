@@ -830,13 +830,7 @@ export function getBotAgendaBoard(
   botId: string,
   options: { userId?: number | null; markRead?: boolean; now?: number } = {},
 ): BotAgendaBoardView {
-  const bot = botsDb.getById(botId);
-  if (!bot) {
-    throw new AppError(`Bot not found: ${botId}`, {
-      code: 'BOT_NOT_FOUND',
-      statusCode: 404,
-    });
-  }
+  const bot = botsDb.requireById(botId);
   const now = options.now ?? Date.now();
   const db = getConnection();
   const settings = ensureSettingsRow(botId, options.userId);
@@ -997,10 +991,7 @@ export function getBotAutomationSettings(
   botId: string,
   options: { userId?: number | null; now?: number } = {},
 ): BotAutomationSettingsView {
-  const bot = botsDb.getById(botId);
-  if (!bot) {
-    throw new AppError(`Bot not found: ${botId}`, { code: 'BOT_NOT_FOUND', statusCode: 404 });
-  }
+  const bot = botsDb.requireById(botId);
   const now = options.now ?? Date.now();
   const settings = ensureSettingsRow(botId, options.userId);
   const dreamFields = mapRowToDreamAutomationFields(settings);
@@ -1096,10 +1087,7 @@ export function updateBotAutomationSettings(
   const parsed = options.validated
     ? (rawInput as z.infer<typeof botAutomationSettingsUpdateSchema>)
     : botAutomationSettingsUpdateSchema.parse(rawInput);
-  const bot = botsDb.getById(botId);
-  if (!bot) {
-    throw new AppError(`Bot not found: ${botId}`, { code: 'BOT_NOT_FOUND', statusCode: 404 });
-  }
+  const bot = botsDb.requireById(botId);
   if (bot.status !== 'active') {
     throw new AppError('当前 Bot 已归档，无法修改自动化设置。', {
       code: 'BOT_INACTIVE',
@@ -1259,13 +1247,7 @@ export function updateBotAgendaSettings(
   now = Date.now(),
 ): BotAgendaBoardView {
   const parsed = botAgendaSettingsUpdateSchema.parse(rawInput);
-  const bot = botsDb.getById(botId);
-  if (!bot) {
-    throw new AppError(`Bot not found: ${botId}`, {
-      code: 'BOT_NOT_FOUND',
-      statusCode: 404,
-    });
-  }
+  const bot = botsDb.requireById(botId);
   if (bot.status !== 'active') {
     throw new AppError('当前 Bot 已归档，无法开启或修改自主复查。', {
       code: 'BOT_INACTIVE',
