@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 
 import { probeCliVersion } from '@/shared/utils.js';
+import type { CliVersionProbe } from '@/shared/types.js';
 
 /**
  * Extensions of the Codex npm package's launcher. A JS launcher has to run
@@ -40,6 +41,7 @@ let bundledSpec: CodexCliLaunchSpec | null | undefined;
  * afresh.
  */
 const overrideSpecs = new Map<string, CodexCliLaunchSpec | null>();
+const pendingOverrideSpecs = new Map<string, Promise<{ spec: CodexCliLaunchSpec | null; probe?: CliVersionProbe }>>();
 
 /**
  * Resolves the Codex CLI to run: `CODEX_CLI_PATH` when configured, otherwise
@@ -54,19 +56,37 @@ const overrideSpecs = new Map<string, CodexCliLaunchSpec | null>();
  * Primary consumer: `resolveCodexLauncher()` in `codex-app-server.client.ts`;
  * the auth and quota providers and the CLI status service call it too.
  */
-export function resolveCodexCliLaunchSpec(env: NodeJS.ProcessEnv = process.env): CodexCliLaunchSpec | null {
+export function resolveCodexCliLaunchSpec(env: NodeJS.ProcessEnv = process.env): CodexCliLaunchSpec | null | Promise<CodexCliLaunchSpec | null> {
+  const selected = resolveCodexSelection(env);
+  return selected instanceof Promise ? selected.then(result => result.spec) : selected.spec;
+}
+
+type CodexSelection = { spec: CodexCliLaunchSpec | null; probe?: CliVersionProbe };
+
+function resolveCodexSelection(env: NodeJS.ProcessEnv): CodexSelection | Promise<CodexSelection> {
   const configured = stripWrappingQuotes((env.CODEX_CLI_PATH ?? '').trim());
-  if (!configured) {
-    return resolveBundledSpec();
-  }
+  if (!configured) return { spec: resolveBundledSpec() };
 
   const normalized = normalizeOverrideConfiguredPath(configured, env);
-  if (overrideSpecs.has(normalized)) {
-    return overrideSpecs.get(normalized) ?? null;
+  if (overrideSpecs.has(normalized)) return { spec: overrideSpecs.get(normalized) ?? null };
+  let pending = pendingOverrideSpecs.get(normalized);
+  if (!pending) {
+    pending = resolveOverrideSpec(normalized).then(result => {
+      overrideSpecs.set(normalized, result.spec);
+      return result;
+    }).finally(() => pendingOverrideSpecs.delete(normalized));
+    pendingOverrideSpecs.set(normalized, pending);
   }
-  const spec = resolveOverrideSpec(normalized);
-  overrideSpecs.set(normalized, spec);
-  return spec;
+  return pending;
+}
+
+/** Auth status consumes the initial override verification instead of launching
+ * the exact same version command again; a later independent status still probes
+ * the selected executable to notice a changed or broken installation. */
+export async function probeCodexCliStatus(): Promise<CliVersionProbe> {
+  const { spec, probe } = await resolveCodexSelection(process.env);
+  if (!spec) return { installed: false, exitCode: null, version: null };
+  return probe ?? probeCliVersion(spec.command, [...spec.prefixArgs, '--version']);
 }
 
 /**
@@ -76,8 +96,8 @@ export function resolveCodexCliLaunchSpec(env: NodeJS.ProcessEnv = process.env):
  * Consumer: `provider-cli.service.ts`, which reports `external` instead of
  * `bundled` as the reason no update is offered.
  */
-export function isCodexCliOverrideActive(env: NodeJS.ProcessEnv = process.env): boolean {
-  return resolveCodexCliLaunchSpec(env)?.source === 'override';
+export async function isCodexCliOverrideActive(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  return (await resolveCodexCliLaunchSpec(env))?.source === 'override';
 }
 
 /**
@@ -91,28 +111,28 @@ export function isCodexScriptLauncher(candidate: string): boolean {
   return SCRIPT_EXTENSIONS.has(path.extname(candidate).toLowerCase());
 }
 
-function resolveOverrideSpec(configured: string): CodexCliLaunchSpec | null {
+async function resolveOverrideSpec(configured: string): Promise<{ spec: CodexCliLaunchSpec | null; probe?: CliVersionProbe }> {
   const spec = buildOverrideSpec(configured);
-  const probe = probeCliVersion(spec.command, [...spec.prefixArgs, '--version']);
+  const probe = await probeCliVersion(spec.command, [...spec.prefixArgs, '--version']);
 
   if (!probe.installed || probe.exitCode !== 0) {
     const reason = probe.installed ? `it exited with code ${probe.exitCode}` : 'it could not be started';
-    return fallbackToBundled(`${configured} was ignored because ${reason}`);
+    return { spec: fallbackToBundled(`${configured} was ignored because ${reason}`) };
   }
 
   if (!probe.version) {
     console.warn(`[Codex] Using ${configured} from CODEX_CLI_PATH without a version check: its --version output is not a version.`);
-    return spec;
+    return { spec, probe };
   }
 
   const bundledVersion = readBundledVersion();
   if (bundledVersion && isOlderVersion(probe.version, bundledVersion)) {
-    return fallbackToBundled(
+    return { spec: fallbackToBundled(
       `${configured} reports ${probe.version}, older than the bundled ${bundledVersion}`,
-    );
+    ) };
   }
 
-  return { ...spec, version: probe.version };
+  return { spec: { ...spec, version: probe.version }, probe };
 }
 
 function buildOverrideSpec(configured: string): CodexCliLaunchSpec {

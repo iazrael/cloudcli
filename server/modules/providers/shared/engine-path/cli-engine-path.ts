@@ -18,6 +18,8 @@ import { spawnSync as nodeSpawnSync } from 'node:child_process';
 import path from 'node:path';
 import { setImmediate as waitForImmediate } from 'node:timers/promises';
 
+import { runCliVersionProbe } from '@/shared/utils.js';
+
 import { DEFAULT_NEGATIVE_PROBE_TTL_MS } from '../installation/cli-installation-probe.js';
 
 /**
@@ -73,8 +75,7 @@ export type CliEnginePathResolverConfig = {
   versionProbe?: CliEngineVersionProbe;
   /**
    * Runs the probe asynchronously right after the first successful resolve so
-   * request paths never block on version detection. When omitted, the probe
-   * runs synchronously inside `getEngineVersion` on first demand.
+   * request paths never block on version detection. When omitted, callers explicitly await the first probe.
    */
   eagerVersionProbe?: boolean;
   /** Diagnostic-only expected version; a mismatch logs exactly one warning. */
@@ -95,10 +96,14 @@ export type CliEnginePathResolverConfig = {
 export type CliEnginePathResolver = {
   tryResolveEnginePath: () => string | null;
   getEngineVersion: () => string | null;
+  readEngineVersion: () => Promise<string | null>;
   /** Update runs need the eager probe result before comparing versions. */
   waitForVersionProbe: () => Promise<void>;
   clearEnginePathCache: () => void;
 };
+
+// Globally unique invalidation generations, shared only by that resolver.
+let nextProbeGeneration = 0;
 
 /**
  * Creates one provider's engine path resolver from its resolution data.
@@ -109,10 +114,11 @@ export type CliEnginePathResolver = {
  */
 export function createCliEnginePathResolver(
   config: CliEnginePathResolverConfig,
-  dependencies: { spawnSync?: typeof nodeSpawnSync; now?: () => number } = {},
+  dependencies: { spawnSync?: typeof nodeSpawnSync; probeVersion?: typeof runCliVersionProbe; now?: () => number } = {},
 ): CliEnginePathResolver {
   const spawnSync = dependencies.spawnSync ?? nodeSpawnSync;
   const now = dependencies.now ?? Date.now;
+  const probeVersion = dependencies.probeVersion ?? runCliVersionProbe;
 
   /** Resolved engine path, cached for the process lifetime once found. */
   let cachedEnginePath: string | null = null;
@@ -120,6 +126,7 @@ export function createCliEnginePathResolver(
   let negativeResolvedAt: number | null = null;
   let cachedVersion: string | null = null;
   let versionProbe: Promise<void> | undefined;
+  let generation = 0;
 
   function accept(candidate: string): string | null {
     const enginePath = config.toEnginePath ? config.toEnginePath(candidate) : candidate;
@@ -173,7 +180,7 @@ export function createCliEnginePathResolver(
     return null;
   }
 
-  function runVersionProbe(enginePath: string): void {
+  async function runVersionProbe(enginePath: string, revision: number): Promise<void> {
     const probe = config.versionProbe;
     if (!probe || cachedVersion) {
       return;
@@ -182,8 +189,9 @@ export function createCliEnginePathResolver(
     for (const buildInvocation of probe.invocations) {
       try {
         const { command, args } = buildInvocation(enginePath);
-        const result = spawnSync(command, args, { encoding: 'utf8', timeout: probe.timeoutMs, windowsHide: true });
-        if (result.status !== 0) {
+        const result = await probeVersion(command, args, probe.timeoutMs, true, revision);
+        if (generation !== revision || cachedEnginePath !== enginePath) return;
+        if (result.status !== 0 || result.failed) {
           continue;
         }
         const detected = probe.parse(`${result.stdout ?? ''}${result.stderr ?? ''}`);
@@ -209,13 +217,12 @@ export function createCliEnginePathResolver(
    * blocking the caller for up to one probe timeout per invocation.
    */
   function scheduleVersionProbe(enginePath: string): void {
-    if (!config.versionProbe || !config.eagerVersionProbe || versionProbe || cachedVersion) {
+    if (!config.versionProbe || versionProbe || cachedVersion) {
       return;
     }
-    versionProbe = waitForImmediate().then(() => {
-      if (cachedEnginePath === enginePath) {
-        runVersionProbe(enginePath);
-      }
+    const revision = generation;
+    versionProbe = waitForImmediate().then(async () => {
+      if (generation === revision && cachedEnginePath === enginePath) await runVersionProbe(enginePath, revision);
     });
   }
 
@@ -230,7 +237,7 @@ export function createCliEnginePathResolver(
     const resolved = resolveFromEnv() ?? resolveFromWhich() ?? resolveFromPlatformPaths();
     if (resolved) {
       cachedEnginePath = resolved;
-      scheduleVersionProbe(resolved);
+      if (config.eagerVersionProbe) scheduleVersionProbe(resolved);
       return resolved;
     }
 
@@ -243,15 +250,23 @@ export function createCliEnginePathResolver(
     if (!enginePath) {
       return null;
     }
-    // On-demand mode: probe synchronously once, exactly like the original
-    // per-provider implementations did. Eager mode returns the warmed cache.
-    if (!cachedVersion && config.versionProbe && !config.eagerVersionProbe) {
-      runVersionProbe(enginePath);
-    }
+    return cachedVersion;
+  }
+
+  async function readEngineVersion(): Promise<string | null> {
+    const enginePath = tryResolveEnginePath();
+    if (!enginePath) return null;
+    const revision = generation;
+    scheduleVersionProbe(enginePath);
+    await versionProbe;
+    if (revision !== generation) return null;
+    // The lazy variant retried failed/unparseable probes on the next demand.
+    if (!config.eagerVersionProbe && !cachedVersion) versionProbe = undefined;
     return cachedVersion;
   }
 
   function clearEnginePathCache(): void {
+    generation = ++nextProbeGeneration;
     cachedEnginePath = null;
     negativeResolvedAt = null;
     cachedVersion = null;
@@ -261,6 +276,7 @@ export function createCliEnginePathResolver(
   return {
     tryResolveEnginePath,
     getEngineVersion,
+    readEngineVersion,
     waitForVersionProbe: () => versionProbe ?? Promise.resolve(),
     clearEnginePathCache,
   };

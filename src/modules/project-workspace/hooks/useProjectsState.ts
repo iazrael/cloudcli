@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { NavigateFunction } from 'react-router-dom';
 
 import { api } from '@/shared/api';
@@ -23,6 +23,8 @@ import {
   mergeExpandedSessionPages,
   mergeSessionProviderLists,
   projectsHaveChanges,
+  removeSessionFromProject,
+  removeSessionIdsFromProject,
   serialize,
 } from '@/modules/project-workspace/utils/projectsMerge';
 import { readSelectedProvider } from '@/shared/selectedProvider';
@@ -84,100 +86,56 @@ type SessionDetailsApiPayload = {
 
 type ProjectSessionPage = Pick<Project, 'sessions' | 'sessionMeta'>;
 
-const removeSessionFromProject = (project: Project, sessionIdToDelete: string): Project => {
-  const sessions = project.sessions ?? [];
-  let changed = false;
-  const nextSessions = sessions.filter((session) => {
-    if (session.id !== sessionIdToDelete) return true;
-    changed = true;
-    return false;
-  }).map((session) => {
-    // Deleting a fork's ancestor also drops it from the descendants' context
-    // rows; an off-page ancestor deletes through this path alone.
-    const ancestors = session.forkAncestors;
-    if (!ancestors?.some((ancestor) => ancestor.id === sessionIdToDelete)) return session;
-    changed = true;
-    return { ...session, forkAncestors: ancestors.filter((ancestor) => ancestor.id !== sessionIdToDelete) };
-  });
-  if (!changed) return project;
-
-  const updatedProject: Project = { ...project, sessions: nextSessions };
-  const totalSessions = Math.max(0, Number(project.sessionMeta?.total ?? 0) - 1);
-  updatedProject.sessionMeta = {
-    ...project.sessionMeta,
-    total: totalSessions,
-    hasMore: countLoadedProjectSessions(updatedProject) < totalSessions,
-  };
-  return updatedProject;
-};
-
-// Drops every row matching one of the session's ids (app id or provider id).
-// Used when a `session_upserted` delta moves a session to a different project
-// (worktree reunification re-keys it server-side): the upsert writes the row
-// into the new project, and the stale copy under the old project must leave
-// instead of lingering until the next full refresh.
-const removeSessionAliasesFromProject = (project: Project, aliasIds: Set<string>): Project => {
-  const sessions = project.sessions ?? [];
-  const nextSessions = sessions.filter((session) => !aliasIds.has(String(session.id)));
-  if (nextSessions.length === sessions.length) {
-    return project;
-  }
-  const updatedProject: Project = { ...project, sessions: nextSessions };
-  const totalSessions = Math.max(0, Number(project.sessionMeta?.total ?? 0) - 1);
-  updatedProject.sessionMeta = {
-    ...project.sessionMeta,
-    total: totalSessions,
-    hasMore: countLoadedProjectSessions(updatedProject) < totalSessions,
-  };
-  return updatedProject;
-};
-
-// Writes a session's title onto the sidebar row that holds it. The row keeps
-// its message count, its activity time and its place in the list: only the
-// title changed, and a title that re-orders the sidebar would move the
-// session under the user's cursor for a change they cannot see.
-const applySessionTitleToProject = (
-  project: Project,
-  aliasIds: Set<string>,
-  summary: string,
+// Title-only WS frames preserve list order/activity; confirmed local renames
+// additionally update off-page ancestor context without reordering the list.
+const renameSessionInProject = (
+  project: Project, ids: ReadonlySet<string>, summary: string, includeAncestors = false,
 ): Project => {
-  const sessions = project.sessions ?? [];
   let changed = false;
-  const nextSessions = sessions.map((session) => {
-    if (!aliasIds.has(String(session.id)) || session.summary === summary) {
-      return session;
-    }
-    changed = true;
-    return { ...session, summary };
-  });
-  if (!changed) {
-    return project;
-  }
-  return { ...project, sessions: nextSessions };
-};
-
-// Writes a confirmed rename onto the matching sidebar row. Returns the same
-// project when it holds no such row, or the row already carries that title, so
-// the sidebar list does not re-render for projects the rename did not touch.
-const renameSessionInProject = (project: Project, sessionIdToRename: string, summary: string): Project => {
-  const sessions = project.sessions ?? [];
-  let changed = false;
-  const nextSessions = sessions.map((session) => {
+  const sessions = (project.sessions ?? []).map((session) => {
     let next = session;
-    if (session.id === sessionIdToRename && session.summary !== summary) {
-      next = { ...next, summary };
+    if (ids.has(String(session.id)) && session.summary !== summary) next = { ...next, summary };
+    if (includeAncestors && session.forkAncestors?.some((ancestor) => ids.has(ancestor.id) && ancestor.summary !== summary)) {
+      next = { ...next, forkAncestors: session.forkAncestors.map((ancestor) =>
+        ids.has(ancestor.id) ? { ...ancestor, summary } : ancestor) };
     }
-    // An off-page ancestor only appears inside the visible forks' context, so
-    // the rename must reach those rows too.
-    if (session.forkAncestors?.some((ancestor) => ancestor.id === sessionIdToRename && ancestor.summary !== summary)) {
-      next = { ...next, forkAncestors: session.forkAncestors.map((ancestor) => (
-        ancestor.id === sessionIdToRename ? { ...ancestor, summary } : ancestor
-      )) };
-    }
-    if (next !== session) changed = true;
+    changed ||= next !== session;
     return next;
   });
-  return changed ? { ...project, sessions: nextSessions } : project;
+  return changed ? { ...project, sessions } : project;
+};
+
+// A project's immutable page is indexed once; route/selection lookups do
+// not rescan every session when an unrelated project receives a delta.
+const projectSessionIndexes = new WeakMap<ProjectSession[], Map<string, ProjectSession>>();
+function findSession(projects: readonly Project[], id: string) {
+  for (const project of projects) {
+    const sessions = project.sessions;
+    if (!sessions?.length) continue;
+    let index = projectSessionIndexes.get(sessions);
+    if (!index) {
+      index = new Map();
+      for (const session of sessions) {
+        if (!index.has(session.id)) index.set(session.id, session);
+      }
+      projectSessionIndexes.set(sessions, index);
+    }
+    const session = index.get(id);
+    if (session) return { project, session };
+  }
+  return null;
+}
+
+type SessionIntent = {
+  id: string;
+  /** Explicit user selection has its own transient search/row hints. */
+  pick: object;
+  hint?: Partial<ProjectSession>;
+  hintRow?: ProjectSession;
+  /** A title-only server frame has extra metadata but may not change sidebar order. */
+  titleFrameMetadata?: Partial<ProjectSession>;
+  /** Only genuinely unloaded/archived sessions need a standalone descriptor. */
+  detached?: ProjectSession;
 };
 
 const DEFAULT_PROVIDER: LLMProvider = 'claude';
@@ -189,10 +147,61 @@ const getSessionProvider = (session: ProjectSession): LLMProvider => {
     : DEFAULT_PROVIDER;
 };
 
-const normalizeSessionProvider = (session: ProjectSession): ProjectSession => ({
-  ...session,
-  __provider: getSessionProvider(session),
+type WorkspaceCatalog = {
+  projects: Project[];
+  projectSelection: { id: string; detached?: Project } | null;
+  sessionIntent: SessionIntent | null;
+  // Memoized, read-only projections of this same immutable snapshot. Only
+  // deriveCatalog writes these; no event updates a separate selected row.
+  selectedProject: Project | null;
+  selectedSession: ProjectSession | null;
+};
+
+const projectMetadata = (project: Project): Project => ({
+  projectId: project.projectId, displayName: project.displayName, fullPath: project.fullPath,
+  path: project.path, isStarred: project.isStarred,
 });
+
+const workspaceSessionMetadata = (session: ProjectSession): ProjectSession => {
+  const { lastActivity: _activity, messageCount: _count, forkAncestors: _ancestors, ...metadata } = session;
+  return metadata;
+};
+
+/** Canonical pages and selection intent advance in one React state transaction.
+ * No projection cache or fallback is mutated during a speculative render.
+ */
+function deriveCatalog(previous: WorkspaceCatalog, next: WorkspaceCatalog): WorkspaceCatalog {
+  if (previous === next) return previous;
+  let { projectSelection, sessionIntent } = next;
+  const projectId = projectSelection?.id;
+  const knownProject = projectId ? next.projects.find((project) => project.projectId === projectId) : undefined;
+  const project = knownProject || (projectSelection && (
+    previous.selectedProject?.projectId === projectSelection.id ? previous.selectedProject : projectSelection.detached
+  ));
+  const selectedProject = project
+    ? previous.selectedProject?.projectId === project.projectId
+      ? mergeProjectSelectionMetadata(previous.selectedProject, project) : projectMetadata(project)
+    : null;
+  if (knownProject && projectSelection?.detached) projectSelection = { id: projectSelection.id };
+  const selectedRow = sessionIntent && findSession(next.projects, sessionIntent.id);
+  const row = selectedRow?.session ?? sessionIntent?.detached
+    ?? (previous.selectedSession?.id === sessionIntent?.id ? previous.selectedSession : null);
+  const incoming: ProjectSession | null = row && sessionIntent ? {
+    ...workspaceSessionMetadata(row),
+    ...(selectedRow ? { __projectId: row.__projectId ?? selectedRow.project.projectId, __provider: getSessionProvider(row) } : {}),
+    ...(sessionIntent.hintRow === selectedRow?.session ? sessionIntent.hint : {}),
+    ...sessionIntent.titleFrameMetadata,
+  } : null;
+  const selectedSession = incoming && previous.selectedSession?.id === incoming.id
+    && previous.sessionIntent?.pick === sessionIntent?.pick
+      ? mergeSessionSelectionMetadata(previous.selectedSession, incoming)
+      : incoming;
+  if (selectedRow && sessionIntent && (sessionIntent.detached || (sessionIntent.hintRow && sessionIntent.hintRow !== selectedRow.session))) {
+    const { detached: _detached, hintRow, hint, ...intent } = sessionIntent;
+    sessionIntent = { ...intent, ...(hintRow === selectedRow.session ? { hintRow, hint } : {}) };
+  }
+  return { ...next, projectSelection, sessionIntent, selectedProject, selectedSession };
+}
 
 const mergeProjectSessionPage = (
   existingProject: Project,
@@ -341,9 +350,25 @@ export function useProjectsState({
   isMobile,
   isSessionProcessing,
 }: UseProjectsStateArgs) {
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [selectedProject, setSelectedProject] = useState<Project | null>(null);
-  const [selectedSession, setSelectedSession] = useState<ProjectSession | null>(null);
+  // One immutable workspace catalog owns canonical pages and selection intent.
+  const [catalog, setCatalog] = useState<WorkspaceCatalog>(() => ({
+    projects: [], projectSelection: null, sessionIntent: null,
+    selectedProject: null, selectedSession: null,
+  }));
+  const { projects, selectedProject, selectedSession } = catalog;
+  // External event handlers see only the latest committed snapshot, never
+  // data prepared by an interrupted speculative React render.
+  const catalogRef = useRef(catalog);
+  useLayoutEffect(() => { catalogRef.current = catalog; }, [catalog]);
+  const updateCatalog = useCallback((patch: (previous: WorkspaceCatalog) => WorkspaceCatalog) => {
+    setCatalog((previous) => deriveCatalog(previous, patch(previous)));
+  }, []);
+  const setProjects = useCallback((patch: (previous: Project[]) => Project[]) => {
+    updateCatalog((previous) => {
+      const next = patch(previous.projects);
+      return next === previous.projects ? previous : { ...previous, projects: next };
+    });
+  }, [updateCatalog]);
   // The workspace remains mounted in Projects, Conversations and search views.
   // A conditional sidebar list cannot own the browser's title.
   const pageTitle = getPageTitle(selectedProject, selectedSession);
@@ -412,12 +437,76 @@ export function useProjectsState({
    * must read the latest values through refs instead of stale closures —
    * re-subscribing on every state change would risk missing events.
    */
-  const selectedSessionRef = useRef(selectedSession);
-  selectedSessionRef.current = selectedSession;
-  const selectedProjectRef = useRef(selectedProject);
-  selectedProjectRef.current = selectedProject;
-  const projectsRef = useRef(projects);
-  projectsRef.current = projects;
+  const selectProject = useCallback((project: Project | null) => {
+    updateCatalog((previous) => {
+      if (project?.projectId === previous.projectSelection?.id) return previous;
+      return { ...previous, projectSelection: project ? {
+        id: project.projectId,
+        ...(previous.projects.some((row) => row.projectId === project.projectId) ? {} : { detached: projectMetadata(project) }),
+      } : null };
+    });
+  }, [updateCatalog]);
+  const selectSession = useCallback((session: ProjectSession | null) => {
+    updateCatalog((previous) => {
+      if (!session) return previous.sessionIntent ? { ...previous, sessionIntent: null } : previous;
+      const loaded = findSession(previous.projects, session.id)?.session;
+      if (!loaded) return { ...previous, sessionIntent: { id: session.id, pick: {}, detached: workspaceSessionMetadata(session) } };
+      // A clicked search result can carry a one-shot locator/title hint
+      // different from a paginated row. Retain only those differences.
+      const hint = Object.fromEntries(Object.entries(session).filter(([key, value]) =>
+        key !== 'id' && key !== 'lastActivity' && key !== 'messageCount' && key !== 'forkAncestors'
+        && value !== loaded[key],
+      ));
+      return { ...previous, sessionIntent: {
+        id: session.id, pick: {}, ...(Object.keys(hint).length ? { hint, hintRow: loaded } : {}),
+      } };
+    });
+  }, [updateCatalog]);
+
+  // Only off-page descriptors and transient hints need reconciliation. All
+  // ordinary selected metadata is derived from an updated canonical page.
+  const reconcileSessionIntent = useCallback((ids: ReadonlySet<string>, metadata: Partial<ProjectSession>, canonicalId?: string, titleOnly = false) => {
+    updateCatalog((previous) => {
+      const current = previous.sessionIntent;
+      if (!current || !ids.has(current.id)) return previous;
+      if (!current.hint && !current.detached && !current.titleFrameMetadata && !titleOnly && (!canonicalId || canonicalId === current.id)) return previous;
+      const view = previous.selectedSession;
+      const changed = view && view.id === current.id && mergeSessionSelectionMetadata(view, metadata) !== view;
+      const apply = (intent: SessionIntent): WorkspaceCatalog => ({ ...previous, sessionIntent: intent });
+      if (canonicalId && canonicalId !== current.id) {
+        return apply({ id: canonicalId, pick: current.pick, detached: { ...view, ...workspaceSessionMetadata({ ...metadata, id: canonicalId }), id: canonicalId } });
+      }
+      if (current.detached && !findSession(previous.projects, current.id)) {
+        const detached = mergeSessionSelectionMetadata(current.detached, metadata);
+        return detached === current.detached ? previous : apply({ ...current, detached });
+      }
+      const titleFrameMetadata = { ...current.titleFrameMetadata };
+      if (titleOnly && view) {
+        if (!changed) return previous;
+        const projected = mergeSessionSelectionMetadata(view, metadata);
+        const loaded = findSession(previous.projects, current.id)?.session;
+        for (const [key, value] of Object.entries(projected)) {
+          if (key === 'id' || key === 'summary' || key === 'lastActivity' || key === 'messageCount'
+            || key === 'forkAncestors' || key.startsWith('__searchTarget') || !(key in metadata)) continue;
+          if (loaded && value !== loaded[key]) titleFrameMetadata[key] = value;
+          else delete titleFrameMetadata[key];
+        }
+      } else {
+        // A title rename or partial Bot-unbind does not invalidate unrelated
+        // workspace metadata observed from a title-only frame.
+        for (const key of Object.keys(titleFrameMetadata)) {
+          if (metadata[key] !== undefined) delete titleFrameMetadata[key];
+        }
+      }
+      if (!current.detached && !current.titleFrameMetadata && !Object.keys(titleFrameMetadata).length
+        && (!current.hint || !changed)) return previous;
+      return apply({
+        id: current.id, pick: current.pick,
+        ...(!changed && current.hint ? { hint: current.hint, hintRow: current.hintRow } : {}),
+        ...(Object.keys(titleFrameMetadata).length ? { titleFrameMetadata } : {}),
+      });
+    });
+  }, [updateCatalog]);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
 
@@ -435,7 +524,7 @@ export function useProjectsState({
    * triggers call refreshProjectsSilently (a rename, a service-worker
    * notification, the worktrees view), and the server re-synchronizes sessions
    * before responding, so an older response can land last. Applying it would
-   * revert the project list and — since the selected copy is derived from the
+   * revert the project list and — since the selected projection is derived from the
    * same payload — the workspace header and document title.
    */
   const projectsRequestIdRef = useRef(0);
@@ -449,7 +538,7 @@ export function useProjectsState({
       return;
     }
 
-    const viewedSessionId = selectedSessionRef.current?.id ?? sessionId ?? null;
+    const viewedSessionId = catalogRef.current.selectedSession?.id ?? sessionId ?? null;
     if (targetSessionId === viewedSessionId) {
       return;
     }
@@ -478,30 +567,6 @@ export function useProjectsState({
       const next = new Set(previous);
       next.delete(targetSessionId);
       return next;
-    });
-  }, []);
-
-  /**
-   * Merges workspace-visible metadata from a `session_upserted` delta onto the
-   * open session.
-   *
-   * The sidebar row and `selectedSession` are two copies of one session, and
-   * the workspace header and the document title read the second one — so a
-   * title or worktree change that reaches only the sidebar leaves the header
-   * stale. High-frequency sidebar fields (`lastActivity`, `messageCount`) are
-   * ignored so background activity does not churn the main content tree.
-   */
-  const mergeSelectedSessionFromUpsert = useCallback((event: SessionUpsertedEvent) => {
-    const aliasIds = getSessionAliasIds(event);
-    setSelectedSession((previousSession) => {
-      if (!previousSession || !aliasIds.has(String(previousSession.id))) {
-        return previousSession;
-      }
-      return mergeSessionSelectionMetadata(previousSession, {
-        ...event.session,
-        __provider: event.provider,
-        __projectId: event.project?.projectId,
-      });
     });
   }, []);
 
@@ -534,50 +599,14 @@ export function useProjectsState({
           : prevProjects;
       });
 
-      // `selectedProject` is a denormalized copy of one row of `projects`, so a
-      // refresh that only writes `projects` leaves the workspace header and the
-      // document title showing stale metadata — visible after a project rename,
-      // which reaches this path via paletteOps.refreshProjects. Re-merging here
-      // keeps the copy in step; mergeProjectSelectionMetadata returns the same
-      // object when nothing workspace-visible changed, so the main region does
-      // not re-render on unrelated refreshes.
-      setSelectedProject((previousProject) => {
-        if (!previousProject) {
-          return previousProject;
-        }
-
-        const refreshedProject = projectData.find(
-          (project) => project.projectId === previousProject.projectId,
-        );
-        return refreshedProject
-          ? mergeProjectSelectionMetadata(previousProject, refreshedProject)
-          : previousProject;
-      });
-
-      // Keep the open session's denormalized copy in step with refreshed
-      // payloads (for example after a websocket reconnect or manual refresh).
-      // Search across all returned projects so sessions re-keyed by worktree
-      // reunification still match, and delegate to mergeSessionSelectionMetadata
-      // so unrelated sidebar churn keeps the same object identity.
-      setSelectedSession((previousSession) => {
-        if (!previousSession) {
-          return previousSession;
-        }
-
-        for (const project of projectData) {
-          const refreshedSession = getProjectSessions(project).find(
-            (session) => session.id === previousSession.id,
-          );
-          if (refreshedSession) {
-            return mergeSessionSelectionMetadata(previousSession, {
-              ...refreshedSession,
-              __projectId: project.projectId,
-            });
-          }
-        }
-
-        return previousSession;
-      });
+      // A refresh can settle a clicked hint even when the page rows are otherwise identical.
+      const intent = catalogRef.current.sessionIntent;
+      if (intent?.hint || intent?.detached || intent?.titleFrameMetadata) {
+        const refreshed = findSession(projectData, intent.id);
+        if (refreshed) reconcileSessionIntent(new Set([intent.id]), {
+          ...refreshed.session, __projectId: refreshed.project.projectId,
+        });
+      }
     } catch (error) {
       console.error('Error fetching projects:', error);
     } finally {
@@ -595,7 +624,7 @@ export function useProjectsState({
         setIsLoadingProjects(false);
       }
     }
-  }, []);
+  }, [reconcileSessionIntent, setProjects]);
 
   const refreshProjectsSilently = useCallback(async () => {
     // Keep chat view stable while still syncing sidebar/session metadata in background.
@@ -664,12 +693,8 @@ export function useProjectsState({
       );
     });
 
-    setSelectedSession((previousSession) => (
-      previousSession?.id === newSessionId
-        ? { ...previousSession, ...optimisticSession }
-        : optimisticSession
-    ));
-  }, []);
+    selectSession(optimisticSession);
+  }, [selectSession, setProjects]);
 
   const openSettings = useCallback((tab = 'tools') => {
     setSettingsInitialTab(tab);
@@ -688,9 +713,9 @@ export function useProjectsState({
   // Auto-select the project when there is only one, so the user lands on the new session page
   useEffect(() => {
     if (!isLoadingProjects && projects.length === 1 && !selectedProject && !sessionId) {
-      setSelectedProject(projects[0]);
+      selectProject(projects[0]);
     }
-  }, [isLoadingProjects, projects, selectedProject, sessionId]);
+  }, [isLoadingProjects, projects, selectProject, selectedProject, sessionId]);
 
   // Realtime sidebar updates. The backend pushes per-session deltas
   // (`session_upserted`) instead of full project snapshots, so each event is
@@ -724,9 +749,9 @@ export function useProjectsState({
           clearSessionAttention(removedId);
         }
 
-        const currentSelectedSession = selectedSessionRef.current;
+        const currentSelectedSession = catalogRef.current.selectedSession;
         if (currentSelectedSession && removedIdSet.has(currentSelectedSession.id)) {
-          setSelectedSession(null);
+          selectSession(null);
           navigate('/');
         }
 
@@ -788,7 +813,7 @@ export function useProjectsState({
       const eventSessionId = typeof event.sessionId === 'string' && event.sessionId
         ? event.sessionId
         : null;
-      const viewedSessionId = selectedSessionRef.current?.id ?? sessionId ?? null;
+      const viewedSessionId = catalogRef.current.selectedSession?.id ?? sessionId ?? null;
 
       if (
         eventSessionId
@@ -815,12 +840,11 @@ export function useProjectsState({
         return;
       }
 
-      // Every delta carries the session's current workspace metadata, and the
-      // open session's own copy is what the workspace header and the document
-      // title read — so metadata is merged on both paths, not only when the
-      // provider id is merged into the app id.
+      // The page is authoritative. Reconcile only detached / explicit
+      // selection hints and title-only metadata intentionally not allowed to
+      // affect sidebar order.
       const summary = upsert.session.summary?.trim() ? upsert.session.summary : '';
-      mergeSelectedSessionFromUpsert(upsert);
+      reconcileSessionIntent(getSessionAliasIds(upsert), { ...upsert.session, __provider: upsert.provider, __projectId: upsert.project?.projectId }, upsert.metadataOnly ? undefined : upsert.sessionId, upsert.metadataOnly === true);
 
       if (upsert.metadataOnly) {
         // A name-only update: the sidebar row takes the title and nothing
@@ -831,7 +855,7 @@ export function useProjectsState({
           setProjects((previousProjects) => {
             let changed = false;
             const nextProjects = previousProjects.map((project) => {
-              const updatedProject = applySessionTitleToProject(project, aliasIds, summary);
+              const updatedProject = renameSessionInProject(project, aliasIds, summary);
               if (updatedProject !== project) {
                 changed = true;
               }
@@ -846,7 +870,7 @@ export function useProjectsState({
       // The transcript of the currently viewed session changed on disk while
       // no run is active here (e.g. edited from another client or the CLI):
       // signal the chat view to reload its messages.
-      const currentSelectedSession = selectedSessionRef.current;
+      const currentSelectedSession = catalogRef.current.selectedSession;
       if (
         currentSelectedSession
         && upsert.sessionId === currentSelectedSession.id
@@ -889,14 +913,14 @@ export function useProjectsState({
         const nextProjects = previousProjects.map((project) => {
           if (project.projectId === targetProjectId) {
             targetProjectSeen = true;
-            const updatedProject = upsertSessionIntoProject(project, upsert);
+            const updatedProject = upsertSessionIntoProject(mergeProjectSelectionMetadata(project, upsert.project ?? project), upsert);
             if (updatedProject !== project) {
               changed = true;
             }
             return updatedProject;
           }
 
-          const strippedProject = removeSessionAliasesFromProject(project, aliasIds);
+          const strippedProject = removeSessionIdsFromProject(project, aliasIds);
           if (strippedProject !== project) {
             changed = true;
           }
@@ -926,19 +950,6 @@ export function useProjectsState({
         return changed ? nextProjects : previousProjects;
       });
 
-      // Session-list changes belong to the sidebar's `projects` collection.
-      // Only propagate workspace metadata changes to the selected project so
-      // a background session upsert does not wake the main content tree.
-      setSelectedProject((previousProject) => {
-        if (!previousProject || !upsert.project) {
-          return previousProject;
-        }
-        if (previousProject.projectId !== upsert.project.projectId) {
-          return previousProject;
-        }
-        return mergeProjectSelectionMetadata(previousProject, upsert.project);
-      });
-
       const aliasedSelectedSessionId =
         typeof upsert.providerSessionId === 'string' && upsert.providerSessionId !== upsert.sessionId
           ? upsert.providerSessionId
@@ -947,31 +958,13 @@ export function useProjectsState({
         return;
       }
 
-      const normalizedSelectedSession: ProjectSession = {
-        ...upsert.session,
-        id: upsert.sessionId,
-        __provider: upsert.provider,
-        __projectId: upsert.project?.projectId ?? currentSelectedSession?.__projectId,
-      };
-
-      setSelectedSession((previousSession) => {
-        if (previousSession?.id !== aliasedSelectedSessionId) {
-          return previousSession;
-        }
-
-        return {
-          ...previousSession,
-          ...normalizedSelectedSession,
-        };
-      });
-
       if (sessionId === aliasedSelectedSessionId) {
         navigate(`/session/${upsert.sessionId}`);
       }
     };
 
     return subscribe(handleEvent);
-  }, [clearSessionAttention, isSessionProcessing, markSessionAttention, mergeSelectedSessionFromUpsert, navigate, refreshProjectsSilently, sessionId, subscribe]);
+  }, [clearSessionAttention, isSessionProcessing, markSessionAttention, navigate, reconcileSessionIntent, refreshProjectsSilently, selectSession, sessionId, setProjects, subscribe]);
 
   useEffect(() => {
     if (typeof window === 'undefined') {
@@ -1002,17 +995,14 @@ export function useProjectsState({
         });
         return changed ? nextProjects : previousProjects;
       });
-      setSelectedSession((previousSession) => (
-        previousSession?.botId === deletedBotId
-          ? { ...previousSession, botId: null }
-          : previousSession
-      ));
+      const selected = catalogRef.current.selectedSession;
+      if (selected?.botId === deletedBotId) reconcileSessionIntent(new Set([selected.id]), { botId: null });
     };
     window.addEventListener(BOTS_CHANGED_EVENT, handleBotsChanged);
     return () => {
       window.removeEventListener(BOTS_CHANGED_EVENT, handleBotsChanged);
     };
-  }, []);
+  }, [reconcileSessionIntent, setProjects]);
 
   useEffect(() => {
     return () => {
@@ -1032,27 +1022,18 @@ export function useProjectsState({
       return;
     }
 
-    // Project membership is resolved through `projectId` after the migration.
-    for (const project of projects) {
-      const match = project.sessions?.find((session) => session.id === sessionId);
-      if (match) {
-        const normalizedSession = normalizeSessionProvider({
-          ...match,
-          __projectId: match.__projectId ?? project.projectId,
-        });
-        const shouldUpdateProject = selectedProject?.projectId !== project.projectId;
-
-        if (shouldUpdateProject) {
-          setSelectedProject(project);
-        }
-        setSelectedSession((previousSession) => {
-          if (previousSession?.id !== sessionId) {
-            return normalizedSession;
-          }
-          return mergeSessionSelectionMetadata(previousSession, normalizedSession);
-        });
-        return;
+    const match = findSession(projects, sessionId);
+    if (match) {
+      if (selectedProject?.projectId !== match.project.projectId) selectProject(match.project);
+      const normalized = {
+        ...match.session, __provider: getSessionProvider(match.session),
+        __projectId: match.session.__projectId ?? match.project.projectId,
+      };
+      if (selectedSession?.id !== sessionId) selectSession(normalized);
+      else if (catalogRef.current.sessionIntent?.detached || (catalogRef.current.sessionIntent?.hint && !catalogRef.current.sessionIntent?.titleFrameMetadata)) {
+        reconcileSessionIntent(new Set([sessionId]), normalized);
       }
+      return;
     }
 
     if (selectedSession?.id === sessionId) {
@@ -1092,12 +1073,12 @@ export function useProjectsState({
         // behavior: host a placeholder under the currently selected project so
         // chat state stays alive (without a `selectedSession`, chat clears
         // `currentSessionId` and stops reading the session store).
-        const fallbackProject = selectedProjectRef.current;
-        if (!fallbackProject || selectedSessionRef.current?.id === sessionId) {
+        const fallbackProject = catalogRef.current.selectedProject;
+        if (!fallbackProject || catalogRef.current.selectedSession?.id === sessionId) {
           return;
         }
 
-        setSelectedSession({
+        selectSession({
           id: sessionId,
           __provider: readSelectedProvider(),
           __projectId: fallbackProject.projectId,
@@ -1115,29 +1096,12 @@ export function useProjectsState({
 
       const resolvedProjectId = details.project?.projectId;
       if (resolvedProjectId) {
-        setSelectedProject((previousProject) => {
-          if (previousProject?.projectId === resolvedProjectId) {
-            return previousProject;
-          }
-
-          const loadedProject = projectsRef.current.find(
-            (candidate) => candidate.projectId === resolvedProjectId,
-          );
-          if (loadedProject) {
-            return loadedProject;
-          }
-
-          // Owning project is not in the active project list (e.g. archived):
-          // synthesize a minimal entry so the chat view still gets its paths.
-          return {
-            projectId: resolvedProjectId,
-            path: details.project?.path ?? details.project?.fullPath ?? '',
-            fullPath: details.project?.fullPath ?? details.project?.path ?? '',
-            displayName: details.project?.displayName ?? '',
-            isStarred: Boolean(details.project?.isStarred),
-            sessions: [],
-            sessionMeta: { hasMore: false, total: 0 },
-          };
+        selectProject(catalogRef.current.projects.find((project) => project.projectId === resolvedProjectId) ?? {
+          projectId: resolvedProjectId,
+          path: details.project?.path ?? details.project?.fullPath ?? '',
+          fullPath: details.project?.fullPath ?? details.project?.path ?? '',
+          displayName: details.project?.displayName ?? '',
+          isStarred: Boolean(details.project?.isStarred),
         });
       }
 
@@ -1154,31 +1118,27 @@ export function useProjectsState({
         botId: details.botId ?? null,
       };
 
-      setSelectedSession((previousSession) =>
-        previousSession?.id === sessionId
-          ? { ...previousSession, ...resolvedSession }
-          : resolvedSession,
-      );
+      selectSession(resolvedSession);
     })();
-  }, [navigate, sessionId, projects, selectedProject, selectedSession?.id, selectedSession?.__provider]);
+  }, [navigate, sessionId, projects, reconcileSessionIntent, selectProject, selectSession, selectedProject, selectedSession?.id, selectedSession?.__provider]);
 
   const handleProjectSelect = useCallback(
     (project: Project) => {
-      setSelectedProject(project);
-      setSelectedSession(null);
+      selectProject(project);
+      selectSession(null);
       navigate('/');
 
       if (isMobile) {
         setSidebarOpen(false);
       }
     },
-    [isMobile, navigate],
+    [isMobile, navigate, selectProject, selectSession],
   );
 
   const handleSessionSelect = useCallback(
     (session: ProjectSession) => {
       clearSessionAttention(session.id);
-      setSelectedSession(session);
+      selectSession(session);
 
       if (activeTab === 'browser' || activeTab === 'scheduled' || activeTab === 'executions') {
         setActiveTab('chat');
@@ -1199,13 +1159,13 @@ export function useProjectsState({
 
       navigate(`/session/${session.id}`);
     },
-    [activeTab, clearSessionAttention, isMobile, navigate, selectedProject?.projectId],
+    [activeTab, clearSessionAttention, isMobile, navigate, selectSession, selectedProject?.projectId],
   );
 
   const handleNewSession = useCallback(
     (project: Project) => {
-      setSelectedProject(project);
-      setSelectedSession(null);
+      selectProject(project);
+      selectSession(null);
       setActiveTab('chat');
       setNewSessionTrigger((previous) => previous + 1);
       navigate('/');
@@ -1214,15 +1174,15 @@ export function useProjectsState({
         setSidebarOpen(false);
       }
     },
-    [isMobile, navigate],
+    [isMobile, navigate, selectProject, selectSession],
   );
 
   const handleSessionDelete = useCallback(
     (sessionIdToDelete: string) => {
       clearSessionAttention(sessionIdToDelete);
 
-      if (selectedSessionRef.current?.id === sessionIdToDelete) {
-        setSelectedSession(null);
+      if (catalogRef.current.selectedSession?.id === sessionIdToDelete) {
+        selectSession(null);
         navigate('/');
       }
 
@@ -1230,7 +1190,7 @@ export function useProjectsState({
         prevProjects.map((project) => removeSessionFromProject(project, sessionIdToDelete)),
       );
     },
-    [clearSessionAttention, navigate],
+    [clearSessionAttention, navigate, selectSession, setProjects],
   );
 
   const handleSidebarRefresh = useCallback(async () => {
@@ -1238,10 +1198,9 @@ export function useProjectsState({
   }, [refreshProjectsSilently]);
 
   /**
-   * Persists a new title for one session and writes it onto both local copies
-   * — the sidebar row in `projects` and the workspace header's `selectedSession`
-   * — the moment the backend confirms. The backend also broadcasts a
-   * `metadataOnly` `session_upserted` frame so other open tabs/clients stay in
+   * Persists a title on the authoritative page row; the workspace derives
+   * the same title, and off-page descriptors/hints are reconciled only if
+   * needed. The backend also broadcasts a name-only frame so other clients stay in
    * sync; patching locally avoids waiting on the socket round-trip and keeps
    * every session page the sidebar has loaded past the first. The sidebar's
    * Conversations list folds the new title in from `projects` itself.
@@ -1261,10 +1220,11 @@ export function useProjectsState({
       return false;
     }
 
+    const ids = new Set([sessionIdToRename]);
     setProjects((previousProjects) => {
       let changed = false;
       const nextProjects = previousProjects.map((project) => {
-        const renamedProject = renameSessionInProject(project, sessionIdToRename, trimmed);
+        const renamedProject = renameSessionInProject(project, ids, trimmed, true);
         if (renamedProject !== project) {
           changed = true;
         }
@@ -1273,15 +1233,10 @@ export function useProjectsState({
       return changed ? nextProjects : previousProjects;
     });
 
-    setSelectedSession((previousSession) => {
-      if (previousSession?.id !== sessionIdToRename) {
-        return previousSession;
-      }
-      return mergeSessionSelectionMetadata(previousSession, { summary: trimmed });
-    });
+    reconcileSessionIntent(ids, { summary: trimmed });
 
     return true;
-  }, []);
+  }, [reconcileSessionIntent, setProjects]);
 
   const loadMoreProjectSessions = useCallback(async (projectId: string) => {
     const project = projects.find((candidate) => candidate.projectId === projectId);
@@ -1323,7 +1278,7 @@ export function useProjectsState({
         return mergeProjectSessionPage(candidate, sessionsPage);
       }),
     );
-  }, [projects]);
+  }, [projects, setProjects]);
 
   // `projectId` is the DB identifier passed from the sidebar's delete flow
   // after the migration away from folder-derived project names.
@@ -1331,15 +1286,15 @@ export function useProjectsState({
   // as plugin UIs may hold a callback across an await and even outlive their own mount.
   const handleProjectDelete = useCallback(
     (projectId: string) => {
-      if (selectedProjectRef.current?.projectId === projectId) {
-        setSelectedProject(null);
-        setSelectedSession(null);
+      if (catalogRef.current.selectedProject?.projectId === projectId) {
+        selectProject(null);
+        selectSession(null);
         navigate('/');
       }
 
       setProjects((prevProjects) => prevProjects.filter((project) => project.projectId !== projectId));
     },
-    [navigate],
+    [navigate, selectProject, selectSession, setProjects],
   );
 
   const sidebarSharedProps = useMemo(

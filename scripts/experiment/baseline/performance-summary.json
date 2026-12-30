@@ -1,0 +1,490 @@
+{
+  "complete": true,
+  "runtimeContractDigests": [
+    "3f300747c594812733cff323d90d6219451a96908ba1b1eed913480f18d89f31"
+  ],
+  "coldProcesses": 30,
+  "warmSampleCount": 120,
+  "metrics": {
+    "cold-restore": {
+      "n": 30,
+      "p50": {
+        "value": 602.5690840000025,
+        "95CI": [
+          542.1338340000002,
+          1056.5452919999998
+        ]
+      },
+      "p95": {
+        "value": 2020.4858749999999,
+        "95CI": [
+          1523.408333,
+          4608.7295
+        ]
+      },
+      "p99": {
+        "value": 4608.7295,
+        "95CI": [
+          1591.516666,
+          4608.7295
+        ]
+      }
+    },
+    "warm-switch": {
+      "n": 120,
+      "p50": {
+        "value": 232.31650000000081,
+        "95CI": [
+          232.19924999999785,
+          232.34604200000103
+        ]
+      },
+      "p95": {
+        "value": 298.21050000000105,
+        "95CI": [
+          248.92466599999898,
+          332.2782920000009
+        ]
+      },
+      "p99": {
+        "value": 399.6812090000021,
+        "95CI": [
+          317.0476669999989,
+          433.5213330000006
+        ]
+      }
+    },
+    "history-scroll-compose": {
+      "n": 120,
+      "p50": {
+        "value": 151.42112500000076,
+        "95CI": [
+          151.21529200000077,
+          153.13066700000127
+        ]
+      },
+      "p95": {
+        "value": 187.4807499999988,
+        "95CI": [
+          168.68945899999744,
+          250.9181669999998
+        ]
+      },
+      "p99": {
+        "value": 384.88929199999984,
+        "95CI": [
+          208.15466600000036,
+          468.84970800000156
+        ]
+      }
+    },
+    "file-tree": {
+      "n": 120,
+      "p50": {
+        "value": 169.57995800000208,
+        "95CI": [
+          169.06087500000103,
+          171.11449999999968
+        ]
+      },
+      "p95": {
+        "value": 220.4530419999992,
+        "95CI": [
+          189.79754200000025,
+          234.794332999998
+        ]
+      },
+      "p99": {
+        "value": 270.1176250000062,
+        "95CI": [
+          220.4530419999992,
+          279.97720800000025
+        ]
+      }
+    },
+    "mobile-sidebar": {
+      "n": 120,
+      "p50": {
+        "value": 165.96104200000264,
+        "95CI": [
+          165.89983300000313,
+          166.0304580000011
+        ]
+      },
+      "p95": {
+        "value": 199.82487499999843,
+        "95CI": [
+          182.1825420000023,
+          233.1356670000023
+        ]
+      },
+      "p99": {
+        "value": 277.8317080000015,
+        "95CI": [
+          214.93995899999572,
+          666.359207999998
+        ]
+      }
+    },
+    "agent-turn": {
+      "n": 120,
+      "p50": {
+        "value": 1.9389159999999492,
+        "95CI": [
+          1.854249999999979,
+          2.010667000000012
+        ]
+      },
+      "p95": {
+        "value": 2.4744579999999132,
+        "95CI": [
+          2.2139170000000377,
+          3.1371259999999666
+        ]
+      },
+      "p99": {
+        "value": 4.900250000000028,
+        "95CI": [
+          2.27641600000004,
+          22.885499000000095
+        ]
+      }
+    }
+  },
+  "throughput": [
+    {
+      "maxQualified": 8.558674821184415,
+      "load": [
+        {
+          "clients": 1,
+          "planned": 30,
+          "successes": 30,
+          "errorRate": 0,
+          "p95": 365.79849999999897,
+          "operationsPerSecond": 4.26522341575996
+        },
+        {
+          "clients": 4,
+          "planned": 120,
+          "successes": 120,
+          "errorRate": 0,
+          "p95": 734.1279160000013,
+          "operationsPerSecond": 8.558674821184415
+        }
+      ]
+    },
+    {
+      "maxQualified": 9.714655177656706,
+      "load": [
+        {
+          "clients": 1,
+          "planned": 30,
+          "successes": 30,
+          "errorRate": 0,
+          "p95": 282.4078330000002,
+          "operationsPerSecond": 4.444917828193147
+        },
+        {
+          "clients": 4,
+          "planned": 120,
+          "successes": 120,
+          "errorRate": 0,
+          "p95": 485.9745409999996,
+          "operationsPerSecond": 9.714655177656706
+        }
+      ]
+    },
+    {
+      "maxQualified": 9.506715983698054,
+      "load": [
+        {
+          "clients": 1,
+          "planned": 30,
+          "successes": 30,
+          "errorRate": 0,
+          "p95": 232.9756669999997,
+          "operationsPerSecond": 4.663875405847056
+        },
+        {
+          "clients": 4,
+          "planned": 120,
+          "successes": 120,
+          "errorRate": 0,
+          "p95": 530.6772090000013,
+          "operationsPerSecond": 9.506715983698054
+        }
+      ]
+    },
+    {
+      "maxQualified": 7.122028424801715,
+      "load": [
+        {
+          "clients": 1,
+          "planned": 30,
+          "successes": 30,
+          "errorRate": 0,
+          "p95": 315.5132080000003,
+          "operationsPerSecond": 4.369664779224874
+        },
+        {
+          "clients": 4,
+          "planned": 120,
+          "successes": 120,
+          "errorRate": 0,
+          "p95": 1021.4726249999985,
+          "operationsPerSecond": 7.122028424801715
+        }
+      ]
+    },
+    {
+      "maxQualified": 8.682535856450478,
+      "load": [
+        {
+          "clients": 1,
+          "planned": 30,
+          "successes": 30,
+          "errorRate": 0,
+          "p95": 233.17075000000023,
+          "operationsPerSecond": 4.675150237819056
+        },
+        {
+          "clients": 4,
+          "planned": 120,
+          "successes": 120,
+          "errorRate": 0,
+          "p95": 766.4340830000001,
+          "operationsPerSecond": 8.682535856450478
+        }
+      ]
+    },
+    {
+      "maxQualified": 10.761510810572494,
+      "load": [
+        {
+          "clients": 1,
+          "planned": 30,
+          "successes": 30,
+          "errorRate": 0,
+          "p95": 367.55579099999886,
+          "operationsPerSecond": 4.295085831048858
+        },
+        {
+          "clients": 4,
+          "planned": 120,
+          "successes": 120,
+          "errorRate": 0,
+          "p95": 465.1392909999995,
+          "operationsPerSecond": 10.761510810572494
+        }
+      ]
+    },
+    {
+      "maxQualified": 9.740891112088436,
+      "load": [
+        {
+          "clients": 1,
+          "planned": 30,
+          "successes": 30,
+          "errorRate": 0,
+          "p95": 217.6750830000001,
+          "operationsPerSecond": 4.787365026133541
+        },
+        {
+          "clients": 4,
+          "planned": 120,
+          "successes": 120,
+          "errorRate": 0,
+          "p95": 654.9587090000023,
+          "operationsPerSecond": 9.740891112088436
+        }
+      ]
+    },
+    {
+      "maxQualified": 6.728801132945607,
+      "load": [
+        {
+          "clients": 1,
+          "planned": 30,
+          "successes": 30,
+          "errorRate": 0,
+          "p95": 266.997292,
+          "operationsPerSecond": 4.5903191192192745
+        },
+        {
+          "clients": 4,
+          "planned": 120,
+          "successes": 120,
+          "errorRate": 0,
+          "p95": 699.1947910000017,
+          "operationsPerSecond": 6.728801132945607
+        }
+      ]
+    },
+    {
+      "maxQualified": 10.055025673848139,
+      "load": [
+        {
+          "clients": 1,
+          "planned": 30,
+          "successes": 30,
+          "errorRate": 0,
+          "p95": 316.8003749999989,
+          "operationsPerSecond": 4.454178308775221
+        },
+        {
+          "clients": 4,
+          "planned": 120,
+          "successes": 120,
+          "errorRate": 0,
+          "p95": 470.5583749999969,
+          "operationsPerSecond": 10.055025673848139
+        }
+      ]
+    },
+    {
+      "maxQualified": 9.765133915802057,
+      "load": [
+        {
+          "clients": 1,
+          "planned": 30,
+          "successes": 30,
+          "errorRate": 0,
+          "p95": 249.98970800000097,
+          "operationsPerSecond": 4.5571498200381075
+        },
+        {
+          "clients": 4,
+          "planned": 120,
+          "successes": 120,
+          "errorRate": 0,
+          "p95": 526.2133749999994,
+          "operationsPerSecond": 9.765133915802057
+        }
+      ]
+    }
+  ],
+  "coldServerStartup": {
+    "n": 30,
+    "p50": {
+      "value": 876.3379999999997,
+      "95CI": [
+        863.8312920000001,
+        897.869875000004
+      ]
+    },
+    "p95": {
+      "value": 1146.4133749999999,
+      "95CI": [
+        947.0090419999979,
+        1406.508667
+      ]
+    },
+    "p99": {
+      "value": 1406.508667,
+      "95CI": [
+        952.601833,
+        1406.508667
+      ]
+    }
+  },
+  "resourceMedian": {
+    "userCPUTime": 4628887.0,
+    "systemCPUTime": 595452.0,
+    "maxRSS": 269880.0
+  },
+  "attribution": {
+    "cold-restore": {
+      "medianNetworkSumMs": 3621.704499993939,
+      "networkSumToElapsedUpperBoundMedian": 1.0,
+      "medianRendererTaskMs": 297.2475,
+      "medianRendererScriptMs": 175.14249999999998,
+      "medianRendererLayoutMs": 42.450500000000005,
+      "medianRequestCount": 74.0,
+      "medianEncodedTransferBytes": 1455271.0,
+      "medianDOM": 1457.0,
+      "medianJSHeap": 19238618.0,
+      "note": "Network sum counts overlapping requests multiple times; upper bound on elapsed network-only elimination, no causal decomposition."
+    },
+    "warm-switch": {
+      "medianNetworkSumMs": 78.23699995788047,
+      "networkSumToElapsedUpperBoundMedian": 0.3362808893006115,
+      "medianRendererTaskMs": 109.1735,
+      "medianRendererScriptMs": 51.40199999999999,
+      "medianRendererLayoutMs": 10.142999999999995,
+      "medianRequestCount": 16.0,
+      "medianEncodedTransferBytes": 10439.0,
+      "medianDOM": 1332.0,
+      "medianJSHeap": 84429650.0,
+      "note": "Network sum counts overlapping requests multiple times; upper bound on elapsed network-only elimination, no causal decomposition."
+    },
+    "history-scroll-compose": {
+      "medianNetworkSumMs": 4.989500004739966,
+      "networkSumToElapsedUpperBoundMedian": 0.032447030184460685,
+      "medianRendererTaskMs": 55.87849999999999,
+      "medianRendererScriptMs": 25.883500000000005,
+      "medianRendererLayoutMs": 5.6705000000000005,
+      "medianRequestCount": 1.0,
+      "medianEncodedTransferBytes": 1282.0,
+      "medianDOM": 1591.0,
+      "medianJSHeap": 89098526.0,
+      "note": "Network sum counts overlapping requests multiple times; upper bound on elapsed network-only elimination, no causal decomposition."
+    },
+    "file-tree": {
+      "medianNetworkSumMs": 16.859499999554828,
+      "networkSumToElapsedUpperBoundMedian": 0.09954934160299082,
+      "medianRendererTaskMs": 100.23550000000003,
+      "medianRendererScriptMs": 45.086,
+      "medianRendererLayoutMs": 6.4285,
+      "medianRequestCount": 3.0,
+      "medianEncodedTransferBytes": 3784.0,
+      "medianDOM": 7943.0,
+      "medianJSHeap": 98596402.0,
+      "note": "Network sum counts overlapping requests multiple times; upper bound on elapsed network-only elimination, no causal decomposition."
+    },
+    "mobile-sidebar": {
+      "medianNetworkSumMs": 41.0950000223238,
+      "networkSumToElapsedUpperBoundMedian": 0.24714606784878332,
+      "medianRendererTaskMs": 74.3205,
+      "medianRendererScriptMs": 29.9375,
+      "medianRendererLayoutMs": 7.717499999999999,
+      "medianRequestCount": 10.0,
+      "medianEncodedTransferBytes": 7064.0,
+      "medianDOM": 1227.0,
+      "medianJSHeap": 84036126.0,
+      "note": "Network sum counts overlapping requests multiple times; upper bound on elapsed network-only elimination, no causal decomposition."
+    }
+  },
+  "rawSHA256": {
+    "base-0-browser.json": "b6f5ef7406bdbdab32c63e198c795e6227fe48e0d9f5bd85660ffe50d1b848f2",
+    "base-0-runtime.json": "f0e3da9d16ec842e49d88fd0bcd6c5fa626b38e67ec48f37a80d39bd4a78b650",
+    "base-1-browser.json": "1b2b8248a374324782190944e48c55bd94edeb348f279f3fcbfb5ed54ad59236",
+    "base-1-runtime.json": "d711e6f636228d246a600ec6c6e1fa35b27e48132a575a454c7e56abe4a6e011",
+    "base-2-browser.json": "41d5a1f56a0d5563f820756fecbe64fc91e6f52a3edc2500bce7c5dc6dc8920b",
+    "base-2-runtime.json": "f92b8f57599a29e726b268eed13f331234791433765c246ece537d1ea5bcab61",
+    "base-3-browser.json": "c67dcf38041437b33bfdd1a7ff458c08510d9f87bdfd7504050f7e255fa862fa",
+    "base-3-runtime.json": "7297c5831281b5beccab0e16467713acc232d7ebf6a0b13c10dc7d168acf0a52",
+    "base-4-browser.json": "2a10b05d72d612f69ad1c60f49bbf8f5affa2898b35a399433d8e58dd3f8205b",
+    "base-4-runtime.json": "a3cd10e6731217783193520d24b9a26c9bbc935bd3bd984a18b172b1a76b1aaf",
+    "base-5-browser.json": "80094230498332b96374aded2e98274ba009c2c04012e55437ed5360cb9d0a7f",
+    "base-5-runtime.json": "e916747da7ebc4406df94dc973a2cac57cab74210d21700760a61d6adf853887",
+    "base-6-browser.json": "d80d7a7f1afd6391ba4ff82d0360f49c19fa069205c1c0b02b1561c99f26e6f4",
+    "base-6-runtime.json": "99d0d355b462216da81c5e26212cb5de74f14fcd0ec70bde5384233e6f445d2b",
+    "base-7-browser.json": "aecea45c068f08d87aa004b96542993b991906750b2c0fa506bfee87cb63d1a2",
+    "base-7-runtime.json": "4070c3b88bb6e653d5635e78142a3d524e5fd453c0350cd81e2670960caa3cdd",
+    "base-8-browser.json": "50ab6bf809e8cd1ab1b400c2662f738d5163919f92b8eaa442ca19c972ff716b",
+    "base-8-runtime.json": "8e940fa00a8024f2105ad4c105c3f513cf303f58425f2bcfb2861a6dda889449",
+    "base-9-browser.json": "33c8e19adb001020fd0c76fb85887cbd2bf6ed10367f8e82362f7aa3eaeba3f0",
+    "base-9-runtime.json": "13038ddfed897e9d080efcf305e277692cf00d802172456795458bc26bd594e3",
+    "base-throughput-0-browser.json": "112080c2c2a514af62933c5b0d65c3571275320100117df4704e7cb91bce17fb",
+    "base-throughput-1-browser.json": "c2e27460bc6519b319277d78cc208272c67bdd174e3fe852edc2ebf1998f7837",
+    "base-throughput-2-browser.json": "072883d84be254f33be7abec4d5de79419c4dfc8b7c37ea0b1d6c618f3a0ca9d",
+    "base-throughput-3-browser.json": "c6b4ec69abc9579e1febd037a67480625e3e0af019bc6505ede218bb0e2ee79e",
+    "base-throughput-4-browser.json": "9470d4d4c45028f72c9896cc64f4933267aed70c291566ed2474fb1af6b0ded4",
+    "base-throughput-5-browser.json": "676b8fc6b98a375022393a6cdf071516a96c8ccab3a0ffa4117b44a0f84f41bf",
+    "base-throughput-6-browser.json": "6b3f928d26c1f71c3b8b1e0980b21cd9aa8724293e8048442b0d9cac3b0c082b",
+    "base-throughput-7-browser.json": "71b715028adb146d3fbed8aad8b3c9fc8e3b477b0a219a7774006d350e48b2f3",
+    "base-throughput-8-browser.json": "09105a5f92ca93721dcb09e0c75e1b0ec42a2915d12259a84c5ed832cf0841da",
+    "base-throughput-9-browser.json": "e21421c2bb08633412a1f8d9bd94dac7f7475ff80fd2046eea3b89310422739d"
+  },
+  "notice": "Baseline only: no candidate; no performance acceptance verdict. Bootstrap samples entire independent measurement blocks. P99 cold exploratory."
+}

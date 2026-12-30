@@ -8,9 +8,9 @@ import { StandaloneShell } from '@/modules/standalone-shell';
 import { GitPanel } from '@/modules/git-panel';
 import { PluginTabContent } from '@/modules/plugins';
 import { BrowserUsePanel, useBrowserUseEnabled } from '@/modules/browser-use';
-import { ExecutionsPanel, useExecutionEnabled } from '@/modules/executions';
-import { ScheduledJobsPanel, useScheduledJobsEnabled } from '@/modules/scheduled-jobs';
-import { usePendingScheduledMessages } from '@/shared/hooks/usePendingScheduledMessages';
+import { ExecutionsPanel } from '@/modules/executions';
+import { ScheduledJobsPanel } from '@/modules/scheduled-jobs';
+import { useWorkspaceTaskSources } from '@/shared/context/WorkspaceTaskSourcesContext';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import type { AppTab, DirectoryRevealRequest, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions, SettingsMainTab } from '@/shared/types';
 import { hardReloadPage } from '@/shared/utils';
@@ -19,12 +19,33 @@ import {
   useProcessingSessions,
   useSessionProtectionActions,
 } from '@/shared/context/SessionProtectionContext';
+import { useOptionalProjectActions } from '@/modules/project-workspace/context/ProjectsStateContext';
 import { useFileOpenResolver } from '@/modules/project-workspace/hooks/useFileOpenResolver';
 import { useLargeFileOpenGuard } from '@/modules/project-workspace/hooks/useLargeFileOpenGuard';
 import { EditorSidebar, useEditorSidebar } from '@/modules/code-editor';
 import WorkspaceHeader from '@/modules/project-workspace/WorkspaceHeader';
 import WorkspaceStateView from '@/modules/project-workspace/WorkspaceStateView';
 import WorkspaceErrorBoundary from '@/modules/project-workspace/WorkspaceErrorBoundary';
+
+// Only the mounted scheduled panel subscribes to paginated project rows.
+// Chat/header keep a metadata-only selection and do not wake on session churn.
+function WorkspaceScheduledPanel({ project, onNavigateToSession }: {
+  project: Project;
+  onNavigateToSession: WorkspaceMainProps['onNavigateToSession'];
+}) {
+  const actions = useOptionalProjectActions();
+  const page = actions?.projects.find((row) => row.projectId === project.projectId) ?? project;
+  return (
+    <ScheduledJobsPanel
+      projectId={project.projectId}
+      projectPath={project.fullPath}
+      sessions={page.sessions}
+      hasMoreSessions={page.sessionMeta?.hasMore}
+      onNavigateToSession={onNavigateToSession}
+      onNavigateToMessageSession={(message) => onNavigateToSession(message.sessionId)}
+    />
+  );
+}
 
 type WorkspaceMainProps = {
   selectedProject: Project | null;
@@ -91,9 +112,7 @@ function WorkspaceMain({
   const { markSessionProcessing, markSessionIdle } = useSessionProtectionActions();
 
   const browserUseEnabled = useBrowserUseEnabled();
-  const executionEnabled = useExecutionEnabled();
-  const scheduledJobsEnabled = useScheduledJobsEnabled();
-  const scheduledMessagesFeed = usePendingScheduledMessages();
+  const { executionEnabled, scheduledEnabled: scheduledJobsEnabled, pendingMessages: scheduledMessagesFeed } = useWorkspaceTaskSources();
   const openScheduledTasks = useCallback(() => setActiveTab('scheduled'), [setActiveTab]);
   // Waiting delayed messages bound to this workspace's conversations; they are
   // not gated by the scheduled-jobs switch, so the pill badge counts them even
@@ -332,14 +351,7 @@ function WorkspaceMain({
 
           {scheduledJobsEnabled && activeTab === 'scheduled' && (
             <div className="h-full overflow-hidden">
-              <ScheduledJobsPanel
-                projectId={selectedProject.projectId}
-                projectPath={selectedProject.fullPath}
-                sessions={selectedProject.sessions}
-                hasMoreSessions={selectedProject.sessionMeta?.hasMore}
-                onNavigateToSession={onNavigateToSession}
-                onNavigateToMessageSession={(message) => onNavigateToSession(message.sessionId)}
-              />
+              <WorkspaceScheduledPanel project={selectedProject} onNavigateToSession={onNavigateToSession} />
             </div>
           )}
 

@@ -148,7 +148,7 @@ flowchart TD
 
 新页面没有已确认代次且游标为 0 时，通过订阅的 `replayScope=current_run` 声明支持当前轮回放。服务端在运行中的会话上仅回放本轮开始后的事件，并在确认帧的 `replayAfterSeq` 声明起点；已完成轮次由 REST 分页历史承载，避免最近一页历史之外的旧回答、错误被当作新输出追加。客户端仅在首次建立代次时接受该基线，本轮缓冲存在缺口仍进入历史恢复。已有代次的重连继续按原游标跨轮补发；未声明能力的旧页面保留原协议路径。
 
-`chat.subscribe` 携带已确认代次和连续应用游标。`chat_subscribed.lastSeq` 是服务端产生进度，不能当作页面应用进度；`replayFromSeq` 声明完整重放窗口下界。缺口超出窗口、缓存超限或服务端重启时，Store 关闭旧流段，保留可见输出，使用确认中的后台任务和权限快照对账，并通过历史刷新建立恢复基线。历史失败不推进基线。完成态不补事件，确认声明需要历史对账的位置。共享预算以 `shared/protocol/frames.ts` 的 `CHAT_REPLAY_LIMITS` 为准。
+`chat.subscribe` 携带已确认代次和连续应用游标。`chat_subscribed.lastSeq` 是服务端产生进度，不能当作页面应用进度；`replayFromSeq` 声明完整重放窗口下界。缺口超出窗口、缓存超限或服务端重启时，Store 关闭旧流段，保留可见输出，使用确认中的后台任务和权限快照对账，并通过历史刷新建立恢复基线。历史失败不推进基线。完成态不补事件，确认声明需要历史对账的位置。共享预算以 `shared/protocol/frames.ts` 的 `CHAT_REPLAY_LIMITS` 为准。装饰后的事件只编码一次，实时多端发送直接使用这一份 wire 字节串，同时按其 UTF-8 字节数核算 replay 预算；重放仍保存原事件对象，不额外缓存一份字符串。
 
 运行中会话的非过期确认帧开启一段**回放积压**（`lastSeq` 即其末帧）：积压内的事件照常逐帧应用到时间线，只把对视图的通知推迟到末帧，或 3 秒内末帧未到时放弃等待，再统一通知一次——长回合在新页面上回放几千帧时，逐帧通知等于逐帧重渲染转录。过期确认不开积压，由历史恢复接管；新的确认帧或恢复完成会先结束上一段积压。
 
@@ -360,5 +360,9 @@ Codex 优先按旧段的 JSONL 路径读取，路径缺失时按线程 ID 查找
 ## 内置终端链路（`/shell`）
 
 - **三级启动契约**：`shell-websocket.service.ts` 区分 `mode: 'interactive' | 'command' | 'agent'`（未携带 `mode` 的旧调用按 `isPlainShell` / `initialCommand` / `provider` 兼容归一化）。`interactive` 直接 spawn 本机可信交互式 Shell（POSIX 校验 `SHELL` 可执行常规文件后按 `/bin/zsh` → `/bin/bash` → `/bin/sh` 回退传 `['-i']`；Windows 探测 `pwsh.exe` 回退 `powershell.exe` 传 `['-NoLogo']`），以 PTY `cwd` 进入项目目录，不走 `-c`/`-Command` 包装、不拼接 `cd`、也不改写 `OPEN_URL:` 输出；`command` 与 `agent` 保留登录每次新建、`auth_url` 提取、Codex CLI 路径解析及 `--resume` 回退链。
+- **冷启动版本探测**：Codex 覆盖路径首次版本验证异步进行，缓存命中/内置路径无需等待。新终端启动期间的输入与尺寸按序有限暂存（最多 1024 条、输入 1 MiB，超限明确报错），只交给当前 init 代际的 PTY；新 init、连接关闭、目录或会话归属失效时弃置待发队列，不串到其他终端。等待完成后再次确认目录实际路径与退役会话状态。
 - **服务端派生身份与重连复核**：`websocket-server.service.ts` 将 `AuthenticatedWebSocketRequest` 传入 `handleShellConnection`。无论新建或重连，服务端均先对目录做 `fs.statSync` + `fs.realpathSync` 校验（仅 `command` 模式允许缺失或空 `projectPath` 回退 `process.cwd()`；区分目录缺失 `ENOENT`/`ENOTDIR`/`ELOOP` 与权限异常 `EACCES`/`EPERM` 或临时 I/O 故障——仅在确认底层真实目录也已缺失时回收当前认证主体名下的残留 PTY，若仅历史软链别名被删而真实目录仍存在则仅剔除失效别名；临时文件系统或权限错误保留存活 PTY 并记录日志告警），再按 `principalKey::realCwd::mode`（`command` 附完整命令 SHA-256，`agent` 附 `provider::sessionId`）生成无歧义 PTY 键——同项目切换聊天会话或断网普通重连均复用同一 `interactive` PTY（保持存活子进程 PID 与手动 `cd` 后的内核工作目录，并在重连时按新客户端携带的校验后 `cols/rows` 立即同步 PTY 尺寸），跨用户、跨工作树与跨模式严格隔离。
 - **连接所有权与退出帧**：`input` 与 `resize`（行列钳制 `1..500`）仅放行当前持有 `session.ws === ws` 的活跃连接，阻止已被重连顶替的旧 socket 串写；进程退出时除输出提示行外额外下发结构化 `{ type: 'exit', exitCode, signal }` 帧并移出存活表。
+
+
+入口的内部命令以同一可信运行策略传递：普通聊天、编辑、语音及后台投递不再将后台策略拼成客户端请求或透传后删除；只有引擎消费的字段进入运行选项。输入接受、持久化、前台终态及后台活动的判据保持独立。

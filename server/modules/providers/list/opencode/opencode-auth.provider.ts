@@ -11,9 +11,7 @@ import {
   readOpenCodeConfigs,
   type OpenCodeCredential } from '@/modules/providers/list/opencode/opencode-config.js';
 import { getOpenCodeDatabasePath } from '@/modules/providers/list/opencode/opencode-data-root.js';
-import { tryResolveOpenCodeEnginePath } from '@/modules/providers/list/opencode/opencode-engine-path.js';
 import { fetchOpenCodeQuota } from '@/modules/providers/list/opencode/opencode-quota.provider.js';
-import { createCliInstallationProbe } from '@/modules/providers/shared/installation/cli-installation-probe.js';
 import type { IProviderAuth } from '@/shared/interfaces.js';
 import type { CliVersionProbe, ProviderAuthStatus, ProviderQuotaData } from '@/shared/types.js';
 import { probeCliVersion, readObjectRecord, readOptionalString } from '@/shared/utils.js';
@@ -51,20 +49,14 @@ const OPENCODE_ENV_CREDENTIAL_KEYS = [
   'OPENROUTER_API_KEY',
 ];
 
-// The override is read per probe (tests swap it between cases); otherwise the
-// shared resolver finds the binary even when PATH lacks the install location.
-const installationProbe = createCliInstallationProbe({
-  command: () => process.env.CLOUDCLI_OPENCODE_CLI?.trim() || tryResolveOpenCodeEnginePath() || 'opencode',
-});
-
 export class OpenCodeProviderAuth implements IProviderAuth {
   /**
    * Checks whether the OpenCode CLI is available to the server process, and
    * which version it is. Unlike the other CLIs it has always needed a clean
    * `--version` exit to count as installed.
    */
-  checkInstalled(): CliVersionProbe {
-    const probe = probeCliVersion('opencode');
+  async checkInstalled(): Promise<CliVersionProbe> {
+    const probe = await probeCliVersion('opencode');
     return { ...probe, installed: probe.exitCode === 0 };
   }
 
@@ -72,7 +64,7 @@ export class OpenCodeProviderAuth implements IProviderAuth {
    * Returns OpenCode CLI installation and credential status.
    */
   async getStatus(): Promise<ProviderAuthStatus> {
-    const { installed, version: installedVersion } = this.checkInstalled();
+    const { installed, version: installedVersion } = await this.checkInstalled();
     const credentials = await this.checkCredentials();
 
     return {

@@ -1,0 +1,1 @@
+{"name":"cloudcli-v3-analysis-tools","private":true,"version":"1.0.0","dependencies":{"@stryker-mutator/core":"10.3.0","@stryker-mutator/vitest-runner":"10.3.0","fast-check":"4.3.0","jscpd":"5.5.0","knip":"6.59.0"}}

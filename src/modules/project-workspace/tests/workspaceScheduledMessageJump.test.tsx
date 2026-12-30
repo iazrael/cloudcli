@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { test, vi } from 'vitest';
 
 import WorkspaceMain from '@/modules/project-workspace/WorkspaceMain';
+import { WorkspaceTaskSourcesProvider } from '@/shared/context/WorkspaceTaskSourcesContext';
 import { api } from '@/shared/api';
 import type { Project, ScheduledMessage } from '@/shared/types';
 
@@ -116,6 +117,7 @@ const PENDING_MESSAGE: ScheduledMessage = {
 };
 
 test('the workspace Scheduled tab delayed-message card jumps to its conversation', async () => {
+  vi.spyOn(api.executions, 'settings').mockImplementation(async () => okResponse({}));
   vi.spyOn(api.scheduledJobs, 'settings').mockImplementation(
     async () => okResponse({ settings: { enabled: true } }),
   );
@@ -143,7 +145,7 @@ test('the workspace Scheduled tab delayed-message card jumps to its conversation
       onProjectSelect={() => undefined}
       onProjectsRefresh={() => undefined}
       onRenameSession={async () => true}
-    />,
+    />, { wrapper: WorkspaceTaskSourcesProvider },
   );
 
   const cardButton = await screen.findByRole('button', {

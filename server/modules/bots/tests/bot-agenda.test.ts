@@ -506,3 +506,73 @@ test('removing a visible unabridged title closes its agenda item', async () => {
     assert.equal(board.resolvedItems[0]?.title, title);
   });
 });
+
+test('workbench lane reconciliation preserves same-name owners, asymmetric moves, overflow and event order', async () => {
+  await withAgendaEnv(async ({ projectPath }) => {
+    const bot = botsService.createBot({
+      projectPath, name: 'Lane control',
+      workingState: {
+        activeGoals: ['same', 'to-wait', 'remove'],
+        blockers: ['same', 'to-active'],
+        nextWakeupNote: '',
+      },
+    });
+    const db = getConnection();
+    type Row = { id: string; title: string; status: string; next_check_at: number | null; lease_until: number; version: number; detail: string };
+    const rows = () => db.prepare('SELECT id,title,status,next_check_at,lease_until,version,detail FROM bot_agenda_items WHERE bot_id=? ORDER BY id').all(bot.botId) as Row[];
+    const find = (title: string, status: string) => rows().find(row => row.title === title && row.status === status)!;
+    const originalActive = find('same', 'active');
+    const originalWaiting = find('same', 'waiting_user');
+    const toWait = find('to-wait', 'active');
+    const toActive = find('to-active', 'waiting_user');
+    const removed = find('remove', 'active');
+    const update = db.prepare('UPDATE bot_agenda_items SET updated_at=?, next_check_at=?, lease_until=? WHERE id=?');
+    update.run(500, null, 0, originalWaiting.id);
+    update.run(400, null, 0, originalActive.id);
+    update.run(300, 999, 111, toWait.id);
+    update.run(200, 888, 222, toActive.id);
+    update.run(100, null, 0, removed.id);
+    // A legacy item was outside the previous capped summary. It must not be
+    // closed when a non-empty visible lane is patched.
+    db.prepare("INSERT INTO bot_agenda_items(id,bot_id,title,status,created_at,updated_at) VALUES('overflow',?,'invisible','active',1,1)")
+      .run(bot.botId);
+    const lastSeq = () => (db.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM bot_agenda_events').get() as { seq: number }).seq;
+    const before = lastSeq();
+    const state = {
+      activeGoals: ['to-active', 'same', 'new goal', 'NEW GOAL'],
+      blockers: ['to-wait', 'same', 'new blocker', 'NEW BLOCKER'],
+      nextWakeupNote: '',
+    };
+    // Exact UTF-8 summary boundary: the agenda truncates only its assigned
+    // detail, not the stored workbench note.
+    state.nextWakeupNote = 'n'.repeat(2048 - Buffer.byteLength(JSON.stringify(state), 'utf8'));
+    const changed = botsService.patchWorkingState(bot.botId, state);
+    assert.deepEqual(changed.workingState, state);
+    assert.equal(Buffer.byteLength(JSON.stringify(changed.workingState)), 2048);
+    assert.equal(find('same', 'active').id, originalActive.id);
+    assert.equal(find('same', 'waiting_user').id, originalWaiting.id);
+    assert.deepEqual(find('to-wait', 'waiting_user'), { ...toWait, status: 'waiting_user', next_check_at: null, lease_until: 0, version: 2 });
+    assert.deepEqual(find('to-active', 'active'), { ...toActive, status: 'active', next_check_at: 888, lease_until: 222, version: 2 });
+    assert.equal(find('remove', 'completed').id, removed.id);
+    assert.equal(find('invisible', 'active').id, 'overflow');
+    assert.equal(find('new goal', 'active').detail, 'n'.repeat(600));
+    assert.equal(find('new blocker', 'waiting_user').detail, '');
+    const events = db.prepare(
+      'SELECT e.kind,i.title,e.summary FROM bot_agenda_events e JOIN bot_agenda_items i ON i.id=e.item_id WHERE e.seq>? ORDER BY e.seq',
+    ).all(before);
+    assert.deepEqual(events, [
+      { kind: 'waiting_user', title: 'to-wait', summary: '转为待拍板/阻塞事项' },
+      { kind: 'updated', title: 'to-active', summary: '从阻塞项转为进行中目标' },
+      { kind: 'completed', title: 'remove', summary: '目标已完成或移出工作台' },
+      { kind: 'waiting_user', title: 'new blocker', summary: '登记待拍板/阻塞事项' },
+      { kind: 'created', title: 'new goal', summary: ('加入工作台议程：' + 'n'.repeat(600)).slice(0, 600) },
+    ]);
+    const priorRows = rows();
+    const after = lastSeq();
+    botsService.patchWorkingState(bot.botId, state);
+    assert.deepEqual(rows(), priorRows);
+    assert.equal(lastSeq(), after);
+    botsService.patchWorkingState(bot.botId, { activeGoals: [] });
+    assert.equal(find('invisible', 'completed').id, 'overflow');
+  });
+});

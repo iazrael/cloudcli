@@ -75,7 +75,10 @@ function createTestResolver(options: {
       : undefined,
     eagerVersionProbe: options.eagerVersionProbe,
     expectedVersion: options.expectedVersion,
-  }, { spawnSync, now: options.now });
+  }, { spawnSync, now: options.now, probeVersion: async (command, args) => {
+    const result = spawnSync(command, args, {encoding:'utf8'});
+    return { status: result.status, stdout: String(result.stdout ?? ''), stderr: String(result.stderr ?? ''), failed: Boolean(result.error), timedOut:false };
+  } });
 
   return {
     resolver,
@@ -257,7 +260,7 @@ test('an eager version probe runs asynchronously with the resolved path and cach
   });
 });
 
-test('a lazy version probe runs synchronously inside getEngineVersion on demand', async () => {
+test('a lazy version probe runs asynchronously on first demand', async () => {
   await withEnv('/opt/engines/test-cli', async () => {
     const { resolver, calls, restore } = createTestResolver({
       responses: {
@@ -273,10 +276,10 @@ test('a lazy version probe runs synchronously inside getEngineVersion on demand'
       // Resolving alone does not probe (no subprocess noise on request paths).
       assert.deepEqual(calls, []);
 
-      // The first explicit read probes synchronously and caches.
-      assert.equal(resolver.getEngineVersion(), '1.2.3');
+      // The first explicit read completes the asynchronous probe and caches.
+      assert.equal(await resolver.readEngineVersion(), '1.2.3');
       assert.equal(calls.length, 1);
-      assert.equal(resolver.getEngineVersion(), '1.2.3');
+      assert.equal(await resolver.readEngineVersion(), '1.2.3');
       assert.equal(calls.length, 1);
     } finally {
       restore();
@@ -302,7 +305,7 @@ test('version probe falls back to the second invocation and warns on version mis
 
     try {
       resolver.tryResolveEnginePath();
-      assert.equal(resolver.getEngineVersion(), '9.9.9');
+      assert.equal(await resolver.readEngineVersion(), '9.9.9');
 
       assert.deepEqual(calls, [
         { command: 'probe-0', args: [path.resolve('/opt/engines/test-cli')] },
@@ -330,7 +333,7 @@ test('a probe with no parseable output leaves the version null without throwing'
 
     try {
       resolver.tryResolveEnginePath();
-      assert.equal(resolver.getEngineVersion(), null);
+      assert.equal(await resolver.readEngineVersion(), null);
     } finally {
       restore();
     }
@@ -384,7 +387,7 @@ test('the factory works unchanged with real subprocesses on this machine', async
 
       assert.equal(resolver.tryResolveEnginePath(), enginePath);
       await flushMicrotasks();
-      assert.equal(resolver.getEngineVersion(), '1.0.0');
+      assert.equal(await resolver.readEngineVersion(), '1.0.0');
     });
   } finally {
     await rm(tempDir, { recursive: true, force: true });

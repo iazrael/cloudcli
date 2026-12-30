@@ -19,20 +19,8 @@ import { IS_PLATFORM } from '@/shared/utils.js';
 
 import { createAgentRouter } from './agent.routes.js';
 
-type AgentExternalDependencies = Pick<
-  Parameters<typeof createAgentRouter>[0],
-  | 'queryClaude'
-  | 'queryCodex'
-  | 'queryOpenCode'
-  | 'queryZCode'
-  | 'queryAntigravity'
->;
-
-/**
- * Assembles the production Agent router while accepting provider runners from
- * the centralized provider runtime service.
- */
-export function createAgentModule(externalDependencies: AgentExternalDependencies) {
+/** Assembles the production Agent router around the same provider runtime as chat. */
+export function createAgentModule() {
   return createAgentRouter({
     fileSystem: fs,
     crypto,
@@ -61,11 +49,7 @@ export function createAgentModule(externalDependencies: AgentExternalDependencie
       fetchHistory: (sessionId, options) => sessionsService.fetchHistory(sessionId, options),
     },
     runs: chatRunRegistry,
-    runtime: {
-      abort: (provider, sessionId) => providerRuntimeService.abort(provider, sessionId),
-      hasBackgroundWork: (sessionId) => providerRuntimeService.hasBackgroundWork(sessionId),
-    },
+    runtime: providerRuntimeService,
     GithubClient: Octokit,
-    ...externalDependencies,
   });
 }

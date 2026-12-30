@@ -1,0 +1,34 @@
+{
+  "entry": [
+    "src/main.tsx!",
+    "server/index.ts!",
+    "server/modules/task-continuations/cli/task-continuation-worker.ts!",
+    "server/modules/task-continuations/cli/task-runner.ts!",
+    "server/modules/voice/sherpa-asr/recognizer-worker.ts!",
+    "electron/main.js!",
+    "electron/preload.cjs!",
+    "electron/launcher/launcher.js!",
+    "public/sw.js!",
+    "public/asr-pcm-worklet.js!",
+    "scripts/self-update.mjs!",
+    "scripts/fix-node-pty.js!",
+    "scripts/update/*.mjs!",
+    "server/modules/cli/cli.ts!",
+    "vite.config.js!",
+    "scripts/release/build-server-bundle.js!",
+    "scripts/release/prepare-desktop-app.js!",
+    "server/modules/task-continuations/cli/task-continuations-mcp.ts!"
+  ],
+  "project": [
+    "src/**/*.{ts,tsx,js,mjs}!",
+    "server/**/*.{ts,js,mjs}!",
+    "shared/**/*.{ts,js,mjs}!",
+    "electron/**/*.{ts,js,cjs,mjs}!",
+    "public/*.js!",
+    "scripts/update/*.mjs!",
+    "scripts/self-update.mjs!",
+    "scripts/fix-node-pty.js!",
+    "!**/tests/**",
+    "!**/*.{test,spec}.*"
+  ]
+}

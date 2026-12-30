@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "base": "70b98159a0229a98d4c33e957ee0831ded67051f",
+  "candidate": null,
+  "rounds": [],
+  "throughputRounds": [],
+  "sha256": {
+    "radical-browser-v3.mjs": "4ab0f3a9ad21e59a4ab3ce81c122910004a438812a8592edc3645f45a3d74772",
+    "radical-v3-package.py": "9cbc8fc85b8f3aeaa81eefb592ec14a798f0c2dd47956d7cc8e9f4b9847da76b",
+    "radical-v3-compare.py": "d1b9612d5a0482fd577e94da769e40100bc3d457d1934869ebf7e594590d6e56",
+    "turn-trace.mts": "322974c2be82d3516f56140a45999461dbd28545a14057147731d53b2594691d"
+  },
+  "baselineOnly": true,
+  "packages": {
+    "A": {
+      "sha": "70b98159a0229a98d4c33e957ee0831ded67051f",
+      "node": "v24.22.1",
+      "npm": "11.19.1",
+      "sourceLockSHA256": "85de2dfb82445de9837ab16071cc19e76880b81e6507ff9ac33b402d1c3515b1",
+      "consumerLockSHA256": "8a3f63d25c4b1f60c82f562bc16f4e7d4ece94676e783c473f82c75b55fc8f55",
+      "packageSHA256": "ce39750caa05314eb99b19b83a5efdbf53a8ac78093624aa0d9e78edc70e7807",
+      "packageBytes": 8598365,
+      "runtimeDependencyTreeSHA256": "61d8065f5909f07aaf0f0f4050b1ea4c03e8751e7e85a329125d5e5cb2125a28"
+    }
+  },
+  "baselineBlocks": [
+    {
+      "browser": "base-0-browser.json",
+      "runtime": "base-0-runtime.json"
+    },
+    {
+      "browser": "base-1-browser.json",
+      "runtime": "base-1-runtime.json"
+    },
+    {
+      "browser": "base-2-browser.json",
+      "runtime": "base-2-runtime.json"
+    },
+    {
+      "browser": "base-3-browser.json",
+      "runtime": "base-3-runtime.json"
+    },
+    {
+      "browser": "base-4-browser.json",
+      "runtime": "base-4-runtime.json"
+    },
+    {
+      "browser": "base-5-browser.json",
+      "runtime": "base-5-runtime.json"
+    },
+    {
+      "browser": "base-6-browser.json",
+      "runtime": "base-6-runtime.json"
+    },
+    {
+      "browser": "base-7-browser.json",
+      "runtime": "base-7-runtime.json"
+    },
+    {
+      "browser": "base-8-browser.json",
+      "runtime": "base-8-runtime.json"
+    },
+    {
+      "browser": "base-9-browser.json",
+      "runtime": "base-9-runtime.json"
+    }
+  ],
+  "baselineThroughput": [
+    "base-throughput-0-browser.json",
+    "base-throughput-1-browser.json",
+    "base-throughput-2-browser.json",
+    "base-throughput-3-browser.json",
+    "base-throughput-4-browser.json",
+    "base-throughput-5-browser.json",
+    "base-throughput-6-browser.json",
+    "base-throughput-7-browser.json",
+    "base-throughput-8-browser.json",
+    "base-throughput-9-browser.json"
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "baseline": "70b98159a0229a98d4c33e957ee0831ded67051f",
+  "base_scc_code": 235632,
+  "target_scc_code_max": 117816,
+  "scopeDraftCorrection": {
+    "draft": 235763,
+    "removedBuildOnly": 131,
+    "paths": [
+      "src/modules/chat/utils/safariRegexCompat.ts",
+      "src/shared/rollupWarningFilter.ts"
+    ]
+  },
+  "tools": {
+    "scc": "3.6.0",
+    "jscpd": "5.5.0",
+    "knip": "6.59.0",
+    "codegraph": "1.6.0",
+    "sccBinarySha256": "9647c45dff337fdeb5b1db148317bb4371b08e33257be784e4d68a5ca8d09be0",
+    "localCodegraphExecutableSha256": "3184bbf582b5db7cffd07373017631fdc4392842860c2e3991be3f23b6fb3559",
+    "toolLockSha256": "5f3d885d07ba28674a49e3dba1a3016551152397be25247d3c48939ed46e9137",
+    "productLockSha256": "85de2dfb82445de9837ab16071cc19e76880b81e6507ff9ac33b402d1c3515b1",
+    "sccGoModule": [
+      "\tpath\tgithub.com/boyter/scc/v3",
+      "\tmod\tgithub.com/boyter/scc/v3\tv3.6.0\th1:sOosD02dOBKBK62vadcD4/v/CLeXEo6TvrRqWY3Pmac=",
+      "\tdep\tgithub.com/agnivade/levenshtein\tv1.2.2-0.20250519083737-420867539855\th1:eecTPiTbYU25fX1PZ2euFs9ol/TwQsJbRZwOF6pddw8=",
+      "\tdep\tgithub.com/boyter/gocodewalker\tv1.5.1\th1:0YeK2QAkd+ymW5MsagMZapIXD3v9/vrZl0HkFSLpKsw=",
+      "\tdep\tgithub.com/clipperhouse/uax29/v2\tv2.2.0\th1:ChwIKnQN3kcZteTXMgb1wztSgaU+ZemkgWdohwgs8tY=",
+      "\tdep\tgithub.com/danwakefield/fnmatch\tv0.0.0-20160403171240-cbb64ac3d964\th1:y5HC9v93H5EPKqaS1UYVg1uYah5Xf51mBfIoWehClUQ=",
+      "\tdep\tgithub.com/json-iterator/go\tv1.1.12\th1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnrnM=",
+      "\tdep\tgithub.com/mattn/go-runewidth\tv0.0.19\th1:v++JhqYnZuu5jSKrk9RbgF5v4CGUjqRfBm05byFGLdw=",
+      "\tdep\tgithub.com/modern-go/concurrent\tv0.0.0-20180306012644-bacd9c7ef1dd\th1:TRLaZ9cD/w8PVh93nsPXa1VrQ6jlwL5oN8l14QlcNfg=",
+      "\tdep\tgithub.com/modern-go/reflect2\tv1.0.2\th1:xBagoLtFs94CBntxluKeaWgTMpvLxC4ur3nMaC9Gz0M=",
+      "\tdep\tgithub.com/spf13/cobra\tv1.10.1\th1:lJeBwCfmrnXthfAupyUTzJ/J4Nc1RsHC/mSRU2dll/s=",
+      "\tdep\tgithub.com/spf13/pflag\tv1.0.10\th1:4EBh2KAYBwaONj6b2Ye1GiHfwjqyROoF4RwYO+vPwFk=",
+      "\tdep\tgolang.org/x/crypto\tv0.43.0\th1:dduJYIi3A3KOfdGOHX8AVZ/jGiyPa3IbBozJ5kNuE04=",
+      "\tdep\tgolang.org/x/sync\tv0.17.0\th1:l60nONMj9l5drqw6jlhIELNv9I0A4OFgRsG9k2oT9Ug=",
+      "\tdep\tgolang.org/x/text\tv0.30.0\th1:yznKA/E9zq54KzlzBEAWn1NXSQ8DIp/NYMy88xJjl4k=",
+      "\tdep\tgopkg.in/yaml.v2\tv2.4.0\th1:D8xgwECY7CYvx+Y2n4sBz93Jn9JRvxdiyyo8CTfuKaY=",
+      "\tbuild\t-buildmode=exe",
+      "\tbuild\t-compiler=gc",
+      "\tbuild\tDefaultGODEBUG=cryptocustomrand=1,tlssecpmlkem=0,urlstrictcolons=0",
+      "\tbuild\tCGO_ENABLED=1",
+      "\tbuild\tCGO_CFLAGS=",
+      "\tbuild\tCGO_CPPFLAGS=",
+      "\tbuild\tCGO_CXXFLAGS=",
+      "\tbuild\tCGO_LDFLAGS=",
+      "\tbuild\tGOARCH=arm64",
+      "\tbuild\tGOOS=darwin",
+      "\tbuild\tGOARM64=v8.0"
+    ]
+  },
+  "scriptsSha256": {
+    "knip.json": "dbf1d0054c831100721722e5b7504e3f790f19333b778198b87e24095a7877b1",
+    "scope.test.mjs": "7414851ecad9565dbd0550711c5bef2ef1845e1106a7f30b41e620a553c3b3f3",
+    "ast.mjs": "a23031ec0f7e891f837c3fdaea8d77dc9e19324f0dc5802c75090d7fbf2666bf",
+    "run.sh": "ed9a86203d25c08a7add77b6e3d7aaa350d541b83fe59545a372e66559cb2096",
+    "summary.py": "fdb2d735eb53f7c6141f7633691b8a4d09b8213e95be22c18cdfa3f7dc42f070",
+    "scope.mjs": "e54182cedcdae25c0ac462948a3ba3e0c77c5d94308311b8b89490f7bd87d85e",
+    "compare.py": "d637e498ec0f6a20ccd43a5633ea79a5609642cbb44db5a4bbf281e1d65dc42c",
+    "tooling/package-lock.json": "5f3d885d07ba28674a49e3dba1a3016551152397be25247d3c48939ed46e9137",
+    "tooling/package.json": "65295b92635dd80a4ff9ac1de85f372ee00856a28a97d2fc17bde2254b1b4e65"
+  },
+  "privateRawReportsSha256": {
+    "summary.json": "15ceb0ae105f9400124c476204f4d7d3677a71642b2752a5b1924d42d089dd14",
+    "knip.json": "45a742d48ea683f69adc0b3646078666cd58bbe489907f6963f6d7b511ea3143",
+    "versions.txt": "a22b03b1f024e328a62d4f7a8454239a3be93c99a9ddc618dfb89139bfc9451e",
+    "codegraph-status.json": "1e2ca45f2a0b1698968a1bde3f487194a45c8c0c1fda487f595ecf0689535f48",
+    "codegraph-files.json": "3764191a5a4dec4fdb82e8fc8da7daf77cfab89f1be2586a054f53e270d7b0b2",
+    "scope.log": "caf9a7efca5ed97ca7cf21d159c7e0923699717c7b534bdf39f133148ff243c0",
+    "knip-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "codegraph-initial.json": "0564248bcbeef2fc6d3768455e3382e64561c0266458c9169544e245cbf51071",
+    "git-history.txt": "2ddca9b3a926e97d413dbf383082a84a740d8ac9baa27231474f29aa1e7c352b",
+    "ast.json": "a4abb37c4b34b3a80f422b55f000249d32ff59022ed5ab934dcc5af63e1453c8",
+    "jscpd.log": "1722850929d0fb925f319d7c611b451a0d3a715ebf13b730fa6f1635c1751828",
+    "scc.json": "b3bd98d7d93ae6cd73c39112408e95228a25bc584b12ce822092ebe5ac741008",
+    "scope/scope.json": "9be76ee931c3d305b6af53079c206ed9acf4a021bdfb3db22fbc867c9ca7d0f6",
+    "renamed/jscpd-report.json": "7d30e0dce0fe6724643dd90069bb23b39ea084079a9fb44368e0d99d5b491b3d",
+    "exact/jscpd-report.json": "78e4dece610cd6a8fba583a2378819b3367d3d9e63cb5646e140964b6597485a"
+  },
+  "gitScopeSha256": "9be76ee931c3d305b6af53079c206ed9acf4a021bdfb3db22fbc867c9ca7d0f6"
+}

@@ -247,3 +247,26 @@ test('switching conversations clears the previous conversation completion marker
   assert.equal(document.title, 'Other title');
   visibility.mockRestore();
 });
+
+test('name-only metadata can update workspace details without changing the sidebar pin/order/activity', async () => {
+  respondWith([buildProject([
+    { id: APP_SESSION_ID, summary: 'Original title', __provider: 'codex', isPinned: false, lastActivity: '2026-01-02', messageCount: 42 },
+    { id: OTHER_SESSION_ID, summary: 'Other', __provider: 'codex', isPinned: true },
+  ])]);
+  const { result } = await renderProjectsState(vi.fn());
+  await waitFor(() => assert.equal(result.current.projects.length, 1));
+  act(() => result.current.handleSessionSelect({ id: APP_SESSION_ID, summary: 'Original title', __provider: 'codex', __projectId: 'project-1' }));
+  const frame = buildUpsert({ summary: 'New name', metadataOnly: true });
+  const before = result.current.externalMessageUpdate;
+  act(() => emit({ ...frame, provider: 'codex', session: { ...frame.session, isPinned: true, worktreePath: '/repo/worktree' } }));
+  assert.equal(result.current.selectedSession?.summary, 'New name');
+  assert.equal(result.current.selectedSession?.isPinned, true);
+  assert.equal(result.current.selectedSession?.worktreePath, '/repo/worktree');
+  const row = result.current.projects[0].sessions![0];
+  assert.equal(row.id, APP_SESSION_ID);
+  assert.equal(row.summary, 'New name');
+  assert.equal(row.isPinned, false);
+  assert.equal(row.messageCount, 42);
+  assert.equal(row.lastActivity, '2026-01-02');
+  assert.equal(result.current.externalMessageUpdate, before);
+});

@@ -6,7 +6,7 @@ import path from 'node:path';
 import spawn from 'cross-spawn';
 
 import type { CliApplication, CliPackageMetadata } from '@/shared/types.js';
-import { findApplicationRoot, getModuleDirectory } from '@/shared/utils.js';
+import { findApplicationRoot, getModuleDirectory, runCliVersionProbe } from '@/shared/utils.js';
 
 import { isGlobalNpmInstall } from '../../../shared/updatePackage.js';
 
@@ -76,10 +76,9 @@ export function createCliApplication(): CliApplication {
       // Yield first so the default `start` command can begin loading the server
       // before this best-effort npm registry check runs.
       await new Promise<void>((resolve) => setImmediate(resolve));
-      return execSync(
-        'npm show @azrael/cloudcli version',
-        { encoding: 'utf8' },
-      ).trim();
+      const result = await runCliVersionProbe('npm', ['show', '@azrael/cloudcli', 'version'], 15_000);
+      if (result.failed || result.status !== 0) throw new Error('Could not check latest CloudCLI package version');
+      return result.stdout.trim();
     },
     updateGlobalPackage: () => {
       execSync('npm update -g @azrael/cloudcli', { stdio: 'inherit' });

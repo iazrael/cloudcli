@@ -681,7 +681,7 @@ function buildShellCommand(
   const initialCommand = readString(message.initialCommand);
   const provider = readString(message.provider, 'claude');
   const resumeSessionId = resolveResumeSessionId(message, dependencies);
-  const resolveCodexCli = dependencies.resolveCodexCli ?? resolveCodexCliLaunchSpec;
+  const resolveCodexCli = dependencies.resolveCodexCli ?? (() => null);
   const mode = resolveShellLaunchMode(message);
 
   const otherProgram = (command: string): ShellLaunch => ({ command, claudeFollowsAppTheme: false });
@@ -1051,6 +1051,19 @@ export function handleShellConnection(
   const principalKey = readShellPrincipalKey(request);
   let shellProcess: IPty | null = null;
   let ptySessionKey: string | null = null;
+  let initRevision = 0;
+  let pendingLaunch: { frames: ShellIncomingMessage[]; bytes: number } | null = null;
+  function flushPendingLaunch(): void {
+    const frames = pendingLaunch?.frames ?? [];
+    pendingLaunch = null;
+    for (const frame of frames) {
+      if (frame.type === 'input') shellProcess?.write(readString(frame.data));
+      else shellProcess?.resize(
+        clampTerminalDimension(readNumber(frame.cols, 80), 80),
+        clampTerminalDimension(readNumber(frame.rows, 24), 24),
+      );
+    }
+  }
   let urlDetectionBuffer = '';
   const announcedAuthUrls = new Set<string>();
 
@@ -1062,6 +1075,8 @@ export function handleShellConnection(
       }
 
       if (data.type === 'init') {
+        const revision = ++initRevision;
+        pendingLaunch = null;
         const fsOps = dependencies.fsOps ?? fs;
         const mode = resolveShellLaunchMode(data);
         const ownerSessionId = mode === 'agent' ? readString(data.sessionId) : '';
@@ -1118,6 +1133,34 @@ export function handleShellConnection(
           initialCommand,
         });
 
+        let launchDependencies = dependencies;
+        const needsCodex = provider === 'codex' || (mode === 'command' && /^codex(?=$|\s)/.test(initialCommand.trimStart()));
+        if (needsCodex && !dependencies.resolveCodexCli && (isLoginCommand || forceRestart || !ptySessionsMap.has(nextSessionKey))) {
+          const selection = resolveCodexCliLaunchSpec();
+          const waiting = selection instanceof Promise;
+          if (waiting) {
+            // Don't route new-terminal keystrokes to a previous PTY.
+            if (ptySessionKey) detachSocketFromSession(ws, ptySessionKey);
+            shellProcess = null;
+            pendingLaunch = { frames: [], bytes: 0 };
+          }
+          const spec = waiting ? await selection : selection;
+          if (revision !== initRevision || ws.readyState !== WebSocket.OPEN) return;
+          if (waiting) {
+            const currentDirectory = resolveValidatedProjectDirectory(rawProjectPath, mode, fsOps);
+            if (!currentDirectory.ok || currentDirectory.realPath !== realProjectPath) {
+              pendingLaunch = null;
+              ws.send(JSON.stringify({ type: 'error', message: 'The project directory changed while starting the shell.' }));
+              return;
+            }
+            if (ownerSessionId && dependencies.isRetiredSessionIdentity?.(ownerSessionId)) {
+              pendingLaunch = null;
+              ws.send(JSON.stringify({ type: 'error', code: 'PROVIDER_RETIRED', message: PROVIDER_RETIRED_MESSAGE }));
+              return;
+            }
+          }
+          launchDependencies = { ...dependencies, resolveCodexCli: () => spec };
+        }
         if (ptySessionKey && ptySessionKey !== nextSessionKey) {
           detachSocketFromSession(ws, ptySessionKey);
         }
@@ -1178,6 +1221,7 @@ export function handleShellConnection(
             }
           }
           sendClaudeColorScheme(ws, existingSession.claudeColorScheme);
+          flushPendingLaunch();
           return;
         }
 
@@ -1202,7 +1246,7 @@ export function handleShellConnection(
           };
           const launchSpec = buildShellCommand(
             normalizedInit,
-            dependencies,
+            launchDependencies,
             realProjectPath,
           );
           resumeSessionId = mode === 'agent' ? resolveResumeSessionId(normalizedInit, dependencies) : '';
@@ -1380,6 +1424,20 @@ export function handleShellConnection(
           })
         );
         sendClaudeColorScheme(ws, claudeColorScheme);
+        flushPendingLaunch();
+        return;
+      }
+
+      if (pendingLaunch && (data.type === 'input' || data.type === 'resize')) {
+        const bytes = data.type === 'input' ? Buffer.byteLength(readString(data.data)) : 0;
+        // Bound unauthenticated-size-independent memory during a cold version
+        // check; a normal key/paste and resize sequence stays ordered.
+        if (pendingLaunch.frames.length >= 1024 || pendingLaunch.bytes + bytes > 1024 * 1024) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Terminal input buffer is full while starting.' }));
+          return;
+        }
+        pendingLaunch.frames.push(data);
+        pendingLaunch.bytes += bytes;
         return;
       }
 
@@ -1411,6 +1469,7 @@ export function handleShellConnection(
         }
       }
     } catch (error) {
+      pendingLaunch = null;
       const message = error instanceof Error ? error.message : String(error);
       console.error('[ERROR] Shell WebSocket error:', message);
       if (ws.readyState === WebSocket.OPEN) {
@@ -1425,6 +1484,8 @@ export function handleShellConnection(
   });
 
   ws.on('close', () => {
+    ++initRevision;
+    pendingLaunch = null;
     if (!ptySessionKey) {
       return;
     }

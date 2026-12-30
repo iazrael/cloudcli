@@ -57,7 +57,7 @@ server/
     auth/                  JWT 注册/登录/刷新 + authenticateToken 中间件
     database/              better-sqlite3 连接、schema、migrations 与 repositories
     assets/                聊天上传资产（~/.cloudcli/assets）的上传与读取
-    agent/                 无头 Agent API（API key / 平台模式鉴权）；回合生命周期端点：abort、状态查询、按 `sessionId` 单独续聊、`wait:false` 异步提交与结果查询（`agent.routes.ts`）
+    agent/                 无头 Agent API（API key / 平台模式鉴权）；回合生命周期端点：abort、状态查询、按 `sessionId` 单独续聊、`wait:false` 异步提交与结果查询（`agent.routes.ts`，各引擎经 `providerRuntimeService.run` 同一执行入口，HTTP 生命周期与浏览器/后台回合资源等待策略保持各自契约）
     bots/                  项目级多实例 Bot 服务、工作台议程与工作区记忆内核，见 bots.md
     im-channels/           Bot IM 通道适配层（Slack 与微信双平台驱动，独立 im.db + 运行时锁），见 im-channels.md
     execution/             统一任务执行与多代理编排内核（SQLite 五表、工作树、回调发件箱、MCP + REST），见 execution.md
@@ -203,3 +203,7 @@ npm run typecheck    # 前后端双 tsconfig --noEmit
 ## Git 身份
 
 应用身份按用户保存。显式写入和恢复宿主全局配置由 `server/modules/user/user.service.ts` 处理，先记录宿主原值，恢复时区分未设置和有值的字段。首次引导可以跳过 Git 配置。普通保存只更新应用身份。写入全局配置前先保存未提交的表单修改，失败即停止。恢复时移除原来不存在的字段，恢复成功后清除备份，失败时保留重试入口。
+
+### 跨端业务协议
+
+Bot 与 IM 中两端实际一致的线格式类型分别位于 `shared/protocol/bot-contracts.ts` 和 `im-contracts.ts`，经前后端原有的 shared types 入口导出。仅前端使用的展示投影与仅服务端使用的存储记录保持独立；协议类型不负责运行时校验或权限决策。

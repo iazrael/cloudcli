@@ -1,13 +1,22 @@
 import assert from 'node:assert/strict';
 
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { test, vi } from 'vitest';
+import { beforeEach, test, vi } from 'vitest';
 
-import { useExecutionEnabled } from '@/modules/executions/hooks/useExecutionEnabled';
+import { WorkspaceTaskSourcesProvider, useWorkspaceTaskSources } from '@/shared/context/WorkspaceTaskSourcesContext';
 import { api } from '@/shared/api';
 
 // The hook only reads `ok` and `json()`, so a plain object stands in for the Response.
 const response = (settings: unknown, ok = true) => ({ ok, json: async () => settings }) as unknown as Response;
+
+vi.mock('@/shared/context/WebSocketContext', () => ({
+  useWebSocket: () => ({ subscribe: () => () => {} }),
+}));
+beforeEach(() => {
+  vi.spyOn(api.scheduledJobs, 'settings').mockResolvedValue(response({}));
+  vi.spyOn(api.scheduledMessages, 'list').mockResolvedValue(response({ success: true, data: [] }));
+});
+const useExecutionEnabled = () => useWorkspaceTaskSources().executionEnabled;
 
 const settingsRequests = () => vi.mocked(api.executions.settings).mock.calls.length;
 
@@ -21,7 +30,7 @@ test('the workspace entry stays hidden until the server says orchestration is en
   let answer: (value: Response) => void = () => undefined;
   vi.spyOn(api.executions, 'settings').mockImplementation(() => new Promise<Response>(resolve => { answer = resolve; }));
 
-  const { result } = renderHook(() => useExecutionEnabled());
+  const { result } = renderHook(() => useExecutionEnabled(), { wrapper: WorkspaceTaskSourcesProvider });
   assert.equal(result.current, false);
 
   await act(async () => {
@@ -37,7 +46,7 @@ test('a settings change re-reads the switch, and only the boolean true enables i
     .mockResolvedValueOnce(response({ enabled: true }))
     .mockResolvedValueOnce(response({ enabled: false }));
 
-  const { result } = renderHook(() => useExecutionEnabled());
+  const { result } = renderHook(() => useExecutionEnabled(), { wrapper: WorkspaceTaskSourcesProvider });
   await waitFor(() => assert.equal(result.current, true));
 
   announceSettingsChange();
@@ -56,7 +65,7 @@ test('a failed settings request hides the entry and says why', async () => {
     .mockResolvedValueOnce(response({}, false));
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-  const { result } = renderHook(() => useExecutionEnabled());
+  const { result } = renderHook(() => useExecutionEnabled(), { wrapper: WorkspaceTaskSourcesProvider });
   await waitFor(() => assert.equal(result.current, true));
 
   announceSettingsChange();
@@ -71,7 +80,7 @@ test('a slow earlier answer does not overwrite a newer one', async () => {
     .mockImplementationOnce(() => new Promise<Response>(resolve => { answer = resolve; }))
     .mockResolvedValueOnce(response({ enabled: true }));
 
-  const { result } = renderHook(() => useExecutionEnabled());
+  const { result } = renderHook(() => useExecutionEnabled(), { wrapper: WorkspaceTaskSourcesProvider });
 
   announceSettingsChange();
   await waitFor(() => assert.equal(result.current, true));
@@ -86,7 +95,7 @@ test('a slow earlier answer does not overwrite a newer one', async () => {
 test('unmounting stops listening for settings changes', async () => {
   vi.spyOn(api.executions, 'settings').mockResolvedValue(response({ enabled: true }));
 
-  const { unmount } = renderHook(() => useExecutionEnabled());
+  const { unmount } = renderHook(() => useExecutionEnabled(), { wrapper: WorkspaceTaskSourcesProvider });
   await waitFor(() => assert.equal(settingsRequests(), 1));
 
   unmount();

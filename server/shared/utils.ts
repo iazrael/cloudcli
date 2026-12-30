@@ -3174,39 +3174,78 @@ function parseCliVersion(output: string): string | null {
   return match ? match[0] : null;
 }
 
+type CliProbeOutput = {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  failed: boolean;
+  timedOut: boolean;
+};
+
+const cliProbeInFlight = new Map<string, Promise<CliProbeOutput>>();
+
 /**
- * Runs `<command> --version` and reports whether the CLI is there and which
- * version it is.
- *
- * cross-spawn's sync form does not throw for a command it cannot start; it
- * returns `{ error }` (ENOENT, EACCES, ...). Checks that only caught
- * exceptions therefore reported a missing CLI as installed. Any such error now
- * means "not installed", except ETIMEDOUT: that `--version` did start and was
- * only slow, so the CLI counts as installed with an unknown version.
- *
- * Synchronous on purpose: provider status checks already ran `--version` this
- * way, and the 5 s timeout bounds the wait. Used by every provider's auth
- * status (`installed` and `installedVersion`) and by the providers module's
- * CLI update service (the version before and after an update).
+ * Runs one bounded CLI version invocation without blocking the gateway.
+ * Concurrent identical probes share a child; once settled a later read still
+ * sees an externally updated binary. A caller invalidating its engine cache
+ * supplies a new generation so it cannot join a pre-invalidation child. Used by provider authentication and the
+ * engine path resolvers. No shell interpolation, stdout/stderr stay bounded.
  */
-export function probeCliVersion(command: string, args: string[] = ['--version']): CliVersionProbe {
-  const result = spawn.sync(command, args, {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-    timeout: 5000,
-    windowsHide: true,
-  });
+export function runCliVersionProbe(
+  command: string, args: string[], timeoutMs: number, captureStderr = false, generation = 0,
+): Promise<CliProbeOutput> {
+  const key = JSON.stringify([command, args, timeoutMs, captureStderr, generation, process.cwd(), process.env.PATH, process.env.PATHEXT]);
+  const existing = cliProbeInFlight.get(key);
+  if (existing) return existing;
 
-  if (result.error) {
-    const timedOut = (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT';
-    return { installed: timedOut, exitCode: null, version: null };
-  }
+  const probe = new Promise<CliProbeOutput>((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, args, { stdio: ['ignore', 'pipe', captureStderr ? 'pipe' : 'ignore'], windowsHide: true });
+    } catch {
+      resolve({ status: null, stdout: '', stderr: '', failed: true, timedOut: false });
+      return;
+    }
 
-  return {
-    installed: true,
-    exitCode: result.status,
-    version: result.status === 0 ? parseCliVersion(String(result.stdout ?? '')) : null,
-  };
+    let done = false;
+    const stdout = { chunks: [] as Buffer[], bytes: 0 };
+    const stderr = { chunks: [] as Buffer[], bytes: 0 };
+    const finish = (status: number | null, failed = false, timedOut = false) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve({ status, failed, timedOut, stdout: Buffer.concat(stdout.chunks).toString('utf8'), stderr: Buffer.concat(stderr.chunks).toString('utf8') });
+    };
+    const kill = () => { try { child.kill('SIGKILL'); } catch { /* already exited */ } };
+    const timer = setTimeout(() => { kill(); finish(null, true, true); }, timeoutMs);
+    timer.unref?.();
+    const collect = (target: typeof stdout, chunk: Buffer) => {
+      if (done) return;
+      target.bytes += chunk.length;
+      if (target.bytes > 1024 * 1024) {
+        kill();
+        finish(null, true);
+      } else {
+        target.chunks.push(chunk);
+      }
+    };
+    child.stdout?.on('data', (chunk: Buffer) => collect(stdout, chunk));
+    child.stderr?.on('data', (chunk: Buffer) => collect(stderr, chunk));
+    child.once('error', () => finish(null, true));
+    child.once('close', (status) => finish(status));
+  }).finally(() => cliProbeInFlight.delete(key));
+  cliProbeInFlight.set(key, probe);
+  return probe;
+}
+
+/** Provider auth/status/update: preserve the previous installed/exit/version
+ * distinctions (a timed-out process counts as launched, a missing one does
+ * not). OpenCode applies its stricter clean-exit requirement separately. */
+export async function probeCliVersion(command: string, args: string[] = ['--version']): Promise<CliVersionProbe> {
+  const result = await runCliVersionProbe(command, args, 5000);
+  return result.failed
+    ? { installed: result.timedOut, exitCode: null, version: null }
+    : { installed: true, exitCode: result.status, version: result.status === 0 ? parseCliVersion(result.stdout) : null };
 }
 
 const RELEASE_VERSION_PATTERN = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;

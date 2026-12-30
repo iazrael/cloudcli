@@ -591,23 +591,20 @@ export function reconcileAgendaWithWorkingState(
       )
       .all(botId) as AgendaItemRow[];
 
-    // Only the saved snapshot knows which titles survived the size cap and prior edits.
-    const previouslyVisibleGoalKeys = new Set(previousState.activeGoals.map(normalizeTitleLookupKey));
-    const previouslyVisibleBlockerKeys = new Set(previousState.blockers.map(normalizeTitleLookupKey));
-
-    const desiredBlockers = workingState.blockers
-      .map((line) => normalizeSingleLine(line))
-      .filter(Boolean);
-    const desiredGoals = workingState.activeGoals
-      .map((line) => normalizeSingleLine(line))
-      .filter((line) => Boolean(line) && !RETIRED_GOAL_PREFIX_REGEX.test(line));
-
-    const desiredBlockerKeys = new Set(desiredBlockers.map(normalizeTitleLookupKey));
-    const desiredGoalKeys = new Set(desiredGoals.map(normalizeTitleLookupKey));
-
+    // The prior visible summary, not all persisted items, identifies what an
+    // edit may resolve. Each lane owns its normalized matches independently.
+    const lane = (desired: string[], previous: string[]) => ({
+      desired,
+      keys: new Set(desired.map(normalizeTitleLookupKey)),
+      previouslyVisible: new Set(previous.map(normalizeTitleLookupKey)),
+      matched: new Set<string>(),
+    });
+    const lanes = {
+      waiting_user: lane(workingState.blockers.map(normalizeSingleLine).filter(Boolean), previousState.blockers),
+      active: lane(workingState.activeGoals.map(normalizeSingleLine)
+        .filter(line => Boolean(line) && !RETIRED_GOAL_PREFIX_REGEX.test(line)), previousState.activeGoals),
+    };
     const matchedIds = new Set<string>();
-    const existingBlockerKeys = new Set<string>();
-    const existingGoalKeys = new Set<string>();
 
     const matchesDesired = (rowTitle: string, keySet: ReadonlySet<string>): string | null => {
       const fullKey = normalizeTitleLookupKey(rowTitle);
@@ -621,73 +618,37 @@ export function reconcileAgendaWithWorkingState(
       return null;
     };
 
-    // Pass 1: same-status matches (including truncated representation for >160-char legacy titles).
-    for (const row of openRows) {
-      if (row.status === 'waiting_user') {
-        const matchedKey = matchesDesired(row.title, desiredBlockerKeys);
-        if (matchedKey && !existingBlockerKeys.has(matchedKey)) {
-          existingBlockerKeys.add(matchedKey);
-          matchedIds.add(row.id);
-        }
-        continue;
-      }
-      if (row.status === 'active') {
-        const matchedKey = matchesDesired(row.title, desiredGoalKeys);
-        if (matchedKey && !existingGoalKeys.has(matchedKey)) {
-          existingGoalKeys.add(matchedKey);
-          matchedIds.add(row.id);
-        }
-      }
-    }
+    const matchRow = (row: AgendaItemRow, status: keyof typeof lanes): boolean => {
+      const target = lanes[status];
+      const key = matchesDesired(row.title, target.keys);
+      if (!key || target.matched.has(key)) return false;
+      target.matched.add(key);
+      matchedIds.add(row.id);
+      return true;
+    };
 
-    // Pass 2: cross-status moves (blocker <-> goal) preserve item ID and event history.
+    // Same-status matches have priority, including truncated legacy titles.
+    // Only then may a row occupy an unmatched title in the opposite lane.
     for (const row of openRows) {
-      if (matchedIds.has(row.id)) {
-        continue;
-      }
-      if (row.status === 'waiting_user') {
-        const movedGoalKey = matchesDesired(row.title, desiredGoalKeys);
-        if (movedGoalKey && !existingGoalKeys.has(movedGoalKey)) {
-          existingGoalKeys.add(movedGoalKey);
-          matchedIds.add(row.id);
-          const nextVersion = row.version + 1;
-          db.prepare(
-            `UPDATE bot_agenda_items
-             SET status = 'active', updated_at = ?, version = ?
-             WHERE id = ?`,
-          ).run(now, nextVersion, row.id);
-          appendAgendaEvent({
-            itemId: row.id,
-            botId,
-            version: nextVersion,
-            at: now,
-            kind: 'updated',
-            summary: '从阻塞项转为进行中目标',
-          });
-        }
-        continue;
-      }
-      if (row.status === 'active') {
-        const movedBlockerKey = matchesDesired(row.title, desiredBlockerKeys);
-        if (movedBlockerKey && !existingBlockerKeys.has(movedBlockerKey)) {
-          existingBlockerKeys.add(movedBlockerKey);
-          matchedIds.add(row.id);
-          const nextVersion = row.version + 1;
-          db.prepare(
-            `UPDATE bot_agenda_items
-             SET status = 'waiting_user', next_check_at = NULL, lease_until = 0, updated_at = ?, version = ?
-             WHERE id = ?`,
-          ).run(now, nextVersion, row.id);
-          appendAgendaEvent({
-            itemId: row.id,
-            botId,
-            version: nextVersion,
-            at: now,
-            kind: 'waiting_user',
-            summary: '转为待拍板/阻塞事项',
-          });
-        }
-      }
+      if (row.status === 'waiting_user' || row.status === 'active') matchRow(row, row.status);
+    }
+    for (const row of openRows) {
+      if (matchedIds.has(row.id) || (row.status !== 'waiting_user' && row.status !== 'active')) continue;
+      const target = row.status === 'waiting_user' ? 'active' : 'waiting_user';
+      if (!matchRow(row, target)) continue;
+      const nextVersion = row.version + 1;
+      db.prepare(target === 'active'
+        ? `UPDATE bot_agenda_items SET status = 'active', updated_at = ?, version = ? WHERE id = ?`
+        : `UPDATE bot_agenda_items SET status = 'waiting_user', next_check_at = NULL, lease_until = 0, updated_at = ?, version = ? WHERE id = ?`,
+      ).run(now, nextVersion, row.id);
+      appendAgendaEvent({
+        itemId: row.id,
+        botId,
+        version: nextVersion,
+        at: now,
+        kind: target === 'active' ? 'updated' : 'waiting_user',
+        summary: target === 'active' ? '从阻塞项转为进行中目标' : '转为待拍板/阻塞事项',
+      });
     }
 
     // Close open rows that were genuinely removed from workingState (protecting overflow items
@@ -696,13 +657,8 @@ export function reconcileAgendaWithWorkingState(
       if (matchedIds.has(row.id)) {
         continue;
       }
-      const wasVisible = row.status === 'active'
-        ? matchesDesired(row.title, previouslyVisibleGoalKeys)
-        : matchesDesired(row.title, previouslyVisibleBlockerKeys);
-      const cleared = row.status === 'active' ? desiredGoals.length === 0 : desiredBlockers.length === 0;
-      if (!wasVisible && !cleared) {
-        continue;
-      }
+      const original = row.status === 'active' ? lanes.active : lanes.waiting_user;
+      if (!matchesDesired(row.title, original.previouslyVisible) && original.desired.length !== 0) continue;
       const nextVersion = row.version + 1;
       db.prepare(
         `UPDATE bot_agenda_items
@@ -733,52 +689,34 @@ export function reconcileAgendaWithWorkingState(
     const wakeupHint = workingState.nextWakeupNote.trim();
     let attachedWakeupHint = openRows.some((row) => matchedIds.has(row.id) && row.detail.trim().length > 0);
 
-    for (const blocker of desiredBlockers) {
-      const key = normalizeTitleLookupKey(blocker);
-      if (!key || existingBlockerKeys.has(key)) {
-        continue;
+    // Create missing blockers first, then goals. The wakeup detail belongs to
+    // the first unmatched goal only; blockers never consume that note.
+    for (const status of ['waiting_user', 'active'] as const) {
+      const target = lanes[status];
+      const isGoal = status === 'active';
+      for (const title of target.desired) {
+        const key = normalizeTitleLookupKey(title);
+        if (!key || target.matched.has(key)) continue;
+        target.matched.add(key);
+        const id = randomUUID();
+        const detail = isGoal && !attachedWakeupHint && wakeupHint ? wakeupHint.slice(0, 600) : '';
+        attachedWakeupHint = attachedWakeupHint || Boolean(detail);
+        db.prepare(
+          `INSERT INTO bot_agenda_items(id, bot_id, title, status, detail, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        ).run(id, botId, title, status, detail, now, now);
+        appendAgendaEvent({
+          itemId: id,
+          botId,
+          version: 1,
+          at: now,
+          kind: isGoal ? 'created' : 'waiting_user',
+          summary: isGoal ? (detail ? `加入工作台议程：${detail}` : '加入工作台议程') : '登记待拍板/阻塞事项',
+        });
+        if (isGoal) recordBotMetric('agenda.item_created', { botId });
       }
-      existingBlockerKeys.add(key);
-      const id = randomUUID();
-      db.prepare(
-        `INSERT INTO bot_agenda_items(
-           id, bot_id, title, status, detail, created_at, updated_at
-         ) VALUES (?, ?, ?, 'waiting_user', '', ?, ?)`,
-      ).run(id, botId, blocker, now, now);
-      appendAgendaEvent({
-        itemId: id,
-        botId,
-        version: 1,
-        at: now,
-        kind: 'waiting_user',
-        summary: '登记待拍板/阻塞事项',
-      });
     }
 
-    for (const goal of desiredGoals) {
-      const key = normalizeTitleLookupKey(goal);
-      if (!key || existingGoalKeys.has(key)) {
-        continue;
-      }
-      existingGoalKeys.add(key);
-      const id = randomUUID();
-      const detail = !attachedWakeupHint && wakeupHint ? wakeupHint.slice(0, 600) : '';
-      attachedWakeupHint = attachedWakeupHint || Boolean(detail);
-      db.prepare(
-        `INSERT INTO bot_agenda_items(
-           id, bot_id, title, status, detail, created_at, updated_at
-         ) VALUES (?, ?, ?, 'active', ?, ?, ?)`,
-      ).run(id, botId, goal, detail, now, now);
-      appendAgendaEvent({
-        itemId: id,
-        botId,
-        version: 1,
-        at: now,
-        kind: 'created',
-        summary: detail ? `加入工作台议程：${detail}` : '加入工作台议程',
-      });
-      recordBotMetric('agenda.item_created', { botId });
-    }
   })();
 }
 

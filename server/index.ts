@@ -167,21 +167,10 @@ console.log('SERVER_PORT from env:', process.env.SERVER_PORT);
 const app = express();
 const server = http.createServer(app);
 configureHttpTimeouts(server);
-const queryClaude = providerRuntimeService.getRunner('claude');
-const queryCodex = providerRuntimeService.getRunner('codex');
-const queryOpenCode = providerRuntimeService.getRunner('opencode');
-const queryZCode = providerRuntimeService.getRunner('zcode');
-const queryAntigravity = providerRuntimeService.getRunner('antigravity');
 const gitRoutes = createGitModule({
-    queryClaude,
+    queryClaude: providerRuntimeService.getRunner('claude'),
 });
-const agentRoutes = createAgentModule({
-    queryClaude,
-    queryCodex,
-    queryOpenCode,
-    queryZCode,
-    queryAntigravity,
-});
+const agentRoutes = createAgentModule();
 
 // Single WebSocket server that handles chat, shell, and plugin proxy paths.
 // A completed run stays subscribable while its session's background work

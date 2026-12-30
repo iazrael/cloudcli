@@ -4,10 +4,8 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import test, { afterEach, mock } from 'node:test';
+import test, { afterEach } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-
-import spawn from 'cross-spawn';
 
 import { clearEnginePathCache, tryResolveEnginePath } from '@/modules/providers/list/antigravity/antigravity-engine-path.js';
 import { ClaudeProviderAuth } from '@/modules/providers/list/claude/claude-auth.provider.js';
@@ -43,6 +41,8 @@ const read = (name, fallback) => (fs.existsSync(path.join(dir, name)) ? fs.readF
 const command = process.argv[2];
 if (command === '--version') {
   fs.writeFileSync(path.join(dir, 'version-count'), String(Number(read('version-count', '0')) + 1));
+  const sleep = Number(read('version-sleep-ms', '0'));
+  if(sleep) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,sleep);
   process.stdout.write(read('version', ''));
   if (read('lock-after-version', '')) {
     fs.chmodSync(path.join(dir, '..', path.basename(__filename, '.cjs')), 0o644);
@@ -219,7 +219,7 @@ test('each provider reports the version its CLI prints for --version', async () 
     const opencode = await createFakeCli(binDir, 'opencode');
     await opencode.set('version', '1.18.25\n');
 
-    assert.deepEqual(new ClaudeProviderAuth().checkInstalled(), { installed: true, exitCode: 0, version: '2.1.295' });
+    assert.deepEqual(await new ClaudeProviderAuth().checkInstalled(), { installed: true, exitCode: 0, version: '2.1.295' });
     const openCodeStatus = await new OpenCodeProviderAuth().getStatus();
     assert.equal(openCodeStatus.installed, true);
     assert.equal(openCodeStatus.installedVersion, '1.18.25');
@@ -234,7 +234,7 @@ test('each provider reports the version its CLI prints for --version', async () 
 
 test('a CLI that cannot be started is reported as not installed, with no version', async () => {
   await withIsolatedCliEnv(async () => {
-    // cross-spawn's sync spawn returns ENOENT instead of throwing, which used to read as installed.
+    // An ENOENT launch error must not read as installed.
     const claudeStatus = await new ClaudeProviderAuth().getStatus();
     assert.equal(claudeStatus.installed, false);
     assert.equal(claudeStatus.installedVersion, null);
@@ -252,38 +252,30 @@ test('a --version that exits non-zero or prints no version leaves the version un
     await claude.set('version', 'Error: 9.9.9 is not a valid config\n');
     await claude.set('version-exit', '1');
     // Started, so installed (as before); the failing exit only hides the version.
-    assert.deepEqual(new ClaudeProviderAuth().checkInstalled(), { installed: true, exitCode: 1, version: null });
+    assert.deepEqual(await new ClaudeProviderAuth().checkInstalled(), { installed: true, exitCode: 1, version: null });
 
     const opencode = await createFakeCli(binDir, 'opencode');
     await opencode.set('version', 'dev build\n');
-    assert.deepEqual(new OpenCodeProviderAuth().checkInstalled(), { installed: true, exitCode: 0, version: null });
+    assert.deepEqual(await new OpenCodeProviderAuth().checkInstalled(), { installed: true, exitCode: 0, version: null });
     // OpenCode keeps requiring a clean exit to count as installed.
     await opencode.set('version-exit', '3');
-    assert.equal(new OpenCodeProviderAuth().checkInstalled().installed, false);
+    assert.equal((await new OpenCodeProviderAuth().checkInstalled()).installed, false);
   });
 });
 
 test('a --version that timed out still counts as installed, with an unknown version', async () => {
-  await withIsolatedCliEnv(async () => {
-    // What cross-spawn returns when the 5 s probe is killed: the CLI started and was slow.
-    const timedOut = Object.assign(new Error('spawnSync claude ETIMEDOUT'), { code: 'ETIMEDOUT' });
-    const versionProbe = mock.method(spawn, 'sync', () => ({
-      pid: 1,
-      output: [],
-      stdout: '',
-      stderr: '',
-      status: null,
-      signal: 'SIGTERM' as const,
-      error: timedOut,
-    }));
-    try {
-      assert.deepEqual(new ClaudeProviderAuth().checkInstalled(), { installed: true, exitCode: null, version: null });
-      // OpenCode needs a clean exit, as before.
-      assert.equal(new OpenCodeProviderAuth().checkInstalled().installed, false);
-      assert.equal(versionProbe.mock.callCount(), 2);
-    } finally {
-      versionProbe.mock.restore();
-    }
+  await withIsolatedCliEnv(async (binDir) => {
+    const claude = await createFakeCli(binDir, 'claude');
+    const openCode = await createFakeCli(binDir, 'opencode');
+    await claude.set('version-sleep-ms', '7000');
+    await openCode.set('version-sleep-ms', '7000');
+    const [claudeResult, openCodeResult] = await Promise.all([
+      new ClaudeProviderAuth().checkInstalled(), new OpenCodeProviderAuth().checkInstalled(),
+    ]);
+    assert.deepEqual(claudeResult, { installed: true, exitCode: null, version: null });
+    assert.equal(openCodeResult.installed, false);
+    assert.equal(await claude.read('version-count'), '1');
+    assert.equal(await openCode.read('version-count'), '1');
   });
 });
 
@@ -922,4 +914,72 @@ test('a missing Antigravity executable is reported as not installed', async (t) 
   assert.equal(status.updateCommand, null);
   assert.equal(status.updateUnavailableReason, null);
   await rejectsWithAppError(service.updateCli('antigravity'), 'PROVIDER_CLI_NOT_INSTALLED', 409);
+});
+
+test('status reports the before version when an update starts after the status probe', async () => {
+  await withIsolatedCliEnv(async (binDir) => {
+    const opencode = await createFakeCli(binDir, 'opencode');
+    await opencode.set('version', '1.18.0');
+    let entered!: () => void;
+    const lookupStarted = new Promise<void>(resolve => { entered = resolve; });
+    let answer!: () => void;
+    const lookup = new Promise<void>(resolve => { answer = resolve; });
+    const registry = createFakeRegistry(async () => {
+      entered();
+      await lookup;
+      return jsonResponse({ version: '1.20.0' });
+    });
+    const service = createService({ fetch: registry.fetch });
+    const status = service.getCliStatus('opencode');
+    await withDeadline(lookupStarted, 5000, 'status never read the initial version');
+    // An external update changes the CLI before our own updater takes ownership.
+    await opencode.set('version', '1.18.5');
+    await opencode.set('update-new-version', '1.20.0');
+    await opencode.set('update-sleep-ms', '1500');
+    const running = service.updateCli('opencode');
+    try {
+      await waitForFakeCliFile(opencode, 'update-count');
+      answer();
+      const reported = await withDeadline(status, 5000, 'status never returned');
+      assert.equal(reported.updateInProgress, true);
+      assert.equal(reported.installedVersion, '1.18.5');
+      assert.equal(await opencode.read('version-count'), '2', 'status must not re-probe while updating');
+    } finally {
+      answer();
+      await withDeadline(running, 5000, 'the update never finished');
+      await status;
+    }
+  });
+});
+
+test('status re-reads the installed version if an entire update finishes while it awaits lookup', async () => {
+  await withIsolatedCliEnv(async (binDir) => {
+    const opencode = await createFakeCli(binDir, 'opencode');
+    await opencode.set('version', '1.18.0');
+    let entered!: () => void;
+    const lookupStarted = new Promise<void>(resolve => { entered = resolve; });
+    let answer!: () => void;
+    const lookup = new Promise<void>(resolve => { answer = resolve; });
+    const registry = createFakeRegistry(async () => {
+      entered();
+      await lookup;
+      return jsonResponse({ version: '1.20.0' });
+    });
+    const service = createService({ fetch: registry.fetch });
+    const status = service.getCliStatus('opencode');
+    await withDeadline(lookupStarted, 5000, 'status never read the initial version');
+    try {
+      await opencode.set('update-new-version', '1.20.0');
+      const finished = await withDeadline(service.updateCli('opencode'), 5000, 'the update never finished');
+      answer();
+      const reported = await withDeadline(status, 5000, 'status never returned');
+      assert.equal(reported.updateInProgress, false);
+      assert.equal(reported.installedVersion, '1.20.0');
+      assert.equal(reported.updateAvailable, false);
+      assert.deepEqual(reported.lastUpdate, finished);
+    } finally {
+      answer();
+      await status;
+    }
+  });
 });

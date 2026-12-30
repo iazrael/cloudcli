@@ -8,6 +8,8 @@ import type { NormalizedMessage } from '@/shared/types.js';
 type Notified = { userId: string | number | null; provider: string; sessionId: string | null; toolName?: string; toolInput?: Record<string, unknown> | null; requestId: string; sessionName?: string | null };
 type QuestionNotified = { userId: string | number | null; provider: string; sessionId: string | null; rowId: string; questions: Array<{ id: string; title: string }>; sessionName?: string | null };
 
+const encode = (message: NormalizedMessage) => ({ message, payload: JSON.stringify(message) });
+
 const makeWriter = (provider: 'claude' | 'codex' | 'zcode' | 'opencode' = 'zcode') => {
   const notified: Notified[] = [];
   const questionNotified: QuestionNotified[] = [];
@@ -19,7 +21,7 @@ const makeWriter = (provider: 'claude' | 'codex' | 'zcode' | 'opencode' = 'zcode
     providerSessionId: 'native-1',
     onProviderSessionId: () => {},
     // Stands in for the run registry, which stamps the app session id.
-    decorateOutboundEvent: (message: NormalizedMessage) => ({ ...message, sessionId: 'app-1', seq: 1 }),
+    decorateOutboundEvent: (message: NormalizedMessage) => encode({ ...message, sessionId: 'app-1', seq: 1 }),
     sessionName: 'Fix the checkout',
     notifyPermissionRequest: (info) => { notified.push(info as Notified); },
     notifyAsyncQuestion: (info) => { questionNotified.push(info as QuestionNotified); },
@@ -119,7 +121,7 @@ test('a run writer remembers the last assistant text as the notification reply p
   const writer = new ChatSessionWriter({
     connection: null, userId: 7, provider: 'codex', providerSessionId: null, onProviderSessionId: () => {},
     appSessionId: 'app-preview-run',
-    decorateOutboundEvent: (message: NormalizedMessage) => ({ ...message, sessionId: 'app-preview-run', seq: 1 }),
+    decorateOutboundEvent: (message: NormalizedMessage) => encode({ ...message, sessionId: 'app-preview-run', seq: 1 }),
     notifyPermissionRequest: (info) => { notified.push(info); },
   });
 
@@ -137,7 +139,7 @@ test('subagent text rows and compact summaries never become the reply preview', 
   const writer = new ChatSessionWriter({
     connection: null, userId: 7, provider: 'codex', providerSessionId: null, onProviderSessionId: () => {},
     appSessionId: 'app-preview-foreign',
-    decorateOutboundEvent: (message: NormalizedMessage) => ({ ...message, sessionId: 'app-preview-foreign', seq: 1 }),
+    decorateOutboundEvent: (message: NormalizedMessage) => encode({ ...message, sessionId: 'app-preview-foreign', seq: 1 }),
     notifyPermissionRequest: (info) => { notified.push(info); },
   });
 
@@ -166,7 +168,7 @@ test('a new run on the same session resets the reply preview instead of inheriti
   const first = new ChatSessionWriter({
     connection: null, userId: 7, provider: 'codex', providerSessionId: null, onProviderSessionId: () => {},
     appSessionId: 'app-preview-reset',
-    decorateOutboundEvent: (message: NormalizedMessage) => ({ ...message, sessionId: 'app-preview-reset', seq: 1 }),
+    decorateOutboundEvent: (message: NormalizedMessage) => encode({ ...message, sessionId: 'app-preview-reset', seq: 1 }),
   });
   first.send({ id: 'm1', kind: 'text', role: 'assistant', content: '上一回合的回复', sessionId: 'n', provider: 'codex', timestamp: '2026-01-01T00:00:00.000Z' });
   assert.equal(getSessionReplyPreview('app-preview-reset'), '上一回合的回复');
@@ -176,7 +178,7 @@ test('a new run on the same session resets the reply preview instead of inheriti
   new ChatSessionWriter({
     connection: null, userId: 7, provider: 'codex', providerSessionId: null, onProviderSessionId: () => {},
     appSessionId: 'app-preview-reset',
-    decorateOutboundEvent: (message: NormalizedMessage) => ({ ...message, sessionId: 'app-preview-reset', seq: 1 }),
+    decorateOutboundEvent: (message: NormalizedMessage) => encode({ ...message, sessionId: 'app-preview-reset', seq: 1 }),
   });
   assert.equal(getSessionReplyPreview('app-preview-reset'), null);
 });
@@ -185,7 +187,7 @@ test('a writer without an app session id (session-channel writer) records no pre
   const { writer } = (() => {
     const writer = new ChatSessionWriter({
       connection: null, userId: 7, provider: 'codex', providerSessionId: null, onProviderSessionId: () => {},
-      decorateOutboundEvent: (message: NormalizedMessage) => ({ ...message, sessionId: 'app-preview-channel', seq: 1 }),
+      decorateOutboundEvent: (message: NormalizedMessage) => encode({ ...message, sessionId: 'app-preview-channel', seq: 1 }),
     });
     return { writer };
   })();
@@ -203,7 +205,7 @@ test('ChatSessionWriter unwraps live standalone MCP tool_result frames uniformly
     onProviderSessionId: () => undefined,
     decorateOutboundEvent: (msg) => {
       emitted.push(msg);
-      return msg;
+      return encode(msg);
     },
   });
 
@@ -246,7 +248,7 @@ test('ChatSessionWriter reports compaction lifecycle frames via onCompactionLife
     provider: 'claude',
     providerSessionId: 'native-1',
     onProviderSessionId: () => undefined,
-    decorateOutboundEvent: (msg) => ({ ...msg, sessionId: 'app-compact', seq: 1 }),
+    decorateOutboundEvent: (msg) => encode({ ...msg, sessionId: 'app-compact', seq: 1 }),
     onCompactionLifecycle: (event) => {
       lifecycleEvents.push(event);
     },

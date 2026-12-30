@@ -137,6 +137,30 @@ test('clearing context keeps the history and starts the next run on a new provid
   });
 });
 
+test('every cleared-context page equals the full snapshot sliced from the tail', { concurrency: false }, async () => {
+  await withIsolatedSessions(async (directory) => {
+    const sessionId = 'page-test';
+    for (const [i, texts] of [['a', 'b'], [], ['c', 'd'], ['e']].entries()) {
+      const nativeId = i ? `page-test-${i}` : sessionId;
+      if (i) sessionsDb.assignProviderSessionId(sessionId, nativeId);
+      indexTranscript(nativeId, await writeClaudeTranscript(directory, nativeId, texts));
+      if (i < 3) await sessionsService.clearSessionContext(sessionId);
+    }
+    const all = await sessionsService.fetchHistory(sessionId);
+    assert.deepEqual(all.messages.map(row => row.content), ['a', 'b', 'Context cleared', 'Context cleared', 'c', 'd', 'Context cleared', 'e']);
+    for (const offset of [0, 1, 2, 3, 4, 6, 8, 12]) {
+      for (const limit of [0, 1, 2, 5, 20, null]) {
+        const end = Math.max(0, all.total - offset);
+        const start = limit === null ? 0 : Math.max(0, end - limit);
+        const page = await sessionsService.fetchHistory(sessionId, { limit, offset });
+        assert.deepEqual(page, {
+          ...all, offset, limit, messages: all.messages.slice(start, end), hasMore: start > 0,
+        });
+      }
+    }
+  });
+});
+
 test('the indexer leaves a cleared transcript with the session that left it', { concurrency: false }, async () => {
   await withIsolatedSessions(async (directory) => {
     // Discovered from disk: the app id is the transcript's own id.

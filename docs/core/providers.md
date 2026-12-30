@@ -1,4 +1,6 @@
 # Provider 架构与接入指南
+
+Bot/IM 的跨端数据类型沿用 shared types 公共入口；完全一致的协议声明由 [shared/protocol](../../shared/protocol/) 唯一维护，Provider 内部会话记录与前端展示模型保持独立。
 > 基准：771267fd6 / 2026-12-30
 > **核心文档**：改动 `server/modules/providers/**` 或 `server/shared/{types,interfaces}.ts` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
@@ -263,11 +265,15 @@ Bot 的外部知识库使用 `server/shared/types.ts` 中的 `BotExternalMemoryP
 - **`supportsNativeScheduling` 只是提示位，不参与启停**：CloudCLI 的循环定时任务（`scheduled-jobs`）对所有引擎可用；该位为 true（目前仅 claude 的 CronCreate/ScheduleWakeup）时，任务表单与 composer 重复入口提示"引擎自身也有会话内定时、冲突回合会被跳过"，行为不变。
 - **前端零 provider 分支**：composer/设置页完全按 `GET /api/providers/capabilities` 渲染。首屏与请求失败时的回退镜像在 `src/shared/providerCatalogFallback.ts`（`PROVIDER_FALLBACK_CATALOG`），由跨树 parity 测试（`server/modules/providers/tests/provider-catalog-parity.test.ts`）钉住与后端目录一致；**其 key 顺序就是全应用的引擎规范顺序**。
 
+Antigravity 原生转录工具调用与回执保留旧的 FIFO 配对规则：在追加行列表上单调推进未配对位置，不对每条回执重新扫描历史；相同 native step、重复工具调用、没有回执的调用及子 agent 收据继续按各自原有独立规则归并。
+
+历史清上下文后的分段读取仍使用各引擎实际转录和服务端 marker 来计算总行数。先从尾部按 `limit/offset` 选定所需行窗口，再仅投影命中的旧/新段行（保留旧段 ID 命名空间、旧锚点禁用、空段 marker、最新段 token usage）；完整读取不重复克隆缓存中的原始消息。
+
 ## 共享基础设施（写新引擎前先看）
 
 都在 `server/modules/providers/shared/`：
 
-- `engine-path/cli-engine-path.ts`：引擎二进制定位工厂——env 覆盖 → PATH → 平台安装路径，带 TTL 正/负缓存。配套 `installation/cli-installation-probe.ts` 探测原语。zcode / antigravity 有各自薄封装（`list/zcode/zcode-engine-path.ts` 等；ZCode 支持桌面 App 与 `~/.zcode/runtime/current/agent/zcode.cjs` 独立 CLI，`isNodeExecutableFile` 拒绝非 node shebang 的 shell wrapper，协议基线 `EXPECTED_ZCODE_VERSION = '0.18.4'`）。
+- `engine-path/cli-engine-path.ts`：引擎二进制定位工厂——env 覆盖 → PATH → 平台安装路径，正路径进程内缓存，负路径保留 120 秒 TTL（常量仍在 `installation/cli-installation-probe.ts`），身份/版本探测不共用未在役的旧安装状态缓存；其私有工厂及全部原始测试保留，以免改变未一一对应的旧超时/TTL承诺。CLI 版本子进程由 `server/shared/utils.ts` 的非阻塞探测原语负责；同命令、参数、超时、输出模式和执行环境的在途探测共用一个子进程，结束后 status 可再次读取实际安装版本。引擎定位缓存失效时，新一代不得复用失效前的在途子进程，旧版本探测结果也不得写回新一代缓存。Codex 覆盖路径首次验证的结果直接用于 auth status，不重复启动同一版本命令。版本输出 stdout/stderr 分别保持 1 MiB 限制；CLI 更新的状态以最新运行代际的更新前版本或更新结束后重新探测的版本为准。OpenCode 在异步版本检测期间已经 shutdown 的启动不再 spawn 服务进程。zcode / antigravity 有各自薄封装（`list/zcode/zcode-engine-path.ts` 等；ZCode 支持桌面 App 与 `~/.zcode/runtime/current/agent/zcode.cjs` 独立 CLI，`isNodeExecutableFile` 拒绝非 node shebang 的 shell wrapper，协议基线 `EXPECTED_ZCODE_VERSION = '0.18.4'`）。
 - `sessions/sqlite-session-synchronizer.provider.ts`：`SqliteSessionSynchronizer<Row>` 模板方法基类——watch 过滤、高水位增量、只读短连接、pending-app-session 绑定、工作树认亲。zcode / antigravity / opencode 共用；claude / codex 解析 JSONL，各自实现。
 - `sessions/workspace-admission.ts`：会话入库前的工作区准入闸门，见下节。
 - `sessions/session-worktree-placement.ts`：会话目录的工作树认亲改判，见下节。

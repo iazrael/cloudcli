@@ -23,6 +23,9 @@ import {
   normalizeMcpToolResult,
 } from '@/shared/utils.js';
 
+/** One wire encoding for the stamped outbound message and its replay byte accounting. */
+export type DecoratedOutboundEvent = { message: NormalizedMessage; payload: string };
+
 type ChatSessionWriterOptions = {
   connection: RealtimeClientConnection | null;
   /**
@@ -54,7 +57,7 @@ type ChatSessionWriterOptions = {
    * Returns `null` when the event must be dropped (duplicate terminal
    * `complete` after an abort already completed the run).
    */
-  decorateOutboundEvent: (message: NormalizedMessage) => NormalizedMessage | null;
+  decorateOutboundEvent: (message: NormalizedMessage) => DecoratedOutboundEvent | null;
   /**
    * Further sockets to deliver to, read at every send. The run registry
    * returns the session's current audience once the run has completed: a
@@ -305,9 +308,10 @@ export class ChatSessionWriter {
       return;
     }
 
-    const outbound = this.options.decorateOutboundEvent(message);
-    if (outbound) {
-      this.forward(outbound);
+    const decorated = this.options.decorateOutboundEvent(message);
+    if (decorated) {
+      const { message: outbound, payload } = decorated;
+      this.forward(outbound, payload);
       this.emitOutboundObserver(outbound);
       // Every engine's reply text crosses this one point, so this is where
       // the notification reply preview stays current for the run's terminal
@@ -385,9 +389,10 @@ export class ChatSessionWriter {
       exitCode: opts.exitCode,
       aborted: opts.aborted,
     });
-    const outbound = this.options.decorateOutboundEvent(message);
-    if (outbound) {
-      this.forward(outbound);
+    const decorated = this.options.decorateOutboundEvent(message);
+    if (decorated) {
+      const { message: outbound, payload } = decorated;
+      this.forward(outbound, payload);
       this.emitOutboundObserver(outbound);
     }
   }
@@ -432,8 +437,7 @@ export class ChatSessionWriter {
     this.options.onProviderSessionId(providerSessionId, replacement);
   }
 
-  private forward(message: NormalizedMessage): void {
-    const payload = JSON.stringify(message);
+  private forward(message: NormalizedMessage, payload: string): void {
 
     // Sending is also when dead sockets get collected: a refreshed tab leaves
     // its old connection behind, and without dropping it here the set would

@@ -12,8 +12,8 @@ vi.mock('@/modules/plugins', () => ({ PluginTabContent: () => null }));
 vi.mock('@/modules/browser-use', () => ({ BrowserUsePanel: () => null, useBrowserUseEnabled: () => false }));
 vi.mock('@/modules/executions', () => ({ ExecutionsPanel: () => null, useExecutionEnabled: () => false }));
 vi.mock('@/modules/scheduled-jobs', () => ({ ScheduledJobsPanel: () => null, useScheduledJobsEnabled: () => false }));
-vi.mock('@/shared/hooks/usePendingScheduledMessages', () => ({
-  usePendingScheduledMessages: () => ({ messages: [], loading: false, refresh: vi.fn(), cancel: vi.fn() }),
+vi.mock('@/shared/context/WorkspaceTaskSourcesContext', () => ({
+  useWorkspaceTaskSources: () => ({ executionEnabled: false, scheduledEnabled: false, pendingMessages: { messages: [], loading: false, refresh: vi.fn(), cancel: vi.fn() } }),
 }));
 vi.mock('@/modules/command-palette', () => ({ usePaletteOpsRegister: () => undefined }));
 vi.mock('@/shared/context/UiPreferencesContext', () => ({

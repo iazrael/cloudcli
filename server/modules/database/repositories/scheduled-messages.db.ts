@@ -91,29 +91,32 @@ export const scheduledMessagesDb = {
     const nowIso = now.toISOString();
 
     return db.transaction(() => {
-      const due = db
-        .prepare(
-          `SELECT ${COLUMNS} FROM scheduled_messages
-           WHERE status = 'pending' AND scheduled_for <= ? AND ${NOT_RETIRED_SESSION}
-           ORDER BY scheduled_for ASC, rowid ASC`
-        )
-        .all(nowIso) as ScheduledMessageRow[];
-
-      const claimed: ScheduledMessageRow[] = [];
+      // First select only the ordering/ownership keys. Complete prompt payloads
+      // are needed only for the earliest eligible row in each non-busy session.
+      const due = db.prepare(
+        `SELECT CAST(rowid AS TEXT) AS row_key, session_id FROM scheduled_messages
+         WHERE status = 'pending' AND scheduled_for <= ? AND ${NOT_RETIRED_SESSION}
+         ORDER BY scheduled_for ASC, rowid ASC`,
+      ).all(nowIso) as { row_key: string; session_id: string }[];
       const seenSessions = new Set<string>(busySessionIds);
-      const markSent = db.prepare(
-        `UPDATE scheduled_messages SET status = 'sent', updated_at = CURRENT_TIMESTAMP WHERE id = ?`
-      );
-
-      for (const row of due) {
-        if (seenSessions.has(row.session_id)) {
-          continue;
-        }
+      const keys = due.filter(row => {
+        if (seenSessions.has(row.session_id)) return false;
         seenSessions.add(row.session_id);
-        markSent.run(row.id);
-        claimed.push(row);
-      }
+        return true;
+      }).map(row => row.row_key);
+      if (keys.length === 0) return [];
 
+      // Decimal rowids remain exact even for SQLite's full signed 64-bit range.
+      const claimed = db.prepare(
+        `SELECT ${COLUMNS} FROM scheduled_messages
+         WHERE rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?))
+         ORDER BY scheduled_for ASC, rowid ASC`,
+      ).all(JSON.stringify(keys)) as ScheduledMessageRow[];
+
+      const markSent = db.prepare(
+        `UPDATE scheduled_messages SET status = 'sent', updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      );
+      for (const row of claimed) markSent.run(row.id);
       return claimed;
     })();
   },

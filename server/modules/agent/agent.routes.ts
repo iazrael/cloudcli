@@ -3,7 +3,7 @@ import path from 'path';
 
 import express from 'express';
 
-import type { FetchHistoryResult, LLMProvider, NormalizedMessage, ProviderRunFunction } from '@/shared/types.js';
+import type { FetchHistoryResult, LLMProvider, NormalizedMessage } from '@/shared/types.js';
 import { normalizeProjectPath } from '@/shared/utils.js';
 import { ACTIVE_LLM_PROVIDERS, isRetiredProvider, PROVIDER_RETIRED_MESSAGE } from '@/shared/index.js';
 
@@ -80,12 +80,7 @@ type AgentRouterDependencies = {
   /** The live-run registry the chat socket uses; registering here is what puts an API run on the running-sessions list. */
   runs: Pick<typeof import('../websocket/index.js').chatRunRegistry, 'startRun' | 'completeRunIfCurrent' | 'isProcessing' | 'getRun' | 'getRunById' | 'replayEvents'>;
   /** The provider runtime's stop path, shared with the chat socket's `chat.abort`. */
-  runtime: Pick<typeof import('../providers/index.js').providerRuntimeService, 'abort' | 'hasBackgroundWork'>;
-  queryClaude: ProviderRunFunction;
-  queryCodex: ProviderRunFunction;
-  queryOpenCode: ProviderRunFunction;
-  queryZCode: ProviderRunFunction;
-  queryAntigravity: ProviderRunFunction;
+  runtime: Pick<typeof import('../providers/index.js').providerRuntimeService, 'run' | 'abort' | 'hasBackgroundWork'>;
   GithubClient: typeof import('@octokit/rest').Octokit;
 };
 
@@ -107,11 +102,6 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
   const sessionGateway = dependencies.sessions;
   const runRegistry = dependencies.runs;
   const runtime = dependencies.runtime;
-  const queryClaudeSDK = dependencies.queryClaude;
-  const queryCodex = dependencies.queryCodex;
-  const spawnOpenCode = dependencies.queryOpenCode;
-  const queryZCode = dependencies.queryZCode;
-  const queryAntigravity = dependencies.queryAntigravity;
   const Octokit = dependencies.GithubClient;
   const router = express.Router();
 
@@ -1517,65 +1507,25 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       // `wait:false` request detaches it after answering with the session id,
       // because the caller polls the status and result routes instead.
       const startProviderRun = () => {
-        if (provider === 'claude') {
-          console.log('🤖 Starting Claude SDK session');
-          return queryClaudeSDK(message.trim(), {
-            projectPath: finalProjectPath,
-            cwd: finalProjectPath,
-            sessionId: appSessionId,
-            model: model || providerModels?.DEFAULT,
-            effort: effortForRun,
-            permissionMode,
-            // A caller that only reads this response cannot answer an MCP form;
-            // one whose run a person watches in the UI says so with `false`.
-            unattended
-          }, run.writer);
-        }
-        if (provider === 'codex') {
-          console.log('🤖 Starting Codex SDK session');
-          return queryCodex(message.trim(), {
-            projectPath: finalProjectPath,
-            cwd: finalProjectPath,
-            sessionId: appSessionId,
-            model: model || providerModels?.DEFAULT,
-            effort: effortForRun,
-            permissionMode
-          }, run.writer);
-        }
-        if (provider === 'opencode') {
-          console.log('Starting OpenCode CLI session');
-          return spawnOpenCode(message.trim(), {
-            projectPath: finalProjectPath,
-            cwd: finalProjectPath,
-            sessionId: appSessionId,
-            model: model || providerModels?.DEFAULT,
-            effort: effortForRun,
-            permissionMode
-          }, run.writer);
-        }
-        if (provider === 'zcode') {
-          console.log('Starting ZCode session');
-          return queryZCode(message.trim(), {
-            projectPath: finalProjectPath,
-            cwd: finalProjectPath,
-            sessionId: appSessionId,
-            model: model || providerModels?.DEFAULT,
-            effort: effortForRun,
-            permissionMode
-          }, run.writer);
-        }
-        if (provider === 'antigravity') {
-          console.log('Starting Antigravity session');
-          return queryAntigravity(message.trim(), {
-            projectPath: finalProjectPath,
-            cwd: finalProjectPath,
-            sessionId: appSessionId,
-            model: model || providerModels?.DEFAULT,
-            effort: effortForRun,
-            permissionMode
-          }, run.writer);
-        }
-        return Promise.resolve();
+        if (!AGENT_RUN_PROVIDERS.includes(provider)) return Promise.resolve();
+        console.log({
+          claude: '🤖 Starting Claude SDK session',
+          codex: '🤖 Starting Codex SDK session',
+          opencode: 'Starting OpenCode CLI session',
+          zcode: 'Starting ZCode session',
+          antigravity: 'Starting Antigravity session',
+        }[provider]);
+        return runtime.run(provider, message.trim(), {
+          projectPath: finalProjectPath,
+          cwd: finalProjectPath,
+          sessionId: appSessionId,
+          model: model || providerModels?.DEFAULT,
+          effort: effortForRun,
+          permissionMode,
+          // Only Claude interprets this absent-human policy; preserve the
+          // other adapters' existing options and capability differences.
+          ...(provider === 'claude' ? { unattended } : {}),
+        }, run.writer);
       };
 
       // A cloned project is removed after the run, whether the caller waited

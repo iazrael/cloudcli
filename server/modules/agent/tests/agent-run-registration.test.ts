@@ -30,7 +30,7 @@ const PROJECT_PATH = path.resolve('/home/test/project');
  */
 
 type AgentDependencies = Parameters<typeof createAgentRouter>[0];
-type RunFunction = AgentDependencies['queryClaude'];
+type RunFunction = import('@/shared/types.js').ProviderRunFunction;
 
 async function withIsolatedDatabase(run: () => Promise<void>): Promise<void> {
   const previousDatabasePath = process.env.DATABASE_PATH;
@@ -103,15 +103,11 @@ function createDependencies(
     },
     runs: chatRunRegistry,
     runtime: {
+      run: (provider, command, options, writer) => (provider === 'claude' ? queryClaude : unexpected)(command, options, writer),
       abort: async () => true,
       hasBackgroundWork: () => false,
       ...runtimeOverrides,
     },
-    queryClaude,
-    queryCodex: unexpected as RunFunction,
-    queryOpenCode: unexpected as RunFunction,
-    queryZCode: unexpected as RunFunction,
-    queryAntigravity: unexpected as RunFunction,
     GithubClient: class {} as unknown as AgentDependencies['GithubClient'],
   };
 }
@@ -587,7 +583,9 @@ test('a continued session runs under its own provider and project, as a chat sen
       claudeCalls.push(options);
       writer.send(createNormalizedMessage({ kind: 'complete', provider: 'claude', sessionId: null, exitCode: 0 }));
     });
-    dependencies.queryCodex = async (_command, options, writer) => {
+    const originalRun = dependencies.runtime.run;
+    dependencies.runtime.run = async (provider, command, options, writer) => {
+      if (provider !== 'codex') return originalRun(provider, command, options, writer);
       codexCalls.push(options);
       writer.send(createNormalizedMessage({ kind: 'complete', provider: 'codex', sessionId: null, exitCode: 0 }));
     };

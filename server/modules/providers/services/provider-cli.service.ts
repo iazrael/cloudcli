@@ -183,8 +183,8 @@ function formatCommand(command: string, args: string[]): string {
 }
 
 /** Why a provider without an updater cannot be updated from Settings. */
-function noUpdaterReason(provider: LLMProvider): string {
-  if (provider === 'codex' && isCodexCliOverrideActive()) {
+async function noUpdaterReason(provider: LLMProvider): Promise<string> {
+  if (provider === 'codex' && await isCodexCliOverrideActive()) {
     return 'Codex runs the CLI installed on this server (CODEX_CLI_PATH), so update it there.';
   }
   if (provider === 'zcode') {
@@ -392,7 +392,7 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
     // A direct update request may have just scheduled the initial version probe.
     if (provider.id === 'antigravity' && before.version === null) {
       await waitForAntigravityVersion();
-      before.version = provider.auth.checkInstalled?.().version ?? null;
+      before.version = (await provider.auth.checkInstalled?.())?.version ?? null;
     }
     const run = await runUpdater(update.command, update.args, {
       timeoutMs: dependencies.updateTimeoutMs,
@@ -403,7 +403,7 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
       resolveAntigravityPath();
       await waitForAntigravityVersion();
     }
-    const afterProbe = provider.auth.checkInstalled?.();
+    const afterProbe = await provider.auth.checkInstalled?.();
     const installedVersion = afterProbe?.version ?? null;
 
     return {
@@ -425,18 +425,17 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
     async getCliStatus(providerName: LLMProvider): Promise<ProviderCliStatus> {
       const provider = dependencies.resolveProvider(providerName);
       // While an updater runs, the version from just before it is reported
-      // instead of probed. `--version` runs synchronously and holds up every
-      // other request for the CLI's start-up time (about a second for OpenCode
-      // and similar tools), a page that follows the run asks every few seconds,
-      // and the updater may be replacing that binary right then.
+      // instead of probed. The updater may be replacing that binary, and a
+      // page following the run may poll every few seconds.
       const running = updatesInProgress.get(provider.id);
-      let { installed, version: installedVersion } = running?.before ?? provider.auth.checkInstalled?.() ?? { installed: false, exitCode: null, version: null };
+      const lastUpdateAtStart = lastUpdateResults.get(provider.id);
+      let { installed, version: installedVersion } = running?.before ?? await provider.auth.checkInstalled?.() ?? { installed: false, exitCode: null, version: null };
       const update = resolveUpdateCommand(provider.id);
       const updateUnavailableReason: CliUpdateUnavailableReason | null = dependencies.platformMode
         ? 'platform'
         : update || provider.id === 'antigravity'
           ? null
-          : provider.id === 'codex' && isCodexCliOverrideActive()
+          : provider.id === 'codex' && await isCodexCliOverrideActive()
             ? 'external'
             : provider.id === 'zcode'
               ? 'manual'
@@ -454,9 +453,12 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
       // it would sit next to that run's result, so the CLI is probed once more,
       // or, when another run has started since, that run's starting version is
       // reported instead (still no probe while a run is going on).
-      const runAfterLookup = updatesInProgress.get(provider.id);
-      if (running && runAfterLookup !== running) {
-        ({ installed, version: installedVersion } = runAfterLookup?.before ?? provider.auth.checkInstalled?.() ?? { installed: false, exitCode: null, version: null });
+      let runAfterLookup = updatesInProgress.get(provider.id);
+      if (runAfterLookup !== running || lastUpdateResults.get(provider.id) !== lastUpdateAtStart) {
+        ({ installed, version: installedVersion } = runAfterLookup?.before ?? await provider.auth.checkInstalled?.() ?? { installed: false, exitCode: null, version: null });
+        // The fresh version read may itself yield to a newly started update.
+        runAfterLookup = updatesInProgress.get(provider.id);
+        if (runAfterLookup) ({ installed, version: installedVersion } = runAfterLookup.before);
       }
 
       return {
@@ -489,7 +491,7 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
       const update = resolveUpdateCommand(provider.id);
       // Antigravity has an updater, but its executable can be missing.
       if (!update && provider.id !== 'antigravity') {
-        throw new AppError(noUpdaterReason(provider.id), {
+        throw new AppError(await noUpdaterReason(provider.id), {
           code: 'PROVIDER_CLI_UPDATE_UNAVAILABLE',
           statusCode: 400,
         });
@@ -515,11 +517,21 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
         );
       }
 
-      const before = provider.auth.checkInstalled?.() ?? { installed: false, exitCode: null, version: null };
+      const before = await provider.auth.checkInstalled?.() ?? { installed: false, exitCode: null, version: null };
       if (!update || !before.installed) {
         throw new AppError(`${getProviderLabel(provider.id)} is not installed on the server, so there is nothing to update.`, {
           code: 'PROVIDER_CLI_NOT_INSTALLED',
           statusCode: 409,
+        });
+      }
+
+      // A probe now yields control, so ownership and busy state must be rechecked.
+      const busyAfterProbe = await dependencies.listBusyProviders();
+      const updateAfterProbe = updatesInProgress.get(provider.id);
+      if (updateAfterProbe) return updateAfterProbe.result;
+      if (busyAfterProbe.includes(provider.id)) {
+        throw new AppError(`${getProviderLabel(provider.id)} is busy in at least one session. Wait for it to finish or stop it, then update.`, {
+          code: 'PROVIDER_CLI_BUSY', statusCode: 409,
         });
       }
 

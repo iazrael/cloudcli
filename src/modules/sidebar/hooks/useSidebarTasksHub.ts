@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
-import { useExecutionEnabled, useExecutionTasks } from '@/modules/executions';
-import { useScheduledJobsEnabled } from '@/modules/scheduled-jobs';
-import { usePendingScheduledMessages } from '@/shared/hooks/usePendingScheduledMessages';
+import { useExecutionTasks } from '@/modules/executions';
+import { useWorkspaceTaskSources } from '@/shared/context/WorkspaceTaskSourcesContext';
 import { OPEN_TASKS_HUB_EVENT } from '@/shared/constants';
 import type { SidebarTasksHubTab } from '@/shared/types';
 
@@ -12,13 +11,9 @@ import type { SidebarTasksHubTab } from '@/shared/types';
  * and `CommandPalette` all drive one dialog and one execution feed.
  */
 export function useSidebarTasksHub() {
-  const scheduledEnabled = useScheduledJobsEnabled();
-  const executionEnabled = useExecutionEnabled();
+  const { scheduledEnabled, executionEnabled, pendingMessages } = useWorkspaceTaskSources();
   const executionFeed = useExecutionTasks({ allProjects: true });
-  // Delayed messages keep their own feed: unlike scheduled jobs they have no
-  // global switch, so their waiting count shows on the hub entry and the
-  // scheduled tab even while the jobs feature is off.
-  const scheduledMessagesFeed = usePendingScheduledMessages();
+
 
   // Controls whether the native top-layer Tasks Hub dialog is currently open.
   const [open, setOpen] = useState(false);
@@ -26,7 +21,7 @@ export function useSidebarTasksHub() {
   const [activeTab, setActiveTab] = useState<SidebarTasksHubTab>('scheduled');
 
   const pendingApprovalsCount = executionFeed.tasks.filter((task) => task.approval).length;
-  const pendingScheduledMessagesCount = scheduledMessagesFeed.messages.length;
+  const pendingScheduledMessagesCount = pendingMessages.messages.length;
   const showTasksHub = open
     || scheduledEnabled
     || executionEnabled
@@ -62,7 +57,6 @@ export function useSidebarTasksHub() {
     scheduledEnabled,
     executionEnabled,
     executionFeed,
-    scheduledMessagesFeed,
     pendingApprovalsCount,
     pendingScheduledMessagesCount,
     showTasksHub,

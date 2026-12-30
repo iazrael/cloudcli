@@ -10,14 +10,20 @@ import express from 'express';
 import { createAgentRouter } from '../agent.routes.js';
 
 type AgentDependencies = Parameters<typeof createAgentRouter>[0];
+type Runner = import('@/shared/types.js').ProviderRunFunction;
+type RunnerOverrides = Partial<Record<'queryClaude' | 'queryCodex' | 'queryOpenCode' | 'queryZCode' | 'queryAntigravity', Runner>>;
 
 function createDependencies(
-  overrides: Partial<AgentDependencies> = {},
+  overrides: Partial<AgentDependencies> & RunnerOverrides = {},
 ): AgentDependencies {
   const unexpectedProviderCall = async (): Promise<never> => {
     throw new Error('Provider runtime should not be called');
   };
 
+  const { queryClaude, queryCodex, queryOpenCode, queryZCode, queryAntigravity, ...rest } = overrides;
+  const runners: Partial<Record<import('@/shared/types.js').LLMProvider, Runner>> = {
+    claude: queryClaude, codex: queryCodex, opencode: queryOpenCode, zcode: queryZCode, antigravity: queryAntigravity,
+  };
   return {
     fileSystem: {} as AgentDependencies['fileSystem'],
     crypto: nodeCrypto,
@@ -57,16 +63,12 @@ function createDependencies(
       }),
     },
     runtime: {
+      run: (provider, command, options, writer) => (runners[provider] ?? unexpectedProviderCall)(command, options, writer),
       abort: async () => true,
       hasBackgroundWork: () => false,
     },
-    queryClaude: unexpectedProviderCall as AgentDependencies['queryClaude'],
-    queryCodex: unexpectedProviderCall as AgentDependencies['queryCodex'],
-    queryOpenCode: unexpectedProviderCall as AgentDependencies['queryOpenCode'],
-    queryZCode: unexpectedProviderCall as AgentDependencies['queryZCode'],
-    queryAntigravity: unexpectedProviderCall as AgentDependencies['queryAntigravity'],
     GithubClient: class {} as unknown as AgentDependencies['GithubClient'],
-    ...overrides,
+    ...rest,
   };
 }
 
@@ -294,7 +296,7 @@ test('Agent route reuses a matching checkout without cloning or deleting it', as
       setSessionModel: () => null,
       setSessionEffort: () => null,
     } as unknown as AgentDependencies['models'],
-    queryClaude: (async () => undefined) as AgentDependencies['queryClaude'],
+    queryClaude: (async () => undefined) as Runner,
   }), async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/agent`, {
       method: 'POST',
@@ -328,7 +330,7 @@ test('Agent route starts opencode on the catalog default when the request names 
     } as unknown as AgentDependencies['models'],
     queryOpenCode: (async (_prompt: string, options: { model?: string }) => {
       opencodeCalls.push(options);
-    }) as unknown as AgentDependencies['queryOpenCode'],
+    }) as unknown as Runner,
   }), async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/agent`, {
       method: 'POST',
@@ -374,7 +376,7 @@ test('Agent route records the requested model and effort on a new app session', 
     } as unknown as AgentDependencies['models'],
     queryOpenCode: (async (_prompt: string, options: { model?: string; effort?: string }) => {
       opencodeCalls.push(options);
-    }) as unknown as AgentDependencies['queryOpenCode'],
+    }) as unknown as Runner,
   }), async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/agent`, {
       method: 'POST',
@@ -418,7 +420,7 @@ test('Agent route pins an omitted effort to default on a new app session', async
         return null;
       },
     } as unknown as AgentDependencies['models'],
-    queryOpenCode: (async () => undefined) as unknown as AgentDependencies['queryOpenCode'],
+    queryOpenCode: (async () => undefined) as unknown as Runner,
   }), async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/agent`, {
       method: 'POST',
@@ -477,7 +479,7 @@ test('Agent route continues with the effort recorded for the session', async () 
     },
     queryOpenCode: (async (_prompt: string, options: { effort?: string }) => {
       opencodeCalls.push(options);
-    }) as unknown as AgentDependencies['queryOpenCode'],
+    }) as unknown as Runner,
   }), async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/agent`, {
       method: 'POST',
@@ -511,7 +513,7 @@ async function collectFrames(
     for (const frame of frames) {
       writer.send(frame);
     }
-  }) as unknown as AgentDependencies['queryOpenCode'];
+  }) as unknown as Runner;
   let status = 0;
   let body: { messages?: Record<string, unknown>[] } = {};
 
@@ -522,7 +524,7 @@ async function collectFrames(
       setSessionModel: () => null,
       setSessionEffort: () => null,
     } as unknown as AgentDependencies['models'],
-    queryClaude: emit as unknown as AgentDependencies['queryClaude'],
+    queryClaude: emit as unknown as Runner,
     queryOpenCode: emit,
   }), async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/agent`, {
@@ -601,7 +603,7 @@ test('Agent route starts codex on the catalog default when the request names no 
     } as unknown as AgentDependencies['models'],
     queryCodex: (async (_prompt: string, options: { model?: string }) => {
       codexCalls.push(options);
-    }) as unknown as AgentDependencies['queryCodex'],
+    }) as unknown as Runner,
   }), async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/agent`, {
       method: 'POST',
@@ -632,7 +634,7 @@ async function runWithoutModel(
   const catalogReads: string[] = [];
   const recordModel = (async (_prompt: string, options: { model?: string }) => {
     models.push(options.model);
-  }) as unknown as AgentDependencies['queryClaude'];
+  }) as unknown as Runner;
 
   await withAgentServer(createDependencies({
     fileSystem: {
@@ -676,7 +678,7 @@ async function startClaudeRunWith(extraBody: Record<string, unknown>): Promise<{
     } as unknown as AgentDependencies['models'],
     queryClaude: (async (_prompt: string, options: { unattended?: boolean; permissionMode?: string; enforcePermissionMode?: boolean }) => {
       runOptions.push(options);
-    }) as unknown as AgentDependencies['queryClaude'],
+    }) as unknown as Runner,
   }), async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/agent`, {
       method: 'POST',
@@ -819,7 +821,7 @@ test('Agent route accepts antigravity provider and passes bypassPermissions with
     queryAntigravity: (async (_prompt: string, options: Record<string, unknown>, writer: { send(msg: unknown): void }) => {
       invokedOptions = options;
       writer.send({ kind: 'complete', provider: 'antigravity', success: true });
-    }) as unknown as AgentDependencies['queryAntigravity'],
+    }) as unknown as Runner,
   }), async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/agent`, {
       method: 'POST',
@@ -839,4 +841,37 @@ test('Agent route accepts antigravity provider and passes bypassPermissions with
     assert.equal(invokedOptions.effort, 'high');
     assert.equal(invokedOptions.permissionMode, 'bypassPermissions');
   });
+});
+
+test('all active Agent providers dispatch through the shared runtime without changing run options', async () => {
+  const calls: Array<{ provider: string; command: string; options: Record<string, unknown> }> = [];
+  const dependencies = createDependencies({
+    fileSystem: { access: async () => undefined } as unknown as AgentDependencies['fileSystem'],
+    models: {
+      getProviderModels: async () => ({ OPTIONS: [{ value: 'model' }], DEFAULT: 'model' }),
+      setSessionModel: () => null,
+      setSessionEffort: () => null,
+    } as unknown as AgentDependencies['models'],
+  });
+  dependencies.runtime.run = async (provider, command, options, writer) => {
+    calls.push({ provider, command, options });
+    writer.send({ kind: 'complete', provider, success: true });
+  };
+  await withAgentServer(dependencies, async (baseUrl) => {
+    for (const provider of ['claude', 'codex', 'opencode', 'zcode', 'antigravity']) {
+      const response = await fetch(`${baseUrl}/api/agent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ provider, projectPath: '/home/test/project', message: ' Run ', stream: false, unattended: false }),
+      });
+      assert.equal(response.status, 200, provider);
+    }
+  });
+  assert.deepEqual(calls, ['claude', 'codex', 'opencode', 'zcode', 'antigravity'].map(provider => ({
+    provider, command: 'Run', options: {
+      projectPath: '/home/test/project', cwd: '/home/test/project', sessionId: 'app-session-1',
+      model: 'model', effort: undefined, permissionMode: 'bypassPermissions',
+      ...(provider === 'claude' ? { unattended: false } : {}),
+    },
+  })));
 });

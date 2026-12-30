@@ -49,6 +49,7 @@
 
 - `.bot/`（子目录工作区写入 `/<rel>/.bot/`）自动加入真实 Git 仓的 `.git/info/exclude`（兼容 linked worktree）。
 - 创建写盘失败自动回滚 `bots` 行；读取/列表按单 Bot 隔离文件系统异常并通过 `workspaceSyncError` 报告。
+- 工作台与 L1 对账按同状态命中、跨状态迁移、关闭移除项、创建新阻塞项和新目标的顺序执行；两个 lane 共用匹配与状态推进，保留独立键空间与已有 ID。只在前次摘要可见或明确清空时关闭旧项，跨 lane 迁移保留历史；转为待用户处理时清除复查时间和租约。
 - 工作台写操作遵循 DB-first：事务更新 `bots.working_state_json` 与 `bot_agenda_items` 后，再 best-effort 单向导出 `.bot/STATE.md`。
 
 ## 记忆内核与检索

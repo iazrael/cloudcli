@@ -59,7 +59,7 @@
 - API 集中在 `src/shared/api.ts`（`api.executions.*`），类型集中在 `src/shared/types.ts`；`execution_tasks_changed` 轻量帧在 `SessionTimelineStore` 与 `useProjectsState` 中作为非时间线信号转发为 `executionTasksChanged` 窗口事件。
 - `ExecutionTaskStrip` 挂载在总控会话输入框上方，展示活跃、近期失败/中断、工作树未清理 Worker 及 `needs_review` 回调（重投/忽略）。
 - 侧栏 `buildProjectSessionTree` 按 `orchestrationParentSessionId` 将跨引擎 Worker 折叠挂在总控会话下。
-- 工作区 `ExecutionsPanel` 按项目展示任务与审批（无手动派发表单，仅在已结束、已确认停止且工作树仍在的任务卡上提供续跑输入）；跨项目入口统一在侧栏 `SidebarTasksHubDialog` 双标签（定时任务总览 + 跨项目编排任务，有待审批编排任务时显示橙色角标并自动切到编排标签）。
+- 编排全局开关由 WorkspaceTaskSourcesContext 在登录后的工作区统一读取和监听设置变更；侧栏与主区不各自发起同一设置请求。工作区 `ExecutionsPanel` 按项目展示任务与审批（无手动派发表单，仅在已结束、已确认停止且工作树仍在的任务卡上提供续跑输入）；跨项目入口统一在侧栏 `SidebarTasksHubDialog` 双标签（定时任务总览 + 跨项目编排任务，有待审批编排任务时显示橙色角标并自动切到编排标签）。
 - 终态未确认停机使用琥珀色状态文字标识；提交数与未提交文件数允许为 `null`（表示 Git 状态未知，不可显示为 `0`）。
 
 ## 异步任务接续（`server/modules/task-continuations/`）

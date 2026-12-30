@@ -326,63 +326,46 @@ export async function dispatchDueScheduledMessages(
 
   let dispatchedCount = due.length;
 
-  await Promise.all(due.map(async (firstRow) => {
+  await Promise.all(due.map(firstRow => new Promise<void>((ack, reject) => {
     const sessionId = firstRow.session_id;
     scheduledSessionsInFlight.add(sessionId);
-    let handedOffToBackground = false;
+    let polling = true;
 
-    try {
-      let currentRow: ScheduledMessageRow | null = firstRow;
-      while (currentRow) {
-        const turn = startClaimedMessage(currentRow, runtime);
-        await turn.dispatched;
-
-        if (!turn.isCompleted()) {
-          handedOffToBackground = true;
-          void (async () => {
-            try {
-              await turn.completed;
-              // A deferred turn goes back to `pending`; claiming again right
-              // here would loop on it until the background work ends. Leave
-              // the rest to the next pass.
-              if (!turn.wasDeferred()) {
-                let nextRow = scheduledMessagesDb.claimNextDueForSession(sessionId, effectiveNow());
-                while (nextRow) {
-                  const nextTurn = startClaimedMessage(nextRow, runtime);
-                  await nextTurn.completed;
-                  if (nextTurn.wasDeferred()) {
-                    break;
-                  }
-                  nextRow = scheduledMessagesDb.claimNextDueForSession(sessionId, effectiveNow());
-                }
-              }
-            } catch (error: unknown) {
-              const message = error instanceof Error ? error.message : String(error);
-              console.error('[ScheduledMessages] Background session drain failed', { sessionId, error: message });
-            } finally {
-              scheduledSessionsInFlight.delete(sessionId);
+    // One drain owns the session until completion. The first long-running turn
+    // releases the poll acknowledgement, but subsequent claims use the same
+    // loop and never re-enter the next timer pass while the session is held.
+    void (async () => {
+      try {
+        let row: ScheduledMessageRow | null = firstRow;
+        while (row) {
+          const turn = startClaimedMessage(row, runtime);
+          if (polling) {
+            await turn.dispatched;
+            if (!turn.isCompleted()) {
+              polling = false;
+              ack();
             }
-          })();
-          return;
+          }
+          await turn.completed;
+          // A deferred row becomes pending again, so the next *poll*, not
+          // this drain, may claim it. Otherwise it would spin while deferred.
+          if (turn.wasDeferred()) break;
+          row = scheduledMessagesDb.claimNextDueForSession(sessionId, effectiveNow());
+          if (row && polling) dispatchedCount += 1;
         }
-
-        await turn.completed;
-        // Same as above: a released message is still due, so claiming again
-        // in this pass would spin on it.
-        if (turn.wasDeferred()) {
-          return;
+      } catch (error: unknown) {
+        if (polling) {
+          reject(error);
+        } else {
+          const message = error instanceof Error ? error.message : String(error);
+          console.error('[ScheduledMessages] Background session drain failed', { sessionId, error: message });
         }
-        currentRow = scheduledMessagesDb.claimNextDueForSession(sessionId, effectiveNow());
-        if (currentRow) {
-          dispatchedCount += 1;
-        }
-      }
-    } finally {
-      if (!handedOffToBackground) {
+      } finally {
         scheduledSessionsInFlight.delete(sessionId);
+        if (polling) ack();
       }
-    }
-  }));
+    })();
+  })));
 
   return dispatchedCount;
 }
