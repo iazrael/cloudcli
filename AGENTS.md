@@ -7,7 +7,7 @@
 
 ## 开发与合入
 
-只读任务无需建工作树。改动一律在 `.worktrees/` 下完成，禁止直接改主仓或手动执行 `git worktree add`。
+只读任务无需建工作树。改动一律在 `.worktrees/` 下完成，禁止直接改主仓或手动执行 `git worktree add`（发版按 `release` 技能例外）。
 
 1. 在主仓运行 `npm run worktree:new <branch>`。需要预览时，用分配的端口 `P` 启动 `SERVER_PORT=<P> VITE_PORT=<P+1> npm run dev`，忽略脚本打印的 `--port` 提示。
 2. 在工作树内验证并提交，执行 `git rebase main` 后重新验证。

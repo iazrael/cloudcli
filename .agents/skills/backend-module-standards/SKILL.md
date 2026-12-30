@@ -1,6 +1,6 @@
 ---
 name: backend-module-standards
-description: Enforce this repository's TypeScript backend module architecture standards. Use whenever creating, modifying, refactoring, or reviewing backend code under `server/`, including routes, services, modules, repositories, shared backend code, and backend tests. Do not apply these rules to frontend code or non-backend scaffolding.
+description: Enforce CloudCLI TypeScript backend architecture rules for code and tests under `server/` (not `src/`).
 ---
 
 # Backend Module Standards
