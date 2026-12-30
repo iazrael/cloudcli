@@ -4,11 +4,11 @@ import { useTranslation } from 'react-i18next';
 
 import ClaudeSettingsFileRules from '@/modules/settings/tabs/agents-settings/sections/content/ClaudeSettingsFileRules';
 import { Button, Input, PermissionModePicker } from '@/shared/ui';
-import type { AntigravityPermissionMode, CodexPermissionMode, OpencodePermissionMode, PermissionMode, ZcodePermissionMode } from '@/shared/types';
+import type { CodexPermissionMode, PermissionMode, SessionScopedPermissionMode } from '@/shared/types';
 
 const CLAUDE_PERMISSION_MODES: readonly PermissionMode[] = ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'];
 const CODEX_PERMISSION_MODES: readonly CodexPermissionMode[] = ['default', 'acceptEdits', 'bypassPermissions'];
-const STANDARD_FOUR_MODES: readonly AntigravityPermissionMode[] = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
+const STANDARD_FOUR_MODES: readonly SessionScopedPermissionMode[] = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
 
 const COMMON_CLAUDE_TOOLS = [
   'Bash(git log:*)',
@@ -268,213 +268,71 @@ function ClaudePermissions({
   );
 }
 
-type CodexPermissionsProps = {
-  agent: 'codex';
-  permissionMode: CodexPermissionMode;
-  onPermissionModeChange: (value: CodexPermissionMode) => void;
+type ModePermissionsProps<Agent extends string, Mode extends SessionScopedPermissionMode> = {
+  agent: Agent;
+  permissionMode: Mode;
+  onPermissionModeChange: (value: Mode) => void;
 };
 
-function CodexPermissions({ permissionMode, onPermissionModeChange }: Omit<CodexPermissionsProps, 'agent'>) {
-  const { t } = useTranslation('settings');
-
-  return (
-    <div className="space-y-6">
-      <div className="space-y-4">
-        <div className="flex items-center gap-3">
-          <Shield className="h-5 w-5 text-green-500" />
-          <h3 className="text-lg font-medium text-foreground">{t('permissions.codex.permissionMode')}</h3>
-        </div>
-        <p className="text-sm text-muted-foreground">{t('permissions.codex.description')}</p>
-
-        <PermissionModePicker
-          value={permissionMode}
-          modes={CODEX_PERMISSION_MODES}
-          ariaLabel={t('permissions.codex.permissionMode')}
-          heading={t('permissions.codex.permissionMode')}
-          onChange={onPermissionModeChange}
-          getLabel={(mode) => t(`permissions.codex.modes.${mode}.title`)}
-          getDescription={(mode) => t(`permissions.codex.modes.${mode}.description`)}
-        />
-
-        <details className="text-sm">
-          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
-            {t('permissions.codex.technicalDetails')}
-          </summary>
-          <div className="mt-2 space-y-2 rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">
-            <p><strong>{t('permissions.codex.modes.default.title')}:</strong> {t('permissions.codex.technicalInfo.default')}</p>
-            <p><strong>{t('permissions.codex.modes.acceptEdits.title')}:</strong> {t('permissions.codex.technicalInfo.acceptEdits')}</p>
-            <p><strong>{t('permissions.codex.modes.bypassPermissions.title')}:</strong> {t('permissions.codex.technicalInfo.bypassPermissions')}</p>
-            <p className="text-xs opacity-75">{t('permissions.codex.technicalInfo.overrideNote')}</p>
-          </div>
-        </details>
-      </div>
-    </div>
-  );
-}
-
-type AntigravityPermissionsProps = {
-  agent: 'antigravity';
-  permissionMode: AntigravityPermissionMode;
-  onPermissionModeChange: (value: AntigravityPermissionMode) => void;
-};
-
-function AntigravityPermissions({ permissionMode, onPermissionModeChange }: Omit<AntigravityPermissionsProps, 'agent'>) {
-  const { t } = useTranslation('settings');
-
-  return (
-    <div className="space-y-6">
-      <div className="space-y-4">
-        <div className="flex items-center gap-3">
-          <Shield className="h-5 w-5 text-green-500" />
-          <h3 className="text-lg font-medium text-foreground">{t('permissions.antigravity.permissionMode')}</h3>
-        </div>
-        <p className="text-sm text-muted-foreground">{t('permissions.antigravity.description')}</p>
-
-        <PermissionModePicker
-          value={permissionMode}
-          modes={STANDARD_FOUR_MODES}
-          ariaLabel={t('permissions.antigravity.permissionMode')}
-          heading={t('permissions.antigravity.permissionMode')}
-          onChange={onPermissionModeChange}
-          getLabel={(mode) => t(`permissions.antigravity.modes.${mode}.title`)}
-          getDescription={(mode) => t(`permissions.antigravity.modes.${mode}.description`)}
-        />
-
-        <details className="text-sm">
-          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
-            {t('permissions.antigravity.technicalDetails')}
-          </summary>
-          <div className="mt-2 space-y-2 rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">
-            <p><strong>{t('permissions.antigravity.modes.default.title')}:</strong> {t('permissions.antigravity.technicalInfo.default')}</p>
-            <p><strong>{t('permissions.antigravity.modes.acceptEdits.title')}:</strong> {t('permissions.antigravity.technicalInfo.acceptEdits')}</p>
-            <p><strong>{t('permissions.antigravity.modes.plan.title')}:</strong> {t('permissions.antigravity.technicalInfo.plan')}</p>
-            <p><strong>{t('permissions.antigravity.modes.bypassPermissions.title')}:</strong> {t('permissions.antigravity.technicalInfo.bypassPermissions')}</p>
-          </div>
-        </details>
-      </div>
-    </div>
-  );
-}
-
-type ZcodePermissionsProps = {
-  agent: 'zcode';
-  permissionMode: ZcodePermissionMode;
-  onPermissionModeChange: (value: ZcodePermissionMode) => void;
-};
-
-function ZcodePermissions({ permissionMode, onPermissionModeChange }: Omit<ZcodePermissionsProps, 'agent'>) {
-  const { t } = useTranslation('settings');
-
-  return (
-    <div className="space-y-6">
-      <div className="space-y-4">
-        <div className="flex items-center gap-3">
-          <Shield className="h-5 w-5 text-green-500" />
-          <h3 className="text-lg font-medium text-foreground">{t('permissions.zcode.permissionMode')}</h3>
-        </div>
-        <p className="text-sm text-muted-foreground">{t('permissions.zcode.description')}</p>
-
-        <PermissionModePicker
-          value={permissionMode}
-          modes={STANDARD_FOUR_MODES}
-          ariaLabel={t('permissions.zcode.permissionMode')}
-          heading={t('permissions.zcode.permissionMode')}
-          onChange={onPermissionModeChange}
-          getLabel={(mode) => t(`permissions.zcode.modes.${mode}.title`)}
-          getDescription={(mode) => t(`permissions.zcode.modes.${mode}.description`)}
-        />
-
-        <details className="text-sm">
-          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
-            {t('permissions.zcode.technicalDetails')}
-          </summary>
-          <div className="mt-2 space-y-2 rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">
-            <p><strong>{t('permissions.zcode.modes.default.title')}:</strong> {t('permissions.zcode.technicalInfo.default')}</p>
-            <p><strong>{t('permissions.zcode.modes.acceptEdits.title')}:</strong> {t('permissions.zcode.technicalInfo.acceptEdits')}</p>
-            <p><strong>{t('permissions.zcode.modes.plan.title')}:</strong> {t('permissions.zcode.technicalInfo.plan')}</p>
-            <p><strong>{t('permissions.zcode.modes.bypassPermissions.title')}:</strong> {t('permissions.zcode.technicalInfo.bypassPermissions')}</p>
-            <p className="text-xs opacity-75">{t('permissions.zcode.technicalInfo.overrideNote')}</p>
-          </div>
-        </details>
-      </div>
-    </div>
-  );
-}
-
-type OpencodePermissionsProps = {
-  agent: 'opencode';
-  permissionMode: OpencodePermissionMode;
-  onPermissionModeChange: (value: OpencodePermissionMode) => void;
-};
-
-/**
- * OpenCode has one toggle per mode rather than Claude-style tool lists: the
- * runtime maps the mode onto the engine's plan agent and per-action ask rules
- * (shell/edit/write/patch), so there is nothing finer-grained to configure here.
- */
-function OpencodePermissions({ permissionMode, onPermissionModeChange }: Omit<OpencodePermissionsProps, 'agent'>) {
-  const { t } = useTranslation('settings');
-
-  return (
-    <div className="space-y-6">
-      <div className="space-y-4">
-        <div className="flex items-center gap-3">
-          <Shield className="h-5 w-5 text-green-500" />
-          <h3 className="text-lg font-medium text-foreground">{t('permissions.opencode.permissionMode')}</h3>
-        </div>
-        <p className="text-sm text-muted-foreground">{t('permissions.opencode.description')}</p>
-
-        <PermissionModePicker
-          value={permissionMode}
-          modes={STANDARD_FOUR_MODES}
-          ariaLabel={t('permissions.opencode.permissionMode')}
-          heading={t('permissions.opencode.permissionMode')}
-          onChange={onPermissionModeChange}
-          getLabel={(mode) => t(`permissions.opencode.modes.${mode}.title`)}
-          getDescription={(mode) => t(`permissions.opencode.modes.${mode}.description`)}
-        />
-
-        <details className="text-sm">
-          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
-            {t('permissions.opencode.technicalDetails')}
-          </summary>
-          <div className="mt-2 space-y-2 rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">
-            <p><strong>{t('permissions.opencode.modes.default.title')}:</strong> {t('permissions.opencode.technicalInfo.default')}</p>
-            <p><strong>{t('permissions.opencode.modes.acceptEdits.title')}:</strong> {t('permissions.opencode.technicalInfo.acceptEdits')}</p>
-            <p><strong>{t('permissions.opencode.modes.plan.title')}:</strong> {t('permissions.opencode.technicalInfo.plan')}</p>
-            <p><strong>{t('permissions.opencode.modes.bypassPermissions.title')}:</strong> {t('permissions.opencode.technicalInfo.bypassPermissions')}</p>
-            <p className="text-xs opacity-75">{t('permissions.opencode.technicalInfo.overrideNote')}</p>
-          </div>
-        </details>
-      </div>
-    </div>
-  );
-}
-
+type StandardAgent = 'antigravity' | 'zcode' | 'opencode';
 type PermissionsContentProps =
   | ClaudePermissionsProps
-  | CodexPermissionsProps
-  | AntigravityPermissionsProps
-  | ZcodePermissionsProps
-  | OpencodePermissionsProps;
+  | ModePermissionsProps<'codex', CodexPermissionMode>
+  | ModePermissionsProps<StandardAgent, SessionScopedPermissionMode>;
 
-/** Rendered by AgentCategoryContentSection for the "permissions" category, one variant per agent provider. */
+// These providers configure a mode, not Claude-style per-tool lists.
+// Both the picker and the explanatory rows follow the provider's actual modes.
+function ModePermissions<Mode extends SessionScopedPermissionMode>({
+  agent, permissionMode, onPermissionModeChange, modes,
+}: ModePermissionsProps<StandardAgent | 'codex', Mode> & { modes: readonly Mode[] }) {
+  const { t } = useTranslation('settings');
+  const prefix = `permissions.${agent}`;
+  const heading = t(`${prefix}.permissionMode`);
+  const label = (mode: Mode) => t(`${prefix}.modes.${mode}.title`);
+
+  return (
+    <div className="space-y-6">
+      <div className="space-y-4">
+        <div className="flex items-center gap-3">
+          <Shield className="h-5 w-5 text-green-500" />
+          <h3 className="text-lg font-medium text-foreground">{heading}</h3>
+        </div>
+        <p className="text-sm text-muted-foreground">{t(`${prefix}.description`)}</p>
+
+        <PermissionModePicker
+          value={permissionMode}
+          modes={modes}
+          ariaLabel={heading}
+          heading={heading}
+          onChange={onPermissionModeChange}
+          getLabel={label}
+          getDescription={(mode) => t(`${prefix}.modes.${mode}.description`)}
+        />
+
+        <details className="text-sm">
+          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+            {t(`${prefix}.technicalDetails`)}
+          </summary>
+          <div className="mt-2 space-y-2 rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">
+            {modes.map((mode) => (
+              <p key={mode}><strong>{label(mode)}:</strong> {t(`${prefix}.technicalInfo.${mode}`)}</p>
+            ))}
+            {agent !== 'antigravity' && (
+              <p className="text-xs opacity-75">{t(`${prefix}.technicalInfo.overrideNote`)}</p>
+            )}
+          </div>
+        </details>
+      </div>
+    </div>
+  );
+}
+
+/** Rendered by AgentCategoryContentSection for the active provider's permissions. */
 export default function PermissionsContent(props: PermissionsContentProps) {
-  if (props.agent === 'claude') {
-    return <ClaudePermissions {...props} />;
+  if (props.agent === 'claude') return <ClaudePermissions {...props} />;
+  // Switching providers must also close any open mode picker or technical details.
+  if (props.agent === 'codex') {
+    return <ModePermissions key={props.agent} {...props} modes={CODEX_PERMISSION_MODES} />;
   }
-
-  if (props.agent === 'antigravity') {
-    return <AntigravityPermissions {...props} />;
-  }
-
-  if (props.agent === 'zcode') {
-    return <ZcodePermissions {...props} />;
-  }
-
-  if (props.agent === 'opencode') {
-    return <OpencodePermissions {...props} />;
-  }
-
-  return <CodexPermissions {...props} />;
+  return <ModePermissions key={props.agent} {...props} modes={STANDARD_FOUR_MODES} />;
 }

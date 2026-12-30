@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { test } from 'vitest';
 
-import { initI18n } from '@/modules/i18n';
+import { i18n, initI18n } from '@/modules/i18n';
 import AgentsSettingsTab from '@/modules/settings/tabs/agents-settings/AgentsSettingsTab';
 import type { AgentProvider, ProviderAuthStatus } from '@/shared/types';
 
@@ -42,7 +42,7 @@ const authStatus = (installed: boolean): ProviderAuthStatus => ({
   loading: false,
 });
 
-const renderPermissionsTab = (provider: AgentProvider, allowedTools: string[] = [], tabName = 'Permissions') => {
+const renderPermissionsTab = (provider: AgentProvider, allowedTools: string[] = [], tabName = 'Permissions', onModeChange: (agent: AgentProvider, mode: string) => void = () => {}) => {
   const providerAuthStatus = Object.fromEntries(
     PROVIDERS.map((candidate) => [candidate, authStatus(candidate === provider)]),
   ) as Record<AgentProvider, ProviderAuthStatus>;
@@ -56,13 +56,13 @@ const renderPermissionsTab = (provider: AgentProvider, allowedTools: string[] = 
       claudePermissions={{ permissionMode: 'default', allowedTools, disallowedTools: [] }}
       onClaudePermissionsChange={() => {}}
       codexPermissionMode="default"
-      onCodexPermissionModeChange={() => {}}
+      onCodexPermissionModeChange={(mode) => onModeChange('codex', mode)}
       antigravityPermissionMode="default"
-      onAntigravityPermissionModeChange={() => {}}
+      onAntigravityPermissionModeChange={(mode) => onModeChange('antigravity', mode)}
       zcodePermissionMode="default"
-      onZcodePermissionModeChange={() => {}}
+      onZcodePermissionModeChange={(mode) => onModeChange('zcode', mode)}
       opencodePermissionMode="default"
-      onOpencodePermissionModeChange={() => {}}
+      onOpencodePermissionModeChange={(mode) => onModeChange('opencode', mode)}
       projects={[]}
     />,
   );
@@ -114,4 +114,28 @@ test('opencode exposes the shared skills tab with the skills panel', () => {
     'opencode 的技能标签没有渲染技能面板',
   );
   unmount();
+});
+
+test('each mode picker exposes only its provider modes, in order, and writes back only to that provider', () => {
+  for (const provider of ['codex', 'opencode', 'zcode', 'antigravity'] as const) {
+    const changes: string[][] = [];
+    const { pane, unmount } = renderPermissionsTab(provider, [], 'Permissions', (agent, mode) => changes.push([agent, mode]));
+    const text = (key: string) => i18n.t(`permissions.${provider}.${key}`, { ns: 'settings' });
+    const modes = provider === 'codex' ? ['default', 'acceptEdits', 'bypassPermissions'] : ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
+    const details = pane.querySelector('details');
+    assert.ok(details);
+    assert.deepEqual(Array.from(details.querySelectorAll('strong'), (node) => node.textContent), modes.map(mode => text(`modes.${mode}.title`) + ':'));
+    assert.equal(Boolean(details.querySelector('.opacity-75')), provider !== 'antigravity');
+    for (const [index, mode] of modes.entries()) {
+      fireEvent.click(within(pane).getByRole('button', { name: text('permissionMode') }));
+      const choices = within(screen.getByRole('menu')).getAllByRole('menuitemradio');
+      assert.equal(choices.length, modes.length);
+      assert.equal(choices[index].getAttribute('aria-checked'), String(mode === 'default'));
+      assert.ok(choices[index].textContent?.includes(text(`modes.${mode}.title`)));
+      fireEvent.click(choices[index]);
+      assert.deepEqual(changes[changes.length - 1], [provider, mode]);
+      assert.equal(screen.queryByRole('menu'), null);
+    }
+    unmount();
+  }
 });
