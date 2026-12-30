@@ -25,7 +25,7 @@ def cli(*args, cwd=None, env=None):
     return subprocess.check_output(args, cwd=cwd, env=env, text=True).strip()
 
 
-def run(source, candidate, output):
+def run(source, candidate, output, http_harness=None):
     source = source.resolve()
     def git(*args):
         return cli('git', '-C', source, *args)
@@ -71,6 +71,11 @@ def run(source, candidate, output):
         print(compare.stdout, end='')
         if compare.stderr:
             print(compare.stderr, file=sys.stderr, end='')
+        if compare.returncode == 0 and http_harness:
+            # This is a separate result: package test above runs installed tgz; timing
+            # below uses the verified builds' same executable and authenticated HTTP.
+            subprocess.run(['node', http_harness, tmp / 'base', tmp / 'candidate', output / 'http-pair.json'],
+                           check=True, timeout=1800)
         return compare.returncode
 
 
@@ -79,5 +84,6 @@ if __name__ == '__main__':
     p.add_argument('repo', type=Path)
     p.add_argument('candidate')
     p.add_argument('output', type=Path)
+    p.add_argument('--http', action='store_true', help='also time a fixed set of authenticated UI API requests')
     a = p.parse_args()
-    sys.exit(run(a.repo, a.candidate, a.output))
+    sys.exit(run(a.repo, a.candidate, a.output, Path(__file__).resolve().with_name('radical-http-ab.mjs') if a.http else None))
