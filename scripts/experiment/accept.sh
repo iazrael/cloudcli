@@ -69,8 +69,10 @@ for side in A B; do
   compare=(); [ "$side" != B ] || compare=(--compare "$OUT/differential/A.json")
   run_gate "$side-behavior" node "$T/experiment/verify/behavior.mjs" --repo "$PWD" --scratch "$OUT/differential" --out "$OUT/differential/$side.json" --fast-check "$TOOLS/node_modules/fast-check" --seed 271828 --playwright "$PLAYWRIGHT_MODULE" --chrome "$CHROME_PATH" ${compare[@]+"${compare[@]}"}
   run_gate "$side-mutations" node "$T/experiment/verify/mutation.mjs" --repo "$PWD" --scratch "$OUT/differential" --out "$OUT/differential/$side-mutations.json" --fast-check "$TOOLS/node_modules/fast-check"
+  run_gate "$side-pagination-mutations" node "$T/experiment/verify/pagination-check.mjs" --repo "$PWD" --scratch "$OUT/differential" --out "$OUT/differential/$side-pagination" --stryker-tools "$TOOLS"
  )
 done
+run_gate mutation-score python3 "$T/experiment/verify/mutation-score.py" "$OUT/differential/A-pagination.stryker.json" "$OUT/differential/B-pagination.stryker.json"
 run_gate code-size python3 "$T/experiment/analysis/compare.py" "$OUT/A-census" "$OUT/B-census"
 export PATH="$PERF_NODE_BIN:$BASEPATH"
 test "$(node -v)" = 'v24.22.1'
