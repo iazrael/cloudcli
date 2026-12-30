@@ -64,6 +64,22 @@ test('Codex file watcher preserves the last valid title across EOFs, wide rows, 
     assert.equal(sessionsDb.getSessionById(id)?.custom_name, expected);
   }
   await writeFile(index, '');
+  // Place the 64 KiB window boundary inside a four-byte UTF-8 character.
+  // Its enclosing JSON record must be reread from its true beginning.
+  const crossId = 'cross-window';
+  const crossTitle = '跨窗🌿命中';
+  const crossEvent = event(crossTitle);
+  const splitByte = Buffer.from(crossEvent).indexOf(Buffer.from('🌿')) + 1;
+  const suffixBudget = 65_536 - (Buffer.byteLength(crossEvent) - splitByte) - 1;
+  const suffix = JSON.stringify('x'.repeat(suffixBudget - 2));
+  await writeFile(file, [meta(crossId), wide, crossEvent, suffix].join('\n'));
+  assert.equal(await watcher.synchronizeFile(file), crossId);
+  assert.equal(sessionsDb.getSessionById(crossId)?.custom_name, crossTitle);
+  await writeFile(file, '');
+  assert.equal(await watcher.synchronizeFile(file), null);
+  await rm(file);
+  assert.equal(await watcher.synchronizeFile(file), null);
+
   // An atomic writer may replace equally sized data under the same path and
   // deliberately restore mtime; no previous thread's title may survive.
   const fixedTime = new Date('2020-01-02T00:00:00Z');

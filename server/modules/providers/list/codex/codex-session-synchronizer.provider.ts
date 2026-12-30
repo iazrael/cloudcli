@@ -46,26 +46,41 @@ async function lastStringInTail(
 ): Promise<string | undefined | typeof SCAN_FULL_FILE> {
   const handle = await open(file, 'r');
   try {
-    const { size } = await handle.stat();
-    const length = Math.min(size, TITLE_TAIL_BYTES);
-    const start = size - length;
-    const buffer = Buffer.allocUnsafe(length);
-    const { bytesRead } = await handle.read(buffer, 0, length, start);
-    if (bytesRead !== length || (await handle.stat()).size !== size) return SCAN_FULL_FILE;
-    const lines = buffer.toString('utf8', 0, bytesRead).split(/\r\n|[\r\n]/);
-    for (let i = lines.length - 1; i >= (start ? 1 : 0); i--) {
-      // buildLookupMap trims the index (including a BOM); readJsonlRecords does not trim rollout JSON.
-      const line = trimBeforeParsing ? lines[i].trim() : lines[i];
-      if (!line.trim()) continue;
-      let row: unknown;
-      try { row = JSON.parse(line); } catch (error) {
-        if (error instanceof SyntaxError) continue;
-        throw error;
+    const snapshot = await handle.stat();
+    const buffer = Buffer.allocUnsafe(Math.min(snapshot.size, TITLE_TAIL_BYTES));
+    let end = snapshot.size;
+    let matched: string | undefined;
+    while (end > 0 && matched === undefined) {
+      const start = Math.max(0, end - buffer.length);
+      const length = end - start;
+      const { bytesRead } = await handle.read(buffer, 0, length, start);
+      if (bytesRead !== length) return SCAN_FULL_FILE;
+      const chunk = buffer.subarray(0, length);
+      const lines = chunk.toString('utf8').split(/\r\n|[\r\n]/);
+      for (let i = lines.length - 1; i >= (start ? 1 : 0); i--) {
+        // Only the index reader strips a BOM; keep rollout JSON semantics.
+        const line = trimBeforeParsing ? lines[i].trim() : lines[i];
+        if (!line.trim()) continue;
+        let row: unknown;
+        try { row = JSON.parse(line); } catch (error) {
+          if (error instanceof SyntaxError) continue;
+          throw error;
+        }
+        matched = select(row);
+        if (matched !== undefined) break;
       }
-      const value = select(row);
-      if (value !== undefined) return value;
+      if (!start || matched !== undefined) break;
+      // Re-read the split first row in the previous window. Locate its end in
+      // bytes, not UTF-16 indices. A row longer than a whole window cannot be
+      // decoded safely here, so keep the original streaming fallback for it.
+      const lf = chunk.indexOf(10);
+      const cr = chunk.indexOf(13);
+      const firstBreak = cr < 0 ? lf : lf < 0 ? cr : Math.min(cr, lf);
+      if (firstBreak < 0) return SCAN_FULL_FILE;
+      end = start + firstBreak;
     }
-    return start === 0 ? undefined : SCAN_FULL_FILE;
+    const final = await handle.stat();
+    return final.size === snapshot.size && final.ctimeMs === snapshot.ctimeMs ? matched : SCAN_FULL_FILE;
   } finally {
     await handle.close();
   }
