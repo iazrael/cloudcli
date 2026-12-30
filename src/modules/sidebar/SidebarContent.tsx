@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 import { Activity, Archive, ChevronDown, ChevronRight, Folder, MessageSquare, RotateCcw, Search, Trash2 } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
@@ -231,7 +231,7 @@ export default function SidebarContent({
     conversationResults
     && (conversationResults.titleResults.length > 0 || conversationResults.results.length > 0),
   );
-  const groupedArchivedSessions = groupArchivedSessionsByProject(archivedSessions);
+  const groupedArchivedSessions = useMemo(() => groupArchivedSessionsByProject(archivedSessions), [archivedSessions]);
   const visibleArchivedItemsCount = archivedProjects.length + archivedSessions.length;
   const isRenamingOnMobile = isMobile && projectListProps.activeRename !== null;
 
@@ -251,6 +251,137 @@ export default function SidebarContent({
       return next;
     });
   };
+
+  function renderArchiveGroup({ key, title, path, count, getSessions, project }: {
+    key: string; title: string; path?: string | null; count: number;
+    getSessions: () => ArchivedSessionListItem[]; project?: ArchivedProjectListItem;
+  }) {
+    const archivedGroupKey = (project ? 'project:' : 'group:') + key;
+    const isArchivedGroupCollapsed = collapsedArchivedGroups.has(archivedGroupKey);
+    return (
+      <section
+        key={key}
+        className="group/archive overflow-hidden rounded-xl border border-border/70 bg-card/45 shadow-[0_1px_0_hsl(var(--border)/0.2)] transition-colors hover:border-border"
+      >
+        <div className="flex items-center gap-2.5 px-2.5 py-2.5">
+          <button
+            type="button"
+            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={count > 0 ? () => toggleArchivedGroup(archivedGroupKey) : undefined}
+            aria-expanded={count > 0 ? !isArchivedGroupCollapsed : undefined}
+            title={t('archived.toggleSessions', 'Show or hide sessions')}
+          >
+            <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg border border-border/60 bg-muted/45 text-muted-foreground">
+              <Folder className="h-4 w-4" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <h3 className="truncate text-[13px] font-medium text-foreground">
+                  {title}
+                </h3>
+                {count > 0 && (
+                  <span className="flex-shrink-0 rounded-md bg-muted/60 px-1.5 py-0.5 text-[9px] tabular-nums text-muted-foreground">
+                    {count}
+                  </span>
+                )}
+              </div>
+              {(project || path) && (
+                <p className="mt-0.5 truncate text-[11px] text-muted-foreground/70" title={path ?? undefined}>
+                  {path}
+                </p>
+              )}
+            </div>
+          </button>
+          {project && (<>
+            <button
+              className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg border border-emerald-600/15 bg-emerald-500/10 text-emerald-700 transition-all hover:border-emerald-600/25 hover:bg-emerald-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 dark:text-emerald-300"
+              onClick={() => onRestoreArchivedProject(project.projectId)}
+              title={t('archived.restoreProject', 'Restore workspace')}
+              aria-label={`${t('archived.restoreProject', 'Restore workspace')}: ${title}`}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+            <button
+              className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg border border-red-200 bg-red-500/10 text-red-600 transition-all hover:bg-red-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 active:scale-90 dark:border-red-800 dark:bg-red-900/30 dark:text-red-400"
+              onClick={() => onDeleteArchivedProject(project)}
+              title={t('archived.deleteProjectPermanently', 'Delete permanently')}
+              aria-label={`${t('archived.deleteProjectPermanently', 'Delete permanently')}: ${title}`}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </>)}
+          {count > 0 && (
+            <div
+              className="flex h-6 w-6 flex-shrink-0 cursor-pointer items-center justify-center rounded"
+              onClick={() => toggleArchivedGroup(archivedGroupKey)}
+              title={t('archived.toggleSessions', 'Show or hide sessions')}
+            >
+              {isArchivedGroupCollapsed ? (
+                <ChevronRight className="h-4 w-4 text-muted-foreground transition-colors group-hover/archive:text-foreground" />
+              ) : (
+                <ChevronDown className="h-4 w-4 text-muted-foreground transition-colors group-hover/archive:text-foreground" />
+              )}
+            </div>
+          )}
+        </div>
+        {!isArchivedGroupCollapsed && count > 0 && (
+          <div className="border-t border-border/45 bg-muted/[0.08]">
+            {getSessions().map((session) => (
+              <div
+                key={session.sessionId}
+                className="group/session flex items-center gap-1 border-b border-border/35 px-2.5 py-2 last:border-b-0 hover:bg-accent/35"
+              >
+                <button
+                  className={`flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 ${project ? 'focus-visible:ring-inset ' : ''}focus-visible:ring-ring`}
+                  onClick={() => onArchivedSessionClick(session)}
+                >
+                  <span className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-background/70">
+                    <LLMProviderLogo provider={session.provider} className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs text-foreground">
+                      {session.sessionTitle}
+                    </p>
+                    <div className="mt-0.5 flex items-center gap-1 text-[10px] text-muted-foreground/70">
+                      <span className="uppercase tracking-wide">{session.provider}</span>
+                      {session.lastActivity && (
+                        <>
+                          <span aria-hidden>·</span>
+                          <span className="tabular-nums">
+                            {formatCompactAge(session.lastActivity, projectListProps.currentTime)}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </button>
+                <div className="flex flex-shrink-0 items-center gap-0.5">
+                  {!project && (
+                    <button
+                      className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-emerald-500/10 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 dark:hover:text-emerald-300"
+                      onClick={() => onRestoreArchivedSession(session.sessionId)}
+                      title={t('archived.restore', 'Restore session')}
+                      aria-label={`${t('archived.restore', 'Restore session')}: ${session.sessionTitle}`}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground/60 transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40"
+                    onClick={() => onDeleteArchivedSession(session)}
+                    title={t('archived.deletePermanently', 'Delete permanently')}
+                    aria-label={`${t('archived.deletePermanently', 'Delete permanently')}: ${session.sessionTitle}`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    );
+  }
 
   return (
     <div
@@ -618,228 +749,16 @@ export default function SidebarContent({
                 </span>
               </div>
               {archivedProjects.map((project) => {
-                const projectSessions = getAllSessions(project);
-                const archivedGroupKey = `project:${project.projectId}`;
-                const isArchivedGroupCollapsed = collapsedArchivedGroups.has(archivedGroupKey);
-
-                return (
-                  <section
-                    key={project.projectId}
-                    className="group/archive overflow-hidden rounded-xl border border-border/70 bg-card/45 shadow-[0_1px_0_hsl(var(--border)/0.2)] transition-colors hover:border-border"
-                  >
-                    <div className="flex items-center gap-2.5 px-2.5 py-2.5">
-                      <button
-                        type="button"
-                        className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        onClick={projectSessions.length > 0 ? () => toggleArchivedGroup(archivedGroupKey) : undefined}
-                        aria-expanded={projectSessions.length > 0 ? !isArchivedGroupCollapsed : undefined}
-                        title={t('archived.toggleSessions', 'Show or hide sessions')}
-                      >
-                        <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg border border-border/60 bg-muted/45 text-muted-foreground">
-                          <Folder className="h-4 w-4" />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <h3 className="truncate text-[13px] font-medium text-foreground">
-                              {project.displayName}
-                            </h3>
-                            {projectSessions.length > 0 && (
-                              <span className="flex-shrink-0 rounded-md bg-muted/60 px-1.5 py-0.5 text-[9px] tabular-nums text-muted-foreground">
-                                {projectSessions.length}
-                              </span>
-                            )}
-                          </div>
-                          <p className="mt-0.5 truncate text-[11px] text-muted-foreground/70" title={project.fullPath}>
-                            {project.fullPath}
-                          </p>
-                        </div>
-                      </button>
-                      <button
-                        className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg border border-emerald-600/15 bg-emerald-500/10 text-emerald-700 transition-all hover:border-emerald-600/25 hover:bg-emerald-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 dark:text-emerald-300"
-                        onClick={() => onRestoreArchivedProject(project.projectId)}
-                        title={t('archived.restoreProject', 'Restore workspace')}
-                        aria-label={`${t('archived.restoreProject', 'Restore workspace')}: ${project.displayName}`}
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg border border-red-200 bg-red-500/10 text-red-600 transition-all hover:bg-red-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 active:scale-90 dark:border-red-800 dark:bg-red-900/30 dark:text-red-400"
-                        onClick={() => onDeleteArchivedProject(project)}
-                        title={t('archived.deleteProjectPermanently', 'Delete permanently')}
-                        aria-label={`${t('archived.deleteProjectPermanently', 'Delete permanently')}: ${project.displayName}`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                      {projectSessions.length > 0 && (
-                        <div
-                          className="flex h-6 w-6 flex-shrink-0 cursor-pointer items-center justify-center rounded"
-                          onClick={() => toggleArchivedGroup(archivedGroupKey)}
-                          title={t('archived.toggleSessions', 'Show or hide sessions')}
-                        >
-                          {isArchivedGroupCollapsed ? (
-                            <ChevronRight className="h-4 w-4 text-muted-foreground transition-colors group-hover/archive:text-foreground" />
-                          ) : (
-                            <ChevronDown className="h-4 w-4 text-muted-foreground transition-colors group-hover/archive:text-foreground" />
-                          )}
-                        </div>
-                      )}
-                    </div>
-                    {!isArchivedGroupCollapsed && projectSessions.length > 0 && (
-                      <div className="border-t border-border/45 bg-muted/[0.08]">
-                        {projectSessions.map((session) => {
-                          const archivedSession = toArchivedSessionListItem(project, session);
-
-                          return (
-                            <div
-                              key={archivedSession.sessionId}
-                              className="group/session flex items-center gap-1 border-b border-border/35 px-2.5 py-2 last:border-b-0 hover:bg-accent/35"
-                            >
-                              <button
-                                className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                                onClick={() => onArchivedSessionClick(archivedSession)}
-                              >
-                                <span className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-background/70">
-                                  <LLMProviderLogo provider={archivedSession.provider} className="h-3.5 w-3.5" />
-                                </span>
-                                <div className="min-w-0 flex-1">
-                                  <p className="truncate text-xs text-foreground">
-                                    {archivedSession.sessionTitle}
-                                  </p>
-                                  <div className="mt-0.5 flex items-center gap-1 text-[10px] text-muted-foreground/70">
-                                    <span className="uppercase tracking-wide">{archivedSession.provider}</span>
-                                    {archivedSession.lastActivity && (
-                                      <>
-                                        <span aria-hidden>·</span>
-                                        <span className="tabular-nums">
-                                          {formatCompactAge(archivedSession.lastActivity, projectListProps.currentTime)}
-                                        </span>
-                                      </>
-                                    )}
-                                  </div>
-                                </div>
-                              </button>
-                              <div className="flex flex-shrink-0 items-center gap-0.5">
-                                <button
-                                  className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground/60 transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40"
-                                  onClick={() => onDeleteArchivedSession(archivedSession)}
-                                  title={t('archived.deletePermanently', 'Delete permanently')}
-                                  aria-label={`${t('archived.deletePermanently', 'Delete permanently')}: ${archivedSession.sessionTitle}`}
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </section>
-                );
+                const rows = getAllSessions(project);
+                return renderArchiveGroup({
+                  key: project.projectId, title: project.displayName, path: project.fullPath, project,
+                  count: rows.length, getSessions: () => rows.map((session) => toArchivedSessionListItem(project, session)),
+                });
               })}
-              {groupedArchivedSessions.map((group) => {
-                const archivedGroupKey = `group:${group.key}`;
-                const isArchivedGroupCollapsed = collapsedArchivedGroups.has(archivedGroupKey);
-
-                return (
-                  <section
-                    key={group.key}
-                    className="group/archive overflow-hidden rounded-xl border border-border/70 bg-card/45 shadow-[0_1px_0_hsl(var(--border)/0.2)] transition-colors hover:border-border"
-                  >
-                    <div className="flex items-center gap-2.5 px-2.5 py-2.5">
-                      <button
-                        type="button"
-                        className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        onClick={() => toggleArchivedGroup(archivedGroupKey)}
-                        aria-expanded={!isArchivedGroupCollapsed}
-                        title={t('archived.toggleSessions', 'Show or hide sessions')}
-                      >
-                        <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg border border-border/60 bg-muted/45 text-muted-foreground">
-                          <Folder className="h-4 w-4" />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <h3 className="truncate text-[13px] font-medium text-foreground">
-                              {group.projectDisplayName}
-                            </h3>
-                            <span className="flex-shrink-0 rounded-md bg-muted/60 px-1.5 py-0.5 text-[9px] tabular-nums text-muted-foreground">
-                              {group.sessions.length}
-                            </span>
-                          </div>
-                          {group.projectPath && (
-                            <p className="mt-0.5 truncate text-[11px] text-muted-foreground/70" title={group.projectPath}>
-                              {group.projectPath}
-                            </p>
-                          )}
-                        </div>
-                      </button>
-                      <div
-                        className="flex h-6 w-6 flex-shrink-0 cursor-pointer items-center justify-center rounded"
-                        onClick={() => toggleArchivedGroup(archivedGroupKey)}
-                        title={t('archived.toggleSessions', 'Show or hide sessions')}
-                      >
-                        {isArchivedGroupCollapsed ? (
-                          <ChevronRight className="h-4 w-4 text-muted-foreground transition-colors group-hover/archive:text-foreground" />
-                        ) : (
-                          <ChevronDown className="h-4 w-4 text-muted-foreground transition-colors group-hover/archive:text-foreground" />
-                        )}
-                      </div>
-                    </div>
-                    {!isArchivedGroupCollapsed && (
-                      <div className="border-t border-border/45 bg-muted/[0.08]">
-                        {group.sessions.map((session) => (
-                          <div
-                            key={session.sessionId}
-                            className="group/session flex items-center gap-1 border-b border-border/35 px-2.5 py-2 last:border-b-0 hover:bg-accent/35"
-                          >
-                            <button
-                              className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                              onClick={() => onArchivedSessionClick(session)}
-                            >
-                              <span className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-background/70">
-                                <LLMProviderLogo provider={session.provider} className="h-3.5 w-3.5" />
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-xs text-foreground">
-                                  {session.sessionTitle}
-                                </p>
-                                <div className="mt-0.5 flex items-center gap-1 text-[10px] text-muted-foreground/70">
-                                  <span className="uppercase tracking-wide">{session.provider}</span>
-                                  {session.lastActivity && (
-                                    <>
-                                      <span aria-hidden>·</span>
-                                      <span className="tabular-nums">
-                                        {formatCompactAge(session.lastActivity, projectListProps.currentTime)}
-                                      </span>
-                                    </>
-                                  )}
-                                </div>
-                              </div>
-                            </button>
-                            <div className="flex flex-shrink-0 items-center gap-0.5">
-                              <button
-                                className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-emerald-500/10 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 dark:hover:text-emerald-300"
-                                onClick={() => onRestoreArchivedSession(session.sessionId)}
-                                title={t('archived.restore', 'Restore session')}
-                                aria-label={`${t('archived.restore', 'Restore session')}: ${session.sessionTitle}`}
-                              >
-                                <RotateCcw className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground/60 transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40"
-                                onClick={() => onDeleteArchivedSession(session)}
-                                title={t('archived.deletePermanently', 'Delete permanently')}
-                                aria-label={`${t('archived.deletePermanently', 'Delete permanently')}: ${session.sessionTitle}`}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-                );
-              })}
+              {groupedArchivedSessions.map((group) => renderArchiveGroup({
+                key: group.key, title: group.projectDisplayName, path: group.projectPath,
+                count: group.sessions.length, getSessions: () => group.sessions,
+              }))}
             </div>
           )
         ) : (

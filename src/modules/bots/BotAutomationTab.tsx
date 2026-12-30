@@ -3,11 +3,11 @@ import { AlertTriangle, BellOff, CalendarClock, ChevronDown, Clock, Loader2, Moo
 import { useTranslation } from 'react-i18next';
 
 import { BotSettingsSwitch } from '@/modules/bots/BotSettingsPrimitives';
+import { coordinatorModelDisplay, selectCoordinatorModel } from '@/shared/botCoordinatorModel';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
 import { api, readApiPayload } from '@/shared/api';
 import { BOT_COORDINATOR_PROVIDERS, DEFAULT_EFFORT_VALUE } from '@/shared/constants';
 import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog';
-import { PROVIDER_FALLBACK_CATALOG } from '@/shared/providerCatalogFallback';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import type {
   BotAgendaModelMode,
@@ -19,14 +19,12 @@ import type {
   LLMProvider,
 } from '@/shared/types';
 import { Button, HelpTip, LLMProviderLogo, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
-import { cn, findCatalogModelOption } from '@/shared/utils';
+import { cn } from '@/shared/utils';
 
 type BotAutomationTabProps = {
   bot: BotSummary;
   isReadOnly: boolean;
 };
-
-const COORDINATOR_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
 
 /**
  * Rendered by `BotFormModal` for the "Automation & Memory" tab to configure per-Bot
@@ -148,19 +146,8 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
   }, [applyView, bot.botId, loadNonce, t]);
 
   const resolveModelDisplay = useCallback(
-    (targetProvider: BotCoordinatorProvider, targetModel: string) => {
-      const entry = modelCatalog[targetProvider];
-      const effectiveId = targetModel.trim()
-        || entry?.DEFAULT
-        || PROVIDER_FALLBACK_CATALOG[targetProvider]?.defaultModel
-        || '';
-      const option = findCatalogModelOption(entry?.OPTIONS ?? [], effectiveId);
-      return {
-        effectiveId,
-        option,
-        label: option?.label || effectiveId || t('automation.modelPlaceholder'),
-      };
-    },
+    (provider: BotCoordinatorProvider, model: string) =>
+      coordinatorModelDisplay(modelCatalog, provider, model, () => t('automation.modelPlaceholder')),
     [modelCatalog, t],
   );
 
@@ -192,33 +179,13 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
   );
 
   const handleModelSelect = useCallback((nextProvider: LLMProvider, nextModel: string) => {
-    if (pickerTarget === 'agenda') {
-      const resolved = COORDINATOR_SET.has(nextProvider)
-        ? (nextProvider as BotCoordinatorProvider)
-        : agendaProvider;
-      setAgendaProvider(resolved);
-      setAgendaModel(nextModel);
-
-      const nextOption = findCatalogModelOption(modelCatalog[resolved]?.OPTIONS ?? [], nextModel);
-      const nextEffortValues = new Set((nextOption?.effort?.values ?? []).map((entry) => entry.value));
-      if (agendaEffort && !nextEffortValues.has(agendaEffort)) {
-        setAgendaEffort('');
-      }
-      setNotice(null);
-      return;
-    }
-
-    const resolved = COORDINATOR_SET.has(nextProvider)
-      ? (nextProvider as BotCoordinatorProvider)
-      : dreamProvider;
-    setDreamProvider(resolved);
-    setDreamModel(nextModel);
-
-    const nextOption = findCatalogModelOption(modelCatalog[resolved]?.OPTIONS ?? [], nextModel);
-    const nextEffortValues = new Set((nextOption?.effort?.values ?? []).map((entry) => entry.value));
-    if (dreamEffort && !nextEffortValues.has(dreamEffort)) {
-      setDreamEffort('');
-    }
+    const agenda = pickerTarget === 'agenda';
+    const previousEffort = agenda ? agendaEffort : dreamEffort;
+    const next = selectCoordinatorModel(modelCatalog, nextProvider, nextModel,
+      agenda ? agendaProvider : dreamProvider, previousEffort);
+    (agenda ? setAgendaProvider : setDreamProvider)(next.provider);
+    (agenda ? setAgendaModel : setDreamModel)(next.model);
+    if (next.effort !== previousEffort) (agenda ? setAgendaEffort : setDreamEffort)(next.effort);
     setNotice(null);
   }, [agendaEffort, agendaProvider, dreamEffort, dreamProvider, modelCatalog, pickerTarget]);
 

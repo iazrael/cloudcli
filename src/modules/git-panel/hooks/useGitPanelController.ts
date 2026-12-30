@@ -389,78 +389,30 @@ export function useGitPanelController({
     [fetchBranches, selectedProject],
   );
 
-  const handleFetch = useCallback(async () => {
-    if (!selectedProject) {
-      return;
-    }
-
-    setIsFetching(true);
+  const runRemoteOperation = useCallback(async (operation: 'fetch' | 'pull' | 'push') => {
+    if (!selectedProject) return;
+    const busy = { fetch: setIsFetching, pull: setIsPulling, push: setIsPushing }[operation];
+    const fallback = { fetch: 'Fetch failed', pull: 'Pull failed', push: 'Push failed' }[operation];
+    busy(true);
     try {
-      const response = await api.git.fetch(selectedProject.projectId);
-
+      const response = await api.git[operation](selectedProject.projectId);
       const data = await readJson<GitOperationResponse>(response);
-      if (data.success) {
-        void fetchGitStatus();
-        void fetchRemoteStatus();
-        void fetchBranches();
+      if (!data.success) {
+        setOperationError(data.error ?? fallback);
         return;
       }
-
-      setOperationError(data.error ?? 'Fetch failed');
+      void fetchGitStatus();
+      void fetchRemoteStatus();
+      if (operation === 'fetch') void fetchBranches();
     } catch (error) {
-      setOperationError(error instanceof Error ? error.message : 'Fetch failed');
+      setOperationError(error instanceof Error ? error.message : fallback);
     } finally {
-      setIsFetching(false);
+      busy(false);
     }
   }, [fetchBranches, fetchGitStatus, fetchRemoteStatus, selectedProject]);
-
-  const handlePull = useCallback(async () => {
-    if (!selectedProject) {
-      return;
-    }
-
-    setIsPulling(true);
-    try {
-      const response = await api.git.pull(selectedProject.projectId);
-
-      const data = await readJson<GitOperationResponse>(response);
-      if (data.success) {
-        void fetchGitStatus();
-        void fetchRemoteStatus();
-        return;
-      }
-
-      setOperationError(data.error ?? 'Pull failed');
-    } catch (error) {
-      setOperationError(error instanceof Error ? error.message : 'Pull failed');
-    } finally {
-      setIsPulling(false);
-    }
-  }, [fetchGitStatus, fetchRemoteStatus, selectedProject]);
-
-  const handlePush = useCallback(async () => {
-    if (!selectedProject) {
-      return;
-    }
-
-    setIsPushing(true);
-    try {
-      const response = await api.git.push(selectedProject.projectId);
-
-      const data = await readJson<GitOperationResponse>(response);
-      if (data.success) {
-        void fetchGitStatus();
-        void fetchRemoteStatus();
-        return;
-      }
-
-      setOperationError(data.error ?? 'Push failed');
-    } catch (error) {
-      setOperationError(error instanceof Error ? error.message : 'Push failed');
-    } finally {
-      setIsPushing(false);
-    }
-  }, [fetchGitStatus, fetchRemoteStatus, selectedProject]);
+  const handleFetch = useCallback(() => runRemoteOperation('fetch'), [runRemoteOperation]);
+  const handlePull = useCallback(() => runRemoteOperation('pull'), [runRemoteOperation]);
+  const handlePush = useCallback(() => runRemoteOperation('push'), [runRemoteOperation]);
 
   const handlePublish = useCallback(async () => {
     if (!selectedProject) {
@@ -486,102 +438,40 @@ export function useGitPanelController({
     }
   }, [currentBranch, fetchGitStatus, fetchRemoteStatus, selectedProject]);
 
-  const discardChanges = useCallback(
-    async (filePath: string) => {
-      if (!selectedProject) {
-        return;
-      }
+  const changeWorkingTreeFile = useCallback(async (operation: 'discard' | 'deleteUntracked', filePath: string) => {
+    if (!selectedProject) return;
+    try {
+      const response = await api.git[operation](selectedProject.projectId, filePath);
+      const data = await readJson<GitOperationResponse>(response);
+      if (data.success) void fetchGitStatus();
+      else console.error(operation === 'discard' ? 'Discard failed:' : 'Delete failed:', data.error);
+    } catch (error) {
+      console.error(operation === 'discard' ? 'Error discarding changes:' : 'Error deleting untracked file:', error);
+    }
+  }, [fetchGitStatus, selectedProject]);
+  const discardChanges = useCallback((path: string) => changeWorkingTreeFile('discard', path), [changeWorkingTreeFile]);
+  const deleteUntrackedFile = useCallback((path: string) => changeWorkingTreeFile('deleteUntracked', path), [changeWorkingTreeFile]);
 
-      try {
-        const response = await api.git.discard(selectedProject.projectId, filePath);
-
-        const data = await readJson<GitOperationResponse>(response);
-        if (data.success) {
-          void fetchGitStatus();
-          return;
-        }
-
-        console.error('Discard failed:', data.error);
-      } catch (error) {
-        console.error('Error discarding changes:', error);
-      }
-    },
-    [fetchGitStatus, selectedProject],
-  );
-
-  const deleteUntrackedFile = useCallback(
-    async (filePath: string) => {
-      if (!selectedProject) {
-        return;
-      }
-
-      try {
-        const response = await api.git.deleteUntracked(selectedProject.projectId, filePath);
-
-        const data = await readJson<GitOperationResponse>(response);
-        if (data.success) {
-          void fetchGitStatus();
-          return;
-        }
-
-        console.error('Delete failed:', data.error);
-      } catch (error) {
-        console.error('Error deleting untracked file:', error);
-      }
-    },
-    [fetchGitStatus, selectedProject],
-  );
-
-  const stageFiles = useCallback(
-    async (files: string[]) => {
-      if (!selectedProject || files.length === 0) {
+  const updateIndex = useCallback(async (operation: 'stage' | 'unstage', files: string[]) => {
+    if (!selectedProject || !files.length) return false;
+    const fallback = operation === 'stage' ? 'Stage failed' : 'Unstage failed';
+    try {
+      const response = await api.git[operation](selectedProject.projectId, files);
+      const data = await readJson<GitOperationResponse>(response);
+      if (!data.success) {
+        setOperationError(data.error ?? fallback);
         return false;
       }
-
-      try {
-        const response = await api.git.stage(selectedProject.projectId, files);
-
-        const data = await readJson<GitOperationResponse>(response);
-        if (!data.success) {
-          setOperationError(data.error ?? 'Stage failed');
-          return false;
-        }
-
-        // Refresh so the Staged section re-syncs from the real index.
-        await fetchGitStatus();
-        return true;
-      } catch (error) {
-        setOperationError(error instanceof Error ? error.message : 'Stage failed');
-        return false;
-      }
-    },
-    [fetchGitStatus, selectedProject],
-  );
-
-  const unstageFiles = useCallback(
-    async (files: string[]) => {
-      if (!selectedProject || files.length === 0) {
-        return false;
-      }
-
-      try {
-        const response = await api.git.unstage(selectedProject.projectId, files);
-
-        const data = await readJson<GitOperationResponse>(response);
-        if (!data.success) {
-          setOperationError(data.error ?? 'Unstage failed');
-          return false;
-        }
-
-        await fetchGitStatus();
-        return true;
-      } catch (error) {
-        setOperationError(error instanceof Error ? error.message : 'Unstage failed');
-        return false;
-      }
-    },
-    [fetchGitStatus, selectedProject],
-  );
+      // Unlike working-tree mutations, callers expect the refreshed index on success.
+      await fetchGitStatus();
+      return true;
+    } catch (error) {
+      setOperationError(error instanceof Error ? error.message : fallback);
+      return false;
+    }
+  }, [fetchGitStatus, selectedProject]);
+  const stageFiles = useCallback((files: string[]) => updateIndex('stage', files), [updateIndex]);
+  const unstageFiles = useCallback((files: string[]) => updateIndex('unstage', files), [updateIndex]);
 
   const fetchRecentCommits = useCallback(async (offset = 0) => {
     if (!selectedProject || commitRequest.current) {

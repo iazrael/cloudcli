@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Cpu, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { coordinatorModelDisplay, coordinatorOr, selectCoordinatorModel } from '@/shared/botCoordinatorModel';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
 import SettingsToggle from '@/modules/settings/SettingsToggle';
 import { api, readApiPayload } from '@/shared/api';
@@ -10,7 +11,6 @@ import {
   DEFAULT_EFFORT_VALUE,
 } from '@/shared/constants';
 import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog';
-import { PROVIDER_FALLBACK_CATALOG } from '@/shared/providerCatalogFallback';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import { readSelectedProvider } from '@/shared/selectedProvider';
 import type {
@@ -22,9 +22,7 @@ import type {
   LLMProvider,
 } from '@/shared/types';
 import { Button, HelpTip, LLMProviderLogo, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
-import { cn, findCatalogModelOption } from '@/shared/utils';
-
-const COORDINATOR_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
+import { cn } from '@/shared/utils';
 
 const TASK_KINDS: readonly BotBackgroundTaskKind[] = [
   'consolidation',
@@ -43,8 +41,7 @@ type TaskOverrideDraft = {
 type TaskOverrideDraftMap = Record<BotBackgroundTaskKind, TaskOverrideDraft>;
 
 function resolveFallbackCoordinatorProvider(): BotCoordinatorProvider {
-  const preferred = readSelectedProvider();
-  return COORDINATOR_SET.has(preferred) ? (preferred as BotCoordinatorProvider) : 'codex';
+  return coordinatorOr(readSelectedProvider(), 'codex');
 }
 
 function createEmptyOverrideDraft(fallbackProvider: BotCoordinatorProvider): TaskOverrideDraft {
@@ -169,19 +166,8 @@ export function BotConsolidationSettingsSection() {
   }, [applyServerView, t]);
 
   const resolveModelDisplay = useCallback(
-    (targetProvider: BotCoordinatorProvider, targetModel: string) => {
-      const entry = modelCatalog[targetProvider];
-      const effectiveId = targetModel.trim()
-        || entry?.DEFAULT
-        || PROVIDER_FALLBACK_CATALOG[targetProvider]?.defaultModel
-        || '';
-      const option = findCatalogModelOption(entry?.OPTIONS ?? [], effectiveId);
-      return {
-        effectiveId,
-        option,
-        label: option?.label || effectiveId || t('botConsolidation.modelPlaceholder'),
-      };
-    },
+    (provider: BotCoordinatorProvider, model: string) =>
+      coordinatorModelDisplay(modelCatalog, provider, model, () => t('botConsolidation.modelPlaceholder')),
     [modelCatalog, t],
   );
 
@@ -191,39 +177,17 @@ export function BotConsolidationSettingsSection() {
   );
 
   const handleModelSelect = useCallback((nextProvider: LLMProvider, nextModel: string) => {
-    if (!pickerTarget) {
-      return;
-    }
+    if (!pickerTarget) return;
     if (pickerTarget === 'default') {
-      const coordinatorProvider = COORDINATOR_SET.has(nextProvider)
-        ? (nextProvider as BotCoordinatorProvider)
-        : provider;
-      setProvider(coordinatorProvider);
-      setModel(nextModel);
-
-      const nextOption = findCatalogModelOption(modelCatalog[coordinatorProvider]?.OPTIONS ?? [], nextModel);
-      const nextEffortValues = new Set((nextOption?.effort?.values ?? []).map((entry) => entry.value));
-      if (effort && !nextEffortValues.has(effort)) {
-        setEffort('');
-      }
+      const next = selectCoordinatorModel(modelCatalog, nextProvider, nextModel, provider, effort);
+      setProvider(next.provider);
+      setModel(next.model);
+      if (effort !== next.effort) setEffort(next.effort);
     } else {
       setTaskOverrides((prev) => {
         const current = prev[pickerTarget];
-        const coordinatorProvider = COORDINATOR_SET.has(nextProvider)
-          ? (nextProvider as BotCoordinatorProvider)
-          : current.provider;
-        const nextOption = findCatalogModelOption(modelCatalog[coordinatorProvider]?.OPTIONS ?? [], nextModel);
-        const nextEffortValues = new Set((nextOption?.effort?.values ?? []).map((entry) => entry.value));
-        const nextEffort = current.effort && !nextEffortValues.has(current.effort) ? '' : current.effort;
-        return {
-          ...prev,
-          [pickerTarget]: {
-            ...current,
-            provider: coordinatorProvider,
-            model: nextModel,
-            effort: nextEffort,
-          },
-        };
+        const next = selectCoordinatorModel(modelCatalog, nextProvider, nextModel, current.provider, current.effort);
+        return { ...prev, [pickerTarget]: { ...current, ...next } };
       });
     }
     setNotice(null);
