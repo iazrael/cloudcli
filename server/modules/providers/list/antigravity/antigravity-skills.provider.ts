@@ -10,9 +10,10 @@
 import os from 'node:os';
 import path from 'node:path';
 
-import { getAntigravitySkillsRoot } from './antigravity-data-root.js';
 import { SkillsProvider } from '@/modules/providers/shared/skills/skills.provider.js';
 import type { ProviderSkillSource } from '@/shared/types.js';
+
+import { getAntigravitySkillsRoot } from './antigravity-data-root.js';
 
 export class AntigravitySkillsProvider extends SkillsProvider {
   constructor() {
