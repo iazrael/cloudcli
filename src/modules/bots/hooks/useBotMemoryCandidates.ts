@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
-import { BOTS_CHANGED_EVENT } from '@/shared/constants';
+import { useBotChangeRefresh } from '@/modules/bots/hooks/useBotChangeRefresh';
 import type { BotMemoryCandidateRecord } from '@/shared/types';
 import { readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 
@@ -125,28 +125,16 @@ export function useBotMemoryCandidates(
     };
   }, [botId, fetchCandidates]);
 
-  useEffect(() => {
-    if (!enabled || !botId || typeof window === 'undefined') {
-      return;
-    }
-    const handleBotsChanged = (event: Event) => {
-      const detail = (event as CustomEvent<{ botId?: string }>).detail;
-      if (!detail?.botId || detail.botId === botId) {
-        void fetchCandidates(botId);
-      }
-    };
-    window.addEventListener(BOTS_CHANGED_EVENT, handleBotsChanged);
-    return () => {
-      window.removeEventListener(BOTS_CHANGED_EVENT, handleBotsChanged);
-    };
-  }, [botId, enabled, fetchCandidates]);
+  useBotChangeRefresh(botId, enabled, reload);
 
-  const promoteCandidate = useCallback(async (candidateId: string): Promise<boolean> => {
+  const changeCandidate = useCallback(async (action: 'promote' | 'dismiss', candidateId: string): Promise<boolean> => {
     if (!botId) return false;
     const targetBotId = botId;
-    setBusyEntry({ botId: targetBotId, candidateId, action: 'promote' });
+    setBusyEntry({ botId: targetBotId, candidateId, action });
     try {
-      const response = await api.bots.promoteMemoryCandidate(targetBotId, candidateId);
+      const response = await (action === 'promote'
+        ? api.bots.promoteMemoryCandidate(targetBotId, candidateId)
+        : api.bots.dismissMemoryCandidate(targetBotId, candidateId));
       if (activeBotIdRef.current !== targetBotId) return false;
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
@@ -173,37 +161,8 @@ export function useBotMemoryCandidates(
     }
   }, [botId, fetchCandidates, t]);
 
-  const dismissCandidate = useCallback(async (candidateId: string): Promise<boolean> => {
-    if (!botId) return false;
-    const targetBotId = botId;
-    setBusyEntry({ botId: targetBotId, candidateId, action: 'dismiss' });
-    try {
-      const response = await api.bots.dismissMemoryCandidate(targetBotId, candidateId);
-      if (activeBotIdRef.current !== targetBotId) return false;
-      if (!response.ok) {
-        const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
-        setSnapshot((prev) => ({
-          botId: targetBotId,
-          candidates: prev?.botId === targetBotId ? prev.candidates : [],
-          error: message,
-        }));
-        return false;
-      }
-      await fetchCandidates(targetBotId);
-      return true;
-    } catch (err) {
-      if (activeBotIdRef.current === targetBotId) {
-        setSnapshot((prev) => ({
-          botId: targetBotId,
-          candidates: prev?.botId === targetBotId ? prev.candidates : [],
-          error: err instanceof Error ? err.message : t('drawer.candidateLoadFailed'),
-        }));
-      }
-      return false;
-    } finally {
-      setBusyEntry((prev) => (prev?.botId === targetBotId && prev.candidateId === candidateId ? null : prev));
-    }
-  }, [botId, fetchCandidates, t]);
+  const promoteCandidate = useCallback((id: string) => changeCandidate('promote', id), [changeCandidate]);
+  const dismissCandidate = useCallback((id: string) => changeCandidate('dismiss', id), [changeCandidate]);
 
   return {
     candidates,

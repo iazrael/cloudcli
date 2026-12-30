@@ -34,11 +34,11 @@ export const formatCompactAge = (
   return hours < 24 ? `${hours}hr` : `${Math.floor(hours / 24)}d`;
 };
 
-const getCreatedTimestamp = (session: SessionWithProvider): string => {
+const getCreatedTimestamp = (session: ProjectSession): string => {
   return String(session.createdAt || session.created_at || '');
 };
 
-const getUpdatedTimestamp = (session: SessionWithProvider): string => {
+const getUpdatedTimestamp = (session: ProjectSession): string => {
   return String(session.lastActivity || '');
 };
 
@@ -49,7 +49,7 @@ const getSessionProvider = (session: ProjectSession): LLMProvider => {
     : 'claude';
 };
 
-const getSessionDate = (session: SessionWithProvider): Date => {
+const getSessionDate = (session: ProjectSession): Date => {
   return new Date(getUpdatedTimestamp(session) || getCreatedTimestamp(session) || 0);
 };
 
@@ -113,17 +113,20 @@ export const getAllSessions = (project: Project): SessionWithProvider[] => {
   return sessions;
 };
 
-const getProjectLastActivity = (project: Project): Date => {
-  const sessions = getAllSessions(project);
-  if (sessions.length === 0) {
-    return new Date(0);
+// Sorting projects does not need to materialize, sort or walk every session row
+// for every comparison. Like the row cache, an updated project is a new object.
+const lastActivityByProject = new WeakMap<Project, number>();
+function getProjectLastActivity(project: Project): number {
+  const cached = lastActivityByProject.get(project);
+  if (cached !== undefined) return cached;
+  let latest = 0;
+  for (const session of project.sessions ?? []) {
+    const time = getSessionDate(session).getTime();
+    if (time > latest) latest = time;
   }
-
-  return sessions.reduce((latest, session) => {
-    const sessionDate = getSessionDate(session);
-    return sessionDate > latest ? sessionDate : latest;
-  }, new Date(0));
-};
+  lastActivityByProject.set(project, latest);
+  return latest;
+}
 
 export const sortProjects = (
   projects: Project[],
@@ -145,7 +148,7 @@ export const sortProjects = (
     }
 
     if (projectSortOrder === 'date') {
-      return getProjectLastActivity(projectB).getTime() - getProjectLastActivity(projectA).getTime();
+      return getProjectLastActivity(projectB) - getProjectLastActivity(projectA);
     }
 
     return (projectA.displayName || projectA.projectId).localeCompare(projectB.displayName || projectB.projectId);

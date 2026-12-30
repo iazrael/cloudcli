@@ -307,306 +307,108 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
     );
   }
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="min-w-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-4 text-xs sm:px-5">
-        {isReadOnly && (
-          <div className="flex items-start gap-1.5 rounded-md border border-border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>{t('automation.archivedReadOnlyNotice')}</span>
-          </div>
+  function renderTimeInput(id: string, label: string, value: string, onChange: (value: string) => void) {
+    return (
+      <div
+        className={cn(
+          'flex h-8 items-center rounded-lg border border-border bg-background px-2 transition-colors focus-within:border-primary',
+          (isReadOnly || saving) && 'opacity-60',
         )}
+      >
+        <input
+          id={id}
+          aria-label={label}
+          type="time"
+          value={value}
+          disabled={isReadOnly || saving}
+          onChange={(event) => {
+            onChange(event.target.value);
+            setNotice(null);
+          }}
+          className="w-[74px] appearance-none border-0 bg-transparent p-0 text-center text-xs font-medium tabular-nums leading-none text-foreground outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
+        />
+      </div>
+    );
+  }
 
-        {serverView.schedulerEnabled === false && (
-          <div className="flex items-start gap-1.5 rounded-md border border-amber-300/60 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-800/50 dark:bg-amber-950/30 dark:text-amber-200">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>{t('automation.schedulerDisabledWarning')}</span>
-          </div>
+  // Both schedules present the same engine controls, but their persisted follow
+  // modes, help text and restrictions are intentionally different.
+  function renderSchedule(kind: 'dream' | 'agenda') {
+    if (!serverView) return null;
+    const isDream = kind === 'dream';
+    const [Icon, TimeIcon] = isDream ? [MoonStar, Clock] : [Sparkles, BellOff];
+    const enabled = isDream ? dreamEnabled : agendaEnabled;
+    const timeId = isDream ? 'dream' : 'quiet';
+    const [start, end] = isDream ? [dreamWindowStart, dreamWindowEnd] : [quietStart, quietEnd];
+    const [onStart, onEnd] = isDream ? [setDreamWindowStart, setDreamWindowEnd] : [setQuietStart, setQuietEnd];
+    const modelMode = isDream ? dreamModelMode : agendaModelMode;
+    const savedMode = isDream ? serverView.dreamModelMode : serverView.agendaModelMode;
+    const resolved = formatResolvedEngine(isDream ? serverView.resolvedDreamEngine : serverView.resolvedAgendaEngine);
+    const isCustom = modelMode === 'custom';
+    const provider = isDream ? dreamProvider : agendaProvider;
+    const display = isDream ? dreamModelDisplay : agendaModelDisplay;
+    const effort = isDream ? dreamEffort : agendaEffort;
+    return (
+      <section
+        className={cn(
+          'min-w-0 rounded-xl border p-3.5 transition-colors duration-200 sm:p-4',
+          enabled
+            ? (isDream ? 'border-indigo-500/35 bg-indigo-500/[0.03] dark:border-indigo-400/30 dark:bg-indigo-500/[0.06]' : 'border-primary/35 bg-primary/[0.03] dark:border-primary/30 dark:bg-primary/[0.06]')
+            : 'border-border/65 bg-muted/15',
         )}
-
-        {/* 1. Per-Bot Dreaming section */}
-        <section
-          className={cn(
-            'min-w-0 rounded-xl border p-3.5 transition-colors duration-200 sm:p-4',
-            dreamEnabled
-              ? 'border-indigo-500/35 bg-indigo-500/[0.03] dark:border-indigo-400/30 dark:bg-indigo-500/[0.06]'
-              : 'border-border/65 bg-muted/15',
-          )}
-        >
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <span
-                className={cn(
-                  'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors',
-                  dreamEnabled
-                    ? 'border-indigo-500/30 bg-indigo-500/12 text-indigo-600 dark:text-indigo-400'
-                    : 'border-border/60 bg-background/70 text-muted-foreground',
-                )}
-              >
-                <MoonStar className="h-4 w-4" />
-              </span>
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="truncate text-sm font-semibold text-foreground">
-                    {t('automation.dreamSectionTitle')}
-                  </span>
-                  <HelpTip content={t('automation.dreamSectionDescription')} />
-                </div>
-                <p className="truncate text-[11px] text-muted-foreground">
-                  {t('automation.dreamShortDesc')}
-                </p>
-              </div>
-            </div>
-            <BotSettingsSwitch
-              ariaLabel={t('automation.dreamEnableLabel')}
-              checked={dreamEnabled}
-              disabled={isReadOnly || saving}
-              onChange={(next) => {
-                setDreamEnabled(next);
-                setNotice(null);
-              }}
-            />
-          </div>
-
-          {dreamEnabled && (
-            <div className="mt-3.5 space-y-3 border-t border-border/55 pt-3.5">
-              {/* Compact single-row time window */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                  <Clock className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>{t('automation.dreamWindowLabel')}</span>
-                  <HelpTip content={t('automation.dreamWindowHint')} />
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <div
-                    className={cn(
-                      'flex h-8 items-center rounded-lg border border-border bg-background px-2 transition-colors focus-within:border-primary',
-                      (isReadOnly || saving) && 'opacity-60',
-                    )}
-                  >
-                    <input
-                      id="bot-auto-dream-start"
-                      aria-label={t('automation.dreamWindowStartLabel')}
-                      type="time"
-                      value={dreamWindowStart}
-                      disabled={isReadOnly || saving}
-                      onChange={(event) => {
-                        setDreamWindowStart(event.target.value);
-                        setNotice(null);
-                      }}
-                      className="w-[74px] appearance-none border-0 bg-transparent p-0 text-center text-xs font-medium tabular-nums leading-none text-foreground outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
-                    />
-                  </div>
-                  <span aria-hidden="true" className="text-xs text-muted-foreground">–</span>
-                  <div
-                    className={cn(
-                      'flex h-8 items-center rounded-lg border border-border bg-background px-2 transition-colors focus-within:border-primary',
-                      (isReadOnly || saving) && 'opacity-60',
-                    )}
-                  >
-                    <input
-                      id="bot-auto-dream-end"
-                      aria-label={t('automation.dreamWindowEndLabel')}
-                      type="time"
-                      value={dreamWindowEnd}
-                      disabled={isReadOnly || saving}
-                      onChange={(event) => {
-                        setDreamWindowEnd(event.target.value);
-                        setNotice(null);
-                      }}
-                      className="w-[74px] appearance-none border-0 bg-transparent p-0 text-center text-xs font-medium tabular-nums leading-none text-foreground outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Per-Bot Dream Model selector: 3-column segmented control */}
-              <div className="space-y-2 border-t border-border/50 pt-3">
-                <span className="block text-[11px] font-medium text-muted-foreground">
-                  {t('automation.dreamModelModeLabel')}
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span
+              className={cn(
+                'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors',
+                enabled
+                  ? (isDream ? 'border-indigo-500/30 bg-indigo-500/12 text-indigo-600 dark:text-indigo-400' : 'border-primary/30 bg-primary/12 text-primary')
+                  : 'border-border/60 bg-background/70 text-muted-foreground',
+              )}
+            >
+              <Icon className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-sm font-semibold text-foreground">
+                  {isDream ? t('automation.dreamSectionTitle') : t('automation.agendaSectionTitle')}
                 </span>
-                <div className="grid grid-cols-3 gap-1 rounded-lg border border-border/75 bg-muted/40 p-1">
-                  {(
-                    [
-                      { value: 'follow_consolidation', label: t('automation.dreamModelFollowGlobal') },
-                      { value: 'bot_default', label: t('automation.dreamModelFollowBot') },
-                      { value: 'custom', label: t('automation.dreamModelCustom') },
-                    ] as const
-                  ).map((option) => {
-                    const selected = dreamModelMode === option.value;
-                    return (
-                      <button
-                        key={option.value}
-                        type="button"
-                        disabled={isReadOnly || saving}
-                        aria-pressed={selected}
-                        title={option.label}
-                        onClick={() => {
-                          setDreamModelMode(option.value);
-                          setNotice(null);
-                        }}
-                        className={cn(
-                          'min-w-0 truncate rounded-md px-1.5 py-1.5 text-center text-[11px] font-medium transition-colors disabled:opacity-60 sm:px-2 sm:text-xs',
-                          selected
-                            ? 'bg-background text-primary shadow-xs ring-1 ring-border/70'
-                            : 'text-muted-foreground hover:text-foreground',
-                        )}
-                      >
-                        {option.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {!isCustomDreamModel && dreamModelMode === serverView.dreamModelMode && formatResolvedEngine(serverView.resolvedDreamEngine) && (
-                  <p className="truncate text-[11px] text-muted-foreground">
-                    {t('automation.effectiveModelHint', {
-                      engine: formatResolvedEngine(serverView.resolvedDreamEngine),
-                    })}
-                  </p>
-                )}
-
-                {isCustomDreamModel && (
-                  <div className="space-y-2 pt-1">
-                    <button
-                      type="button"
-                      disabled={isReadOnly || saving}
-                      onClick={() => setPickerTarget('dream')}
-                      aria-label={t('automation.dreamCustomModelPickerLabel')}
-                      className="flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-input bg-background px-2.5 py-1.5 text-left transition-colors hover:border-border hover:bg-accent/40 disabled:opacity-60"
-                    >
-                      <span
-                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border/60 bg-muted/40"
-                        title={getProviderDisplayName(dreamProvider)}
-                      >
-                        <LLMProviderLogo provider={dreamProvider} className="h-3.5 w-3.5" />
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
-                        {dreamModelDisplay.label}
-                      </span>
-                      <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    </button>
-
-                    <ReasoningEffortControl
-                      key={`dream:${dreamProvider}:${dreamModelDisplay.effectiveId}`}
-                      variant="compact"
-                      value={dreamEffort || DEFAULT_EFFORT_VALUE}
-                      options={dreamModelDisplay.option?.effort?.values ?? []}
-                      modelDefaultEffort={dreamModelDisplay.option?.effort?.default}
-                      onChange={(nextEffort) => {
-                        setDreamEffort(nextEffort === DEFAULT_EFFORT_VALUE ? '' : nextEffort);
-                        setNotice(null);
-                      }}
-                      label={t('automation.dreamEffortLabel')}
-                      disabled={isReadOnly || saving}
-                      className="pt-1"
-                    />
-                    <p className="text-[11px] leading-relaxed text-muted-foreground">
-                      {t('automation.dreamCustomEffortHint')}
-                    </p>
-                  </div>
-                )}
+                <HelpTip content={isDream ? t('automation.dreamSectionDescription') : t('automation.agendaSectionDescription')} />
               </div>
+              <p className="truncate text-[11px] text-muted-foreground">
+                {isDream ? t('automation.dreamShortDesc') : t('automation.agendaShortDesc')}
+              </p>
             </div>
-          )}
-        </section>
-
-        {/* 2. Autonomous Workbench Checks section */}
-        <section
-          className={cn(
-            'min-w-0 rounded-xl border p-3.5 transition-colors duration-200 sm:p-4',
-            agendaEnabled
-              ? 'border-primary/35 bg-primary/[0.03] dark:border-primary/30 dark:bg-primary/[0.06]'
-              : 'border-border/65 bg-muted/15',
-          )}
-        >
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <span
-                className={cn(
-                  'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors',
-                  agendaEnabled
-                    ? 'border-primary/30 bg-primary/12 text-primary'
-                    : 'border-border/60 bg-background/70 text-muted-foreground',
-                )}
-              >
-                <Sparkles className="h-4 w-4" />
-              </span>
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="truncate text-sm font-semibold text-foreground">
-                    {t('automation.agendaSectionTitle')}
-                  </span>
-                  <HelpTip content={t('automation.agendaSectionDescription')} />
-                </div>
-                <p className="truncate text-[11px] text-muted-foreground">
-                  {t('automation.agendaShortDesc')}
-                </p>
-              </div>
-            </div>
-            <BotSettingsSwitch
-              ariaLabel={t('automation.agendaEnableLabel')}
-              checked={agendaEnabled}
-              disabled={isReadOnly || saving || (!agendaEnabled && serverView.schedulerEnabled === false)}
-              onChange={(next) => {
-                setAgendaEnabled(next);
-                setNotice(null);
-              }}
-            />
           </div>
+          <BotSettingsSwitch
+            ariaLabel={isDream ? t('automation.dreamEnableLabel') : t('automation.agendaEnableLabel')}
+            checked={enabled}
+            disabled={isReadOnly || saving || (!isDream && !enabled && serverView.schedulerEnabled === false)}
+            onChange={(next) => {
+              (isDream ? setDreamEnabled : setAgendaEnabled)(next);
+              setNotice(null);
+            }}
+          />
+        </div>
 
-          {agendaEnabled && (
-            <div className="mt-3.5 space-y-3 border-t border-border/55 pt-3.5">
-              {/* Compact single-row quiet hours */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                  <BellOff className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>{t('automation.quietWindowLabel')}</span>
-                  <HelpTip content={t('automation.quietHint')} />
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <div
-                    className={cn(
-                      'flex h-8 items-center rounded-lg border border-border bg-background px-2 transition-colors focus-within:border-primary',
-                      (isReadOnly || saving) && 'opacity-60',
-                    )}
-                  >
-                    <input
-                      id="bot-auto-quiet-start"
-                      aria-label={t('automation.quietStartLabel')}
-                      type="time"
-                      value={quietStart}
-                      disabled={isReadOnly || saving}
-                      onChange={(event) => {
-                        setQuietStart(event.target.value);
-                        setNotice(null);
-                      }}
-                      className="w-[74px] appearance-none border-0 bg-transparent p-0 text-center text-xs font-medium tabular-nums leading-none text-foreground outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
-                    />
-                  </div>
-                  <span aria-hidden="true" className="text-xs text-muted-foreground">–</span>
-                  <div
-                    className={cn(
-                      'flex h-8 items-center rounded-lg border border-border bg-background px-2 transition-colors focus-within:border-primary',
-                      (isReadOnly || saving) && 'opacity-60',
-                    )}
-                  >
-                    <input
-                      id="bot-auto-quiet-end"
-                      aria-label={t('automation.quietEndLabel')}
-                      type="time"
-                      value={quietEnd}
-                      disabled={isReadOnly || saving}
-                      onChange={(event) => {
-                        setQuietEnd(event.target.value);
-                        setNotice(null);
-                      }}
-                      className="w-[74px] appearance-none border-0 bg-transparent p-0 text-center text-xs font-medium tabular-nums leading-none text-foreground outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
-                    />
-                  </div>
-                </div>
+        {enabled && (
+          <div className="mt-3.5 space-y-3 border-t border-border/55 pt-3.5">
+            {/* Compact single-row time window */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                <TimeIcon className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>{isDream ? t('automation.dreamWindowLabel') : t('automation.quietWindowLabel')}</span>
+                <HelpTip content={isDream ? t('automation.dreamWindowHint') : t('automation.quietHint')} />
               </div>
+              <div className="flex items-center gap-1.5">
+                {renderTimeInput(`bot-auto-${timeId}-start`, isDream ? t('automation.dreamWindowStartLabel') : t('automation.quietStartLabel'), start, onStart)}
+                <span aria-hidden="true" className="text-xs text-muted-foreground">–</span>
+                {renderTimeInput(`bot-auto-${timeId}-end`, isDream ? t('automation.dreamWindowEndLabel') : t('automation.quietEndLabel'), end, onEnd)}
+              </div>
+            </div>
 
+            {!isDream && (
               <div className="flex items-center justify-between gap-3 border-t border-border/50 pt-3">
                 <div className="flex min-w-0 items-center gap-2">
                   <label
@@ -636,94 +438,121 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                   className="box-border h-8 w-16 shrink-0 rounded-lg border border-border bg-background px-2 text-center text-xs font-medium tabular-nums text-foreground outline-none [appearance:textfield] focus:border-primary disabled:opacity-60 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 />
               </div>
-
-              {/* Per-Bot Agenda Check Model selector: 3-column segmented control */}
-              <div className="space-y-2 border-t border-border/50 pt-3">
-                <span className="block text-[11px] font-medium text-muted-foreground">
-                  {t('automation.agendaModelModeLabel')}
-                </span>
-                <div className="grid grid-cols-3 gap-1 rounded-lg border border-border/75 bg-muted/40 p-1">
-                  {(
-                    [
-                      { value: 'follow_global', label: t('automation.dreamModelFollowGlobal') },
-                      { value: 'bot_default', label: t('automation.dreamModelFollowBot') },
-                      { value: 'custom', label: t('automation.dreamModelCustom') },
-                    ] as const
-                  ).map((option) => {
-                    const selected = agendaModelMode === option.value;
-                    return (
-                      <button
-                        key={option.value}
-                        type="button"
-                        disabled={isReadOnly || saving}
-                        aria-pressed={selected}
-                        title={option.label}
-                        onClick={() => {
-                          setAgendaModelMode(option.value);
-                          setNotice(null);
-                        }}
-                        className={cn(
-                          'min-w-0 truncate rounded-md px-1.5 py-1.5 text-center text-[11px] font-medium transition-colors disabled:opacity-60 sm:px-2 sm:text-xs',
-                          selected
-                            ? 'bg-background text-primary shadow-xs ring-1 ring-border/70'
-                            : 'text-muted-foreground hover:text-foreground',
-                        )}
-                      >
-                        {option.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {!isCustomAgendaModel && agendaModelMode === serverView.agendaModelMode && formatResolvedEngine(serverView.resolvedAgendaEngine) && (
-                  <p className="truncate text-[11px] text-muted-foreground">
-                    {t('automation.effectiveModelHint', {
-                      engine: formatResolvedEngine(serverView.resolvedAgendaEngine),
-                    })}
-                  </p>
-                )}
-
-                {isCustomAgendaModel && (
-                  <div className="space-y-2 pt-1">
+            )}
+            <div className="space-y-2 border-t border-border/50 pt-3">
+              <span className="block text-[11px] font-medium text-muted-foreground">
+                {isDream ? t('automation.dreamModelModeLabel') : t('automation.agendaModelModeLabel')}
+              </span>
+              <div className="grid grid-cols-3 gap-1 rounded-lg border border-border/75 bg-muted/40 p-1">
+                {(
+                  [
+                    { value: 'global', label: t('automation.dreamModelFollowGlobal') },
+                    { value: 'bot_default', label: t('automation.dreamModelFollowBot') },
+                    { value: 'custom', label: t('automation.dreamModelCustom') },
+                  ] as const
+                ).map((option) => {
+                  const selected = option.value === 'global' ? modelMode === (isDream ? 'follow_consolidation' : 'follow_global') : modelMode === option.value;
+                  return (
                     <button
+                      key={option.value}
                       type="button"
                       disabled={isReadOnly || saving}
-                      onClick={() => setPickerTarget('agenda')}
-                      aria-label={t('automation.agendaCustomModelPickerLabel')}
-                      className="flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-input bg-background px-2.5 py-1.5 text-left transition-colors hover:border-border hover:bg-accent/40 disabled:opacity-60"
-                    >
-                      <span
-                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border/60 bg-muted/40"
-                        title={getProviderDisplayName(agendaProvider)}
-                      >
-                        <LLMProviderLogo provider={agendaProvider} className="h-3.5 w-3.5" />
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
-                        {agendaModelDisplay.label}
-                      </span>
-                      <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    </button>
-
-                    <ReasoningEffortControl
-                      key={`agenda:${agendaProvider}:${agendaModelDisplay.effectiveId}`}
-                      variant="compact"
-                      value={agendaEffort || DEFAULT_EFFORT_VALUE}
-                      options={agendaModelDisplay.option?.effort?.values ?? []}
-                      modelDefaultEffort={agendaModelDisplay.option?.effort?.default}
-                      onChange={(nextEffort) => {
-                        setAgendaEffort(nextEffort === DEFAULT_EFFORT_VALUE ? '' : nextEffort);
+                      aria-pressed={selected}
+                      title={option.label}
+                      onClick={() => {
+                        if (isDream) setDreamModelMode(option.value === 'global' ? 'follow_consolidation' : option.value);
+                        else setAgendaModelMode(option.value === 'global' ? 'follow_global' : option.value);
                         setNotice(null);
                       }}
-                      label={t('automation.dreamEffortLabel')}
-                      disabled={isReadOnly || saving}
-                      className="pt-1"
-                    />
-                  </div>
-                )}
+                      className={cn(
+                        'min-w-0 truncate rounded-md px-1.5 py-1.5 text-center text-[11px] font-medium transition-colors disabled:opacity-60 sm:px-2 sm:text-xs',
+                        selected
+                          ? 'bg-background text-primary shadow-xs ring-1 ring-border/70'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
               </div>
+
+              {!isCustom && modelMode === savedMode && resolved && (
+                <p className="truncate text-[11px] text-muted-foreground">
+                  {t('automation.effectiveModelHint', {
+                    engine: resolved,
+                  })}
+                </p>
+              )}
+
+              {isCustom && (
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={isReadOnly || saving}
+                    onClick={() => setPickerTarget(kind)}
+                    aria-label={isDream ? t('automation.dreamCustomModelPickerLabel') : t('automation.agendaCustomModelPickerLabel')}
+                    className="flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-input bg-background px-2.5 py-1.5 text-left transition-colors hover:border-border hover:bg-accent/40 disabled:opacity-60"
+                  >
+                    <span
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border/60 bg-muted/40"
+                      title={getProviderDisplayName(provider)}
+                    >
+                      <LLMProviderLogo provider={provider} className="h-3.5 w-3.5" />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                      {display.label}
+                    </span>
+                    <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  </button>
+
+                  <ReasoningEffortControl
+                    key={`${kind}:${provider}:${display.effectiveId}`}
+                    variant="compact"
+                    value={effort || DEFAULT_EFFORT_VALUE}
+                    options={display.option?.effort?.values ?? []}
+                    modelDefaultEffort={display.option?.effort?.default}
+                    onChange={(nextEffort) => {
+                      (isDream ? setDreamEffort : setAgendaEffort)(nextEffort === DEFAULT_EFFORT_VALUE ? '' : nextEffort);
+                      setNotice(null);
+                    }}
+                    label={t('automation.dreamEffortLabel')}
+                    disabled={isReadOnly || saving}
+                    className="pt-1"
+                  />
+                  {isDream && (
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      {t('automation.dreamCustomEffortHint')}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
-          )}
-        </section>
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="min-w-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-4 text-xs sm:px-5">
+        {isReadOnly && (
+          <div className="flex items-start gap-1.5 rounded-md border border-border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{t('automation.archivedReadOnlyNotice')}</span>
+          </div>
+        )}
+
+        {serverView.schedulerEnabled === false && (
+          <div className="flex items-start gap-1.5 rounded-md border border-amber-300/60 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-800/50 dark:bg-amber-950/30 dark:text-amber-200">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{t('automation.schedulerDisabledWarning')}</span>
+          </div>
+        )}
+
+        {renderSchedule('dream')}
+        {renderSchedule('agenda')}
 
         {/* 3. Bound Scheduled Jobs read-only overview */}
         <section className="min-w-0 space-y-2 rounded-xl border border-border/65 bg-muted/15 p-3.5">
