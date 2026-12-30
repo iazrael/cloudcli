@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classify, countSource } from './business-size.mjs';
+import { classify, countSource, isRegularGitFileMode } from './business-size.mjs';
 
 test('business measure counts shipped code, but not tests, declarations, scripts or locale data', () => {
   for (const path of ['src/modules/chat/Chat.tsx','server/modules/bots/index.ts','electron/preload.cjs','shared/protocol/chat.js','public/asr-pcm-worklet.js','scripts/update/health.mjs']) {
@@ -23,4 +23,11 @@ test('pretty printing and joining code change SLOC but not the independent token
   const b = countSource('x.ts','function f() {\n  return 1;\n}');
   assert.deepEqual([a.sloc,b.sloc],[1,3]);
   assert.equal(a.tokens,b.tokens);
+});
+
+test('git ls-tree mode filter accepts regular files and skips symlinks or submodules', () => {
+  assert.equal(isRegularGitFileMode('100644'), true);
+  assert.equal(isRegularGitFileMode('100755'), true);
+  assert.equal(isRegularGitFileMode('120000'), false);
+  assert.equal(isRegularGitFileMode('160000'), false);
 });

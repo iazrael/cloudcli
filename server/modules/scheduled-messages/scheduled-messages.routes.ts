@@ -2,7 +2,7 @@ import express from 'express';
 import type { Request, Response } from 'express';
 
 import { scheduledMessagesService } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
-import { AppError, asyncHandler, createApiSuccessResponse, readScheduledUserId } from '@/shared/utils.js';
+import { AppError, asyncHandler, createApiSuccessResponse, requireAuthenticatedUserId } from '@/shared/utils.js';
 
 
 function readString(value: unknown, field: string): string {
@@ -21,7 +21,7 @@ router.get(
   '/',
   asyncHandler(async (req: Request, res: Response) => {
     const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
-    const userId = readScheduledUserId(req);
+    const userId = requireAuthenticatedUserId(req);
     res.json(createApiSuccessResponse(
       sessionId
         ? scheduledMessagesService.listForSession(userId, sessionId)
@@ -35,7 +35,7 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const result = scheduledMessagesService.schedule({
-      userId: readScheduledUserId(req),
+      userId: requireAuthenticatedUserId(req),
       sessionId: readString(body.sessionId, 'sessionId'),
       content: readString(body.content, 'content'),
       options: body.options,
@@ -48,7 +48,7 @@ router.post(
 router.delete(
   '/:id',
   asyncHandler(async (req: Request, res: Response) => {
-    scheduledMessagesService.cancel(readScheduledUserId(req), readString(req.params.id, 'id'));
+    scheduledMessagesService.cancel(requireAuthenticatedUserId(req), readString(req.params.id, 'id'));
     res.json(createApiSuccessResponse({ cancelled: true }));
   }),
 );

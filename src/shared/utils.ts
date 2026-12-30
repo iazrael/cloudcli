@@ -1021,7 +1021,7 @@ type CoordinatorModelCatalog = Partial<Record<LLMProvider, ProviderModelsDefinit
 const coordinators = /* @__PURE__ */ new Set<string>(BOT_COORDINATOR_PROVIDERS);
 
 /** Narrow a selected engine to the provider kinds supported by a Bot coordinator. */
-export function coordinatorOr(provider: LLMProvider, fallback: BotCoordinatorProvider): BotCoordinatorProvider {
+export function resolveCoordinatorProvider(provider: LLMProvider, fallback: BotCoordinatorProvider): BotCoordinatorProvider {
   return coordinators.has(provider) ? provider as BotCoordinatorProvider : fallback;
 }
 
@@ -1037,7 +1037,7 @@ export function coordinatorModelDisplay(catalog: CoordinatorModelCatalog, provid
 export function selectCoordinatorModel(
   catalog: CoordinatorModelCatalog, nextProvider: LLMProvider, model: string, fallback: BotCoordinatorProvider, currentEffort: string,
 ) {
-  const provider = coordinatorOr(nextProvider, fallback);
+  const provider = resolveCoordinatorProvider(nextProvider, fallback);
   const option = findCatalogModelOption(catalog[provider]?.OPTIONS ?? [], model);
   const effort = option?.effort?.values?.some(({ value }) => value === currentEffort) ? currentEffort : '';
   return { provider, model, effort };

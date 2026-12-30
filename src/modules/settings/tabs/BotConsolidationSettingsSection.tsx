@@ -21,7 +21,7 @@ import type {
   LLMProvider,
 } from '@/shared/types';
 import { Button, HelpTip, LLMProviderLogo, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
-import { cn, coordinatorModelDisplay, coordinatorOr, selectCoordinatorModel } from '@/shared/utils';
+import { cn, coordinatorModelDisplay, resolveCoordinatorProvider, selectCoordinatorModel } from '@/shared/utils';
 
 const TASK_KINDS: readonly BotBackgroundTaskKind[] = [
   'consolidation',
@@ -40,7 +40,7 @@ type TaskOverrideDraft = {
 type TaskOverrideDraftMap = Record<BotBackgroundTaskKind, TaskOverrideDraft>;
 
 function resolveFallbackCoordinatorProvider(): BotCoordinatorProvider {
-  return coordinatorOr(readSelectedProvider(), 'codex');
+  return resolveCoordinatorProvider(readSelectedProvider(), 'codex');
 }
 
 function createEmptyOverrideDraft(fallbackProvider: BotCoordinatorProvider): TaskOverrideDraft {

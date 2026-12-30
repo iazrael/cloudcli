@@ -4,27 +4,11 @@ import type {
   ImOpsBotSnapshot, ImOpsConnectionSnapshot, ImOutboxQueueSnapshot, ImPlatform,
   ImRemotePermissionMode,
 } from '@shared/protocol/im-contracts';
-export type {
-  ImConnectionModelMode, ImConnectionStatus, ImConnectionTestResult, ImInboxQueueSnapshot,
-  ImLatencySummary, ImModuleHealthStatus, ImOpsBotSnapshot, ImOpsConnectionSnapshot,
-  ImOutboxQueueSnapshot, ImPlatform, ImRemotePermissionMode,
-} from '@shared/protocol/im-contracts';
 import type {
   BotAgendaModelMode, BotBackgroundTaskKind, BotBackgroundTaskOverrideMode, BotConsolidationEngineMode,
   BotDreamLastRunStats, BotDreamModelMode, BotDreamProposalRiskReason, BotKnowledgeNoteSummary,
   BotMemoryCategory, BotMemorySourceType, BotMemoryTier, BotMemoryTrustLevel,
   BotStatus, BotWorkingState,
-} from '@shared/protocol/bot-contracts';
-export type {
-  BotActivityEntry, BotActivityListResponse, BotActivityStatus, BotActivitySummary,
-  BotActivityType, BotActivityUsage, BotAgendaModelMode, BotAutomationSettingsView,
-  BotBackgroundTaskKind, BotBackgroundTaskOverride, BotBackgroundTaskOverrideMode, BotBackgroundTaskOverrides,
-  BotBoundScheduledJobSummary, BotConsolidationEngineMode, BotConsolidationSettingsView, BotDreamLastRunStats,
-  BotDreamModelMode, BotDreamProposalRiskReason, BotEmbeddingSettingsSource, BotEmbeddingSettingsView,
-  BotExternalMemoryStatusView, BotKnowledgeNoteDetail, BotKnowledgeNoteSummary, BotMemoryCandidateRecord,
-  BotMemoryCategory, BotMemorySourceType, BotMemoryTier, BotMemoryTrustLevel,
-  BotMetricsResponse, BotMetricsWindowDays, BotResolvedBackgroundEngine, BotStatus,
-  BotWorkingState,
 } from '@shared/protocol/bot-contracts';
 
 import type { TFunction } from 'i18next';
@@ -2452,6 +2436,18 @@ export type ExecutionSettings = {
 
 //----------------- MULTI-INSTANCE BOTS ------------
 
+export type {
+  BotActivityEntry, BotActivityListResponse, BotActivityStatus, BotActivitySummary,
+  BotActivityType, BotActivityUsage, BotAgendaModelMode, BotAutomationSettingsView,
+  BotBackgroundTaskKind, BotBackgroundTaskOverride, BotBackgroundTaskOverrideMode, BotBackgroundTaskOverrides,
+  BotBoundScheduledJobSummary, BotConsolidationEngineMode, BotConsolidationSettingsView, BotDreamLastRunStats,
+  BotDreamModelMode, BotDreamProposalRiskReason, BotEmbeddingSettingsSource, BotEmbeddingSettingsView,
+  BotExternalMemoryStatusView, BotKnowledgeNoteDetail, BotKnowledgeNoteSummary, BotMemoryCandidateRecord,
+  BotMemoryCategory, BotMemorySourceType, BotMemoryTier, BotMemoryTrustLevel,
+  BotMetricsResponse, BotMetricsWindowDays, BotResolvedBackgroundEngine, BotStatus,
+  BotWorkingState,
+} from '@shared/protocol/bot-contracts';
+
 /** Lifecycle status of an item on a Bot's single-source-of-truth workbench agenda. */
 export type BotAgendaStatus = 'waiting_user' | 'active' | 'completed' | 'dropped';
 
@@ -2769,6 +2765,12 @@ export type FetchBotEmbeddingModelsResult = {
 // ---------------------------
 
 //----------------- IM CHANNELS ----------------
+
+export type {
+  ImConnectionModelMode, ImConnectionStatus, ImConnectionTestResult, ImInboxQueueSnapshot,
+  ImLatencySummary, ImModuleHealthStatus, ImOpsBotSnapshot, ImOpsConnectionSnapshot,
+  ImOutboxQueueSnapshot, ImPlatform, ImRemotePermissionMode,
+} from '@shared/protocol/im-contracts';
 
 /** Safe public summary of a Bot IM connection returned by `/api/im-channels`. */
 export type ImConnectionSummary = {

@@ -1497,10 +1497,9 @@ export function createBotMemoryManager(options: {
     // A split, restore or hand-entered fact starts fresh; only an edit inherits old tags and importance.
     const queueMarkdownUpsert = (
       bullet: (typeof doc.bullets)[number],
-      action: 'retain' | 'restore' | 'split' | BotMemoryInspectRecord,
+      kind: 'retain' | 'restore' | 'split' | 'supersede',
+      previous: BotMemoryInspectRecord | null = null,
     ) => {
-      const previous = typeof action === 'string' ? null : action;
-      const kind = typeof action === 'string' ? action : 'supersede';
       const recordId = randomUUID();
       assignedIdByNormalizedBody.set(bullet.normalizedBody, recordId);
       ledgerAppends.push({
@@ -1549,7 +1548,7 @@ export function createBotMemoryManager(options: {
             // The anchored record's text was edited in-place -> atomic supersede!
             claimedActiveIds.add(bullet.recordId);
             handledAnchorIds.add(bullet.recordId);
-            queueMarkdownUpsert(bullet, knownRecord);
+            queueMarkdownUpsert(bullet, 'supersede', knownRecord);
             continue;
           }
 

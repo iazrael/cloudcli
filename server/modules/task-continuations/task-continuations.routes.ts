@@ -29,7 +29,7 @@ import {
   authorizeTaskBridgeCall,
 } from '@/modules/task-continuations/services/task-bridge.service.js';
 import type { AsyncTaskRecord, TaskContinuationEventRecord } from '@/shared/types.js';
-import { AppError, asyncHandler, createApiSuccessResponse, readObjectRecord, readScheduledUserId } from '@/shared/utils.js';
+import { AppError, asyncHandler, createApiSuccessResponse, readObjectRecord, requireAuthenticatedUserId } from '@/shared/utils.js';
 
 
 function readString(value: unknown, field: string): string {
@@ -373,7 +373,7 @@ taskContinuationsRouter.get(
   authenticateToken,
   asyncHandler(async (req: Request, res: Response) => {
     const taskId = readParamId(req.params.id);
-    const result = await handleGetTaskStatus(taskId, { userId: readScheduledUserId(req) });
+    const result = await handleGetTaskStatus(taskId, { userId: requireAuthenticatedUserId(req) });
     res.json(createApiSuccessResponse(buildTaskStatusResponse(result.task, result.continuationEvent)));
   }),
 );
@@ -382,7 +382,7 @@ taskContinuationsRouter.get(
   '/:id/output',
   authenticateToken,
   asyncHandler(async (req: Request, res: Response) => {
-    const output = await readTaskOutputForScope(readParamId(req.params.id), { userId: readScheduledUserId(req) });
+    const output = await readTaskOutputForScope(readParamId(req.params.id), { userId: requireAuthenticatedUserId(req) });
     res.json(createApiSuccessResponse({ output }));
   }),
 );
@@ -397,7 +397,7 @@ taskContinuationsRouter.post(
     const taskId = readParamId(req.params.id);
     const body = (req.body ?? {}) as Record<string, unknown>;
     const reason = typeof body.reason === 'string' ? body.reason : undefined;
-    const success = await handleCancelTaskNotification(taskId, { userId: readScheduledUserId(req) }, reason);
+    const success = await handleCancelTaskNotification(taskId, { userId: requireAuthenticatedUserId(req) }, reason);
     res.json(createApiSuccessResponse({ success }));
   }),
 );
@@ -420,7 +420,7 @@ taskContinuationsRouter.post(
       });
     }
     const requeued = await handleManualRetryTaskNotification(readParamId(req.params.id), {
-      userId: readScheduledUserId(req),
+      userId: requireAuthenticatedUserId(req),
     }, reason);
     if (!requeued) {
       throw new AppError('The notification is no longer available for manual retry.', {

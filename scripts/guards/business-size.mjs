@@ -7,6 +7,10 @@ import ts from 'typescript';
 
 const limit = 256 * 1024 * 1024;
 
+export function isRegularGitFileMode(mode) {
+  return mode === '100644' || mode === '100755';
+}
+
 export function classify(path) {
   if (!/\.[cm]?[jt]sx?$/.test(path)) return null;
   if (/(?:^|\/)(?:tests?|__tests__|__mocks__|fixtures|scripts)\//.test(path) &&
@@ -43,8 +47,14 @@ function snapshot(ref) {
   const sha = execFileSync('git', ['rev-parse','--verify','--end-of-options',ref+'^{commit}'], {encoding:'utf8'}).trim();
   const files = execFileSync('git',['ls-tree','-rz','--full-tree',sha], {maxBuffer:limit})
     .toString().split('\0').filter(Boolean)
-    .map(line => {const tab=line.indexOf('\t');return {oid:line.slice(0,tab).split(' ')[2],path:line.slice(tab+1)};})
-    .map(file => ({...file, bucket:classify(file.path)})).filter(file => file.bucket);
+    .map(line => {
+      const tab = line.indexOf('\t');
+      const [mode, type, oid] = line.slice(0, tab).split(' ');
+      return { mode, type, oid, path: line.slice(tab + 1) };
+    })
+    .filter(file => file.type === 'blob' && isRegularGitFileMode(file.mode))
+    .map(file => ({ ...file, bucket: classify(file.path) }))
+    .filter(file => file.bucket);
   const batch = execFileSync('git',['cat-file','--batch'], {input:files.map(f=>f.oid).join('\n')+'\n',maxBuffer:limit});
   const groups = {}, total = {files:0, sloc:0, tokens:0};
   let pos = 0;
