@@ -612,6 +612,79 @@ type ResolvedSendTarget = {
   provider: LLMProvider;
 };
 
+/** Server-owned turn policy. Ingress options never gain these controls. */
+type TurnPolicy = {
+  /** 可信的原子领取回调，在运行时提交输入前核对排队消息是否仍有效。 */
+  onBeforeInputAccepted?: () => boolean;
+  /** 支持输入确认时在 SDK 消费后调用，否则在登记运行后调用。 */
+  onRunStarted?: () => void;
+  /** Defaults to true; orchestrated workers pass false to avoid occupying idle resident pools. */
+  residentBetweenTurns?: boolean;
+  /** Suppresses routine run stopped/failed notifications while never suppressing permission requests. */
+  suppressNotifications?: boolean;
+  /** Entry channel for Bot single-flight tracking and wakeup context assembly. */
+  botRunSource?: BotRunSource;
+  /** Server-only session-scoped dynamic MCP servers, never accepted from client options. */
+  sessionMcpServers?: SessionDynamicMcpServer[];
+  /** Pre-acquired per-Bot single-flight token when the caller (e.g. scheduled dispatcher) owns the lease. */
+  botRunToken?: string;
+  /** Explicit remote permission ceiling for IM turns (never trusts stored Web session mode). */
+  permissionCeiling?: string;
+  /** Allows validated IM slash commands / Skills to bypass Bot Context envelope wrapping. */
+  allowSlashPassthrough?: boolean;
+  /** Invoked synchronously once `chatRunRegistry.startRun` assigns a `runId`, before engine launch. */
+  onRunCreated?: (info: { runId: string; appSessionId: string }) => void;
+  /** Invoked synchronously with every normalized outbound event emitted during this run. */
+  onOutboundEvent?: (message: NormalizedMessage) => void;
+  /** Synchronous last-chance permit check executed immediately before `runtime.run`. */
+  onBeforeEngineLaunch?: () => { allowed: true } | { allowed: false; reason?: string };
+  /**
+   * Optional deadline (ms) for unanswered permission/question cards raised
+   * during an unattended turn. When exceeded, the gateway auto-denies via
+   * `resolveToolApproval` so the turn settles and releases session/Bot locks.
+   */
+  unattendedApprovalTimeoutMs?: number;
+  /** Server-only flag requesting OS-level read-only sandbox (e.g. Codex autonomous agenda checks). */
+  readOnlySandbox?: boolean;
+  /** Server-only flag immediately denying any interactive/mutating permission request. */
+  autoDenyPermissionRequests?: boolean;
+  taskContinuation?: AnyRecord;
+  onEngineTurnStarted?: (engineTurnId: string) => boolean;
+  taskContinuationTarget?: {
+    providerThreadId: string;
+    sessionProjectPath: string;
+    workingDirectory: string;
+    sandboxPolicyType: 'workspaceWrite' | 'dangerFullAccess';
+    networkAccess: boolean;
+    approvalPolicy: 'never' | 'on-request';
+  };
+  interactiveVoice?: boolean;
+  onInputAccepted?: () => void;
+  onInteractiveVoiceLaunch?: () => void;
+  resumeAnchorId?: string;
+  resumeFromScratch?: boolean;
+};
+
+/** The internal command shape is shared by Web, voice, edit and detached sources.
+ *  A detached caller does not manufacture a Web message to use this entry.
+ */
+type TurnCommand = Pick<ResolvedSendTarget, 'sessionId' | 'session'> & {
+  content: string;
+  options: unknown;
+  type?: 'chat.send' | 'chat.edit-send';
+  turnBaseRowId?: unknown;
+};
+
+type TurnReceipt = {
+  started: boolean;
+  busy?: boolean;
+  error: string | null;
+  engineTurnId?: string;
+  terminalStatus?: 'completed' | 'failed' | 'interrupted' | 'unknown';
+  endReason?: RunOutcomeReason | null;
+  userInputPersisted?: boolean;
+};
+
 /**
  * The session row and provider are always resolved here, never from client
  * configuration. Voice and normal text share the same dispatch path.
@@ -656,7 +729,7 @@ async function submitInteractiveChatTurn(
   userId: string | number | null,
   data: AnyRecord,
   dependencies: ChatWebSocketDependencies,
-  extraRuntimeOptions: AnyRecord = {},
+  policy: TurnPolicy = {},
 ) {
   const resolved = findSendTarget(data, dependencies, 'chat.send');
   if (!('target' in resolved)) {
@@ -664,7 +737,7 @@ async function submitInteractiveChatTurn(
     return { started: false, error: resolved.reason };
   }
   const { sessionId, session } = resolved.target;
-  return dispatchRun(ws, userId, sessionId, session, data, dependencies, extraRuntimeOptions);
+  return dispatchRun(ws, userId, { sessionId, session, content: typeof data.content === 'string' ? data.content : '', options: data.options, type: 'chat.send', turnBaseRowId: data.turnBaseRowId }, dependencies, policy);
 }
 
 /** Snapshot of the server-owned destination; shared with the voice coordinator. */
@@ -892,7 +965,7 @@ export async function submitInteractiveVoiceTurn(
     };
 
     void submitInteractiveChatTurn(
-      null, input.userId, { type: 'chat.send', sessionId: input.sessionId, content, options: validated.options },
+      null, input.userId, { sessionId: input.sessionId, content, options: validated.options },
       dependencies,
       {
         interactiveVoice: true,
@@ -930,7 +1003,7 @@ export async function submitInteractiveVoiceTurn(
 /**
  * Registers the run and hands the turn to the provider runtime.
  *
- * `extraRuntimeOptions` is how an edited message asks the provider to resume
+ * The trusted turn policy is how an edited message asks the provider to resume
  * partway instead of continuing from the tip; a normal send passes nothing.
  */
 /**
@@ -970,21 +1043,14 @@ function describeMissingWorkingDirectory(workingDirectory: unknown): string | nu
 async function dispatchRun(
   ws: WebSocket | null,
   userId: string | number | null,
-  sessionId: string,
-  session: NonNullable<ReturnType<typeof sessionsDb.getSessionById>>,
-  data: AnyRecord,
+  commandInput: TurnCommand,
   dependencies: ChatWebSocketDependencies,
-  extraRuntimeOptions: AnyRecord = {},
+  policy: TurnPolicy = {},
+  /** A detached runtime with explicit native input acceptance defers its claim. */
+  awaitInputAcceptance = false,
   beforeRun?: (run: NonNullable<ReturnType<typeof chatRunRegistry.startRun>>) => void | Promise<void>,
-): Promise<{
-  started: boolean;
-  busy?: boolean;
-  error: string | null;
-  engineTurnId?: string;
-  terminalStatus?: 'completed' | 'failed' | 'interrupted' | 'unknown';
-  endReason?: RunOutcomeReason | null;
-  userInputPersisted?: boolean;
-}> {
+): Promise<TurnReceipt> {
+  const { sessionId, session } = commandInput;
   const provider = session.provider as LLMProvider;
 
   if (session.project_path && isProjectForceDeleting(session.project_path)) {
@@ -995,8 +1061,8 @@ async function dispatchRun(
     return { started: false, error: message };
   }
 
-  const clientOptions = readClientRuntimeOptions(data.options);
-  const rawCommand = typeof data.content === 'string' ? data.content : '';
+  const clientOptions = readClientRuntimeOptions(commandInput.options);
+  const rawCommand = commandInput.content;
   const initialPermissionMode = typeof clientOptions.permissionMode === 'string' && clientOptions.permissionMode.trim()
     ? clientOptions.permissionMode.trim()
     : (typeof session.permission_mode === 'string' && session.permission_mode.trim() ? session.permission_mode : undefined);
@@ -1016,22 +1082,22 @@ async function dispatchRun(
       }
       return { started: false, error: message };
     }
-    const rawSource = extraRuntimeOptions.botRunSource;
+    const rawSource = policy.botRunSource;
     const source: BotRunSource = rawSource === 'scheduled' || rawSource === 'callback' || rawSource === 'im'
       ? rawSource
       : 'interactive';
-    const existingBotRunToken = typeof extraRuntimeOptions.botRunToken === 'string'
-      ? extraRuntimeOptions.botRunToken
+    const existingBotRunToken = typeof policy.botRunToken === 'string'
+      ? policy.botRunToken
       : undefined;
-    const permissionCeiling = typeof extraRuntimeOptions.permissionCeiling === 'string'
-      ? extraRuntimeOptions.permissionCeiling
+    const permissionCeiling = typeof policy.permissionCeiling === 'string'
+      ? policy.permissionCeiling
       : undefined;
-    const allowSlashPassthrough = extraRuntimeOptions.allowSlashPassthrough === true;
+    const allowSlashPassthrough = policy.allowSlashPassthrough === true;
 
     const mcpOwner = source === 'interactive' ? readTaskOwnerId(userId) : null;
     const prepared = await botSessionTurnHook({
       mcpOwner,
-      userId: ws || extraRuntimeOptions.interactiveVoice === true ? mcpOwner : null,
+      userId: ws || policy.interactiveVoice === true ? mcpOwner : null,
       sessionId,
       provider,
       botId: session.bot_id,
@@ -1062,10 +1128,10 @@ async function dispatchRun(
     releaseBotTurn = prepared.release;
   }
 
-  const baseRowId = readOptionalTurnBaseRowId(data.turnBaseRowId);
+  const baseRowId = readOptionalTurnBaseRowId(commandInput.turnBaseRowId);
 
-  const autoDenyPermissionRequests = extraRuntimeOptions.autoDenyPermissionRequests === true;
-  const rawUnattendedApprovalTimeoutMs = extraRuntimeOptions.unattendedApprovalTimeoutMs;
+  const autoDenyPermissionRequests = policy.autoDenyPermissionRequests === true;
+  const rawUnattendedApprovalTimeoutMs = policy.unattendedApprovalTimeoutMs;
   const unattendedApprovalTimeoutMs = typeof rawUnattendedApprovalTimeoutMs === 'number'
     && Number.isFinite(rawUnattendedApprovalTimeoutMs)
     && rawUnattendedApprovalTimeoutMs > 0
@@ -1119,7 +1185,7 @@ async function dispatchRun(
             timeoutMs: unattendedApprovalTimeoutMs,
           });
           if (typeof dependencies.runtime.resolveToolApproval === 'function') {
-            const timeoutSourceLabel = extraRuntimeOptions.botRunSource === 'im'
+            const timeoutSourceLabel = policy.botRunSource === 'im'
               ? 'IM run'
               : 'Unattended scheduled run';
             dependencies.runtime.resolveToolApproval(event.requestId, {
@@ -1144,9 +1210,7 @@ async function dispatchRun(
       }
     : undefined;
 
-  const externalOnOutboundEvent = typeof extraRuntimeOptions.onOutboundEvent === 'function'
-    ? (extraRuntimeOptions.onOutboundEvent as (message: NormalizedMessage) => void)
-    : undefined;
+  const externalOnOutboundEvent = policy.onOutboundEvent;
   let lastBotHeartbeatAtMs = 0;
   const onOutboundEvent = (externalOnOutboundEvent || botHeartbeat)
     ? (message: NormalizedMessage) => {
@@ -1168,7 +1232,7 @@ async function dispatchRun(
     connection: ws,
     userId,
     // The composer sends the title it shows; a stored name is the fallback.
-    sessionName: readSessionSummary(data.options) ?? session.custom_name,
+    sessionName: readSessionSummary(commandInput.options) ?? session.custom_name,
     ...(baseRowId !== undefined ? { baseRowId } : {}),
     ...(onPermissionLifecycle ? { onPermissionLifecycle } : {}),
     ...(onCompactionLifecycle ? { onCompactionLifecycle } : {}),
@@ -1188,9 +1252,9 @@ async function dispatchRun(
     return { started: false, busy: true, error: 'A run is already in progress for this session.' };
   }
 
-  if (typeof extraRuntimeOptions.onRunCreated === 'function') {
+  if (typeof policy.onRunCreated === 'function') {
     try {
-      (extraRuntimeOptions.onRunCreated as (info: { runId: string; appSessionId: string }) => void)({
+      policy.onRunCreated({
         runId: run.runId,
         appSessionId: sessionId,
       });
@@ -1199,8 +1263,8 @@ async function dispatchRun(
     }
   }
 
-  const isInteractiveVoice = extraRuntimeOptions.interactiveVoice === true;
-  const onInputAccepted = extraRuntimeOptions.onInputAccepted;
+  const isInteractiveVoice = policy.interactiveVoice === true;
+  const onInputAccepted = awaitInputAcceptance ? () => policy.onRunStarted?.() : policy.onInputAccepted;
   let inputAccepted = typeof onInputAccepted !== 'function';
   let voiceUserPromptEmitted = false;
   let liveVoiceImages: Array<{ path: string; name?: string }> | undefined;
@@ -1250,19 +1314,11 @@ async function dispatchRun(
     // stored mode fills in — a manual rework turn keeps the task's autonomy
     // instead of silently dropping back to asking for every command.
     const permissionMode = botPermissionModeOverride ?? initialPermissionMode;
-    if (permissionMode && extraRuntimeOptions.botRunSource !== 'im') {
+    if (permissionMode && policy.botRunSource !== 'im') {
       sessionsDb.setSessionPermissionMode(sessionId, permissionMode);
     }
 
-    const attachmentCandidates = [
-      ...normalizeAttachmentDescriptors(clientOptions.images),
-      ...normalizeAttachmentDescriptors(clientOptions.files),
-      ...normalizeAttachmentDescriptors(clientOptions.attachments),
-    ];
-    const verifiedAttachments = filterAttachmentsToUploadStore(attachmentCandidates);
-    const uniqueAttachments = verifiedAttachments.filter(
-      (descriptor, index, all) => all.findIndex((candidate) => candidate.path === descriptor.path) === index,
-    );
+    const uniqueAttachments = readVerifiedAttachments(clientOptions);
     if (isInteractiveVoice && uniqueAttachments.length > 0) {
       liveVoiceImages = uniqueAttachments
         .filter(isImageAttachmentDescriptor)
@@ -1286,28 +1342,19 @@ async function dispatchRun(
     // Brand-new sessions have no provider id yet, so the runtime starts fresh
     // and announces one, which the gateway writer captures and maps back to the
     // app session id.
-    const existingExtraMcpServers = Array.isArray(extraRuntimeOptions.sessionMcpServers)
-      ? (extraRuntimeOptions.sessionMcpServers as SessionDynamicMcpServer[])
-      : [];
-    const mergedSessionMcpServers = [...existingExtraMcpServers, ...botSessionMcpServers];
+    const mergedSessionMcpServers = [...(policy.sessionMcpServers ?? []), ...botSessionMcpServers];
     const clientToolsSettings = readObjectRecord(clientOptions.toolsSettings);
-    const extraToolsSettings = readObjectRecord(extraRuntimeOptions.toolsSettings);
-    const mergedToolsSettings = (clientToolsSettings || extraToolsSettings)
-      ? {
-          ...(clientToolsSettings ?? {}),
-          ...(extraToolsSettings ?? {}),
-        }
-      : undefined;
-    const clampedBotToolsSettings = botPermissionModeOverride !== undefined && mergedToolsSettings
-      ? {
-          ...mergedToolsSettings,
-          skipPermissions: botPermissionModeOverride === 'bypassPermissions',
-        }
+    const clampedBotToolsSettings = botPermissionModeOverride !== undefined && clientToolsSettings
+      ? { ...clientToolsSettings, skipPermissions: botPermissionModeOverride === 'bypassPermissions' }
       : undefined;
 
     const runtimeOptions: AnyRecord = {
       ...clientOptions,
-      ...extraRuntimeOptions,
+      ...(policy.taskContinuation ? { taskContinuation: policy.taskContinuation } : {}),
+      ...(policy.taskContinuationTarget ? { taskContinuationTarget: policy.taskContinuationTarget } : {}),
+      ...(policy.onEngineTurnStarted ? { taskContinuationLifecycle: { onEngineTurnStarted: policy.onEngineTurnStarted } } : {}),
+      ...(policy.resumeFromScratch !== undefined ? { resumeAnchorId: policy.resumeAnchorId, resumeFromScratch: policy.resumeFromScratch } : {}),
+      ...(awaitInputAcceptance || (commandInput.type !== undefined && policy.onBeforeInputAccepted) ? { onBeforeInputAccepted: policy.onBeforeInputAccepted } : {}),
       // Attachments are re-validated server-side: only direct children of the
       // global upload store may reach provider runtimes or their file tools.
       attachments: uniqueAttachments,
@@ -1332,27 +1379,15 @@ async function dispatchRun(
       // The conversation's later turns come through here too, so a runtime may
       // keep its engine process alive for them unless an internal caller opts out
       // (e.g. orchestrated worker runs).
-      residentBetweenTurns: typeof extraRuntimeOptions.residentBetweenTurns === 'boolean'
-        ? extraRuntimeOptions.residentBetweenTurns
+      residentBetweenTurns: typeof policy.residentBetweenTurns === 'boolean'
+        ? policy.residentBetweenTurns
         : true,
-      ...(extraRuntimeOptions.suppressNotifications === true ? { suppressNotifications: true } : {}),
-      ...(extraRuntimeOptions.botRunSource === 'im' || extraRuntimeOptions.readOnlySandbox === true
+      ...(policy.suppressNotifications === true ? { suppressNotifications: true } : {}),
+      ...(policy.botRunSource === 'im' || policy.readOnlySandbox === true
         ? { strictPermissionMode: true }
         : {}),
-      ...(extraRuntimeOptions.readOnlySandbox === true ? { readOnlySandbox: true } : {}),
+      ...(policy.readOnlySandbox === true ? { readOnlySandbox: true } : {}),
     };
-    delete runtimeOptions.botRunSource;
-    delete runtimeOptions.botRunToken;
-    delete runtimeOptions.onBeforeEngineLaunch;
-    delete runtimeOptions.interactiveVoice;
-    delete runtimeOptions.onInteractiveVoiceLaunch;
-    delete runtimeOptions.unattendedApprovalTimeoutMs;
-    delete runtimeOptions.autoDenyPermissionRequests;
-    delete runtimeOptions.onRunCreated;
-    delete runtimeOptions.onOutboundEvent;
-    delete runtimeOptions.permissionCeiling;
-    delete runtimeOptions.allowSlashPassthrough;
-
     runtimeOptions.onUserInputPersisted = (persisted = true) => {
       runtimeReportedInputPersisted = Boolean(persisted);
     };
@@ -1376,7 +1411,7 @@ async function dispatchRun(
           userId,
           provider,
           sessionId,
-          sessionName: readSessionSummary(data.options) ?? session.custom_name,
+          sessionName: readSessionSummary(commandInput.options) ?? session.custom_name,
           error: missingDirectoryError,
         });
       }
@@ -1385,7 +1420,7 @@ async function dispatchRun(
 
     // Take over manual interactive turns inside worker sessions so merge/cleanup
     // cannot race with an active manual correction.
-    if ((ws !== null || extraRuntimeOptions.interactiveVoice === true) && executionSessionHook) {
+    if ((ws !== null || policy.interactiveVoice === true) && executionSessionHook) {
       const requestedPermissionMode = typeof runtimeOptions.permissionMode === 'string'
         ? runtimeOptions.permissionMode
         : undefined;
@@ -1404,9 +1439,10 @@ async function dispatchRun(
     // conversation here and a rewind for a run that was never admitted cannot
     // be taken back. Inside the try so a rewind that throws still releases the
     // run instead of leaving the session processing forever.
+    if (commandInput.type === undefined && !awaitInputAcceptance) policy.onRunStarted?.();
     await beforeRun?.(run);
 
-    if (provider === 'codex' && extraRuntimeOptions.readOnlySandbox !== true) {
+    if (provider === 'codex' && policy.readOnlySandbox !== true) {
       const taskContinuationModule = await import('@/modules/task-continuations/index.js');
       if (taskContinuationModule.areTaskContinuationsEnabled()) {
       const ownerId = readTaskOwnerId(userId);
@@ -1445,10 +1481,8 @@ async function dispatchRun(
 
     // Synchronous last-chance launch permit check right before engine takeover
     // (zero awaits between this check and `dependencies.runtime.run`).
-    if (typeof extraRuntimeOptions.onBeforeEngineLaunch === 'function') {
-      const launchCheck = (
-        extraRuntimeOptions.onBeforeEngineLaunch as () => { allowed: true } | { allowed: false; reason?: string }
-      )();
+    if (typeof policy.onBeforeEngineLaunch === 'function') {
+      const launchCheck = policy.onBeforeEngineLaunch();
       if (!launchCheck.allowed) {
         launchRevoked = true;
         const reason = launchCheck.reason ?? 'The run was revoked before engine launch.';
@@ -1462,9 +1496,9 @@ async function dispatchRun(
     }
 
     const runtimePromise = dependencies.runtime.run(provider, command, runtimeOptions, run.writer);
-    if (typeof extraRuntimeOptions.onInteractiveVoiceLaunch === 'function') {
+    if (typeof policy.onInteractiveVoiceLaunch === 'function') {
       emitInteractiveVoiceUserPrompt();
-      (extraRuntimeOptions.onInteractiveVoiceLaunch as () => void)();
+      policy.onInteractiveVoiceLaunch();
     }
     runtimeOutcome = await runtimePromise;
   } catch (error) {
@@ -1477,16 +1511,16 @@ async function dispatchRun(
     // A queued or detached dispatch owns its own retry path, so a deferral
     // there is expected and silent. A frame from the composer has nobody to
     // retry it: the client already echoed the message and the user is waiting.
-    const interactive = data.type === 'chat.send' || data.type === 'chat.edit-send';
+    const interactive = commandInput.type === 'chat.send' || commandInput.type === 'chat.edit-send';
     if (engineDeferred && interactive) {
       // The runtime refuses a send that needs a fresh process while background
       // work still runs. Say what blocked it instead of surfacing the engine's
       // handover wording.
-      console.warn(`[Chat] Deferred interactive input for session ${sessionId}`, { type: data.type });
+      console.warn(`[Chat] Deferred interactive input for session ${sessionId}`, { type: commandInput.type });
       emitRuntimeFailureFallback(run, {
         provider,
         sessionId,
-        message: data.type === 'chat.edit-send'
+        message: commandInput.type === 'chat.edit-send'
           ? 'This message could not be edited while background work is still running. Wait for it to finish, or stop the background task, then try again.'
           : 'The engine could not take this message while background work is still running. Wait for it to finish, or stop the background task, then try again.',
       });
@@ -1499,6 +1533,8 @@ async function dispatchRun(
     if (taskRunToken && revokeTaskCapability) {
       revokeTaskCapability(taskRunToken);
     }
+    const result = readObjectRecord(runtimeOutcome);
+    const wasInterrupted = () => run.endReason === 'client_abort' || run.endReason === 'superseded' || result?.terminalStatus === 'interrupted';
     try {
       // Safety net: a runtime that crashed (or resolved) without emitting its
       // terminal `complete` would otherwise leave the session stuck in
@@ -1512,20 +1548,17 @@ async function dispatchRun(
         deferred || launchRevoked ? { exitCode: 0, reason: 'engine_completed' } : { exitCode: 1, reason: 'dispatch_failed' },
       );
     } finally {
-      const outcomeRecord = readObjectRecord(runtimeOutcome);
-      const runAborted = run.endReason === 'client_abort'
-        || run.endReason === 'superseded'
-        || outcomeRecord?.terminalStatus === 'interrupted';
+      const runAborted = wasInterrupted();
       const scheduledCompleted = run.endReason !== 'engine_failed'
-        && outcomeRecord?.terminalStatus !== 'unknown'
-        && (run.endReason === 'engine_completed' || outcomeRecord?.terminalStatus === 'completed');
+        && result?.terminalStatus !== 'unknown'
+        && (run.endReason === 'engine_completed' || result?.terminalStatus === 'completed');
       const successful = !failure
-        && (extraRuntimeOptions.botRunSource !== 'scheduled' || scheduledCompleted)
+        && (policy.botRunSource !== 'scheduled' || scheduledCompleted)
         && !deferred
         && !launchRevoked
         && !runAborted
-        && outcomeRecord?.success !== false
-        && outcomeRecord?.terminalStatus !== 'failed';
+        && result?.success !== false
+        && result?.terminalStatus !== 'failed';
       const hasPersistedProviderSession = Boolean(sessionsDb.getSessionById(sessionId)?.provider_session_id?.trim());
       userInputPersisted = !deferred
         && !launchRevoked
@@ -1544,10 +1577,7 @@ async function dispatchRun(
       executionLease = null;
       const hasRemainingWork = dependencies.runtime.hasBackgroundWork(sessionId)
         || (dependencies.runtime.hasSessionWork?.(sessionId) ?? false);
-      const result = readObjectRecord(runtimeOutcome);
-      const aborted = run.endReason === 'client_abort'
-        || run.endReason === 'superseded'
-        || result?.terminalStatus === 'interrupted';
+      const aborted = wasInterrupted();
       const succeeded = run.endReason === 'engine_completed' && result?.success !== false
         && result?.terminalStatus !== 'failed' && result?.terminalStatus !== 'unknown';
       void leaseToSettle.settle({
@@ -1566,7 +1596,7 @@ async function dispatchRun(
   }
   const outcome = readObjectRecord(runtimeOutcome);
   const terminalStatus = run.endReason === 'superseded' ? 'interrupted' : outcome?.terminalStatus;
-  if (extraRuntimeOptions.taskContinuation && outcome?.busy === true && !outcome.engineTurnId) {
+  if (policy.taskContinuation && outcome?.busy === true && !outcome.engineTurnId) {
     return { started: false, busy: true, error: 'The engine is busy; the tool result has not been submitted.' };
   }
   return {
@@ -1643,15 +1673,14 @@ async function handleChatEditSend(
   await dispatchRun(
     ws,
     userId,
-    sessionId,
-    session,
-    data,
+    { sessionId, session, content: typeof data.content === 'string' ? data.content : '', options: data.options, type: 'chat.edit-send', turnBaseRowId: data.turnBaseRowId },
     dependencies,
     // `null` is meaningful: the edited turn was the first prompt, so the
     // conversation starts over instead of resuming.
     rewinds
       ? {}
       : { resumeAnchorId: resumeThroughId ?? undefined, resumeFromScratch: resumeThroughId === null },
+    false,
     async (run) => {
       // Emitted through the run's writer so it is sequenced and replayed like
       // any other event — a second tab watching this session has to truncate
@@ -1954,7 +1983,7 @@ function handlePermissionResponse(data: AnyRecord, dependencies: ChatWebSocketDe
  * on the schedule.
  */
 export async function runDetachedChatTurn(
-  input: {
+  input: Omit<TurnPolicy, 'interactiveVoice' | 'onInputAccepted' | 'onInteractiveVoiceLaunch' | 'resumeAnchorId' | 'resumeFromScratch'> & {
     sessionId: string;
     userId: string | number | null;
     content: string;
@@ -1965,61 +1994,10 @@ export async function runDetachedChatTurn(
      * land mid-run, so the timer outranks whatever is running.
      */
     interruptActiveRun?: boolean;
-    /** 可信的原子领取回调，在运行时提交输入前核对排队消息是否仍有效。 */
-    onBeforeInputAccepted?: () => boolean;
-    /** 支持输入确认时在 SDK 消费后调用，否则在登记运行后调用。 */
-    onRunStarted?: () => void;
-    /** Defaults to true; orchestrated workers pass false to avoid occupying idle resident pools. */
-    residentBetweenTurns?: boolean;
-    /** Suppresses routine run stopped/failed notifications while never suppressing permission requests. */
-    suppressNotifications?: boolean;
-    /** Entry channel for Bot single-flight tracking and wakeup context assembly. */
-    botRunSource?: BotRunSource;
-    /** Server-only session-scoped dynamic MCP servers, never accepted from client options. */
-    sessionMcpServers?: SessionDynamicMcpServer[];
-    /** Pre-acquired per-Bot single-flight token when the caller (e.g. scheduled dispatcher) owns the lease. */
-    botRunToken?: string;
-    /** Explicit remote permission ceiling for IM turns (never trusts stored Web session mode). */
-    permissionCeiling?: string;
-    /** Allows validated IM slash commands / Skills to bypass Bot Context envelope wrapping. */
-    allowSlashPassthrough?: boolean;
-    /** Invoked synchronously once `chatRunRegistry.startRun` assigns a `runId`, before engine launch. */
-    onRunCreated?: (info: { runId: string; appSessionId: string }) => void;
-    /** Invoked synchronously with every normalized outbound event emitted during this run. */
-    onOutboundEvent?: (message: NormalizedMessage) => void;
-    /** Synchronous last-chance permit check executed immediately before `runtime.run`. */
-    onBeforeEngineLaunch?: () => { allowed: true } | { allowed: false; reason?: string };
-    /**
-     * Optional deadline (ms) for unanswered permission/question cards raised
-     * during an unattended turn. When exceeded, the gateway auto-denies via
-     * `resolveToolApproval` so the turn settles and releases session/Bot locks.
-     */
-    unattendedApprovalTimeoutMs?: number;
-    /** Server-only flag requesting OS-level read-only sandbox (e.g. Codex autonomous agenda checks). */
-    readOnlySandbox?: boolean;
-    /** Server-only flag immediately denying any interactive/mutating permission request. */
-    autoDenyPermissionRequests?: boolean;
-    taskContinuation?: AnyRecord;
-    onEngineTurnStarted?: (engineTurnId: string) => boolean;
-    taskContinuationTarget?: {
-      providerThreadId: string;
-      sessionProjectPath: string;
-      workingDirectory: string;
-      sandboxPolicyType: 'workspaceWrite' | 'dangerFullAccess';
-      networkAccess: boolean;
-      approvalPolicy: 'never' | 'on-request';
-    };
+
   },
   dependencies: ChatWebSocketDependencies,
-): Promise<{
-  started: boolean;
-  busy?: boolean;
-  error: string | null;
-  engineTurnId?: string;
-  terminalStatus?: 'completed' | 'failed' | 'interrupted' | 'unknown';
-  endReason?: RunOutcomeReason | null;
-  userInputPersisted?: boolean;
-}> {
+): Promise<TurnReceipt> {
   const session = sessionsDb.getSessionById(input.sessionId);
   if (!session) {
     return { started: false, error: 'The session no longer exists.' };
@@ -2068,37 +2046,10 @@ export async function runDetachedChatTurn(
   return dispatchRun(
     null,
     input.userId,
-    input.sessionId,
-    session,
-    { sessionId: input.sessionId, content: input.content, options: input.options ?? {} },
+    { sessionId: input.sessionId, session, content: typeof input.content === 'string' ? input.content : '', options: input.options },
     dependencies,
-    {
-      ...(waitForInputAcceptance ? {
-        onBeforeInputAccepted: input.onBeforeInputAccepted,
-        onInputAccepted: () => input.onRunStarted?.(),
-      } : {}),
-      ...(input.taskContinuation ? { taskContinuation: input.taskContinuation } : {}),
-      ...(taskTarget ? { taskContinuationTarget: taskTarget } : {}),
-      ...(input.onEngineTurnStarted ? {
-        taskContinuationLifecycle: { onEngineTurnStarted: input.onEngineTurnStarted },
-      } : {}),
-      ...(typeof input.residentBetweenTurns === 'boolean' ? { residentBetweenTurns: input.residentBetweenTurns } : {}),
-      ...(input.suppressNotifications === true ? { suppressNotifications: true } : {}),
-      ...(input.botRunSource ? { botRunSource: input.botRunSource } : {}),
-      ...(input.sessionMcpServers?.length ? { sessionMcpServers: input.sessionMcpServers } : {}),
-      ...(input.botRunToken ? { botRunToken: input.botRunToken } : {}),
-      ...(input.permissionCeiling ? { permissionCeiling: input.permissionCeiling } : {}),
-      ...(input.allowSlashPassthrough === true ? { allowSlashPassthrough: true } : {}),
-      ...(input.onRunCreated ? { onRunCreated: input.onRunCreated } : {}),
-      ...(input.onOutboundEvent ? { onOutboundEvent: input.onOutboundEvent } : {}),
-      ...(input.onBeforeEngineLaunch ? { onBeforeEngineLaunch: input.onBeforeEngineLaunch } : {}),
-      ...(typeof input.unattendedApprovalTimeoutMs === 'number'
-        ? { unattendedApprovalTimeoutMs: input.unattendedApprovalTimeoutMs }
-        : {}),
-      ...(input.readOnlySandbox === true ? { readOnlySandbox: true } : {}),
-      ...(input.autoDenyPermissionRequests === true ? { autoDenyPermissionRequests: true } : {}),
-    },
-    !waitForInputAcceptance && input.onRunStarted ? () => input.onRunStarted?.() : undefined,
+    input,
+    waitForInputAcceptance,
   );
 }
 
