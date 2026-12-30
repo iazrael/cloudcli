@@ -54,14 +54,35 @@ async function seed(repo, scratch) {
   } finally { closeConnection(); }
 }
 
-async function runAandB(base,candidate,report) {
-  const ids = await Promise.all([base,candidate].map(async repo => {
+// Preserve pairing and the adjacent AB/BA pair; do not treat 800 requests as 800 independent runs.
+function speedupInterval(a,b,quantile) {
+  let seed=19231;
+  const next=()=>{seed=(Math.imul(1664525,seed)+1013904223)>>>0;return seed/4294967296;};
+  const ratios=[];
+  for(let i=0; i<1200; i++) {
+    const aa=[],bb=[];
+    while(aa.length<a.length) {
+      const j=2*Math.floor(next()*(a.length/2));
+      aa.push(a[j],a[j+1]); bb.push(b[j],b[j+1]);
+    }
+    ratios.push(q(aa,quantile)/q(bb,quantile));
+  }
+  return [q(ratios,.025),q(ratios,.975)];
+}
+
+async function stop({runner,ended}) {
+  if(runner.exitCode===null && !runner.signalCode) runner.kill('SIGTERM');
+  const t=setTimeout(()=>runner.kill('SIGKILL'),4000);try{await ended;}finally{clearTimeout(t);}
+}
+
+async function runAandB(base,candidate,report,selfTest=false) {
+  const ids = selfTest ? [] : await Promise.all([base,candidate].map(async repo => {
     const git = (...args) => execFileSync('git',['-C',repo,...args],{encoding:'utf8'}).trim();
     const id = git('rev-parse','HEAD'), build=JSON.parse(await readFile(path.join(repo,'dist/build-info.json')));
     assert.equal(git('status','--porcelain'),''); assert.equal(build.commit,id); assert.equal(build.dirty,false);
     return id;
   }));
-  assert.equal(ids[0],BASE); assert.notEqual(ids[0],ids[1]);
+  if (!selfTest) { assert.equal(ids[0],BASE); assert.notEqual(ids[0],ids[1]); }
   const tmp=await mkdtemp(path.join(tmpdir(),'cloudcli-http-pair-'));
   const handles=[];
   try {
@@ -72,13 +93,17 @@ async function runAandB(base,candidate,report) {
       XDG_CACHE_HOME:path.join(home,'cache'), XDG_CONFIG_HOME:path.join(home,'config'), XDG_DATA_HOME:path.join(home,'data') });
     const seeded = await folder(path.join(tmp,'seed'));
     execFileSync(process.execPath,[self,'--seed',base,tmp],{cwd:tmp,env:envFor(seeded),timeout:90000});
+    const preload=path.join(tmp,'rss.mjs');
+    await writeFile(preload, "import {writeFileSync} from 'node:fs'; process.on('exit',()=>writeFileSync(process.env.GUARD_RSS, String(process.resourceUsage().maxRSS)));");
     for (const [i,repo] of [base,candidate].entries()) {
       const home=await folder(path.join(tmp,'side-'+i));
       await copyFile(path.join(seeded,'auth.db'), path.join(home,'auth.db'));
       const entry=JSON.parse(await readFile(path.join(repo,'package.json'))).bin.cloudcli;
-      const runner=spawn(process.execPath,[path.join(repo,entry),'--port','0'],{cwd:home,env:envFor(home),stdio:['ignore','pipe','pipe']});
+      const rssFile=path.join(home,'rss.kib');
+      const runner=spawn(process.execPath,['--import',pathToFileURL(preload).href,path.join(repo,entry),'--port','0'],
+        {cwd:home,env:{...envFor(home),GUARD_RSS:rssFile},stdio:['ignore','pipe','pipe']});
       const ended=once(runner,'close').catch(()=>{});
-      const h={runner,ended}; handles.push(h);
+      const h={runner,ended,rssFile}; handles.push(h);
       let stdout='',err='';
       runner.stdout.on('data',v=>{stdout=(stdout+v).slice(-32768);});
       runner.stderr.on('data',v=>{err=(err+v).slice(-2048);});
@@ -93,8 +118,8 @@ async function runAandB(base,candidate,report) {
         signal:AbortSignal.timeout(10000),body:JSON.stringify({username:'bench',password:randomBytes(16).toString('hex')})});
       assert(reg.ok,'registration '+reg.status); h.token=(await reg.json()).token; assert(h.token);
     }
-    const n=100, hashes={}, samples=[[],[]]; let maxRssKb=[0,0];
-    for(let r=-5;r<n;r++) {
+    const n=selfTest?1:100, hashes={}, samples=[[],[]];
+    for(let r=selfTest?0:-5;r<n;r++) {
       for(const s of (r%2===0?[0,1]:[1,0])) {
         const h=handles[s], row={};
         for (const [label,route] of scenarios) {
@@ -115,33 +140,32 @@ async function runAandB(base,candidate,report) {
         }
         if (r>=0) samples[s].push(row);
       }
-      if(r%10===0) {
-        for(const [i,h] of handles.entries()) {
-          const rss=Number(execFileSync('ps',['-o','rss=','-p',String(h.runner.pid)],{encoding:'utf8'}).trim());
-          assert(rss>0); maxRssKb[i]=Math.max(maxRssKb[i],rss);
-        }
-      }
     }
+    for(const h of handles) { await stop(h); }
+    const maxRssKb=await Promise.all(handles.map(async h=>Number(await readFile(h.rssFile,'utf8'))));
+    assert(maxRssKb.every(x=>Number.isFinite(x)&&x>0),'missing child RSS');
+    if(selfTest) { console.log('HARNESS SELF-TEST ONLY: verified A/A HTTP contracts on '+scenarios.length+' routes; no performance report produced.'); return; }
     const metrics={};
     for(const name of [...scenarios.map(([k])=>k),'fixed-mix']) {
       const values=samples.map(side=>side.map(row=>name==='fixed-mix'?Object.values(row).reduce((s,v)=>s+v,0):row[name]));
       const [a,b]=values.map(v=>({p50:q(v,.5),p95:q(v,.95)}));
-      metrics[name]={baseMs:a,candidateMs:b,p50Speedup:a.p50/b.p50,p95Speedup:a.p95/b.p95};
+      metrics[name]={baseMs:a,candidateMs:b,p50Speedup:a.p50/b.p50,p95Speedup:a.p95/b.p95,
+        p50Speedup95CI:speedupInterval(...values,.5),p95Speedup95CI:speedupInterval(...values,.95)};
     }
     const info={base:ids[0],candidate:ids[1],machine:cpus()[0].model,os:process.platform+' '+release(),node:process.version,
       harnessSHA256:sha(await readFile(self)),contractDigests:hashes,workload:scenarios,loopbackAuthenticated:true,
-      warmupPerSide:5,pairedBlocks:n,order:'AB,BA alternating; full response consumed',peakSampledCliRssKb:maxRssKb,
+      warmupPerSide:5,pairedBlocks:n,order:'AB,BA alternating; full response consumed',processPeakCliRssKiB:maxRssKb,
       scope:'warm authenticated single-user HTTP, equal count per listed scenario; not browser UI, cold start, agent generation or model inference',
+      fixedMix2x:metrics['fixed-mix'].p50Speedup95CI[0]>=2 && metrics['fixed-mix'].p95Speedup95CI[0]>=2,
+      repeatableP95Slowdowns:scenarios.map(([k])=>k).filter(k=>metrics[k].p95Speedup95CI[1]<1/1.05),
       metrics,samples};
     await writeFile(report, JSON.stringify(info,null,2)+'\n',{flag:'wx'});
     console.log(JSON.stringify(metrics,null,2));
   } finally {
-    await Promise.all(handles.map(async({runner,ended})=>{
-      if(runner.exitCode===null && !runner.signalCode) runner.kill('SIGTERM');
-      const t=setTimeout(()=>runner.kill('SIGKILL'),4000);try{await ended;}finally{clearTimeout(t);}
-    }));
+    await Promise.all(handles.map(stop));
     await rm(tmp,{recursive:true,force:true});
   }
 }
 if(process.argv[2]==='--seed') await seed(process.argv[3],process.argv[4]);
+else if(process.argv[2]==='--self-test') { assert.equal(process.argv.length,4); const repo=path.resolve(process.argv[3]); await runAandB(repo,repo,null,true); }
 else { assert.equal(process.argv.length,5,'usage: node radical-http-ab.mjs BASE CANDIDATE NEW_REPORT'); await runAandB(...process.argv.slice(2).map(p=>path.resolve(p))); }
