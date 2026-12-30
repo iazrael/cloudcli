@@ -187,9 +187,10 @@ test('editing a new job sends the switched provider to PATCH /api/scheduled-jobs
   fireEvent.click(getByRole('button', { name: /job\.edit|edit|编辑/i }));
 
   await waitFor(() => assert.match(container.textContent ?? '', /Reasoner/));
-  const modelButton = Array.from(container.querySelectorAll('button'))
-    .find((btn) => (btn.textContent ?? '').includes('Claude') && (btn.textContent ?? '').includes('Reasoner'));
+  const modelButton = getByRole('button', { name: 'form.model' });
   assert.ok(modelButton);
+  assert.equal((modelButton.textContent ?? '').includes('Claude'), false);
+  assert.ok(modelButton.querySelector('[title="Claude"]'));
   fireEvent.click(modelButton);
 
   const plainOptions = await findAllByRole('option', { name: /Plain/i });

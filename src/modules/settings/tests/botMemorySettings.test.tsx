@@ -350,6 +350,9 @@ describe('BotMemorySettingsTab', () => {
     fireEvent.click(codexOption);
 
     // Effort slider dynamically reflects Codex GPT-5.4 Mini (`low`, `medium`, `high`).
+    expect(pickerTrigger.textContent).toContain('GPT-5.4 Mini');
+    expect(pickerTrigger.textContent).not.toContain('Codex');
+    expect(pickerTrigger.querySelector('[title="Codex"]')).toBeTruthy();
     const medPill = await screen.findByRole('radio', { name: /effortTier\.medium|Med/i });
     expect(screen.queryByRole('radio', { name: /effortTier\.max|Max/i })).toBeNull();
     fireEvent.click(medPill);

@@ -720,17 +720,15 @@ function BotFormModalContent({
                   aria-label={t('form.modelCardLabel')}
                   className="flex w-full items-center gap-2.5 rounded-lg border border-input bg-background px-2.5 py-2 text-left transition-colors hover:border-border hover:bg-accent/40 focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
                 >
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border/60 bg-muted/40">
+                  <span
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border/60 bg-muted/40"
+                    title={getProviderDisplayName(defaultProvider)}
+                  >
                     <LLMProviderLogo provider={defaultProvider} className="h-4 w-4" />
                   </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 text-sm">
-                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
-                        {getProviderDisplayName(defaultProvider)}
-                      </span>
-                      <span className="truncate font-medium text-foreground">{displayModelLabel}</span>
-                    </div>
-                  </div>
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                    {displayModelLabel}
+                  </span>
                   <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
                 </button>
 

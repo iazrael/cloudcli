@@ -411,9 +411,10 @@ test('editing a new-mode job lets the user switch providers across engines and f
   await waitFor(() => assert.match(container.textContent ?? '', /Reasoner/));
 
   // Open the unified model picker and confirm other engines (e.g. OpenAI / Codex) are selectable.
-  const modelButton = Array.from(container.querySelectorAll('button'))
-    .find((btn) => (btn.textContent ?? '').includes('Claude') && (btn.textContent ?? '').includes('Reasoner'));
+  const modelButton = container.querySelector('button[aria-label="form.model"]') as HTMLButtonElement | null;
   assert.ok(modelButton, 'expected model picker trigger button');
+  assert.equal((modelButton.textContent ?? '').includes('Claude'), false);
+  assert.ok(modelButton.querySelector('[title="Claude"]'));
   assert.equal(modelButton.disabled, false);
   fireEvent.click(modelButton);
 
@@ -467,15 +468,13 @@ test('editing a bound reuse job keeps the model/provider button disabled while a
   const boundRender = renderForm(boundJob, vi.fn(), [
     { id: 'sess-bound', summary: 'Bound Thread', provider: 'claude' },
   ]);
-  const boundTrigger = Array.from(boundRender.container.querySelectorAll('button'))
-    .find((btn) => (btn.textContent ?? '').includes('Claude'));
+  const boundTrigger = boundRender.container.querySelector('button[aria-label="form.model"]') as HTMLButtonElement | null;
   assert.ok(boundTrigger);
   assert.equal(boundTrigger.disabled, true);
   boundRender.unmount();
 
   const unboundRender = renderForm(unboundJob, vi.fn());
-  const unboundTrigger = Array.from(unboundRender.container.querySelectorAll('button'))
-    .find((btn) => (btn.textContent ?? '').includes('Claude'));
+  const unboundTrigger = unboundRender.container.querySelector('button[aria-label="form.model"]') as HTMLButtonElement | null;
   assert.ok(unboundTrigger);
   assert.equal(unboundTrigger.disabled, false);
   fireEvent.click(unboundTrigger);
@@ -545,8 +544,7 @@ test('model picker hides providers reported as not installed', async () => {
     />,
   );
 
-  const modelButton = Array.from(container.querySelectorAll('button'))
-    .find((btn) => (btn.textContent ?? '').includes('Claude'));
+  const modelButton = container.querySelector('button[aria-label="form.model"]') as HTMLButtonElement | null;
   assert.ok(modelButton);
   fireEvent.click(modelButton);
 

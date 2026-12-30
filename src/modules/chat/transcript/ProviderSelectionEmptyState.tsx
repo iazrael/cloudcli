@@ -143,19 +143,15 @@ export default function ProviderSelectionEmptyState({
             }}
           >
             <div className="flex items-center gap-2 p-3">
-              <LLMProviderLogo
-                provider={provider}
-                className="h-5 w-5 shrink-0"
-              />
+              <span className="inline-flex shrink-0" title={getProviderDisplayName(provider)}>
+                <LLMProviderLogo
+                  provider={provider}
+                  className="h-5 w-5 shrink-0"
+                />
+              </span>
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1">
-                  <span className="text-xs font-semibold text-foreground">
-                    {getProviderDisplayName(provider)}
-                  </span>
-                  <span className="text-xs text-muted-foreground">·</span>
-                  <span className="truncate text-xs text-foreground">
-                    {currentModelLabel}
-                  </span>
+                <div className="truncate text-xs font-semibold text-foreground">
+                  {currentModelLabel}
                 </div>
                 <p className="mt-0.5 text-[11px] text-muted-foreground">
                   {t("providerSelection.clickToChange", {

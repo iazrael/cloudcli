@@ -475,15 +475,15 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                       aria-label={t('automation.dreamCustomModelPickerLabel')}
                       className="flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-input bg-background px-2.5 py-1.5 text-left transition-colors hover:border-border hover:bg-accent/40 disabled:opacity-60"
                     >
-                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border/60 bg-muted/40">
+                      <span
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border/60 bg-muted/40"
+                        title={getProviderDisplayName(dreamProvider)}
+                      >
                         <LLMProviderLogo provider={dreamProvider} className="h-3.5 w-3.5" />
                       </span>
-                      <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-xs">
-                        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                          {getProviderDisplayName(dreamProvider)}
-                        </span>
-                        <span className="truncate font-medium text-foreground">{dreamModelDisplay.label}</span>
-                      </div>
+                      <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                        {dreamModelDisplay.label}
+                      </span>
                       <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
                     </button>
 
@@ -692,15 +692,15 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                       aria-label={t('automation.agendaCustomModelPickerLabel')}
                       className="flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-input bg-background px-2.5 py-1.5 text-left transition-colors hover:border-border hover:bg-accent/40 disabled:opacity-60"
                     >
-                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border/60 bg-muted/40">
+                      <span
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border/60 bg-muted/40"
+                        title={getProviderDisplayName(agendaProvider)}
+                      >
                         <LLMProviderLogo provider={agendaProvider} className="h-3.5 w-3.5" />
                       </span>
-                      <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-xs">
-                        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                          {getProviderDisplayName(agendaProvider)}
-                        </span>
-                        <span className="truncate font-medium text-foreground">{agendaModelDisplay.label}</span>
-                      </div>
+                      <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                        {agendaModelDisplay.label}
+                      </span>
                       <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
                     </button>
 

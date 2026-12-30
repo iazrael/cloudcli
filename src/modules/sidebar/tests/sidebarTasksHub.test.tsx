@@ -263,7 +263,9 @@ it('allows opening, navigating, dismissing, and selecting a model in UnifiedMode
   const editButtons = screen.getAllByRole('button', { name: 'job.edit' });
   fireEvent.click(editButtons[0]!);
 
-  const modelTrigger = await screen.findByRole('button', { name: /Antigravity/ });
+  const modelTrigger = await screen.findByRole('button', { name: 'form.model' });
+  expect(modelTrigger.textContent).not.toContain('Antigravity');
+  expect(modelTrigger.querySelector('[title="Antigravity"]')).toBeTruthy();
   fireEvent.click(modelTrigger);
 
   // UnifiedModelPicker portal mounts after the hub dialog in document order.

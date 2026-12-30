@@ -358,11 +358,15 @@ export function ScheduledJobForm({
             type="button"
             disabled={isBoundReuse}
             onClick={() => setPickerOpen(true)}
+            aria-label={t('form.model')}
             className="flex w-full items-center gap-2 rounded-lg border border-input bg-background px-3 py-2 text-left text-sm hover:bg-accent/40 disabled:cursor-not-allowed disabled:opacity-70"
           >
-            <LLMProviderLogo provider={effectiveProvider} className="h-4 w-4 shrink-0" />
-            <span className="font-medium">{getProviderDisplayName(effectiveProvider)}</span>
-            <span className="truncate">· {isBoundReuse ? t('form.boundModel') : selected?.label || model || t('form.autoModel')}</span>
+            <span className="inline-flex shrink-0" title={getProviderDisplayName(effectiveProvider)}>
+              <LLMProviderLogo provider={effectiveProvider} className="h-4 w-4 shrink-0" />
+            </span>
+            <span className="truncate font-medium text-foreground">
+              {isBoundReuse ? t('form.boundModel') : selected?.label || model || t('form.autoModel')}
+            </span>
             {!isBoundReuse && <ChevronDown className="ml-auto h-4 w-4 shrink-0 text-muted-foreground" />}
           </button>
           {!isBoundReuse && model && (
