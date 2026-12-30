@@ -48,3 +48,29 @@ Unchanged suites and exact same macOS Node 26.13.1 runtime, separate isolated HO
 | stdio MCP registers a real sandbox worker and returns its output through task status | sandbox_apply: Operation not permitted, exit 71 |
 
 Baseline artifact SHA256: full backend log `ae8cb5ab1483816d2da02b910610fd9acd93ebd08cf8a06f8681e8b4e6df4fca`; eleven exact failing test traces JSON `5257a1cf2e376bd1e26ace632d4c791b4d8792745ef402b1d22970a08c569dfd`; native recheck log `aba51f927bfe32fe8bc9085c958cd0956ffa67cb81abb7a231c70f292939bcb2`; full client log `08184de6799f92585810e4ccd692563b5330e3fd3315f086b9392038587e6f80`; public nonbrowser trace SHA256 (normalized JSON trace, not file digest) `85cdc4c5828918187a03fa8fded8cba4fcacf9aba75ca50a481dda7095cbbb96`; public real Chrome trace `cc22a72a72b810750f91201be64e546f750a0864bc4e9e147a1babeee2ac0f67`; mutation report file digest `2a98bbb673bb783062db96e6b0d340138370ee53e7f5ee3b0c147ab21c6a61e5`. Independent held-out inputs+outputs salted commitment `1fe12a17a7503a7741bbfda7b95542f5046f7bccbd52a6c7eb92c9a504733c2a` (revealed only after the final candidate is frozen).
+
+## Generated mutation coverage: history pagination
+
+StrykerJS core/vitest runner **10.3.0**, source `src/modules/chat/utils/sessionMessagePagination.ts`, Vitest **3.2.7**, Node 26.13.1. The harness stages only the independent tests in a disposable clone. Run the original 13 tests and augmented 18-test suite separately:
+
+```sh
+node scripts/experiment/verify/pagination-check.mjs --repo "$BASE" --scratch "$ARTIFACTS" --out "$ARTIFACTS/pagination-original" --stryker-tools "$TOOLS" --original
+node scripts/experiment/verify/pagination-check.mjs --repo "$BASE" --scratch "$ARTIFACTS" --out "$ARTIFACTS/pagination-expanded" --stryker-tools "$TOOLS"
+# Candidate: run the same frozen augmented tests, and Stryker if the same module remains.
+node scripts/experiment/verify/pagination-check.mjs --repo "$CANDIDATE" --scratch "$ARTIFACTS" --out "$ARTIFACTS/pagination-candidate" --stryker-tools "$TOOLS"
+```
+
+| Valid generated mutants | Killed | Survived | No coverage | Timeout/error/invalid | Score |
+|---:|---:|---:|---:|---:|---:|
+| 235 (13 original tests) | 143 | 69 | 23 | 0 | 60.85% |
+| 235 (13 original + 5 independent tests) | 214 | 18 | 3 | 0 | 91.06% |
+
+The full mutant identity set (ID, mutator, location, replacement) matches exactly between runs. No original assertions changed. The extra tests cover distinct persisted identity fields, provider/role/timestamp separation, tool ID / zero-valued row and sequence, unequal-length overlapping windows (systematic geometry combinations), cache object identity/no-op refresh, empty/invalid/exact-boundary input, nonserializable-row defensive treatment. Extra 5/5 and original+extra 18/18 pass baseline. TypeScript check of temporary clone with added test also passes. The first two attempted Stryker configs ran no target tests or included unrelated files; their invalid runs are not counted. Both reported runs had valid dry runs. This is **one source module**, not a repository-wide score, and separate from the targeted 5/5 compiled business-mutant result.
+
+Remaining mutant audit: exact IDs refer to the unchanged baseline source and JSON report.
+
+- **9 user-visible identity edge mutations still unproven:** 79, 81 (missing `content` versus empty content normalization); 41, 47, 48, 50, 57, 58, 60 (one persisted identity field missing while all fallback fields equal). They may incorrectly stitch unrelated history rows. Existing added tests covered differing-content cases but not this exact equal-content distinction. Must retain explicit edge verification; do not claim they are harmless or killed.
+- **2 defensive/non-JSON or performance-path mutants unproven:** 6 (unserializable `toolInput` fallback), 9 (same-object fast path). Valid wire JSON does not exercise cyclic/unsupported data. Skipping the same-object path can change the behavior for cyclic data or performance, even if its valid-JSON result remains equal.
+- **10 likely semantic-equivalent mutants within valid inputs, still classified as survived:** 2, 4 (undefined serialization sentinel compares identically for admitted JSON values); 111, 203 (extra zero-length loop still returns overlap 0); 147 (bridge rows sign change affects only discarded `predictedMissingRows` on non-first request); 165, 166, 169 (either invalid Date.parse is NaN and comparison already false); 182, 184 (empty latest falls through to identical zero-overlap cached result). No score adjusted or denominator removed for these.
+
+Report file hashes: original JSON `d120b2727cc010160fd01dd98a412021d8de09aa2589b76cbe104f5597861322`; expanded JSON `f58c87548bfd5916bccbd73a0c6a8c325a7ab77278c219c72d891887e801d172`; original log `9b55de362a66799c6d6b6a3a96a766e7cdedde4fea97053e440cd66b0730dc7f`; expanded log `c1742e6e33c9a0bc36c5dc5641eead08cd0f7a4b3e866275c388832608bee957`. All raw reports remain sealed in independent reviewer artifacts. A future candidate with a changed implementation may generate a different mutant set; report both denominators and preserve the frozen behavioral contracts, not just a percentage.
