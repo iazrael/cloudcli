@@ -89,6 +89,8 @@ flowchart TD
 
 ## 账户页按需查询
 
+CLI 更新由 `provider-cli.service.ts` 管理。Antigravity 使用与会话相同的可执行路径运行 `update`，不查 npm。更新前等待初次版本探测，结束后清空路径与版本缓存，重新解析并等待探测结果。ZCode 由用户按原安装方式更新。托管模式优先，所有引擎均由平台管理。
+
 `GET /api/providers/:provider/auth/details` 通过 `IProviderAuth.getAccountDetails` 返回可选的 `email`、`plan` 和 `expiresAt`（毫秒时间戳）。HTTP 响应禁止缓存。每个智能体在服务进程内仅保留当前账号的成功详情 24 小时，并合并并发请求。Antigravity 按凭据代次区分，无法确认代次时不缓存。Codex 按凭据路径、邮箱和账号 ID 区分。退出登录或检测到账号变化时丢弃旧结果，查询失败或不支持时返回空对象，不改变登录判断。Antigravity 从 `agy login --status` 的登录确认行提取邮箱，沿用引擎路径和数据目录，超时五秒。Codex 使用 `account/rateLimits/read` 的主额度 `planType`，绕过额度缓存，查询前后的登录方式和邮箱必须一致。
 
 ## Antigravity 原生模型和账户

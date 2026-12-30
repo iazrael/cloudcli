@@ -426,6 +426,7 @@
       "versionUnavailable": "Verzi se nepodařilo zjistit",
       "updateAvailable": "K dispozici je aktualizace: v{{version}}",
       "upToDate": "Aktuální",
+      "manual": "Aktualizujte toto CLI na serveru původním způsobem instalace.",
       "bundled": "Dodává se s CloudCLI a aktualizuje se spolu s ním.",
       "external": "Používá Codex CLI nainstalované na tomto serveru.",
       "platform": "Spravováno hostingovou platformou.",

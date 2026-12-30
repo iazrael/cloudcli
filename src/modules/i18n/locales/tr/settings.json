@@ -479,6 +479,7 @@
       "versionUnavailable": "Sürüm okunamadı",
       "updateAvailable": "Güncelleme var: v{{version}}",
       "upToDate": "Güncel",
+      "manual": "Bu CLI’ı sunucuda ilk kurulum yöntemiyle güncelleyin.",
       "bundled": "CloudCLI ile birlikte gelir ve onunla birlikte güncellenir.",
       "external": "Bu sunucuda yüklü Codex CLI kullanılıyor.",
       "platform": "Barındırma platformu tarafından yönetilir.",

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import fs, { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import spawn from 'cross-spawn';
 
+import { clearEnginePathCache, tryResolveEnginePath } from '@/modules/providers/list/antigravity/antigravity-engine-path.js';
 import { ClaudeProviderAuth } from '@/modules/providers/list/claude/claude-auth.provider.js';
 import { CodexProviderAuth } from '@/modules/providers/list/codex/codex-auth.provider.js';
 import { OpenCodeProviderAuth } from '@/modules/providers/list/opencode/opencode-auth.provider.js';
@@ -116,6 +117,7 @@ async function withIsolatedCliEnv(fn: (binDir: string) => Promise<void>): Promis
   const previous = {
     [pathKey]: process.env[pathKey],
     [pathExtKey]: process.env[pathExtKey],
+    CLOUDCLI_ANTIGRAVITY_PATH: process.env.CLOUDCLI_ANTIGRAVITY_PATH,
     CLAUDE_CLI_PATH: process.env.CLAUDE_CLI_PATH,
     CODEX_CLI_PATH: process.env.CODEX_CLI_PATH,
   };
@@ -866,4 +868,58 @@ test('updateCli flags a failure that the updater only prints, as `opencode upgra
     await opencode.set('update-new-version', '1.19.1\n');
     assert.equal((await createService().updateCli('opencode')).failure, null);
   });
+});
+
+test('ZCode uses manual updates outside CloudCLI', async () => {
+  const service = createService();
+  const status = await service.getCliStatus('zcode');
+  assert.equal(status.updateUnavailableReason, 'manual');
+  assert.equal(status.updateCommand, null);
+  await assert.rejects(service.updateCli('zcode'), /original installation method/);
+});
+
+test('Antigravity updates the resolved CLI and refreshes its cached version without npm', {
+  skip: process.platform === 'win32', // Native agy --version cannot run the .cmd fixture via spawnSync.
+}, async (t) => {
+  await withIsolatedCliEnv(async (binDir) => {
+    const cli = await createFakeCli(binDir, 'custom-agy');
+    await cli.set('version', '1.6.5');
+    await cli.set('update-new-version', '1.6.6');
+    const command = path.join(binDir, 'custom-agy');
+    process.env.CLOUDCLI_ANTIGRAVITY_PATH = command;
+    clearEnginePathCache();
+    t.after(clearEnginePathCache);
+    assert.equal(tryResolveEnginePath(), command);
+    const service = createService();
+    const status = await service.getCliStatus('antigravity');
+    assert.equal(status.updateCommand, command + ' update');
+    assert.equal(status.updateUnavailableReason, null);
+    assert.equal(status.latestVersion, null);
+    assert.equal(status.updateAvailable, false);
+    const result = await service.updateCli('antigravity');
+    assert.equal(result.failure, null);
+    assert.equal(result.previousVersion, '1.6.5');
+    assert.equal(result.installedVersion, '1.6.6');
+    assert.equal((await service.getCliStatus('antigravity')).installedVersion, '1.6.6');
+    await cli.set('update-new-version', '');
+    await cli.set('update-exit', '1');
+    const failed = await service.updateCli('antigravity');
+    assert.equal(failed.failure, 'failed');
+    assert.equal(failed.installedVersion, '1.6.6');
+  });
+});
+
+test('a missing Antigravity executable is reported as not installed', async (t) => {
+  clearEnginePathCache();
+  t.after(clearEnginePathCache);
+  // Prime the negative cache without resolving a developer's local install.
+  const exists = t.mock.method(fs, 'existsSync', () => false);
+  assert.equal(tryResolveEnginePath(), null);
+  exists.mock.restore();
+  const service = createService();
+  const status = await service.getCliStatus('antigravity');
+  assert.equal(status.installed, false);
+  assert.equal(status.updateCommand, null);
+  assert.equal(status.updateUnavailableReason, null);
+  await rejectsWithAppError(service.updateCli('antigravity'), 'PROVIDER_CLI_NOT_INSTALLED', 409);
 });

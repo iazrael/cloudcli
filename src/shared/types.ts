@@ -971,7 +971,7 @@ export type ProviderCliStatus = {
   latestVersion: string | null;
   updateAvailable: boolean;
   updateCommand: string | null;
-  updateUnavailableReason: 'bundled' | 'external' | 'platform' | null;
+  updateUnavailableReason: 'bundled' | 'external' | 'manual' | 'platform' | null;
   updateInProgress: boolean;
   lastUpdate: ProviderCliUpdateResult | null;
 };

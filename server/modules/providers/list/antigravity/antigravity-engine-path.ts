@@ -83,6 +83,9 @@ export const getEngineVersion = resolver.getEngineVersion;
  * single test's CLOUDCLI_ANTIGRAVITY_PATH / CLOUDCLI_AGY_PATH fixture:
  * without a clear, one test's real (or stubbed) engine leaks into the next.
  *
- * Consumers: antigravity provider tests.
+ * Consumers: provider CLI update service and Antigravity provider tests.
  */
 export const clearEnginePathCache = resolver.clearEnginePathCache;
+
+/** The provider CLI update service waits for the scheduled probe before reporting versions. */
+export const waitForVersionProbe = resolver.waitForVersionProbe;

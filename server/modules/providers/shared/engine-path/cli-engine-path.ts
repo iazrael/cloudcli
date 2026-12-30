@@ -16,6 +16,7 @@
 
 import { spawnSync as nodeSpawnSync } from 'node:child_process';
 import path from 'node:path';
+import { setImmediate as waitForImmediate } from 'node:timers/promises';
 
 import { DEFAULT_NEGATIVE_PROBE_TTL_MS } from '../installation/cli-installation-probe.js';
 
@@ -94,6 +95,8 @@ export type CliEnginePathResolverConfig = {
 export type CliEnginePathResolver = {
   tryResolveEnginePath: () => string | null;
   getEngineVersion: () => string | null;
+  /** Update runs need the eager probe result before comparing versions. */
+  waitForVersionProbe: () => Promise<void>;
   clearEnginePathCache: () => void;
 };
 
@@ -116,7 +119,7 @@ export function createCliEnginePathResolver(
   /** When the last failed resolution happened; `null` = no negative cache. */
   let negativeResolvedAt: number | null = null;
   let cachedVersion: string | null = null;
-  let versionProbeScheduled = false;
+  let versionProbe: Promise<void> | undefined;
 
   function accept(candidate: string): string | null {
     const enginePath = config.toEnginePath ? config.toEnginePath(candidate) : candidate;
@@ -206,11 +209,14 @@ export function createCliEnginePathResolver(
    * blocking the caller for up to one probe timeout per invocation.
    */
   function scheduleVersionProbe(enginePath: string): void {
-    if (!config.versionProbe || !config.eagerVersionProbe || versionProbeScheduled || cachedVersion) {
+    if (!config.versionProbe || !config.eagerVersionProbe || versionProbe || cachedVersion) {
       return;
     }
-    versionProbeScheduled = true;
-    setImmediate(() => runVersionProbe(enginePath));
+    versionProbe = waitForImmediate().then(() => {
+      if (cachedEnginePath === enginePath) {
+        runVersionProbe(enginePath);
+      }
+    });
   }
 
   function tryResolveEnginePath(): string | null {
@@ -249,12 +255,13 @@ export function createCliEnginePathResolver(
     cachedEnginePath = null;
     negativeResolvedAt = null;
     cachedVersion = null;
-    versionProbeScheduled = false;
+    versionProbe = undefined;
   }
 
   return {
     tryResolveEnginePath,
     getEngineVersion,
+    waitForVersionProbe: () => versionProbe ?? Promise.resolve(),
     clearEnginePathCache,
   };
 }

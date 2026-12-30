@@ -1,5 +1,10 @@
 import spawn from 'cross-spawn';
 
+import {
+  clearEnginePathCache as clearAntigravityCache,
+  tryResolveEnginePath as resolveAntigravityPath,
+  waitForVersionProbe as waitForAntigravityVersion,
+} from '@/modules/providers/list/antigravity/antigravity-engine-path.js';
 import { isCodexCliOverrideActive } from '@/modules/providers/list/codex/codex-cli-path.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
@@ -55,6 +60,11 @@ const CLI_UPDATERS: Partial<Record<LLMProvider, CliUpdater>> = {
     args: ['update'],
     npmPackage: '@anthropic-ai/claude-code',
   },
+  antigravity: {
+    resolveCommand: () => resolveAntigravityPath() ?? undefined,
+    args: ['update'],
+    npmPackage: null,
+  },
   opencode: {
     resolveCommand: () => 'opencode',
     args: ['upgrade'],
@@ -62,8 +72,8 @@ const CLI_UPDATERS: Partial<Record<LLMProvider, CliUpdater>> = {
   },
 };
 
-/** Why the settings page offers no update: the CLI ships with CloudCLI, it is a `CODEX_CLI_PATH` install updated outside CloudCLI, or the hosting platform manages the CLIs. */
-type CliUpdateUnavailableReason = 'bundled' | 'external' | 'platform';
+/** Why the settings page offers no update: the CLI ships with CloudCLI, it is a `CODEX_CLI_PATH` install updated outside CloudCLI, it needs a manual update, or the hosting platform manages the CLIs. */
+type CliUpdateUnavailableReason = 'bundled' | 'external' | 'manual' | 'platform';
 
 /** Why an update run went wrong, as read from its exit code and output. */
 type CliUpdateFailure = 'permission_denied' | 'timed_out' | 'failed';
@@ -176,6 +186,9 @@ function formatCommand(command: string, args: string[]): string {
 function noUpdaterReason(provider: LLMProvider): string {
   if (provider === 'codex' && isCodexCliOverrideActive()) {
     return 'Codex runs the CLI installed on this server (CODEX_CLI_PATH), so update it there.';
+  }
+  if (provider === 'zcode') {
+    return `Update ${getProviderLabel(provider)} on the server using the original installation method.`;
   }
   return `${getProviderLabel(provider)} ships with CloudCLI and is updated together with it.`;
 }
@@ -376,10 +389,20 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
     update: { command: string; args: string[] },
     before: CliVersionProbe,
   ): Promise<ProviderCliUpdateResult> => {
+    // A direct update request may have just scheduled the initial version probe.
+    if (provider.id === 'antigravity' && before.version === null) {
+      await waitForAntigravityVersion();
+      before.version = provider.auth.checkInstalled?.().version ?? null;
+    }
     const run = await runUpdater(update.command, update.args, {
       timeoutMs: dependencies.updateTimeoutMs,
       killGraceMs: dependencies.updateKillGraceMs,
     });
+    if (provider.id === 'antigravity') {
+      clearAntigravityCache();
+      resolveAntigravityPath();
+      await waitForAntigravityVersion();
+    }
     const afterProbe = provider.auth.checkInstalled?.();
     const installedVersion = afterProbe?.version ?? null;
 
@@ -411,11 +434,13 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
       const update = resolveUpdateCommand(provider.id);
       const updateUnavailableReason: CliUpdateUnavailableReason | null = dependencies.platformMode
         ? 'platform'
-        : update
+        : update || provider.id === 'antigravity'
           ? null
           : provider.id === 'codex' && isCodexCliOverrideActive()
             ? 'external'
-            : 'bundled';
+            : provider.id === 'zcode'
+              ? 'manual'
+              : 'bundled';
 
       // The registry is only worth asking when the answer can lead to an update
       // of a CLI that is there.
@@ -462,7 +487,8 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
 
       const provider = dependencies.resolveProvider(providerName);
       const update = resolveUpdateCommand(provider.id);
-      if (!update) {
+      // Antigravity has an updater, but its executable can be missing.
+      if (!update && provider.id !== 'antigravity') {
         throw new AppError(noUpdaterReason(provider.id), {
           code: 'PROVIDER_CLI_UPDATE_UNAVAILABLE',
           statusCode: 400,
@@ -490,7 +516,7 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
       }
 
       const before = provider.auth.checkInstalled?.() ?? { installed: false, exitCode: null, version: null };
-      if (!before.installed) {
+      if (!update || !before.installed) {
         throw new AppError(`${getProviderLabel(provider.id)} is not installed on the server, so there is nothing to update.`, {
           code: 'PROVIDER_CLI_NOT_INSTALLED',
           statusCode: 409,

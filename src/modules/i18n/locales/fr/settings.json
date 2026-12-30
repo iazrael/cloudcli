@@ -419,6 +419,7 @@
       "versionUnavailable": "Impossible de lire la version",
       "updateAvailable": "Mise à jour disponible : v{{version}}",
       "upToDate": "À jour",
+      "manual": "Mettez à jour cette CLI sur le serveur en utilisant la méthode d’installation d’origine.",
       "bundled": "Fournie avec CloudCLI et mise à jour en même temps que lui.",
       "external": "Utilise la CLI Codex installée sur ce serveur.",
       "platform": "Gérée par la plateforme d'hébergement.",

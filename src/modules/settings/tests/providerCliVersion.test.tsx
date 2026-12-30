@@ -190,6 +190,25 @@ describe('ProviderCliVersion', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
+  it('explains how to update ZCode without offering a button', async () => {
+    responses.status = [claudeStatus({
+      provider: 'zcode', latestVersion: null, updateAvailable: false,
+      updateCommand: null, updateUnavailableReason: 'manual',
+    })];
+    render(<ProviderCliVersion agent="zcode" installedVersion={null} textClass="" subtextClass="" />);
+    expect(await screen.findByText('Update this CLI on the server using the original installation method.')).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('offers the Antigravity updater without a registry version', async () => {
+    responses.status = [claudeStatus({
+      provider: 'antigravity', latestVersion: null, updateAvailable: false, updateCommand: '/bin/agy update',
+    })];
+    render(<ProviderCliVersion agent="antigravity" installedVersion={null} textClass="" subtextClass="" />);
+    const button = await screen.findByRole('button', { name: 'Run updater' });
+    expect(button.title).toContain('/bin/agy update');
+  });
+
   it('disables the button and shows what runs while the update is in progress', async () => {
     responses.status = [claudeStatus()];
     let finish: (response: Response) => void = () => {};

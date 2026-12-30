@@ -469,6 +469,7 @@
       "versionUnavailable": "バージョンを取得できませんでした",
       "updateAvailable": "アップデートあり: v{{version}}",
       "upToDate": "最新です",
+      "manual": "サーバー上のこの CLI は、インストール時と同じ方法で更新してください。",
       "bundled": "CloudCLI に同梱されており、CloudCLI と一緒に更新されます。",
       "external": "このサーバーにインストールされている Codex CLI を使用します。",
       "platform": "ホスティングプラットフォームが管理しています。",

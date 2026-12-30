@@ -103,6 +103,8 @@ export default function ProviderCliVersion({ agent, installedVersion, textClass,
     detail = t('agents.cli.external');
   } else if (status?.updateUnavailableReason === 'bundled') {
     detail = t('agents.cli.bundled');
+  } else if (status?.updateUnavailableReason === 'manual') {
+    detail = t('agents.cli.manual');
   } else if (status?.updateUnavailableReason === 'platform') {
     detail = t('agents.cli.platform');
   } else if (status?.updateAvailable && status.latestVersion) {

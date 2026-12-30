@@ -454,6 +454,7 @@
       "versionUnavailable": "לא ניתן לקרוא את הגרסה",
       "updateAvailable": "עדכון זמין: v{{version}}",
       "upToDate": "מעודכנת",
+      "manual": "יש לעדכן את ה-CLI בשרת באמצעות שיטת ההתקנה המקורית.",
       "bundled": "מגיעה עם CloudCLI ומתעדכנת יחד איתו.",
       "external": "משתמש ב-Codex CLI המותקן בשרת הזה.",
       "platform": "מנוהלת על ידי פלטפורמת האירוח.",

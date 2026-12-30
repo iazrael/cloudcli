@@ -243,7 +243,7 @@ test('an eager version probe runs asynchronously with the resolved path and cach
       assert.deepEqual(calls, []);
       assert.equal(resolver.getEngineVersion(), null);
 
-      await flushMicrotasks();
+      await resolver.waitForVersionProbe();
 
       assert.deepEqual(calls, [{ command: 'probe-0', args: [path.resolve('/opt/engines/test-cli')] }]);
       assert.equal(resolver.getEngineVersion(), '1.2.3');

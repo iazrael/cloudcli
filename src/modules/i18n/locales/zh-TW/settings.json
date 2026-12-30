@@ -674,6 +674,7 @@
       "versionUnavailable": "無法讀取版本",
       "updateAvailable": "有可用更新：v{{version}}",
       "upToDate": "已是最新",
+      "manual": "請在伺服器上透過原安裝方式更新此 CLI。",
       "bundled": "隨 CloudCLI 一起提供，並與其一同更新。",
       "external": "使用伺服器上已安裝的 Codex CLI。",
       "platform": "由代管平台管理。",
