@@ -140,7 +140,9 @@ export default function ProviderCliVersion({ agent, installedVersion, textClass,
                 {detail}
               </Badge>
             ) : detail ? (
-              <span className="text-muted-foreground">{detail}</span>
+              <span className={status?.updateUnavailableReason === 'external' ? 'basis-full text-muted-foreground' : 'text-muted-foreground'}>
+                {detail}
+              </span>
             ) : null}
           </div>
         </div>

@@ -185,8 +185,9 @@ describe('ProviderCliVersion', () => {
       updateCommand: null,
       updateUnavailableReason: 'external',
     })];
-    renderRow('0.171.0');
-    expect(await screen.findByText('Uses the Codex CLI installed on this server.')).toBeTruthy();
+    render(<ProviderCliVersion agent="codex" installedVersion="0.171.0" textClass="" subtextClass="" />);
+    const detail = await screen.findByText('Uses the Codex CLI installed on this server.');
+    expect(detail.classList.contains('basis-full')).toBe(true);
     expect(screen.queryByRole('button')).toBeNull();
   });
 
