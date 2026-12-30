@@ -3187,13 +3187,14 @@ const cliProbeInFlight = new Map<string, Promise<CliProbeOutput>>();
 /**
  * Runs one bounded CLI version invocation without blocking the gateway.
  * Concurrent identical probes share a child; once settled a later read still
- * sees an externally updated binary. Used by provider authentication and the
+ * sees an externally updated binary. A caller invalidating its engine cache
+ * supplies a new generation so it cannot join a pre-invalidation child. Used by provider authentication and the
  * engine path resolvers. No shell interpolation, stdout/stderr stay bounded.
  */
 export function runCliVersionProbe(
-  command: string, args: string[], timeoutMs: number, captureStderr = false,
+  command: string, args: string[], timeoutMs: number, captureStderr = false, generation = 0,
 ): Promise<CliProbeOutput> {
-  const key = JSON.stringify([command, args, timeoutMs, captureStderr, process.cwd(), process.env.PATH, process.env.PATHEXT]);
+  const key = JSON.stringify([command, args, timeoutMs, captureStderr, generation, process.cwd(), process.env.PATH, process.env.PATHEXT]);
   const existing = cliProbeInFlight.get(key);
   if (existing) return existing;
 

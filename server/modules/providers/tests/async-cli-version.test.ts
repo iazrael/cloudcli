@@ -103,3 +103,47 @@ test('a cleared engine resolver discards an older async probe result', async () 
     if(previous===undefined)delete process.env.CLOUDCLI_TEST_ASYNC_ENGINE;else process.env.CLOUDCLI_TEST_ASYNC_ENGINE=previous;
   }
 });
+
+test('clearing a resolver during a real child version read cannot reuse that child snapshot', { timeout: 10_000 }, async () => {
+  const { createCliEnginePathResolver } = await import('@/modules/providers/shared/engine-path/cli-engine-path.js');
+  const dir = await mkdtemp(path.join(tmpdir(), 'cloudcli-cli-generation-'));
+  const script = path.join(dir, 'version.cjs');
+  const version = path.join(dir, 'source');
+  const marker = path.join(dir, 'first-started');
+  const release = path.join(dir, 'release');
+  const previous = process.env.CLOUDCLI_TEST_REAL_ENGINE;
+  let old: Promise<void> | undefined;
+  let fresh: Promise<string | null> | undefined;
+  try {
+    await writeFile(version, '1.0.0');
+    await writeFile(script, `const fs=require('node:fs');const snapshot=fs.readFileSync(${JSON.stringify(version)},'utf8');
+      if(snapshot==='1.0.0'){
+        fs.writeFileSync(${JSON.stringify(marker)},'');
+        const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);console.log(snapshot);}},10);
+      }else console.log(snapshot);`);
+    process.env.CLOUDCLI_TEST_REAL_ENGINE = script;
+    const resolver = createCliEnginePathResolver({
+      envVars: ['CLOUDCLI_TEST_REAL_ENGINE'], whichBinary: 'fixture', logTag: '[fixture]',
+      platformCandidates: {}, isValidPath: () => true, eagerVersionProbe: true,
+      versionProbe: { invocations: [p => ({command:process.execPath,args:[p]})], timeoutMs: 5000, parse: s => s.trim() },
+    });
+    resolver.tryResolveEnginePath();
+    old = resolver.waitForVersionProbe();
+    for(let i=0;i<400;i++){
+      try{await readFile(marker);break;}catch{await new Promise(r=>setTimeout(r,5));}
+    }
+    assert.equal(await readFile(marker,'utf8'),'');
+    await writeFile(version, '2.0.0');
+    resolver.clearEnginePathCache();
+    fresh = resolver.readEngineVersion();
+    assert.equal(await fresh,'2.0.0','fresh resolver generation runs its own child, even with identical command and args');
+    await writeFile(release,'');
+    await old;
+    assert.equal(resolver.getEngineVersion(),'2.0.0');
+  } finally {
+    await writeFile(release,'').catch(()=>undefined);
+    await Promise.allSettled([old, fresh]);
+    if(previous===undefined)delete process.env.CLOUDCLI_TEST_REAL_ENGINE;else process.env.CLOUDCLI_TEST_REAL_ENGINE=previous;
+    await rm(dir,{recursive:true,force:true});
+  }
+});

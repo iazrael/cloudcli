@@ -102,6 +102,9 @@ export type CliEnginePathResolver = {
   clearEnginePathCache: () => void;
 };
 
+// Globally unique invalidation generations, shared only by that resolver.
+let nextProbeGeneration = 0;
+
 /**
  * Creates one provider's engine path resolver from its resolution data.
  *
@@ -186,7 +189,7 @@ export function createCliEnginePathResolver(
     for (const buildInvocation of probe.invocations) {
       try {
         const { command, args } = buildInvocation(enginePath);
-        const result = await probeVersion(command, args, probe.timeoutMs, true);
+        const result = await probeVersion(command, args, probe.timeoutMs, true, revision);
         if (generation !== revision || cachedEnginePath !== enginePath) return;
         if (result.status !== 0 || result.failed) {
           continue;
@@ -263,7 +266,7 @@ export function createCliEnginePathResolver(
   }
 
   function clearEnginePathCache(): void {
-    generation += 1;
+    generation = ++nextProbeGeneration;
     cachedEnginePath = null;
     negativeResolvedAt = null;
     cachedVersion = null;
