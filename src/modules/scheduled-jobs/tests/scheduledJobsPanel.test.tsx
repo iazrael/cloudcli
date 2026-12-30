@@ -85,17 +85,28 @@ function stubCatalogAndCapabilities() {
 }
 
 test('each job row shows the provider logo in front of its name', async () => {
-  vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([NEW_JOB]));
+  stubCatalogAndCapabilities();
+  vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([NEW_JOB, BOUND_JOB]));
 
   const { container } = render(
     <ScheduledJobsPanel projectPath="/workspace/a" />,
   );
 
-  await waitFor(() => assert.match(container.textContent ?? '', /Panel New Job/));
-  const row = Array.from(container.querySelectorAll('li'))
+  await waitFor(() => assert.match(container.textContent ?? '', /Reasoner/));
+  const newRow = Array.from(container.querySelectorAll('li'))
     .find((node) => (node.textContent ?? '').includes('Panel New Job'));
-  assert.ok(row);
-  assert.ok(row.querySelector('svg[aria-label="Claude"]'));
+  assert.ok(newRow);
+  assert.ok(newRow.querySelector('svg[aria-label="Claude"]'));
+  // Active providers rely on the logo instead of repeating lowercase provider text,
+  // and render catalog model labels and localized permission labels instead of raw keys.
+  assert.equal((newRow.textContent ?? '').includes('claude ·'), false);
+  assert.match(newRow.textContent ?? '', /Reasoner/);
+  assert.equal((newRow.textContent ?? '').includes('permissionMode'), false);
+
+  const boundRow = Array.from(container.querySelectorAll('li'))
+    .find((node) => (node.textContent ?? '').includes('Panel Bound Job'));
+  assert.ok(boundRow);
+  assert.equal((boundRow.textContent ?? '').includes('form.boundModel'), false);
 });
 
 test('editing switches to the form subview and returns via back, cancel, or Escape while restoring scroll', async () => {
