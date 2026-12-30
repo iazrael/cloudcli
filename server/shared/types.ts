@@ -966,6 +966,8 @@ export type ProviderAuthStatus = {
    */
   antigravityAccount?: {
     state: 'stored' | 'verified' | 'auth_required' | 'unknown';
+    /** Expiry of the last plan label in epoch milliseconds, independent of handshake freshness. */
+    tierExpiresAt?: number;
     tier?: string;
     observedAt?: number;
   };

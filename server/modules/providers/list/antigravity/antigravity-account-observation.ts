@@ -8,6 +8,8 @@ import fs from 'node:fs';
 import type { ProviderAuthStatus } from '@/shared/types.js';
 import { readObjectRecord } from '@/shared/utils.js';
 
+import { ACCOUNT_DETAILS_TTL_MS } from '../../services/account-details-cache.js';
+
 import { antigravityKeychainGeneration } from './antigravity-credential-store.js';
 import { getAntigravityOauthTokenPath } from './antigravity-data-root.js';
 
@@ -25,7 +27,7 @@ let attemptRevision = 0;
  * Match handshakes to observable file or macOS keychain generations.
  * Without modification metadata no account-specific evidence is retained.
  */
-function accountScope(enginePath: string): string | null {
+export function accountScope(enginePath: string): string | null {
   const tokenPath = getAntigravityOauthTokenPath();
   try {
     const stat = fs.statSync(tokenPath, { bigint: true });
@@ -83,9 +85,15 @@ export function beginAntigravityAccountObservation(enginePath: string): {
       return;
     }
     const observedAt = Date.now();
+    // A handshake without a tier does not renew or erase the last known plan.
+    const previous = observation?.evidence;
+    const keepPlan = state !== 'auth_required' && previous?.tierExpiresAt && previous.tierExpiresAt > observedAt;
+    const plan = tier
+      ? { tier, tierExpiresAt: observedAt + ACCOUNT_DETAILS_TTL_MS }
+      : keepPlan ? { tier: previous.tier, tierExpiresAt: previous.tierExpiresAt } : {};
     observation = {
       scope,
-      evidence: { state, observedAt, ...(tier ? { tier } : {}) },
+      evidence: { state, observedAt, ...plan },
       expiresAt: observedAt + (state === 'verified' ? 5 * 60_000 : 15_000),
     };
   };
@@ -106,9 +114,13 @@ export function beginAntigravityAccountObservation(enginePath: string): {
  */
 export function readAntigravityAccountObservation(enginePath: string): AccountEvidence | undefined {
   if (!observation) return undefined;
-  if (Date.now() >= observation.expiresAt || accountScope(enginePath) !== observation.scope) {
+  const now = Date.now();
+  const { tier, tierExpiresAt, ...evidence } = observation.evidence;
+  const plan = tier && tierExpiresAt && now < tierExpiresAt ? { tier, tierExpiresAt } : undefined;
+  if ((!plan && now >= observation.expiresAt) || accountScope(enginePath) !== observation.scope) {
     observation = undefined;
     return undefined;
   }
-  return { ...observation.evidence };
+  // A cached label says nothing about whether the current session is verified.
+  return now < observation.expiresAt ? { ...evidence, ...plan } : { state: 'stored', ...plan };
 }

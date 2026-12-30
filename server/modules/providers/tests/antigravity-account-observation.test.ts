@@ -91,7 +91,8 @@ test('status reads passive real session evidence without opening extra conversat
       const unknown = await auth.getStatus();
       assert.equal(unknown.authenticated, true, 'fallback locally valid, not sign-out');
       assert.equal(unknown.antigravityAccount?.state, 'unknown');
-      assert.equal(unknown.antigravityAccount?.tier, undefined);
+      assert.equal(unknown.antigravityAccount?.tier, 'Google AI Pro');
+      assert.equal(unknown.antigravityAccount?.tierExpiresAt, verified.antigravityAccount?.tierExpiresAt);
       await manager.destroyAll();
 
       manager = createManager();
@@ -133,6 +134,12 @@ test('observations reject stale accounts, concurrent stale results, opaque plan 
     const realNow = Date.now;
     try {
       Date.now = () => realNow() + 5 * 60_000;
+      assert.equal(readAntigravityAccountObservation(engine)?.state, 'stored');
+      assert.equal(readAntigravityAccountObservation(engine)?.tier, 'New Plan');
+      const expiry = readAntigravityAccountObservation(engine)?.tierExpiresAt;
+      beginAntigravityAccountObservation(engine).succeeded({});
+      assert.equal(readAntigravityAccountObservation(engine)?.tierExpiresAt, expiry);
+      Date.now = () => realNow() + 24 * 60 * 60_000;
       assert.equal(readAntigravityAccountObservation(engine), undefined);
     } finally {
       Date.now = realNow;
@@ -158,8 +165,12 @@ test('account details accept only an explicit signed-in email from login --statu
     await fs.writeFile(token, JSON.stringify({refresh_token: 'synthetic'}));
     const auth = new AntigravityProviderAuth();
     assert.equal((await auth.getStatus()).email, null);
-    assert.deepEqual(await auth.getAccountDetails(), {email: 'live@example.test'});
+    const result = await auth.getAccountDetails();
+    assert.equal(result.email, 'live@example.test');
+    assert.ok(result.expiresAt && result.expiresAt > Date.now());
     process.env.ACCOUNT_FIXTURE_OUTCOME = 'transient';
+    assert.deepEqual(await auth.getAccountDetails(), result);
+    await fs.writeFile(token, JSON.stringify({refresh_token: 'different-synthetic'}));
     assert.deepEqual(await auth.getAccountDetails(), {});
   });
 });

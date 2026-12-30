@@ -1675,6 +1675,8 @@ export type ProviderAuthStatus = {
   /** Antigravity-only local credential or passive ACP handshake evidence. */
   antigravityAccount?: {
     state: 'stored' | 'verified' | 'auth_required' | 'unknown';
+    /** Expiry of the last plan label in epoch milliseconds, independent of handshake freshness. */
+    tierExpiresAt?: number;
     tier?: string;
     observedAt?: number;
   };

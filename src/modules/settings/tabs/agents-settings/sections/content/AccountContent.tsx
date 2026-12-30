@@ -107,6 +107,36 @@ function SubscriptionOverrideNotice({ override }: SubscriptionOverrideNoticeProp
   );
 }
 
+type AccountDetails = { email?: string; plan?: string; expiresAt: number };
+
+// Agent tabs share a status object until the next login check. A new check gets
+// a separate entry even for two keychain accounts with no local email.
+const detailsByStatus = new WeakMap<AuthStatus, AccountDetails>();
+const requestsByStatus = new WeakMap<AuthStatus, Promise<AccountDetails | undefined>>();
+
+function loadDetails(agent: AgentProvider, status: AuthStatus) {
+  const pending = requestsByStatus.get(status);
+  if (pending) return pending;
+  const request = api.providers.accountDetails(agent).then(async response => {
+    if (!response.ok) throw new Error('Account details unavailable');
+    const { data } = await response.json();
+    const valid = agent === 'codex' ? data?.plan && data.email === status.email : data?.email;
+    if (!valid) {
+      detailsByStatus.delete(status);
+      return undefined;
+    }
+    const details: AccountDetails = {
+      email: data.email,
+      plan: agent === 'codex' ? data.plan : undefined,
+      expiresAt: data.expiresAt ?? 0,
+    };
+    if (details.expiresAt) detailsByStatus.set(status, details);
+    return details;
+  }).finally(() => requestsByStatus.delete(status));
+  requestsByStatus.set(status, request);
+  return request;
+}
+
 /** Rendered by AgentCategoryContentSection for the "account" category to show sign-in state for one provider. */
 export default function AccountContent(props: AccountContentProps) {
   const { agent, authStatus: status } = props;
@@ -120,9 +150,9 @@ function AccountPanel({ agent, authStatus, onLogin }: AccountContentProps) {
   const config = agentConfig[agent];
   const connected = !authStatus.loading && authStatus.authenticated;
   const observation = connected && agent === 'antigravity' ? authStatus.antigravityAccount : undefined;
-  const expiresAt = observation?.state === 'verified' && observation.observedAt
-    ? observation.observedAt + 5 * 60_000 : 0;
-  // The page can remain open past the server's five-minute ACP evidence window.
+  const expiresAt = observation?.tierExpiresAt ?? (observation?.state === 'verified' && observation.observedAt
+    ? observation.observedAt + 24 * 60 * 60_000 : 0);
+  // The page can remain open past the server's one-day plan lifetime.
   const [fresh, setFresh] = useState(() => expiresAt > Date.now());
   useEffect(() => {
     if (!expiresAt) return;
@@ -130,8 +160,9 @@ function AccountPanel({ agent, authStatus, onLogin }: AccountContentProps) {
     return () => clearTimeout(timer);
   }, [expiresAt]);
 
-  // Slow CLI metadata belongs only to this open account panel.
-  const [details, setDetails] = useState<{ email?: string; plan?: string }>({});
+  // Keep the last value visible while its replacement is being fetched.
+  const [result, setResult] = useState<{ status: AuthStatus; value?: AccountDetails }>();
+  const details = result?.status === authStatus ? result.value : detailsByStatus.get(authStatus);
   const codexLogin = agent === 'codex' && authStatus.method === 'credentials_file';
   const localEmail = codexLogin && !authStatus.email?.includes('@') ? null : authStatus.email;
   const lookup = connected && ((agent === 'antigravity' && !authStatus.email)
@@ -140,28 +171,40 @@ function AccountPanel({ agent, authStatus, onLogin }: AccountContentProps) {
     if (!lookup) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    void api.providers.accountDetails(agent).then(async response => {
-      if (!response.ok) throw new Error('Account details unavailable');
-      const { data } = await response.json();
-      if (!active || !data) return;
-      if (agent === 'codex') {
-        if (!data.plan || data.email !== authStatus.email) return;
-        setDetails({ plan: data.plan });
-        timer = setTimeout(() => setDetails({}), 120_000);
-      } else if (data.email) {
-        setDetails({ email: data.email });
+    let retries = 0;
+    const schedule = (value?: AccountDetails) => {
+      if (!value?.expiresAt) return;
+      // A device clock ahead of the server must not cause a tight refresh loop.
+      timer = setTimeout(refresh, Math.max(60_000, value.expiresAt - Date.now()));
+    };
+    async function refresh() {
+      try {
+        const value = await loadDetails(agent, authStatus);
+        if (!active) return;
+        setResult({ status: authStatus, value });
+        retries = 0;
+        schedule(value);
+      } catch {
+        if (!active) return;
+        console.warn('Could not load account details for', agent);
+        detailsByStatus.delete(authStatus);
+        setResult({ status: authStatus });
+        if (retries < 2) {
+          timer = setTimeout(refresh, ++retries * 30_000);
+        }
       }
-    }).catch(() => {
-      if (active) console.warn('Could not load account details for', agent);
-    });
+    }
+    const cached = detailsByStatus.get(authStatus);
+    if (cached && cached.expiresAt > Date.now()) schedule(cached);
+    else void refresh();
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [agent, lookup, authStatus.email]);
+  }, [agent, lookup, authStatus]);
 
-  const email = localEmail || details.email;
-  const plan = fresh ? observation?.tier : details.plan;
+  const email = localEmail || details?.email;
+  const plan = fresh ? observation?.tier : details?.plan;
 
   return (
     <div className="space-y-6">

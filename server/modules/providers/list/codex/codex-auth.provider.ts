@@ -8,10 +8,13 @@ import type {
 import {
   probeCliVersion, extractEmailFromJwt, readObjectRecord, readOptionalString } from '@/shared/utils.js';
 
+import { AccountDetailsCache } from '../../services/account-details-cache.js';
+
 import { resolveCodexCliLaunchSpec } from './codex-cli-path.js';
 import { consumeCodexQuotaReset, fetchCodexQuota, readCodexPlan } from './codex-quota.provider.js';
 
 type CodexCredentialsStatus = {
+  scope?: string;
   authenticated: boolean;
   email: string | null;
   method: string | null;
@@ -19,6 +22,8 @@ type CodexCredentialsStatus = {
 };
 
 export class CodexProviderAuth implements IProviderAuth {
+  private readonly details = new AccountDetailsCache();
+
   /**
    * Checks whether Codex is available to the server runtime, and which
    * version it is. That is `CODEX_CLI_PATH` when the operator configured one,
@@ -39,6 +44,7 @@ export class CodexProviderAuth implements IProviderAuth {
   async getStatus(): Promise<ProviderAuthStatus> {
     const { installed, version: installedVersion } = this.checkInstalled();
     const credentials = await this.checkCredentials();
+    this.details.invalidateUnless(credentials.scope ?? null);
 
     return {
       installed,
@@ -52,13 +58,17 @@ export class CodexProviderAuth implements IProviderAuth {
   }
 
   /** Only a signed-in ChatGPT account can supply a subscription plan. */
-  async getAccountDetails(): Promise<{ plan?: string; email?: string }> {
-    const before = await this.checkCredentials();
-    if (before.method !== 'credentials_file' || !before.email?.includes('@')) return {};
-    const plan = await readCodexPlan();
-    const after = await this.checkCredentials();
-    if (!plan || after.method !== before.method || after.email !== before.email) return {};
-    return { plan, email: before.email };
+  async getAccountDetails() {
+    const { scope, email } = await this.checkCredentials();
+    if (!scope || !email) {
+      this.details.invalidateUnless(null);
+      return {};
+    }
+    return this.details.read(scope, async () => {
+      const plan = await readCodexPlan();
+      if (!plan || (await this.checkCredentials()).scope !== scope) return {};
+      return { plan, email };
+    });
   }
 
   /**
@@ -93,9 +103,11 @@ export class CodexProviderAuth implements IProviderAuth {
       const accessToken = readOptionalString(tokens.access_token);
 
       if (idToken || accessToken) {
+        const email = idToken ? this.readEmailFromIdToken(idToken) : 'Authenticated';
         return {
           authenticated: true,
-          email: idToken ? this.readEmailFromIdToken(idToken) : 'Authenticated',
+          email,
+          scope: email.includes('@') ? JSON.stringify([authPath, email, readOptionalString(tokens.account_id)]) : undefined,
           method: 'credentials_file',
         };
       }

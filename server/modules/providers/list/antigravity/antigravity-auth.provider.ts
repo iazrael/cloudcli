@@ -15,7 +15,9 @@ import type { IProviderAuth } from '@/shared/interfaces.js';
 import type { CliVersionProbe, ProviderAuthStatus, ProviderQuotaData } from '@/shared/types.js';
 import { extractEmailFromJwt } from '@/shared/utils.js';
 
-import { readAntigravityAccountObservation } from './antigravity-account-observation.js';
+import { AccountDetailsCache } from '../../services/account-details-cache.js';
+
+import { accountScope, readAntigravityAccountObservation } from './antigravity-account-observation.js';
 import { hasStoredAntigravityCredential } from './antigravity-credential-store.js';
 import { getAntigravityCliDataDirArgs, getAntigravityOauthTokenPath } from './antigravity-data-root.js';
 import { getEngineVersion, tryResolveEnginePath } from './antigravity-engine-path.js';
@@ -176,6 +178,8 @@ function isCredentialValid(credential: AntigravityTokenInfo): boolean {
 }
 
 export class AntigravityProviderAuth implements IProviderAuth {
+  private readonly details = new AccountDetailsCache();
+
   /**
    * CLI version card probe (GET /providers/cli/status). The engine resolver
    * already knows installation and version, so no extra subprocess runs here;
@@ -200,6 +204,7 @@ export class AntigravityProviderAuth implements IProviderAuth {
     const enginePath = tryResolveEnginePath();
 
     if (!enginePath) {
+      this.details.invalidateUnless(null);
       return {
         installed: false,
         provider: 'antigravity',
@@ -225,6 +230,7 @@ export class AntigravityProviderAuth implements IProviderAuth {
       ? evidence
       : { state: locallyValid ? 'stored' as const : 'unknown' as const };
     const authenticated = locallyValid && antigravityAccount.state !== 'auth_required';
+    this.details.invalidateUnless(authenticated && !credential?.email ? accountScope(enginePath) : null);
     const expired = credential !== null && !isCredentialValid(credential);
 
     return {
@@ -247,15 +253,21 @@ export class AntigravityProviderAuth implements IProviderAuth {
   }
 
   /** Settings fallback for logins whose local credential does not expose an email. */
-  async getAccountDetails(): Promise<{ email?: string }> {
+  async getAccountDetails() {
     const engine = tryResolveEnginePath();
-    if (!engine) return {};
-    const { stdout } = await promisify(execFile)(
-      engine, ['login', '--status', ...getAntigravityCliDataDirArgs()],
-      { timeout: 5000, maxBuffer: 8192, windowsHide: true, encoding: 'utf8' },
-    );
-    const match = /^Signed in as ([^\s@()<>]+@[^\s@()<>]+\.[^\s@()<>]+)(?: \(Google OAuth\))?\.?$/u.exec(stdout.trim());
-    return match ? { email: match[1] } : {};
+    if (!engine) {
+      this.details.invalidateUnless(null);
+      return {};
+    }
+    const scope = accountScope(engine);
+    return this.details.read(scope, async () => {
+      const { stdout } = await promisify(execFile)(
+        engine, ['login', '--status', ...getAntigravityCliDataDirArgs()],
+        { timeout: 5000, maxBuffer: 8192, windowsHide: true, encoding: 'utf8' },
+      );
+      const match = /^Signed in as ([^\s@()<>]+@[^\s@()<>]+\.[^\s@()<>]+)(?: \(Google OAuth\))?\.?$/u.exec(stdout.trim());
+      return match && scope === accountScope(engine) ? { email: match[1] } : {};
+    });
   }
 
   /**

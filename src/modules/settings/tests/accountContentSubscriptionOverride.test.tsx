@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 
 import { initI18n } from '@/modules/i18n';
 import AccountContent from '@/modules/settings/tabs/agents-settings/sections/content/AccountContent';
@@ -174,5 +174,74 @@ describe('Account details on demand', () => {
     expect(screen.getByText('Current plan')).toBeTruthy();
     rerender(<AccountContent agent="codex" authStatus={{ ...status, email: 'other@example.test' }} onLogin={() => {}} />);
     expect(screen.queryByText('ChatGPT Plus')).toBeNull();
+  });
+});
+
+describe('Switching account panels', () => {
+  it('renders both accounts immediately on return without repeating either probe', async () => {
+    accountDetails.mockClear();
+    const google = apiKeyStatus({ method: 'Google OAuth', email: null,
+      antigravityAccount: { state: 'verified', tier: 'Google AI Pro', observedAt: Date.now() - 3600_000 } });
+    const codex = apiKeyStatus({ method: 'credentials_file', email: 'one@example.test' });
+    accountDetails.mockResolvedValueOnce(Response.json({ data: { email: 'google@example.test', expiresAt: Date.now() + 86400_000 } }));
+    accountDetails.mockResolvedValueOnce(Response.json({ data: { email: codex.email, plan: 'ChatGPT Plus', expiresAt: Date.now() + 86400_000 } }));
+    const googlePanel = <AccountContent agent="antigravity" authStatus={google} onLogin={() => {}} />;
+    const codexPanel = <AccountContent agent="codex" authStatus={codex} onLogin={() => {}} />;
+    const { rerender } = render(googlePanel);
+    await screen.findByText('Logged in as google@example.test');
+    rerender(codexPanel);
+    await screen.findByText('ChatGPT Plus');
+    rerender(googlePanel);
+    expect(screen.getByText('Logged in as google@example.test')).toBeTruthy();
+    expect(screen.getByText('Google AI Pro')).toBeTruthy();
+    rerender(codexPanel);
+    expect(screen.getByText('ChatGPT Plus')).toBeTruthy();
+    expect(accountDetails).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the previous plan during a background refresh and then replaces it', async () => {
+    const status = apiKeyStatus({ method: 'credentials_file', email: 'refresh@example.test' });
+    const expiresAt = Date.now() + 86_400_000;
+    accountDetails.mockResolvedValueOnce(Response.json({ data: { email: status.email, plan: 'ChatGPT Plus', expiresAt } }));
+    const panel = <AccountContent agent="codex" authStatus={status} onLogin={() => {}} />;
+    const first = render(panel);
+    await screen.findByText('ChatGPT Plus');
+    first.unmount();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt);
+    try {
+      let finish!: (value: Response) => void;
+      accountDetails.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      render(panel);
+      expect(screen.getByText('ChatGPT Plus')).toBeTruthy();
+      await act(async () => finish(Response.json({ data: { email: status.email, plan: 'ChatGPT Pro' } })));
+      expect(screen.getByText('ChatGPT Pro')).toBeTruthy();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('drops expired information on HTTP failure and stops retrying after two attempts', async () => {
+    const status = apiKeyStatus({ method: 'credentials_file', email: 'offline@example.test' });
+    const expiresAt = Date.now() + 86_400_000;
+    accountDetails.mockClear();
+    accountDetails.mockResolvedValueOnce(Response.json({ data: { email: status.email, plan: 'ChatGPT Plus', expiresAt } }));
+    const panel = <AccountContent agent="codex" authStatus={status} onLogin={() => {}} />;
+    const first = render(panel);
+    await screen.findByText('ChatGPT Plus');
+    first.unmount();
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(expiresAt);
+      for (let i = 0; i < 3; i++) accountDetails.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      render(panel);
+      await act(async () => { await vi.advanceTimersByTimeAsync(180_000); });
+      expect(screen.queryByText('ChatGPT Plus')).toBeNull();
+      expect(screen.getByText('Connected')).toBeTruthy();
+      expect(accountDetails).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+      warning.mockRestore();
+    }
   });
 });

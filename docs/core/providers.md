@@ -1,5 +1,5 @@
 # Provider 架构与接入指南
-> 基准：d18cdd826 / 2026-12-30
+> 基准：771267fd6 / 2026-12-30
 > **核心文档**：改动 `server/modules/providers/**` 或 `server/shared/{types,interfaces}.ts` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 > 引用一律给"文件路径 + 符号名"，不用行号。
@@ -89,13 +89,13 @@ flowchart TD
 
 ## 账户页按需查询
 
-`GET /api/providers/:provider/auth/details` 通过 `IProviderAuth.getAccountDetails` 返回可选的 `email`、`plan`。响应禁止缓存，查询失败或不支持时返回空对象，不改变登录判断。Antigravity 从 `agy login --status` 的登录确认行提取邮箱，沿用引擎路径和数据目录，超时五秒。Codex 使用 `account/rateLimits/read` 的主额度 `planType`，绕过额度缓存，查询前后的登录方式和邮箱必须一致。
+`GET /api/providers/:provider/auth/details` 通过 `IProviderAuth.getAccountDetails` 返回可选的 `email`、`plan` 和 `expiresAt`（毫秒时间戳）。HTTP 响应禁止缓存。每个智能体在服务进程内仅保留当前账号的成功详情 24 小时，并合并并发请求。Antigravity 按凭据代次区分，无法确认代次时不缓存。Codex 按凭据路径、邮箱和账号 ID 区分。退出登录或检测到账号变化时丢弃旧结果，查询失败或不支持时返回空对象，不改变登录判断。Antigravity 从 `agy login --status` 的登录确认行提取邮箱，沿用引擎路径和数据目录，超时五秒。Codex 使用 `account/rateLimits/read` 的主额度 `planType`，绕过额度缓存，查询前后的登录方式和邮箱必须一致。
 
 ## Antigravity 原生模型和账户
 
 - 以 agy 1.6.4 实测的 ACP 能力为准。主聊天和旁问由 `AntigravityAcpModelConfig` 读取 `configOptions`，依次用 `session/set_config_option` 选择 `model` 和新模型公布的 `thought_level`。回执与广播按到达顺序生效，首条提示词发出前复核。模型或档位未获确认就结束本轮。旧版引擎缺少选择器时不能指定模型。
 - `AntigravityProviderModels` 在临时数据目录启动无提示词的 ACP 会话，逐个切换模型查询各自档位，关闭后回收目录。成功结果缓存五分钟，探测失败时仅提供引擎默认项。常驻聊天单独读取 `GET /api/providers/:provider/sessions/:sessionId/models`，仅查询现有句柄，合并自定义目录并遵循仅自定义选项。没有句柄返回 `models: null`。
-- 设置页复用正常会话握手结果，按引擎路径、数据目录和凭据文件代次或 macOS 钥匙串修改时间隔离。匹配时成功状态保留五分钟，失败证据保留十五秒。套餐只读 `_meta.antigravity.tier.name`。无法识别凭据代次时只报告本地状态。额度由 `agy usage --json` 返回。
+- 设置页复用正常会话握手结果，按引擎路径、数据目录和凭据文件代次或 macOS 钥匙串修改时间隔离。匹配时成功状态保留五分钟，失败证据保留十五秒。套餐只读 `_meta.antigravity.tier.name`，从最后一次取得套餐起保留 24 小时（`tierExpiresAt`）。同一账号的临时错误或缺少套餐的握手既不覆盖也不续期，明确要求登录时清除。无法识别凭据代次时只报告本地状态。额度由 `agy usage --json` 返回。
 
 ## Antigravity 自动标题
 

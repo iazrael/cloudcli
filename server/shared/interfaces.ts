@@ -265,7 +265,7 @@ export interface IProviderAuth {
   getStatus(): Promise<ProviderAuthStatus>;
 
   /** Optional display fields queried only by the open settings page, never by login checks. */
-  getAccountDetails?(): Promise<{ email?: string; plan?: string }>;
+  getAccountDetails?(): Promise<{ email?: string; plan?: string; expiresAt?: number }>;
 
   /**
    * Probes the installed CLI's version directly (`--version` or equivalent).
