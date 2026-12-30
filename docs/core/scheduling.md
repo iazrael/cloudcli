@@ -14,7 +14,7 @@ Cursor 旧会话不能再新建延时消息。既有 Cursor 定时任务保留�
 
 ## 延时消息
 
-`server/modules/scheduled-messages/` 保存会话、内容、发送选项和计划时间。调度器领取到期消息，同一会话的多条到期消息按顺序处理；对在途普通回合显式传入 `interruptActiveRun: true` 抢断，仅当引擎为保护后台工作返回 `result.busy && !result.started` 时才 `releaseClaimed` 退回 `pending` 等下轮重试。会话内查询仅返回该会话的消息，跨会话待发送列表按登录用户查询，关联会话读取工作区、Provider 和标题。空会话发起定时发送时统一复用 `ensureSessionForComposer` 先建会话再入队，提交时核验目标 `sessionId` 防止跨会话串发，`cancel` 校验 HTTP 响应状态。
+`server/modules/scheduled-messages/` 保存会话、内容、发送选项和计划时间。调度器领取到期消息，同一会话的多条到期消息由同一个顺序 drain 持有会话；长回合在完成派发确认后释放当前轮询的等待，但不释放会话，直到余下消息发送完成或退回 pending；对在途普通回合显式传入 `interruptActiveRun: true` 抢断，仅当引擎为保护后台工作返回 `result.busy && !result.started` 时才 `releaseClaimed` 退回 `pending` 等下轮重试。会话内查询仅返回该会话的消息，跨会话待发送列表按登录用户查询，关联会话读取工作区、Provider 和标题。空会话发起定时发送时统一复用 `ensureSessionForComposer` 先建会话再入队，提交时核验目标 `sessionId` 防止跨会话串发，`cancel` 校验 HTTP 响应状态。
 
 调度器领取消息时先标为 `sent`。若引擎返回 `terminalStatus: failed`，即使调用没有抛出异常，也会改为 `failed`，记录本次运行的错误原因并通知会话刷新。失败消息不会自动重发。
 

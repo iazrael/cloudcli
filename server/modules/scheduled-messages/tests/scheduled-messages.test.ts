@@ -544,6 +544,53 @@ test('multiple due messages for the same session run sequentially without aborti
 });
 
 
+test('a session drain stops on background deferral and preserves its next pending messages', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const now = new Date();
+    for (const [index, content] of ['first', 'deferred', 'last'].entries()) {
+      scheduledMessagesService.schedule({
+        userId, sessionId: SESSION_ID, content,
+        scheduledFor: new Date(now.getTime() - 3000 + index).toISOString(),
+      });
+    }
+    let releaseFirst!: () => void;
+    const firstBlocked = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const runs: string[] = [];
+    const runtime = {
+      hasRuntime: () => true,
+      hasBackgroundWork: () => true,
+      supportsInputAcceptance: () => true,
+      run: async (_provider: string, command: string, options: Record<string, unknown>) => {
+        runs.push(command);
+        if (command === 'first') {
+          if (typeof options.onInputAccepted === 'function') options.onInputAccepted();
+          await firstBlocked;
+        } else if (command === 'deferred') {
+          throw new AppError('Still busy', { code: 'PROVIDER_INPUT_DEFERRED', statusCode: 409 });
+        }
+      },
+      abort: async () => true,
+    } as never;
+    try {
+      // This pass must not wait for the blocked first turn.
+      assert.equal(await dispatchDueScheduledMessages(runtime, now), 1);
+      assert.deepEqual(runs, ['first']);
+      assert.equal(await dispatchDueScheduledMessages(runtime, now), 0);
+      releaseFirst();
+      for (let tick = 0; tick < 8; tick++) await new Promise(resolve => setImmediate(resolve));
+      const rows = scheduledMessagesDb.listForSession(userId, SESSION_ID);
+      assert.deepEqual(rows.map(r => [r.content, r.status]), [['first', 'sent'], ['deferred', 'pending'], ['last', 'pending']]);
+      assert.deepEqual(runs, ['first', 'deferred']);
+      // Lease released after deferral: the next poll can drain the saved rows.
+      const successful: RunCall[] = [];
+      assert.equal(await dispatchDueScheduledMessages(createRuntime(successful), now), 2);
+      assert.deepEqual(successful.map(run => run.command), ['deferred', 'last']);
+    } finally {
+      releaseFirst();
+    }
+  });
+});
+
 test('retired provider messages remain pending across restart; new sends and background claims are blocked', async () => {
   await withIsolatedDatabase(async (userId) => {
     const sessionId = 'historical-cursor';
