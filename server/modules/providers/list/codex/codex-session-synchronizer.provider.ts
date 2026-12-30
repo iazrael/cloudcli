@@ -1,5 +1,5 @@
+import { open } from 'node:fs/promises';
 import path from 'node:path';
-
 
 import { getCodexHome } from '@/shared/index.js';
 import { isBotContextPollutedTitle, stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
@@ -25,6 +25,15 @@ type ParsedSession = {
   sessionName?: string;
   titleSource?: SessionTitleSource;
 };
+
+const TITLE_TAIL_BYTES = 64 * 1024;
+
+function completedMessage(record: unknown): string | undefined {
+  const row = record as { type?: unknown; payload?: { type?: unknown; last_agent_message?: unknown } } | null;
+  const message = row?.payload?.last_agent_message;
+  return row?.type === 'event_msg' && row.payload?.type === 'task_complete'
+    && typeof message === 'string' && message.trim() ? message : undefined;
+}
 
 /**
  * Session indexer for Codex transcript artifacts.
@@ -60,29 +69,7 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
 
     let processed = 0;
     for (const filePath of files) {
-      const parsed = await this.processSessionFile(filePath, nameMap);
-      if (!parsed) {
-        continue;
-      }
-
-      const timestamps = await readFileTimestamps(filePath);
-      const placement = await applySessionWorktreePlacement(parsed.projectPath);
-      if (this.isSuperseded(parsed.sessionId, filePath)) continue;
-      sessionsDb.createSession(
-        parsed.sessionId,
-        this.provider,
-        placement.projectPath,
-        parsed.sessionName,
-        timestamps.createdAt,
-        timestamps.updatedAt,
-        filePath,
-        placement.worktree,
-        {
-          source: parsed.titleSource ?? 'placeholder',
-          caller: 'sync:codex',
-        },
-      );
-      processed += 1;
+      if (await this.upsertFile(filePath, nameMap)) processed += 1;
     }
 
     return processed;
@@ -97,6 +84,10 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
     }
 
     const nameMap = await buildLookupMap(path.join(this.codexHome, 'session_index.jsonl'), 'id', 'thread_name', 'last');
+    return this.upsertFile(filePath, nameMap);
+  }
+
+  private async upsertFile(filePath: string, nameMap: Map<string, string>): Promise<string | null> {
     const parsed = await this.processSessionFile(filePath, nameMap);
     if (!parsed) {
       return null;
@@ -225,12 +216,36 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
   private async extractLastAgentMessageFromEnd(filePath: string): Promise<string | undefined> {
     let latest: string | undefined;
     try {
-      for await (const data of readJsonlRecords(filePath)) {
-        const payload = data.payload as Record<string, unknown> | undefined;
-        if (data.type === 'event_msg' && payload?.type === 'task_complete'
-          && typeof payload.last_agent_message === 'string' && payload.last_agent_message.trim()) {
-          latest = payload.last_agent_message;
+      // Recent completions normally sit near EOF. Discard the first (possibly
+      // split) line of a partial window; if it hides the last complete event,
+      // the original forward scan remains authoritative. No cache survives a
+      // truncation or replacement. readline also accepts CR-only records.
+      const handle = await open(filePath, 'r');
+      try {
+        const { size } = await handle.stat();
+        const length = Math.min(TITLE_TAIL_BYTES, size);
+        const start = size - length;
+        const buffer = Buffer.allocUnsafe(length);
+        const { bytesRead } = await handle.read(buffer, 0, length, start);
+        if (bytesRead === length && (await handle.stat()).size === size) {
+          const lines = buffer.toString('utf8', 0, bytesRead).split(/\r\n|[\r\n]/);
+          for (let i = lines.length - 1; i >= (start ? 1 : 0); i--) {
+            if (!lines[i].trim()) continue;
+            let row: unknown;
+            try { row = JSON.parse(lines[i]); } catch (error) {
+              if (error instanceof SyntaxError) continue;
+              throw error;
+            }
+            const message = completedMessage(row);
+            if (message !== undefined) return message;
+          }
+          if (start === 0) return undefined;
         }
+      } finally {
+        await handle.close();
+      }
+      for await (const record of readJsonlRecords(filePath)) {
+        latest = completedMessage(record) ?? latest;
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('[Codex] Failed to read session title:', error);
