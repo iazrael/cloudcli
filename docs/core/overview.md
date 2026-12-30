@@ -57,7 +57,7 @@ server/
     auth/                  JWT 注册/登录/刷新 + authenticateToken 中间件
     database/              better-sqlite3 连接、schema、migrations 与 repositories
     assets/                聊天上传资产（~/.cloudcli/assets）的上传与读取
-    agent/                 无头 Agent API（API key / 平台模式鉴权）；回合生命周期端点：abort、状态查询、按 `sessionId` 单独续聊、`wait:false` 异步提交与结果查询（`agent.routes.ts`）
+    agent/                 无头 Agent API（API key / 平台模式鉴权）；回合生命周期端点：abort、状态查询、按 `sessionId` 单独续聊、`wait:false` 异步提交与结果查询（`agent.routes.ts`，各引擎经 `providerRuntimeService.run` 同一执行入口，HTTP 生命周期与浏览器/后台回合资源等待策略保持各自契约）
     bots/                  项目级多实例 Bot 服务、工作台议程与工作区记忆内核，见 bots.md
     im-channels/           Bot IM 通道适配层（Slack 与微信双平台驱动，独立 im.db + 运行时锁），见 im-channels.md
     execution/             统一任务执行与多代理编排内核（SQLite 五表、工作树、回调发件箱、MCP + REST），见 execution.md
