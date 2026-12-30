@@ -24,3 +24,5 @@
 - 因果关系以优化前后完全相同 fixture 的真实入口链路作证。使用 Amdahl 分解关键路径可解释可优化部分的上限，不能把多个相同时间片的比例相加，也不能把 API 局部10×外推整体2×。测试公平性由独立验收人冻结并对最终候选盲跑，不允许根据候选数据改变输入或停止条件。
 
 第六路由独立 turn-trace.mts 冻结，主计时 web-normal+web-approval elapsedMs 之和，其它11场景为行为门槛。Browser 的 cold-restore 不计 Chrome、CLI 进程启动和账号准备，CLI 首次监听另列 serverMs。这代表运行服务首次打开页面场景的页面响应，而非重新注册。
+
+统一执行入口：在冻结 harness checkout 启动 `PLAYWRIGHT_MODULE=<固定安装路径> python3 scripts/perf/radical-v3-run.py <repo> 70b98159a0229a98d4c33e957ee0831ded67051f <candidate> <new-report-dir>`。若候选为 `-`，只收集基准，不作通过判断（exit 2），主比较需填满原始运行 manifest 方可通过。运行者用冻结 runtime 脚本，不从待验候选取测试定义。

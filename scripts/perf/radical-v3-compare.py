@@ -16,6 +16,7 @@ def main():
  b=m['base'];c=m['candidate'];assert b!=c and b=='70b98159a0229a98d4c33e957ee0831ded67051f'
  blocks={k:[] for k in NAMES}
  env=None
+ runtimeDigest=None
  incomplete=[]
  for roundindex,round_ in enumerate(m['rounds']):
   assert len(round_)==4
@@ -26,12 +27,15 @@ def main():
    current=[r[k] for k in ['machine','os','node','runnerSHA','coldBlocks','warmRepetitions']]
    if env is None:env=current
    assert current==env
+   assert r['runnerSHA']==m['sha256']['radical-browser-v3.mjs'] and r.get('packageDigest')==m['packages'][['A','B'][s]]['packageSHA256']
    if r['coldBlocks']!=3 or r['warmRepetitions']!=4 or not r.get('packageDigest') or r.get('smoke') or any(x.get('throughput') for x in r['observations']):incomplete.append('browser block not exact frozen profile')
    for k in NAMES[:-1]:
     per[k][s].extend(o['ms'] for blk in r['observations'] for o in blk['results'] if o['name']==k)
    if tag.get('runtime'):
     a=json.loads((root/tag['runtime']).read_text())
     assert a['sha']==[b,c][s]
+    if runtimeDigest is None:runtimeDigest=a['digest']
+    assert a['digest']==runtimeDigest and a['fixtureSHA256']==m['sha256']['turn-trace.mts'],'runtime contract or fixture changed'
     per['agent-turn'][s].extend(a['agentTurnMs'])
    else:incomplete.append('missing agent-turn evidence')
   for name,values in per.items():
