@@ -8,6 +8,7 @@ import {
   useSessionProtectionActions,
 } from '@/shared/context/SessionProtectionContext';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
+import { WorkspaceTaskSourcesProvider } from '@/shared/context/WorkspaceTaskSourcesContext';
 import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
 import { useLastSessionRestore } from '@/shared/hooks/useLastSessionRestore';
 import { useStandaloneReplaceNavigate } from '@/shared/hooks/useStandaloneReplaceNavigate';
@@ -21,9 +22,11 @@ const MemoizedProjectWorkspaceRouteContent = memo(ProjectWorkspaceRouteContent);
 export default function ProjectWorkspaceRoute() {
   return (
     <SessionProtectionProvider>
-      <PaletteOpsProvider>
-        <MemoizedProjectWorkspaceRouteContent />
-      </PaletteOpsProvider>
+      <WorkspaceTaskSourcesProvider>
+        <PaletteOpsProvider>
+          <MemoizedProjectWorkspaceRouteContent />
+        </PaletteOpsProvider>
+      </WorkspaceTaskSourcesProvider>
     </SessionProtectionProvider>
   );
 }

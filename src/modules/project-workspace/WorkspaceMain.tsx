@@ -8,9 +8,9 @@ import { StandaloneShell } from '@/modules/standalone-shell';
 import { GitPanel } from '@/modules/git-panel';
 import { PluginTabContent } from '@/modules/plugins';
 import { BrowserUsePanel, useBrowserUseEnabled } from '@/modules/browser-use';
-import { ExecutionsPanel, useExecutionEnabled } from '@/modules/executions';
-import { ScheduledJobsPanel, useScheduledJobsEnabled } from '@/modules/scheduled-jobs';
-import { usePendingScheduledMessages } from '@/shared/hooks/usePendingScheduledMessages';
+import { ExecutionsPanel } from '@/modules/executions';
+import { ScheduledJobsPanel } from '@/modules/scheduled-jobs';
+import { useWorkspaceTaskSources } from '@/shared/context/WorkspaceTaskSourcesContext';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import type { AppTab, DirectoryRevealRequest, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions, SettingsMainTab } from '@/shared/types';
 import { hardReloadPage } from '@/shared/utils';
@@ -91,9 +91,7 @@ function WorkspaceMain({
   const { markSessionProcessing, markSessionIdle } = useSessionProtectionActions();
 
   const browserUseEnabled = useBrowserUseEnabled();
-  const executionEnabled = useExecutionEnabled();
-  const scheduledJobsEnabled = useScheduledJobsEnabled();
-  const scheduledMessagesFeed = usePendingScheduledMessages();
+  const { executionEnabled, scheduledEnabled: scheduledJobsEnabled, pendingMessages: scheduledMessagesFeed } = useWorkspaceTaskSources();
   const openScheduledTasks = useCallback(() => setActiveTab('scheduled'), [setActiveTab]);
   // Waiting delayed messages bound to this workspace's conversations; they are
   // not gated by the scheduled-jobs switch, so the pill badge counts them even

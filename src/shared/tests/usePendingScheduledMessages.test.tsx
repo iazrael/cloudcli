@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 
-import { act, renderHook, waitFor } from '@testing-library/react';
-import { afterEach, test, vi } from 'vitest';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import { api } from '@/shared/api';
-import { usePendingScheduledMessages } from '@/shared/hooks/usePendingScheduledMessages';
+import { WorkspaceTaskSourcesProvider, useWorkspaceTaskSources } from '@/shared/context/WorkspaceTaskSourcesContext';
 import type { ScheduledMessage, ServerEvent } from '@/shared/types';
 
 // A stand-in socket: tests push frames through `emitFrame`.
@@ -47,6 +47,12 @@ const MESSAGE_A: ScheduledMessage = {
   createdAt: '2026-12-27T00:00:00.000Z',
 };
 
+beforeEach(() => {
+  vi.spyOn(api.executions, 'settings').mockResolvedValue(okResponse({}));
+  vi.spyOn(api.scheduledJobs, 'settings').mockResolvedValue(okResponse({}));
+});
+const usePendingScheduledMessages = () => useWorkspaceTaskSources().pendingMessages;
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -54,7 +60,7 @@ afterEach(() => {
 test('loads every pending message of the user on mount', async () => {
   const list = vi.spyOn(api.scheduledMessages, 'list').mockImplementation(async () => okResponse([MESSAGE_A]));
 
-  const { result } = renderHook(() => usePendingScheduledMessages());
+  const { result } = renderHook(() => usePendingScheduledMessages(), { wrapper: WorkspaceTaskSourcesProvider });
 
   await waitFor(() => assert.equal(result.current.messages.length, 1));
   assert.equal(result.current.loading, false);
@@ -68,7 +74,7 @@ test('a scheduled_messages_changed frame for any session refetches, because the 
     .mockImplementationOnce(async () => okResponse([MESSAGE_A]))
     .mockImplementation(async () => okResponse([]));
 
-  const { result } = renderHook(() => usePendingScheduledMessages());
+  const { result } = renderHook(() => usePendingScheduledMessages(), { wrapper: WorkspaceTaskSourcesProvider });
   await waitFor(() => assert.equal(result.current.messages.length, 1));
 
   // The frame names the session it touched; this view must react to all of them.
@@ -81,7 +87,7 @@ test('a scheduled_messages_changed frame for any session refetches, because the 
 test('a reconnect refetches, covering changes announced while the socket was down', async () => {
   const list = vi.spyOn(api.scheduledMessages, 'list').mockImplementation(async () => okResponse([MESSAGE_A]));
 
-  renderHook(() => usePendingScheduledMessages());
+  renderHook(() => usePendingScheduledMessages(), { wrapper: WorkspaceTaskSourcesProvider });
   await waitFor(() => assert.equal(list.mock.calls.length, 1));
 
   emitFrame({ kind: 'websocket_reconnected' } as ServerEvent);
@@ -92,7 +98,7 @@ test('a reconnect refetches, covering changes announced while the socket was dow
 test('unrelated frames do not refetch', async () => {
   const list = vi.spyOn(api.scheduledMessages, 'list').mockImplementation(async () => okResponse([MESSAGE_A]));
 
-  renderHook(() => usePendingScheduledMessages());
+  renderHook(() => usePendingScheduledMessages(), { wrapper: WorkspaceTaskSourcesProvider });
   await waitFor(() => assert.equal(list.mock.calls.length, 1));
 
   emitFrame({ kind: 'scheduled_jobs_changed', timestamp: '2026-12-27T00:00:00Z' });
@@ -108,7 +114,7 @@ test('cancel refreshes the list', async () => {
     async () => okResponse({ cancelled: true }),
   );
 
-  const { result } = renderHook(() => usePendingScheduledMessages());
+  const { result } = renderHook(() => usePendingScheduledMessages(), { wrapper: WorkspaceTaskSourcesProvider });
   await waitFor(() => assert.equal(result.current.messages.length, 1));
 
   await act(async () => {
@@ -128,7 +134,7 @@ test('a slow list from before cancellation cannot restore a cancelled message', 
     .mockReturnValueOnce(slowList)
     .mockResolvedValue(okResponse([]));
   vi.spyOn(api.scheduledMessages, 'cancel').mockResolvedValue(okResponse({ cancelled: true }));
-  const { result } = renderHook(() => usePendingScheduledMessages());
+  const { result } = renderHook(() => usePendingScheduledMessages(), { wrapper: WorkspaceTaskSourcesProvider });
   await waitFor(() => assert.equal(result.current.messages.length, 1));
   const pending = result.current.refresh();
   await act(async () => { await result.current.cancel('msg-a'); });
@@ -137,4 +143,42 @@ test('a slow list from before cancellation cannot restore a cancelled message', 
     await pending;
   });
   assert.equal(result.current.messages.length, 0);
+});
+
+test('all workspace readers share one global pending list and one set of switch requests', async () => {
+  const execution = vi.spyOn(api.executions, 'settings').mockResolvedValue({ ok: true, json: async () => ({ enabled: true }) } as Response);
+  const scheduled = vi.spyOn(api.scheduledJobs, 'settings').mockResolvedValue(okResponse({ settings: { enabled: true } }));
+  const list = vi.spyOn(api.scheduledMessages, 'list')
+    .mockResolvedValueOnce(okResponse([MESSAGE_A])).mockResolvedValue(okResponse([]));
+  function Reader({ name }: { name: string }) {
+    const { executionEnabled, scheduledEnabled, pendingMessages } = useWorkspaceTaskSources();
+    return <output data-testid={name}>{String(executionEnabled)}:{String(scheduledEnabled)}:{pendingMessages.messages.length}</output>;
+  }
+  const owner = render(<><Reader name="header" /><Reader name="sidebar" /></>, { wrapper: WorkspaceTaskSourcesProvider });
+  await waitFor(() => assert.equal(screen.getByTestId('header').textContent, 'true:true:1'));
+  assert.equal(screen.getByTestId('sidebar').textContent, 'true:true:1');
+  assert.equal(list.mock.calls.length, 1);
+  assert.equal(execution.mock.calls.length, 1);
+  assert.equal(scheduled.mock.calls.length, 1);
+  assert.equal(socket.listeners.size, 1);
+
+  emitFrame({ kind: 'scheduled_messages_changed', sessionId: 'elsewhere' } as ServerEvent);
+  await waitFor(() => assert.equal(screen.getByTestId('sidebar').textContent, 'true:true:0'));
+  assert.equal(screen.getByTestId('header').textContent, 'true:true:0');
+  assert.equal(list.mock.calls.length, 2);
+  assert.equal(execution.mock.calls.length, 1);
+  assert.equal(scheduled.mock.calls.length, 1);
+
+  owner.rerender(<><Reader name="header" /><Reader name="sidebar" /><Reader name="other-panel" /></>);
+  assert.equal(screen.getByTestId('other-panel').textContent, 'true:true:0');
+  assert.equal(list.mock.calls.length, 2);
+  assert.equal(socket.listeners.size, 1);
+  owner.unmount();
+  assert.equal(socket.listeners.size, 0);
+
+  // An authenticated workspace remount must not expose the prior mount's cache.
+  const newOwner = render(<Reader name="new-account" />, { wrapper: WorkspaceTaskSourcesProvider });
+  await waitFor(() => assert.equal(list.mock.calls.length, 3));
+  assert.ok(!screen.getByTestId('new-account').textContent?.endsWith(':1'));
+  newOwner.unmount();
 });

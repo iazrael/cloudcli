@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 
-import { fireEvent, render, waitFor } from '@testing-library/react';
+import { fireEvent, render as rtlRender, waitFor } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import { api } from '@/shared/api';
 import type { ProjectSession, ScheduledJob } from '@/shared/types';
 import ScheduledJobsPanel from '@/modules/scheduled-jobs/ScheduledJobsPanel';
+import { WorkspaceTaskSourcesProvider } from '@/shared/context/WorkspaceTaskSourcesContext';
+
+const render = (ui: React.ReactElement) => rtlRender(ui, { wrapper: WorkspaceTaskSourcesProvider });
 
 // cmdk relies on ResizeObserver and scrollIntoView when rendering searchable pickers under jsdom.
 if (typeof globalThis.ResizeObserver === 'undefined') {
@@ -33,6 +36,8 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+  vi.spyOn(api.executions, 'settings').mockResolvedValue(okResponse({}));
+  vi.spyOn(api.scheduledJobs, 'settings').mockResolvedValue(okResponse({}));
   // The delayed-messages section loads on every panel mount; tests that care
   // override this with their own pending list.
   vi.spyOn(api.scheduledMessages, 'list').mockImplementation(async () => okResponse([]));

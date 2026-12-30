@@ -37,6 +37,7 @@ React 18 + TypeScript + Vite 7（`vite.config.js`，别名 `@` → `src/`，`@sh
 | `AuthContext` | `src/modules/auth/context/AuthContext.tsx` | token、登录态 |
 | `ThemeContext` / `UiPreferencesContext` | `src/shared/context/` | 主题与 UI 偏好（`userSettings.ts` 统一读写：服务端 `auth.db` 是 source of truth，localStorage 只做首屏镜像；主题、语言、在役引擎权限、代码编辑器设置、`uiPreferences` 开关包、聊天消息字体偏好 `chatFontFamily`、内置终端字号 `terminalFontSize` 都归它） |
 | `SessionProtectionContext` | `src/shared/context/SessionProtectionContext.tsx` | 会话保护 / PWA 冷启动恢复 |
+| `WorkspaceTaskSourcesContext` | `src/shared/context/WorkspaceTaskSourcesContext.tsx` | 已登录工作区唯一持有编排/定时任务开关与全局待发送消息；主区、侧栏任务中心、定时面板共用同一快照与全局变更订阅，会话历史及编排范围查询仍独立；面板实际打开仍主动读取最新待发送消息 |
 | `ProjectsStateContext` | `src/modules/project-workspace/context/ProjectsStateContext.tsx` | 项目/会话列表（消费 `session_upserted` 等侧边栏 WS 帧） |
 | `PermissionContext` | `src/modules/chat/context/PermissionContext.tsx` | 聊天权限批准 |
 | `PluginsContext` | `src/modules/plugins/context/PluginsContext.tsx` | 插件 |
@@ -290,7 +291,7 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 ## 跨会话延时消息
 
-`src/shared/hooks/usePendingScheduledMessages.ts` 供任务中心、工作区和角标使用。首次挂载、任意会话的延时消息变更、重新连接和取消成功都会刷新。每次刷新分配递增序号，仅最新请求能更新列表和加载状态。列表归属和操作见[延时消息](scheduling.md#延时消息)。
+`WorkspaceTaskSourcesContext` 在登录后的工作区统一持有全局待发送列表，任务中心、工作区、角标和定时面板订阅同一份结果。工作区首次挂载、实际打开定时面板、任意会话的延时消息变更、重新连接和取消成功都会刷新。每次刷新分配递增序号，仅最新请求能更新列表和加载状态。列表归属和操作见[延时消息](scheduling.md#延时消息)。
 
 ## 推理强度控件
 

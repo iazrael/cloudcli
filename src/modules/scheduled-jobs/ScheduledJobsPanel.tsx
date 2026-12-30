@@ -1,10 +1,10 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Clock, Loader2, Plus, RefreshCw, X } from 'lucide-react';
 
 import type { Project, ProjectSession, ScheduledJob, ScheduledJobFormInput, ScheduledMessage } from '@/shared/types';
 import { formatWorkspaceProjectLabel } from '@/shared/utils';
-import { usePendingScheduledMessages } from '@/shared/hooks/usePendingScheduledMessages';
+import { useWorkspaceTaskSources } from '@/shared/context/WorkspaceTaskSourcesContext';
 import { useScheduledJobs } from '@/modules/scheduled-jobs/hooks/useScheduledJobs';
 import { ScheduledJobForm } from '@/modules/scheduled-jobs/ScheduledJobForm';
 import { ScheduledJobList } from '@/modules/scheduled-jobs/ScheduledJobList';
@@ -76,7 +76,10 @@ export default function ScheduledJobsPanel({
   const { jobs, loading, error, refresh, createJob, updateJob, removeJob, runNow } = useScheduledJobs(
     allProjects ? { allProjects: true } : { projectPath },
   );
-  const { messages: pendingMessages, cancel: cancelPendingMessage } = usePendingScheduledMessages();
+  const { pendingMessages: { messages: pendingMessages, cancel: cancelPendingMessage, refresh: refreshPendingMessages } } = useWorkspaceTaskSources();
+  // Opening a panel still explicitly reads fresh pending messages in case a
+  // change was missed while the socket was unavailable. The owner stays shared.
+  useEffect(() => { void refreshPendingMessages(); }, [refreshPendingMessages]);
 
   // Single-project view keeps only this workspace's waiting messages; the
   // tasks hub (allProjects) shows every conversation's.

@@ -1,11 +1,16 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render as rtlRender, screen, waitFor } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { WorkspaceTaskSourcesProvider } from '@/shared/context/WorkspaceTaskSourcesContext';
 import { SidebarTasksHubDialog } from '@/modules/sidebar/SidebarTasksHub';
 import { useSidebarTasksHub } from '@/modules/sidebar/hooks/useSidebarTasksHub';
 import { api } from '@/shared/api';
 import { OPEN_TASKS_HUB_EVENT } from '@/shared/constants';
 import type { Project, ScheduledJob } from '@/shared/types';
+
+const render = (ui: ReactElement) => rtlRender(ui, { wrapper: WorkspaceTaskSourcesProvider });
+
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<object>(),
