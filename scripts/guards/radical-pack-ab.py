@@ -38,6 +38,8 @@ def run(source, candidate, output, http_harness=None):
     output.mkdir(parents=True, exist_ok=False)
     with TemporaryDirectory(prefix='cloudcli-package-pair-') as scratch:
         tmp = Path(scratch)
+        # Optional disposable npm content cache (no credentials/config). npm ci still verifies both locks.
+        cache = Path(os.environ.get('CLOUDCLI_GUARD_NPM_CACHE', tmp / 'cache')).resolve()
         trusted = tmp / 'trusted'
         trusted.mkdir()
         # Unconditionally extract the measuring instruments and policy template from BASE.
@@ -61,7 +63,7 @@ def run(source, candidate, output, http_harness=None):
             env = {'PATH': os.environ['PATH'], 'HOME': str(home), 'USERPROFILE': str(home),
                    'CI': 'true', 'HUSKY': '0', 'npm_config_userconfig': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1',
                    'ELECTRON_SKIP_BINARY_DOWNLOAD': '1', 'PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD': '1',
-                   'npm_config_cache': str(tmp / 'cache')}
+                   'npm_config_cache': str(cache)}
             subprocess.run(['npm', 'ci', '--no-audit', '--no-fund'], cwd=repo, env=env, check=True, timeout=900)
             subprocess.run(['node', trusted / HARNESS, '--repo', repo, '--report', output / (name + '.json')],
                            env=env, cwd=repo, check=True, timeout=1800)
