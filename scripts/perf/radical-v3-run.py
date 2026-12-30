@@ -21,12 +21,22 @@ def main():
  assert runtime.is_file(), 'frozen runtime fixture not found'
  assert not os.environ.get('V3_SMOKE') and not os.environ.get('V3_NODE_PROFILE')
  m={'schema':1,'base':base,'candidate':None if candidate=='-' else candidate,'rounds':[],'throughputRounds':[],'sha256':{p.name:sha(p) for p in [HERE/'radical-browser-v3.mjs',HERE/'radical-v3-package.py',HERE/'radical-v3-compare.py',runtime]},'baselineOnly':candidate=='-'}
- packages={}
+ packages={};packageDirs={}
  for key,commit in [('A',base),('B',candidate)]:
   if commit=='-':continue
-  manifest_dir=out/('package-'+key)
-  subprocess.run([sys.executable,str(HERE/'radical-v3-package.py'),str(repo),commit,str(manifest_dir)],check=True)
+  existing=os.environ.get('V3_EXISTING_BASE') if key=='A' else None
+  manifest_dir=P(existing).resolve() if existing else out/('package-'+key)
+  if not existing:subprocess.run([sys.executable,str(HERE/'radical-v3-package.py'),str(repo),commit,str(manifest_dir)],check=True)
+  packageDirs[key]=manifest_dir
   p=json.loads((manifest_dir/'manifest.json').read_text());packages[key]=p
+  lock=json.loads((manifest_dir/'consumer/package-lock.json').read_text())
+  name=json.loads((manifest_dir/'source/package.json').read_text())['name']
+  depGraph={k:(v.get('version'),v.get('integrity'),v.get('optional'),v.get('dev')) for k,v in lock['packages'].items() if k not in ['', 'node_modules/'+name]}
+  dg=hashlib.sha256(json.dumps(depGraph,sort_keys=True).encode()).hexdigest()
+  if p.get('runtimeDependencyTreeSHA256'):assert dg==p['runtimeDependencyTreeSHA256']
+  p['runtimeDependencyTreeSHA256']=dg
+  assert sha(manifest_dir/'consumer/package-lock.json')==p['consumerLockSHA256']
+  assert sha(manifest_dir/'source/package-lock.json')==p['sourceLockSHA256']
   tgzs=list(manifest_dir.glob('*.tgz'));assert len(tgzs)==1 and sha(tgzs[0])==p['packageSHA256']
   assert p['sha']==command(['git','-C',str(repo),'rev-parse',commit+'^{commit}'])
   if key=='B':m['candidate']=p['sha']
@@ -43,7 +53,7 @@ def main():
   subprocess.run(['node',str(HERE/'radical-browser-v3.mjs'),p['packageRoot'],str(browser),'3' if not throughput else '1','4'],env=env,check=True)
   if throughput:return browser.name
   runtimeRows=[];digests=[];lat=[]
-  source=out/('package-'+side)/'source'
+  source=packageDirs[side]/'source'
   for i in range(3):
    with tempfile.TemporaryDirectory(prefix='cloudcli-turn-perf-') as home:
     e={'PATH':os.environ['PATH'],'HOME':home,'USERPROFILE':home,'CI':'true','GIT_CONFIG_NOSYSTEM':'1','BENCH_ROUNDS':'4','BENCH_WARMUP':'5','CLOUDCLI_SYNC_MANAGED_MCP':'false'}
@@ -60,6 +70,9 @@ def main():
   m['baselineBlocks']=[]
   for i in range(10):
    m['baselineBlocks'].append(block('A',f'base-{i}'));save()
+  m['baselineThroughput']=[]
+  for i in range(10):
+   m['baselineThroughput'].append(block('A',f'base-throughput-{i}',True));save()
   print('BASELINE ONLY: no candidate, no performance pass')
   return 2
  for i in range(5):
