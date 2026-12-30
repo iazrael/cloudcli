@@ -1,4 +1,6 @@
 # Provider 架构与接入指南
+
+Bot/IM 的跨端数据类型沿用 shared types 公共入口；完全一致的协议声明由 [shared/protocol](../../shared/protocol/) 唯一维护，Provider 内部会话记录与前端展示模型保持独立。
 > 基准：771267fd6 / 2026-12-30
 > **核心文档**：改动 `server/modules/providers/**` 或 `server/shared/{types,interfaces}.ts` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。

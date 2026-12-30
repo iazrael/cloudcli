@@ -1,5 +1,5 @@
 # 前端架构（Frontend）
-> 基准：70b98159a / 2026-12-30
+> 基准：70e4cdee / 2026-12-30
 > **核心文档**：改动 `src/shared/**` 或聊天渲染/性能相关代码时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -103,6 +103,8 @@ Git 面板接近底部时请求[下一页提交](overview.md#git-提交历史)�
 - `NormalizedMessage` = 协议消息换上 `TimelineMessageKind`，再加乐观回显的簿记字段 `replacesAnchorId`。它从不上线，只活在「发出去」与「持久化回合顶替掉它」之间；发送时刻的转录位置不挂在消息上——composer 取 store 的末行持久化 id 作 `turnBaseRowId` 随 `chat.send` 上报（协议协同见 [chat.md](./chat.md)），store 据此把该回合实时层的所有权锚定在 `baseServerRowId`。
 
 新增一个跨端字段时改协议文件，**不要**在前端这边补声明——那正是漂移的来路。
+Bot/IM 响应中与服务端相同的 DTO 由 [shared/protocol](../../shared/protocol/) 提供，界面仍从原 shared types 入口导入。前端特有的展示状态不进入协议。
+
 账号配额的形状（`ProviderQuotaData` 等）同样出自协议（`shared/protocol/quota.ts`），
 此前它在前后端共有三份、命名还不一致。
 

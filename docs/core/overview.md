@@ -207,3 +207,7 @@ npm run typecheck    # 前后端双 tsconfig --noEmit
 ## Git 身份
 
 应用身份按用户保存。显式写入和恢复宿主全局配置由 `server/modules/user/user.service.ts` 处理，先记录宿主原值，恢复时区分未设置和有值的字段。首次引导可以跳过 Git 配置。普通保存只更新应用身份。写入全局配置前先保存未提交的表单修改，失败即停止。恢复时移除原来不存在的字段，恢复成功后清除备份，失败时保留重试入口。
+
+### 跨端业务协议
+
+Bot 与 IM 中两端实际一致的线格式类型分别位于 `shared/protocol/bot-contracts.ts` 和 `im-contracts.ts`，经前后端原有的 shared types 入口导出。仅前端使用的展示投影与仅服务端使用的存储记录保持独立；协议类型不负责运行时校验或权限决策。
