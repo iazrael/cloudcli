@@ -61,6 +61,7 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
     zcodePermissionMode,
     setZcodePermissionMode,
     providerAuthStatus,
+    refreshProviderAuthStatuses,
     openLoginForProvider,
     showLoginModal,
     closeLoginModal,
@@ -259,7 +260,12 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
 
               {activeTab === 'browser' && <BrowserUseSettingsTab />}
 
-              {activeTab === 'scheduled' && <ScheduledJobsSettingsTab />}
+              {activeTab === 'scheduled' && (
+                <ScheduledJobsSettingsTab
+                  providerAuthStatus={providerAuthStatus}
+                  onRefreshProviders={refreshProviderAuthStatuses}
+                />
+              )}
 
               {activeTab === 'executions' && <ExecutionSettingsTab />}
 

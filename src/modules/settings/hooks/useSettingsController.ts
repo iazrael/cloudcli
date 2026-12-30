@@ -415,6 +415,7 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     zcodePermissionMode,
     setZcodePermissionMode: handleSetZcodePermissionMode,
     providerAuthStatus,
+    refreshProviderAuthStatuses,
     openLoginForProvider,
     showLoginModal,
     setShowLoginModal,
