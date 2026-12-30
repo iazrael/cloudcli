@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { closeConnection, initializeDatabase, scheduledMessagesDb, sessionsDb, userDb } from '@/modules/database/index.js';
+import { closeConnection, getConnection, initializeDatabase, scheduledMessagesDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { dispatchDueScheduledMessages } from '@/modules/scheduled-messages/services/scheduled-message-dispatcher.service.js';
 import { scheduledMessagesService } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
 import { chatRunRegistry } from '@/modules/websocket/index.js';
@@ -543,6 +543,63 @@ test('multiple due messages for the same session run sequentially without aborti
   });
 });
 
+
+test('due claim preserves tie order, busy sessions, provider retirement and pending remainder without loading their payloads', async (t) => {
+  await withIsolatedDatabase(async (userId) => {
+    const db = getConnection();
+    const now = new Date('2026-01-01T12:00:00.000Z');
+    const due = new Date(now.getTime() - 1000);
+    const sessionB = 'due-b';
+    const busy = 'due-busy';
+    const retired = 'due-retired';
+    const workspace = sessionsDb.getSessionById(SESSION_ID)?.project_path;
+    assert.ok(workspace);
+    sessionsDb.createAppSession(sessionB, 'claude', workspace, 'Other');
+    sessionsDb.createAppSession(busy, 'claude', workspace, 'Busy');
+    sessionsDb.createAppSession(retired, 'claude', workspace, 'Retired');
+    db.prepare("UPDATE sessions SET provider='cursor' WHERE session_id=?").run(retired);
+    const make = (sessionId: string, name: string, when = due) => scheduledMessagesDb.create({
+      userId, sessionId, content: name + ' body '.repeat(100), options: { title: name }, scheduledFor: when,
+    });
+    const first = make(SESSION_ID, 'A1');
+    const blocked = make(busy, 'busy');
+    const other = make(sessionB, 'B1');
+    const later = make(SESSION_ID, 'A2');
+    const old = make(retired, 'retired');
+    const future = make(sessionB, 'future', new Date(now.getTime() + 1000));
+    for (let n = 0; n < 10; n++) make(SESSION_ID, 'backlog-' + n);
+    // SQLite rowids are 64-bit integers; two-phase keys must not lose precision.
+    db.prepare('UPDATE scheduled_messages SET rowid=9007199254740993 WHERE id=?').run(other.id);
+
+    const prepare = db.prepare.bind(db);
+    let loaded = 0;
+    const spy = t.mock.method(db, 'prepare', (sql: string) => {
+      const stmt = prepare(sql);
+      if (/^\s*(?:WITH\b[\s\S]*?)?SELECT\b/i.test(sql) && sql.includes('scheduled_messages') && sql.includes('content') && sql.includes('options')) {
+        const all = stmt.all.bind(stmt);
+        t.mock.method(stmt, 'all', (...params: unknown[]) => {
+          const rows = all(...params);
+          loaded += rows.length;
+          return rows;
+        });
+      }
+      return stmt;
+    });
+    const claimed = scheduledMessagesDb.claimDue(now, new Set([busy]));
+    spy.mock.restore();
+    assert.deepEqual(claimed.map(row => row.id), [first.id, other.id]);
+    assert.ok(claimed.every(row => row.status === 'pending'), 'returned rows are the pre-claim snapshots');
+    assert.deepEqual(claimed.map(row => row.content), [first.content, other.content]);
+    assert.equal(loaded, 2, 'only the two winners may materialize complete content and options');
+    const rows = prepare('SELECT id, status FROM scheduled_messages').all() as { id: string; status: string }[];
+    const states = new Map(rows.map(row => [row.id, row.status]));
+    assert.equal(states.get(first.id), 'sent');
+    assert.equal(states.get(other.id), 'sent');
+    for (const row of [blocked, later, old, future]) assert.equal(states.get(row.id), 'pending');
+    assert.equal(rows.filter(row => row.status === 'sent').length, 2);
+    assert.equal(scheduledMessagesDb.claimNextDueForSession(SESSION_ID, now)?.id, later.id);
+  });
+});
 
 test('a session drain stops on background deferral and preserves its next pending messages', async () => {
   await withIsolatedDatabase(async (userId) => {
