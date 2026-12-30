@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""A/B CloudCLI's published npm entry point at two commits, on the same host.
+Requires Node/npm, git and Python 3. Usage:
+  python3 scripts/guards/radical-pack-ab.py <repo> <candidate-commit> <new-report-directory>
+Always runs base's pack/fixture/comparator. No use of running instances, HOME data or provider accounts.
+This is a behavior gate, NOT a speed benchmark or proof of complete feature equivalence.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+BASE = '70b98159a0229a98d4c33e957ee0831ded67051f'
+GUARDS = 'scripts/guards'
+HARNESS = 'pack-smoke.mjs'
+FIXTURE = 'fixture.pack.json'
+
+
+def cli(*args, cwd=None, env=None):
+    return subprocess.check_output(args, cwd=cwd, env=env, text=True).strip()
+
+
+def run(source, candidate, output):
+    source = source.resolve()
+    def git(*args):
+        return cli('git', '-C', source, *args)
+
+    head = git('rev-parse', '--verify', '--end-of-options', candidate + '^{commit}')
+    if head == BASE:
+        raise ValueError('base and candidate must differ')
+    subprocess.run(['git', '-C', source, 'merge-base', '--is-ancestor', BASE, head], check=True)
+    output = output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    with TemporaryDirectory(prefix='cloudcli-package-pair-') as scratch:
+        tmp = Path(scratch)
+        trusted = tmp / 'trusted'
+        trusted.mkdir()
+        # Unconditionally extract the measuring instruments and policy template from BASE.
+        # Keep the original whitespace: digests identify the bytes actually imported.
+        for f in (HARNESS, FIXTURE, 'compare-guards.py', 'policy.pack.json'):
+            contents = subprocess.check_output(['git', '-C', source, 'show', BASE + ':' + GUARDS + '/' + f])
+            (trusted / f).write_bytes(contents)
+        policy = json.loads((trusted / 'policy.pack.json').read_text())
+        policy.update(baseSHA=BASE, harnessSHA256=hashlib.sha256((trusted / HARNESS).read_bytes()).hexdigest(),
+                      fixtureManifestSHA256=hashlib.sha256((trusted / FIXTURE).read_bytes()).hexdigest())
+        def write(name, data):
+            (output / name).write_text(json.dumps(data, indent=2) + '\n')
+        write('pinned-policy.json', policy)
+        write('environment.json', {'base': BASE, 'candidate': head, 'node': cli('node', '--version'),
+                'npm': cli('npm', '--version'), 'platform': sys.platform})
+        for name, sha in [('base', BASE), ('candidate', head)]:
+            repo = tmp / name
+            subprocess.run(['git', 'clone', '--local', '--no-hardlinks', '--no-checkout', '-q', source, repo], check=True)
+            subprocess.run(['git', '-C', repo, 'checkout', '--detach', '-q', sha], check=True)
+            home = tmp / ('home-' + name); home.mkdir()
+            env = {'PATH': os.environ['PATH'], 'HOME': str(home), 'USERPROFILE': str(home),
+                   'CI': 'true', 'HUSKY': '0', 'npm_config_userconfig': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1',
+                   'ELECTRON_SKIP_BINARY_DOWNLOAD': '1', 'PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD': '1',
+                   'npm_config_cache': str(tmp / 'cache')}
+            subprocess.run(['npm', 'ci', '--no-audit', '--no-fund'], cwd=repo, env=env, check=True, timeout=900)
+            subprocess.run(['node', trusted / HARNESS, '--repo', repo, '--report', output / (name + '.json')],
+                           env=env, cwd=repo, check=True, timeout=1800)
+        compare = subprocess.run([sys.executable, trusted / 'compare-guards.py', output / 'pinned-policy.json',
+                output / 'base.json', output / 'candidate.json', '--candidate-sha', head], capture_output=True, text=True)
+        (output / 'comparison.json').write_text(compare.stdout)
+        print(compare.stdout, end='')
+        if compare.stderr:
+            print(compare.stderr, file=sys.stderr, end='')
+        return compare.returncode
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('repo', type=Path)
+    p.add_argument('candidate')
+    p.add_argument('output', type=Path)
+    a = p.parse_args()
+    sys.exit(run(a.repo, a.candidate, a.output))
