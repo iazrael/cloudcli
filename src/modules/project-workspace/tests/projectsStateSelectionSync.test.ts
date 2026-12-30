@@ -488,7 +488,7 @@ test('a suspended selection render cannot change the identity seen by an externa
 
   // An external delete should compare against the committed selection A,
   // not B from the interrupted/suspended render.
-  act(() => emit({ kind: 'session_removed', sessionIds: ['a'], timestamp: Date.now() }));
+  act(() => emit({ kind: 'session_removed', sessionIds: ['a'], timestamp: new Date().toISOString() }));
   assert.ok(navigate.mock.calls.some(([path]) => path === '/'), 'removing the visible selection still leaves it');
   screen.unmount();
 });
