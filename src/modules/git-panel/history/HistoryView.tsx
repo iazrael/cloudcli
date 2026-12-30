@@ -9,6 +9,9 @@ import CommitHistoryItem from '@/modules/git-panel/history/CommitHistoryItem';
 type HistoryViewProps = {
   isMobile: boolean;
   isLoading: boolean;
+  isLoadingMore?: boolean;
+  loadFailed?: boolean;
+  onLoadMore?: () => void;
   recentCommits: GitCommitSummary[];
   commitDiffs: GitDiffMap;
   wrapText: boolean;
@@ -22,6 +25,9 @@ type HistoryViewProps = {
 export default function HistoryView({
   isMobile,
   isLoading,
+  isLoadingMore,
+  loadFailed,
+  onLoadMore,
   recentCommits,
   commitDiffs,
   wrapText,
@@ -75,12 +81,19 @@ export default function HistoryView({
   }, [onRequestConfirmation, onRevertLocalCommit, t]);
 
   return (
-    <div className="flex-1 overflow-y-auto">
+    <div
+      className="flex-1 overflow-y-auto"
+      onScroll={({ currentTarget }) => {
+        if (isLoadingMore || loadFailed || !onLoadMore) return;
+        const remaining = currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight;
+        if (remaining <= 300) onLoadMore();
+      }}
+    >
       {isLoading ? (
         <div className="flex h-32 items-center justify-center">
           <RefreshCw className="h-5 w-5 animate-spin text-muted-foreground" />
         </div>
-      ) : recentCommits.length === 0 ? (
+      ) : recentCommits.length === 0 && !loadFailed ? (
         <div className="flex h-32 flex-col items-center justify-center text-muted-foreground">
           <History className="mb-2 h-10 w-10 opacity-40" />
           <p className="text-sm">{t('git:history.noCommits')}</p>
@@ -101,6 +114,12 @@ export default function HistoryView({
               onToggle={() => toggleCommitExpanded(commit.hash)}
             />
           ))}
+          {isLoadingMore && <RefreshCw className="mx-auto my-3 h-5 w-5 animate-spin text-muted-foreground" />}
+          {loadFailed && (
+            <button type="button" className="w-full py-3 text-sm text-primary" onClick={onLoadMore}>
+              {t('common:buttons.retry')}
+            </button>
+          )}
         </div>
       )}
     </div>

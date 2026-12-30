@@ -164,3 +164,40 @@ test('HistoryView disables revert button while revert is pending', () => {
   }) as HTMLButtonElement;
   assert.equal(revertButton.disabled, true);
 });
+
+test('HistoryView loads near the bottom, pauses while pending and allows manual retry', () => {
+  const onLoadMore = vi.fn();
+  const view = (isLoadingMore: boolean, loadFailed: boolean) => React.createElement(
+    I18nextProvider,
+    { i18n },
+    React.createElement(HistoryView, {
+      isMobile: true,
+      isLoading: false,
+      recentCommits: sampleCommits,
+      commitDiffs: {},
+      wrapText: true,
+      isRevertingLocalCommit: false,
+      onRevertLocalCommit: async () => {},
+      onRequestConfirmation: () => {},
+      onFetchCommitDiff: async () => {},
+      isLoadingMore,
+      loadFailed,
+      onLoadMore,
+    }),
+  );
+  const { container, rerender, getByRole } = render(view(false, false));
+  const list = container.firstElementChild as HTMLElement;
+  Object.defineProperties(list, { scrollHeight: { value: 1500 }, clientHeight: { value: 500 } });
+  fireEvent.scroll(list);
+  assert.equal(onLoadMore.mock.calls.length, 0);
+  list.scrollTop = 900;
+  fireEvent.scroll(list);
+  assert.equal(onLoadMore.mock.calls.length, 1);
+  rerender(view(true, false));
+  fireEvent.scroll(list);
+  rerender(view(false, true));
+  fireEvent.scroll(list);
+  assert.equal(onLoadMore.mock.calls.length, 1);
+  fireEvent.click(getByRole('button', { name: i18n.t('common:buttons.retry') }));
+  assert.equal(onLoadMore.mock.calls.length, 2);
+});

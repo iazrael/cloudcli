@@ -21,6 +21,8 @@ type GitPanelController = {
   gitDiff: GitDiffMap;
   isLoading: boolean;
   isLoadingCommits: boolean;
+  loadMoreCommits?: () => void;
+  commitLoadFailed: boolean;
   currentBranch: string;
   branches: string[];
   localBranches: string[];
@@ -69,6 +71,7 @@ type GitBranchesResponse = GitApiErrorResponse & {
 
 type GitCommitsResponse = GitApiErrorResponse & {
   commits?: GitCommitSummary[];
+  hasMore?: boolean;
 };
 
 type GitGenerateMessageResponse = GitApiErrorResponse & {
@@ -114,6 +117,11 @@ export function useGitPanelController({
   // Separate from `isLoading` (status) so History never flashes "No commits
   // found" while the commits request is still in flight.
   const [isLoadingCommits, setIsLoadingCommits] = useState(false);
+  // Track the Git offset separately from rendered rows when refs move between pages.
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
+  // Pause automatic requests after a failure until the user retries.
+  const [commitLoadFailed, setCommitLoadFailed] = useState(false);
+  const commitRequest = useRef<AbortController | null>(null);
   const [hasLoadedCommits, setHasLoadedCommits] = useState(false);
   const [commitDiffs, setCommitDiffs] = useState<GitDiffMap>({});
   const [remoteStatus, setRemoteStatus] = useState<GitRemoteStatus | null>(null);
@@ -575,29 +583,38 @@ export function useGitPanelController({
     [fetchGitStatus, selectedProject],
   );
 
-  const fetchRecentCommits = useCallback(async () => {
-    if (!selectedProject) {
+  const fetchRecentCommits = useCallback(async (offset = 0) => {
+    if (!selectedProject || commitRequest.current) {
       return;
     }
 
     const projectId = selectedProject.projectId;
 
+    const request = new AbortController();
+    commitRequest.current = request;
+    setCommitLoadFailed(false);
     setIsLoadingCommits(true);
     try {
-      const response = await api.git.commits(projectId, { limit: RECENT_COMMITS_LIMIT });
+      const response = await api.git.commits(projectId, { limit: RECENT_COMMITS_LIMIT, offset }, { signal: request.signal });
       const data = await readJson<GitCommitsResponse>(response);
 
-      if (selectedProjectIdRef.current !== projectId) {
-        return;
-      }
+      if (request.signal.aborted) return;
+      const page = data.commits;
+      if (data.error || !page) throw new Error(data.error || 'Missing commit page');
 
-      if (!data.error && data.commits) {
-        setRecentCommits(data.commits);
-      }
+      setRecentCommits((previous) => {
+        if (!offset) return page;
+        const seen = new Set(previous.map((commit) => commit.hash));
+        return [...previous, ...page.filter((commit) => !seen.has(commit.hash))];
+      });
+      setNextOffset(data.hasMore && page.length ? offset + page.length : null);
     } catch (error) {
+      if (request.signal.aborted) return;
       console.error('Error fetching commits:', error);
+      setCommitLoadFailed(true);
     } finally {
-      if (selectedProjectIdRef.current === projectId) {
+      if (commitRequest.current === request) {
+        commitRequest.current = null;
         setIsLoadingCommits(false);
         setHasLoadedCommits(true);
       }
@@ -791,6 +808,8 @@ export function useGitPanelController({
     setRemoteStatus(null);
     setGitDiff({});
     setRecentCommits([]);
+    setNextOffset(null);
+    setCommitLoadFailed(false);
     setCommitDiffs({});
     setIsLoading(false);
     setIsLoadingCommits(false);
@@ -817,6 +836,10 @@ export function useGitPanelController({
       return;
     }
     void fetchRecentCommits();
+    return () => {
+      commitRequest.current?.abort();
+      commitRequest.current = null;
+    };
   }, [activeView, fetchRecentCommits, selectedProject]);
 
   return {
@@ -826,6 +849,10 @@ export function useGitPanelController({
     // History is "loading" until the first commits response for this project
     // lands, so an empty list never renders before the data exists.
     isLoadingCommits: isLoadingCommits || !hasLoadedCommits,
+    commitLoadFailed,
+    loadMoreCommits: nextOffset !== null || commitLoadFailed
+      ? () => void fetchRecentCommits(nextOffset ?? 0)
+      : undefined,
     currentBranch,
     branches,
     localBranches,

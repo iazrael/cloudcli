@@ -693,9 +693,9 @@ export const api = {
       get(`/api/git/remote-status${query({ project: projectId })}`),
     commits: (
       projectId: string,
-      { limit }: { limit?: number } = {},
+      { limit, offset }: { limit?: number; offset?: number } = {},
       options: ApiRequestOptions = {},
-    ) => get(`/api/git/commits${query({ project: projectId, limit })}`, options),
+    ) => get(`/api/git/commits${query({ project: projectId, limit, offset })}`, options),
     checkout: (projectId: string, branch: string) =>
       post('/api/git/checkout', { project: projectId, branch }),
     createBranch: (projectId: string, branch: string) =>

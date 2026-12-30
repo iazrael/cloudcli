@@ -1,5 +1,5 @@
 # 前端架构（Frontend）
-> 基准：771267fd6 / 2026-12-30
+> 基准：70b98159a / 2026-12-30
 > **核心文档**：改动 `src/shared/**` 或聊天渲染/性能相关代码时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -22,6 +22,10 @@ Bot 列表和会话栏通过 Bot 摘要读取议程未读提醒数（`agendaUnre
 React 18 + TypeScript + Vite 7（`vite.config.js`，别名 `@` → `src/`，`@shared` → 仓库根 `shared/`），测试 vitest，i18n 用 react-i18next。入口 `src/main.tsx` → `src/App.tsx`：两个工作区路由 `/` 与 `/session/:sessionId`，Context 挂载顺序也在 `App.tsx`。
 
 侧栏首次打开设置时通过 `React.lazy` 加载设置弹窗，`Suspense` 只包住该弹窗。设置页依赖插件面板，插件又通过工作区引用侧栏。保留这处动态导入可避免 `module-plugins` 和 `module-settings` 互相静态导入。
+
+## Git 提交列表
+
+Git 面板接近底部时请求[下一页提交](overview.md#git-提交历史)。控制器一次只发一个请求，离开提交页时取消请求。追加时按哈希去重，再用完整列表绘制分支线。翻页失败时保留已有记录，暂停自动加载，用户可在底部重试。
 
 ## 版本通知与升级
 

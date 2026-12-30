@@ -44,6 +44,8 @@ export default function GitPanel({
     gitDiff,
     isLoading,
     isLoadingCommits,
+    loadMoreCommits,
+    commitLoadFailed,
     currentBranch,
     localBranches,
     remoteBranches,
@@ -214,6 +216,9 @@ export default function GitPanel({
               // first response and refetches don't blank an existing list.
               isLoading={isLoading || (recentCommits.length === 0 && isLoadingCommits)}
               recentCommits={recentCommits}
+              onLoadMore={loadMoreCommits}
+              isLoadingMore={isLoadingCommits}
+              loadFailed={commitLoadFailed}
               commitDiffs={commitDiffs}
               wrapText={wrapText}
               isRevertingLocalCommit={isRevertingLocalCommit}

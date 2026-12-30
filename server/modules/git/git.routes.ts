@@ -988,7 +988,10 @@ const GIT_LOG_PRETTY_FORMAT = '%H%x1f%P%x1f%D%x1f%an%x1f%ae%x1f%ad%x1f%s';
 
 // Get recent commits (across all branches, in graph order)
 router.get('/commits', async (req, res) => {
-  const { project, limit = 10 } = req.query;
+  const { project, limit = 10, offset = '0' } = req.query;
+  if (typeof offset !== 'string' || !/^\d+$/.test(offset) || Number(offset) > 2147483647) {
+    return res.status(400).json({ error: 'Invalid commit offset' });
+  }
 
   if (!project) {
     return res.status(400).json({ error: 'Project id is required' });
@@ -1017,12 +1020,14 @@ router.get('/commits', async (req, res) => {
         '--shortstat',
         `--pretty=format:${GIT_LOG_PRETTY_FORMAT}`,
         '--date=iso-strict',
-        '-n', String(safeLimit)
+        `--skip=${Number(offset)}`,
+        '-n', String(safeLimit + 1),
       ],
       { cwd: projectPath },
     );
 
-    res.json({ commits: parseGitLogWithStats(stdout) });
+    const commits = parseGitLogWithStats(stdout);
+    res.json({ commits: commits.slice(0, safeLimit), hasMore: commits.length > safeLimit });
   } catch (error) {
     console.error('Git commits error:', error);
     res.json({ error: error.message });
