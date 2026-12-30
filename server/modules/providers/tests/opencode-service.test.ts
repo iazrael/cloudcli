@@ -36,7 +36,7 @@ type Harness = {
   makeSupervisor: (overrides?: {
     env?: Record<string, string>;
     resolveEnginePath?: () => string | null;
-    getEngineVersion?: () => string | null;
+    getEngineVersion?: () => string | null | Promise<string | null>;
     readyTimeoutMs?: number;
   }) => OpenCodeServiceSupervisor;
 };
@@ -165,5 +165,22 @@ test('surfaces stderr when the server dies during boot', async () => {
         && error.code === 'boot_failed'
         && error.message.includes('port busy'),
     );
+  });
+});
+
+test('shutdown during asynchronous version detection does not start an orphan server', async () => {
+  await withHarness(async (harness) => {
+    let release!: (version: string) => void;
+    const pending = new Promise<string>(resolve => { release = resolve; });
+    const supervisor = harness.makeSupervisor({ getEngineVersion: () => pending });
+    const boot = supervisor.ensureEndpoint();
+    await supervisor.shutdown();
+    release('2.0.31');
+    await assert.rejects(boot, (error: unknown) =>
+      error instanceof OpenCodeServiceError && error.code === 'boot_failed');
+    assert.equal(harness.spawnCalls, 0);
+    assert.equal(supervisor.currentEndpoint(), null);
+    await supervisor.ensureEndpoint();
+    assert.equal(harness.spawnCalls, 1, 'next explicit start remains supported');
   });
 });

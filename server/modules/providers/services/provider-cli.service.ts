@@ -428,6 +428,7 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
       // instead of probed. The updater may be replacing that binary, and a
       // page following the run may poll every few seconds.
       const running = updatesInProgress.get(provider.id);
+      const lastUpdateAtStart = lastUpdateResults.get(provider.id);
       let { installed, version: installedVersion } = running?.before ?? await provider.auth.checkInstalled?.() ?? { installed: false, exitCode: null, version: null };
       const update = resolveUpdateCommand(provider.id);
       const updateUnavailableReason: CliUpdateUnavailableReason | null = dependencies.platformMode
@@ -452,9 +453,12 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
       // it would sit next to that run's result, so the CLI is probed once more,
       // or, when another run has started since, that run's starting version is
       // reported instead (still no probe while a run is going on).
-      const runAfterLookup = updatesInProgress.get(provider.id);
-      if (running && runAfterLookup !== running) {
+      let runAfterLookup = updatesInProgress.get(provider.id);
+      if (runAfterLookup !== running || lastUpdateResults.get(provider.id) !== lastUpdateAtStart) {
         ({ installed, version: installedVersion } = runAfterLookup?.before ?? await provider.auth.checkInstalled?.() ?? { installed: false, exitCode: null, version: null });
+        // The fresh version read may itself yield to a newly started update.
+        runAfterLookup = updatesInProgress.get(provider.id);
+        if (runAfterLookup) ({ installed, version: installedVersion } = runAfterLookup.before);
       }
 
       return {

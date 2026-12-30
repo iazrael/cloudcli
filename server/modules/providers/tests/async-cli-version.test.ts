@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { probeCliVersion } from '@/shared/utils.js';
+import { probeCliVersion, runCliVersionProbe } from '@/shared/utils.js';
 
 test('concurrent version readers share one asynchronous child without blocking the event loop', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'cloudcli-cli-version-'));
@@ -146,4 +146,15 @@ test('clearing a resolver during a real child version read cannot reuse that chi
     if(previous===undefined)delete process.env.CLOUDCLI_TEST_REAL_ENGINE;else process.env.CLOUDCLI_TEST_REAL_ENGINE=previous;
     await rm(dir,{recursive:true,force:true});
   }
+});
+
+test('version output keeps the original per-stream bound rather than rejecting two legal outputs', async () => {
+  const result = await runCliVersionProbe(process.execPath, ['-e', "process.stdout.write('x'.repeat(600000));process.stderr.write('y'.repeat(600000))"], 5000, true);
+  assert.equal(result.status, 0);
+  assert.equal(result.failed, false);
+  assert.equal(result.stdout.length, 600000);
+  assert.equal(result.stderr.length, 600000);
+  const oversized = await runCliVersionProbe(process.execPath, ['-e', "process.stdout.write('x'.repeat(1100000))"], 5000);
+  assert.equal(oversized.failed, true);
+  assert.equal(oversized.timedOut, false);
 });

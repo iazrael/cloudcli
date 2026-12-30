@@ -154,6 +154,9 @@ export class OpenCodeServiceSupervisor {
       );
     }
     const version = await this.getEngineVersion();
+    if (this.shuttingDown) {
+      throw new OpenCodeServiceError('boot_failed', 'OpenCode service startup was shut down.');
+    }
     const major = version ? Number.parseInt(version.split('.')[0] ?? '', 10) : null;
     if (major !== null && Number.isFinite(major) && major < 2) {
       throw new OpenCodeServiceError(

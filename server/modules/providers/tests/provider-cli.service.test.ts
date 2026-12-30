@@ -915,3 +915,71 @@ test('a missing Antigravity executable is reported as not installed', async (t) 
   assert.equal(status.updateUnavailableReason, null);
   await rejectsWithAppError(service.updateCli('antigravity'), 'PROVIDER_CLI_NOT_INSTALLED', 409);
 });
+
+test('status reports the before version when an update starts after the status probe', async () => {
+  await withIsolatedCliEnv(async (binDir) => {
+    const opencode = await createFakeCli(binDir, 'opencode');
+    await opencode.set('version', '1.18.0');
+    let entered!: () => void;
+    const lookupStarted = new Promise<void>(resolve => { entered = resolve; });
+    let answer!: () => void;
+    const lookup = new Promise<void>(resolve => { answer = resolve; });
+    const registry = createFakeRegistry(async () => {
+      entered();
+      await lookup;
+      return jsonResponse({ version: '1.20.0' });
+    });
+    const service = createService({ fetch: registry.fetch });
+    const status = service.getCliStatus('opencode');
+    await withDeadline(lookupStarted, 5000, 'status never read the initial version');
+    // An external update changes the CLI before our own updater takes ownership.
+    await opencode.set('version', '1.18.5');
+    await opencode.set('update-new-version', '1.20.0');
+    await opencode.set('update-sleep-ms', '1500');
+    const running = service.updateCli('opencode');
+    try {
+      await waitForFakeCliFile(opencode, 'update-count');
+      answer();
+      const reported = await withDeadline(status, 5000, 'status never returned');
+      assert.equal(reported.updateInProgress, true);
+      assert.equal(reported.installedVersion, '1.18.5');
+      assert.equal(await opencode.read('version-count'), '2', 'status must not re-probe while updating');
+    } finally {
+      answer();
+      await withDeadline(running, 5000, 'the update never finished');
+      await status;
+    }
+  });
+});
+
+test('status re-reads the installed version if an entire update finishes while it awaits lookup', async () => {
+  await withIsolatedCliEnv(async (binDir) => {
+    const opencode = await createFakeCli(binDir, 'opencode');
+    await opencode.set('version', '1.18.0');
+    let entered!: () => void;
+    const lookupStarted = new Promise<void>(resolve => { entered = resolve; });
+    let answer!: () => void;
+    const lookup = new Promise<void>(resolve => { answer = resolve; });
+    const registry = createFakeRegistry(async () => {
+      entered();
+      await lookup;
+      return jsonResponse({ version: '1.20.0' });
+    });
+    const service = createService({ fetch: registry.fetch });
+    const status = service.getCliStatus('opencode');
+    await withDeadline(lookupStarted, 5000, 'status never read the initial version');
+    try {
+      await opencode.set('update-new-version', '1.20.0');
+      const finished = await withDeadline(service.updateCli('opencode'), 5000, 'the update never finished');
+      answer();
+      const reported = await withDeadline(status, 5000, 'status never returned');
+      assert.equal(reported.updateInProgress, false);
+      assert.equal(reported.installedVersion, '1.20.0');
+      assert.equal(reported.updateAvailable, false);
+      assert.deepEqual(reported.lastUpdate, finished);
+    } finally {
+      answer();
+      await status;
+    }
+  });
+});

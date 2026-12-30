@@ -3208,26 +3208,25 @@ export function runCliVersionProbe(
     }
 
     let done = false;
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    let bytes = 0;
+    const stdout = { chunks: [] as Buffer[], bytes: 0 };
+    const stderr = { chunks: [] as Buffer[], bytes: 0 };
     const finish = (status: number | null, failed = false, timedOut = false) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      resolve({ status, failed, timedOut, stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8') });
+      resolve({ status, failed, timedOut, stdout: Buffer.concat(stdout.chunks).toString('utf8'), stderr: Buffer.concat(stderr.chunks).toString('utf8') });
     };
     const kill = () => { try { child.kill('SIGKILL'); } catch { /* already exited */ } };
     const timer = setTimeout(() => { kill(); finish(null, true, true); }, timeoutMs);
     timer.unref?.();
-    const collect = (target: Buffer[], chunk: Buffer) => {
+    const collect = (target: typeof stdout, chunk: Buffer) => {
       if (done) return;
-      bytes += chunk.length;
-      if (bytes > 1024 * 1024) {
+      target.bytes += chunk.length;
+      if (target.bytes > 1024 * 1024) {
         kill();
         finish(null, true);
       } else {
-        target.push(chunk);
+        target.chunks.push(chunk);
       }
     };
     child.stdout?.on('data', (chunk: Buffer) => collect(stdout, chunk));
