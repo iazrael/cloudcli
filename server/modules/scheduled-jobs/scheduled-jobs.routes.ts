@@ -4,20 +4,8 @@ import type { Request, Response } from 'express';
 import { scheduledJobsService } from '@/modules/scheduled-jobs/services/scheduled-jobs.service.js';
 import { runScheduledJobNow } from '@/modules/scheduled-jobs/services/scheduled-job-dispatcher.service.js';
 import { scheduledJobsSettingsService } from '@/modules/scheduled-jobs/services/scheduled-jobs-settings.service.js';
-import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
+import { AppError, asyncHandler, createApiSuccessResponse, readScheduledUserId } from '@/shared/utils.js';
 
-type AuthenticatedRequest = Request & { user?: { id?: number | string } };
-
-function readUserId(request: Request): number {
-  const userId = Number((request as AuthenticatedRequest).user?.id);
-  if (!Number.isInteger(userId)) {
-    throw new AppError('Authenticated user is required.', {
-      code: 'USER_REQUIRED',
-      statusCode: 401,
-    });
-  }
-  return userId;
-}
 
 function readString(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim()) {
@@ -46,7 +34,7 @@ router.put(
       enabled: body.enabled,
       // Recorded so MCP tool calls — which carry no session identity — act as
       // the account that turned the feature on.
-      ownerUserId: readUserId(req),
+      ownerUserId: readScheduledUserId(req),
     });
     res.json(createApiSuccessResponse({ settings }));
   }),
@@ -77,7 +65,7 @@ router.get(
   '/',
   asyncHandler(async (req: Request, res: Response) => {
     res.json(createApiSuccessResponse(
-      scheduledJobsService.list(readUserId(req), {
+      scheduledJobsService.list(readScheduledUserId(req), {
         projectPath: typeof req.query.projectPath === 'string' ? req.query.projectPath : undefined,
         sessionId: typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined,
         botId: typeof req.query.botId === 'string' ? req.query.botId : undefined,
@@ -91,7 +79,7 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const result = scheduledJobsService.create({
-      userId: readUserId(req),
+      userId: readScheduledUserId(req),
       name: body.name,
       provider: body.provider,
       projectPath: body.projectPath,
@@ -114,7 +102,7 @@ router.patch(
   asyncHandler(async (req: Request, res: Response) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const result = scheduledJobsService.update(
-      readUserId(req),
+      readScheduledUserId(req),
       readString(req.params.id, 'id'),
       {
         name: body.name,
@@ -137,7 +125,7 @@ router.patch(
 router.delete(
   '/:id',
   asyncHandler(async (req: Request, res: Response) => {
-    scheduledJobsService.remove(readUserId(req), readString(req.params.id, 'id'));
+    scheduledJobsService.remove(readScheduledUserId(req), readString(req.params.id, 'id'));
     res.json(createApiSuccessResponse({ deleted: true }));
   }),
 );
@@ -145,7 +133,7 @@ router.delete(
 router.post(
   '/:id/run',
   asyncHandler(async (req: Request, res: Response) => {
-    const result = await runScheduledJobNow(readUserId(req), readString(req.params.id, 'id'));
+    const result = await runScheduledJobNow(readScheduledUserId(req), readString(req.params.id, 'id'));
     res.status(202).json(createApiSuccessResponse(result));
   }),
 );
@@ -154,7 +142,7 @@ router.get(
   '/:id/runs',
   asyncHandler(async (req: Request, res: Response) => {
     res.json(createApiSuccessResponse(
-      scheduledJobsService.listRuns(readUserId(req), readString(req.params.id, 'id')),
+      scheduledJobsService.listRuns(readScheduledUserId(req), readString(req.params.id, 'id')),
     ));
   }),
 );

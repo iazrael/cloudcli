@@ -16,7 +16,7 @@ import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import { providerCapabilitiesService, providerRuntimeService } from '@/modules/providers/index.js';
 import { broadcastScheduledJobsChanged } from '@/modules/websocket/index.js';
 import type { BotRow, LLMProvider } from '@/shared/types.js';
-import { AppError, normalizeProjectPath } from '@/shared/utils.js';
+import { AppError, normalizeProjectPath, readScheduledOptions } from '@/shared/utils.js';
 
 /** How long a missed occurrence may still be run before it is recorded as missed. */
 export const SCHEDULED_JOB_MISSED_GRACE_MS = 10 * 60 * 1000;
@@ -65,17 +65,6 @@ export type ScheduledJobRun = {
   finishedAt: string | null;
 };
 
-function readOptions(raw: string): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : {};
-  } catch {
-    // A corrupt options blob must not stop the job from running.
-    return {};
-  }
-}
 
 function normalizeOptions(value: unknown): Record<string, unknown> {
   if (value === undefined || value === null) {
@@ -283,7 +272,7 @@ export function toScheduledJob(row: ScheduledJobRow): ScheduledJob {
     sessionMode: row.session_mode,
     rotateAfterDays: row.rotate_after_days ?? null,
     prompt: row.prompt,
-    options: readOptions(row.options),
+    options: readScheduledOptions(row.options),
     cronExpression: row.cron_expression,
     timezone: row.timezone,
     runAt: row.run_at,
@@ -680,7 +669,7 @@ export const scheduledJobsService = {
     const providerChanged = finalProvider !== existing.provider;
     if (reboundSessionId !== null || update.options !== undefined || providerChanged) {
       const mergedOptions: Record<string, unknown> = {
-        ...((update.options as Record<string, unknown> | undefined) ?? readOptions(existing.options)),
+        ...((update.options as Record<string, unknown> | undefined) ?? readScheduledOptions(existing.options)),
       };
       // Rebinding to an existing session clears stale task-level model/effort so
       // the target session keeps its own model selection instead of being overwritten.

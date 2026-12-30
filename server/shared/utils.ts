@@ -2475,6 +2475,23 @@ export function readJsonRecord(value: unknown): AnyRecord | null {
 }
 
 // ---------------------------
+//----------------- SCHEDULED WORK ------------
+
+/** Jobs, scheduled messages and continuations require the numeric identity set by auth middleware. */
+export function readScheduledUserId(request: Request): number {
+  const id = Number((request as Request & { user?: { id?: number | string } }).user?.id);
+  if (!Number.isInteger(id)) {
+    throw new AppError('Authenticated user is required.', { code: 'USER_REQUIRED', statusCode: 401 });
+  }
+  return id;
+}
+
+/** The schedule lists and dispatchers both treat malformed optional JSON in legacy rows as no overrides. */
+export function readScheduledOptions(raw: string): Record<string, unknown> {
+  return typeof raw === 'string' ? readJsonRecord(raw) ?? {} : {};
+}
+
+// ---------------------------
 //----------------- AUTH AND CREDENTIAL UTILITIES ------------
 /**
  * Decodes a JWT token string without verification and extracts the user email.
