@@ -933,6 +933,7 @@ export class AntigravitySessionsProvider implements IProviderSessions {
       const canonicalRows = await readCanonicalAntigravityTranscript(providerSessionId);
       const errorRows = planAntigravityErrorRows(canonicalRows.map((row) => row.entry));
       const normalizedMessages: NormalizedMessage[] = [];
+      let nextUnpaired = 0;
       // Agents each `invoke_subagent` call created, by the call's id. The
       // call declares roles and prompts; the conversation ids (which name
       // the cards) only arrive with the receipt on the following step.
@@ -1120,9 +1121,16 @@ export class AntigravitySessionsProvider implements IProviderSessions {
               continue;
             }
 
-            const pendingToolUse = normalizedMessages.find(
-              (msg) => msg.kind === 'tool_use' && !msg.toolResult && msg.toolName !== SUBAGENT_TOOL_NAME,
-            );
+            // The list is append-only until all receipts are attached. Advance once per
+            // row rather than rescanning text and settled calls for each incoming result.
+            let pendingToolUse: NormalizedMessage | undefined;
+            while (nextUnpaired < normalizedMessages.length) {
+              const row = normalizedMessages[nextUnpaired++];
+              if (row.kind === 'tool_use' && !row.toolResult && row.toolName !== SUBAGENT_TOOL_NAME) {
+                pendingToolUse = row;
+                break;
+              }
+            }
             if (pendingToolUse) {
               pendingToolUse.toolResult = {
                 content: cleanAntigravityMessageContent(rawContent, 'tool_result'),
@@ -1155,7 +1163,9 @@ export class AntigravitySessionsProvider implements IProviderSessions {
         }
       }
 
-      await this.settleSpawnCalls(sessionId, providerSessionId, spawnCalls, canonicalRows.map((row) => readOptionalString(row.entry.content) ?? ''));
+      if (spawnCalls.size) {
+        await this.settleSpawnCalls(sessionId, providerSessionId, spawnCalls, canonicalRows.map((row) => readOptionalString(row.entry.content) ?? ''));
+      }
 
       overlayStoredTurnFailure(sessionId, normalizedMessages);
 
@@ -1210,9 +1220,6 @@ export class AntigravitySessionsProvider implements IProviderSessions {
     spawnCalls: Map<string, { rows: NormalizedMessage[]; receipt?: string }>,
     rawContents: string[],
   ): Promise<void> {
-    if (spawnCalls.size === 0) {
-      return;
-    }
     const reports = readAgentReports(rawContents);
     for (const [callToolId, call] of spawnCalls) {
       // No receipt yet means the run that created these agents is still in

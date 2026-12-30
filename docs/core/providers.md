@@ -265,6 +265,8 @@ Bot 的外部知识库使用 `server/shared/types.ts` 中的 `BotExternalMemoryP
 - **`supportsNativeScheduling` 只是提示位，不参与启停**：CloudCLI 的循环定时任务（`scheduled-jobs`）对所有引擎可用；该位为 true（目前仅 claude 的 CronCreate/ScheduleWakeup）时，任务表单与 composer 重复入口提示"引擎自身也有会话内定时、冲突回合会被跳过"，行为不变。
 - **前端零 provider 分支**：composer/设置页完全按 `GET /api/providers/capabilities` 渲染。首屏与请求失败时的回退镜像在 `src/shared/providerCatalogFallback.ts`（`PROVIDER_FALLBACK_CATALOG`），由跨树 parity 测试（`server/modules/providers/tests/provider-catalog-parity.test.ts`）钉住与后端目录一致；**其 key 顺序就是全应用的引擎规范顺序**。
 
+Antigravity 原生转录工具调用与回执保留旧的 FIFO 配对规则：在追加行列表上单调推进未配对位置，不对每条回执重新扫描历史；相同 native step、重复工具调用、没有回执的调用及子 agent 收据继续按各自原有独立规则归并。
+
 历史清上下文后的分段读取仍使用各引擎实际转录和服务端 marker 来计算总行数。先从尾部按 `limit/offset` 选定所需行窗口，再仅投影命中的旧/新段行（保留旧段 ID 命名空间、旧锚点禁用、空段 marker、最新段 token usage）；完整读取不重复克隆缓存中的原始消息。
 
 ## 共享基础设施（写新引擎前先看）
