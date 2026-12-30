@@ -6,11 +6,11 @@ import type { IProviderAuth } from '@/shared/interfaces.js';
 import type {
   CliVersionProbe, ProviderAuthStatus, ProviderQuotaData, ProviderQuotaResetConsumeInput, ProviderQuotaResetConsumeResult } from '@/shared/types.js';
 import {
-  probeCliVersion, extractEmailFromJwt, readObjectRecord, readOptionalString } from '@/shared/utils.js';
+  extractEmailFromJwt, readObjectRecord, readOptionalString } from '@/shared/utils.js';
 
 import { AccountDetailsCache } from '../../services/account-details-cache.js';
 
-import { resolveCodexCliLaunchSpec } from './codex-cli-path.js';
+import { probeCodexCliStatus } from './codex-cli-path.js';
 import { consumeCodexQuotaReset, fetchCodexQuota, readCodexPlan } from './codex-quota.provider.js';
 
 type CodexCredentialsStatus = {
@@ -30,19 +30,15 @@ export class CodexProviderAuth implements IProviderAuth {
    * otherwise the `@openai/codex` package CloudCLI depends on — not whatever
    * `codex` happens to be first on PATH.
    */
-  checkInstalled(): CliVersionProbe {
-    const spec = resolveCodexCliLaunchSpec();
-    if (!spec) {
-      return { installed: false, exitCode: null, version: null };
-    }
-    return probeCliVersion(spec.command, [...spec.prefixArgs, '--version']);
+  async checkInstalled(): Promise<CliVersionProbe> {
+    return probeCodexCliStatus();
   }
 
   /**
    * Returns Codex SDK availability and credential status.
    */
   async getStatus(): Promise<ProviderAuthStatus> {
-    const { installed, version: installedVersion } = this.checkInstalled();
+    const { installed, version: installedVersion } = await this.checkInstalled();
     const credentials = await this.checkCredentials();
     this.details.invalidateUnless(credentials.scope ?? null);
 

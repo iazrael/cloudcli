@@ -83,7 +83,7 @@ const resolver = createCliEnginePathResolver({
   },
   // Deliberately NOT eager: the service supervisor reads the version during
   // boot to refuse v1 engines, so the probe must have run by then. On-demand
-  // mode probes synchronously inside the first getEngineVersion() call and
+  // mode waits for a real asynchronous version probe on the first getEngineVersion() call and
   // caches the result; an eager (async) probe would race that first boot and
   // let the gate see a null version.
 });
@@ -112,4 +112,4 @@ export const tryResolveOpenCodeEnginePath = resolver.tryResolveEnginePath;
  *
  * Consumer: opencode service supervisor.
  */
-export const getOpenCodeEngineVersion = resolver.getEngineVersion;
+export const getOpenCodeEngineVersion = resolver.readEngineVersion;

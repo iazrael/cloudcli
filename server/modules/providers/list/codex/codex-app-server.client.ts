@@ -59,8 +59,8 @@ export type CodexThreadFork = {
  * `codex` found first on PATH, since the protocol is only guaranteed against
  * the version this package depends on.
  */
-function resolveCodexLauncher(): string {
-  const spec = resolveCodexCliLaunchSpec();
+async function resolveCodexLauncher(): Promise<string> {
+  const spec = await resolveCodexCliLaunchSpec();
   if (spec) {
     // Tests replace the launcher path with a fake app-server script; a script
     // stays first in prefixArgs, while a native CLI is the command itself.
@@ -142,7 +142,7 @@ export async function openCodexAppServer(
   handlers: CodexAppServerHandlers = {},
   options: CodexAppServerOptions = {},
 ): Promise<CodexAppServerConnection> {
-  const launcher = codexAppServer.resolveLauncher();
+  const launcher = await codexAppServer.resolveLauncher();
   // A JS launcher runs under node; a native CLI (or a PATH command) is the
   // executable itself. The test seam hands back a script path either way.
   const launch = isCodexScriptLauncher(launcher)
@@ -554,7 +554,7 @@ export const codexAppServer = {
    * module function so tests can swap in a fake app-server script, the same
    * seam `forkThread` and `askSideQuestion` already use.
    */
-  resolveLauncher(): string {
+  resolveLauncher(): string | Promise<string> {
     return resolveCodexLauncher();
   },
 

@@ -272,7 +272,7 @@ export interface IProviderAuth {
    * Optional: providers whose status endpoint already reports a usable
    * version may leave it out and let `getCliStatus` fall back to `getStatus`.
    */
-  checkInstalled?(options?: { timeoutMs?: number }): CliVersionProbe;
+  checkInstalled?(options?: { timeoutMs?: number }): CliVersionProbe | Promise<CliVersionProbe>;
 
   /**
    * Reads account-level quota and rate-limit status for this provider.

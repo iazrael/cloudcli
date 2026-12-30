@@ -46,7 +46,7 @@ type SpawnLike = typeof nodeSpawn;
 type SupervisorDependencies = {
   spawn?: SpawnLike;
   resolveEnginePath?: () => string | null;
-  getEngineVersion?: () => string | null;
+  getEngineVersion?: () => string | null | Promise<string | null>;
   now?: () => number;
   /** Milliseconds to wait for the ready line; default 20s. */
   readyTimeoutMs?: number;
@@ -77,7 +77,7 @@ const STDERR_TAIL_LINES = 12;
 export class OpenCodeServiceSupervisor {
   private readonly spawn: SpawnLike;
   private readonly resolveEnginePath: () => string | null;
-  private readonly getEngineVersion: () => string | null;
+  private readonly getEngineVersion: () => string | null | Promise<string | null>;
   private readonly now: () => number;
   private readonly readyTimeoutMs: number;
   private readonly cwd: string;
@@ -153,7 +153,7 @@ export class OpenCodeServiceSupervisor {
         'OpenCode CLI is not installed. Install it from https://opencode.ai/docs/',
       );
     }
-    const version = this.getEngineVersion();
+    const version = await this.getEngineVersion();
     const major = version ? Number.parseInt(version.split('.')[0] ?? '', 10) : null;
     if (major !== null && Number.isFinite(major) && major < 2) {
       throw new OpenCodeServiceError(

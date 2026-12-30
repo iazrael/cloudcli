@@ -21,7 +21,7 @@ import {
 import { resolveCodexCliLaunchSpec } from './codex-cli-path.js';
 
 type CodexQuotaDependencies = {
-  startAppServer: () => ChildProcess;
+  startAppServer: () => ChildProcess | Promise<ChildProcess>;
   now: () => number;
 };
 
@@ -44,8 +44,8 @@ const APP_SERVER_TIMEOUT_MS = 10_000;
 const quotaCache = createProviderQuotaCache<ProviderQuotaData>(CACHE_TTL_MS);
 
 const defaultDependencies: CodexQuotaDependencies = {
-  startAppServer: () => {
-    const spec = resolveCodexCliLaunchSpec();
+  startAppServer: async () => {
+    const spec = await resolveCodexCliLaunchSpec();
     if (!spec) {
       // No CLI means no app-server to ask; the caller reports the read as failed.
       throw new Error('The Codex CLI is not installed, so quota cannot be read.');
@@ -228,12 +228,13 @@ type CodexAppServerCall = {
  * behind it, and the child is torn down either way. Handler failures settle
  * the session promise; an early child exit rejects it through `fail`.
  */
-function runCodexAppServerSession(
+async function runCodexAppServerSession(
   startAppServer: CodexQuotaDependencies['startAppServer'],
   session: (call: (request: CodexAppServerCall) => Promise<unknown>) => Promise<void>,
 ): Promise<void> {
+  const launch = startAppServer();
+  const child = launch instanceof Promise ? await launch : launch;
   return new Promise((resolve, reject) => {
-    const child = startAppServer();
     const { stdin, stdout } = child;
     if (!stdin || !stdout) {
       child.kill();

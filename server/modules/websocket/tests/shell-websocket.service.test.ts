@@ -12,6 +12,12 @@ import { WebSocket } from 'ws';
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { handleShellConnection, isLoginShellCommand } from '@/modules/websocket/services/shell-websocket.service.js';
 
+function deferredLaunch() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 function createFakeSocket() {
   const socket = new EventEmitter() as EventEmitter & {
     readyState: number;
@@ -146,6 +152,7 @@ test('Cursor agent cannot open or reattach a PTY; a plain shell still opens in t
   handleShellConnection(socket as never, {
     isRetiredSessionIdentity: id => sessionsDb.hasRetiredSessionIdentity(id),
     resolveProviderSessionId: () => 'native-id',
+    resolveCodexCli: () => ({ command: 'codex', prefixArgs: [] }),
     spawnPty: () => { spawns++; return pty as never; },
   });
   const init = (extra: Record<string, unknown>) => socket.emit('message', JSON.stringify({
@@ -370,6 +377,7 @@ function spawnRecorder(resumeSessionId: string | null = null) {
   const calls: SpawnCall[] = [];
   const dependencies = {
     resolveProviderSessionId: () => resumeSessionId,
+    resolveCodexCli: () => ({ command: 'codex', prefixArgs: [] }),
     spawnPty: (shell: string, args: string | string[], options?: { env?: Record<string, string | undefined> }) => {
       calls.push({
         shell,
@@ -1140,15 +1148,17 @@ test('codex login and interactive codex shells use the resolved Codex CLI instea
   );
 });
 
-test('bundled codex shell command executes cleanly under the platform shell', () => {
+test('bundled codex shell command executes cleanly under the platform shell', { timeout: 10_000 }, async () => {
   const spawned: Array<{ file: string; args: string[] }> = [];
   const pty = createFakePty();
   const socket = createFakeSocket();
+  const launchReady = deferredLaunch();
 
   handleShellConnection(socket as never, {
     resolveProviderSessionId: () => null,
     spawnPty: (file: string, args: string | string[]) => {
       spawned.push({ file, args: Array.isArray(args) ? args : [args] });
+      launchReady.resolve();
       return pty as never;
     },
   });
@@ -1162,6 +1172,7 @@ test('bundled codex shell command executes cleanly under the platform shell', ()
     isPlainShell: true,
     initialCommand: 'codex --version',
   }));
+  await launchReady.promise;
   pty.emitExit();
 
   const launch = spawned.at(-1);
@@ -1171,13 +1182,14 @@ test('bundled codex shell command executes cleanly under the platform shell', ()
   assert.match(output, /codex-cli\s+\d+\.\d+\.\d+/i);
 });
 
-test('a relative CODEX_CLI_PATH still runs when the shell starts in another project directory', () => {
+test('a relative CODEX_CLI_PATH still runs when the shell starts in another project directory', { timeout: 10_000 }, async () => {
   const previousOverride = process.env.CODEX_CLI_PATH;
   process.env.CODEX_CLI_PATH = './node_modules/@openai/codex/bin/codex.js';
   try {
     const spawned: Array<{ file: string; args: string[]; cwd?: string }> = [];
     const pty = createFakePty();
     const socket = createFakeSocket();
+  const launchReady = deferredLaunch();
     const otherProjectDir = path.join(process.cwd(), 'server');
 
     handleShellConnection(socket as never, {
@@ -1188,7 +1200,8 @@ test('a relative CODEX_CLI_PATH still runs when the shell starts in another proj
           args: Array.isArray(args) ? args : [args],
           cwd: options?.cwd,
         });
-        return pty as never;
+        launchReady.resolve();
+      return pty as never;
       },
     });
 
@@ -1201,7 +1214,8 @@ test('a relative CODEX_CLI_PATH still runs when the shell starts in another proj
       isPlainShell: true,
       initialCommand: 'codex --version',
     }));
-    pty.emitExit();
+    await launchReady.promise;
+  pty.emitExit();
 
     const launch = spawned.at(-1);
     assert.ok(launch, 'shell init must spawn a shell command');
@@ -1604,6 +1618,7 @@ test('missing or null projectPath is rejected outside command mode, and invalida
 
   const dependencies = {
     resolveProviderSessionId: () => null,
+    resolveCodexCli: () => ({ command: 'codex', prefixArgs: [] }),
     spawnPty: (_file: string, _args: string | string[], options?: { cwd?: string }) => {
       const fake = createFakePty();
       spawnedPtys.push({ user: currentSpawningUser, pty: fake, cwd: options?.cwd });
@@ -1911,5 +1926,68 @@ test('deleting a historical symlink alias leaves the PTY alive while the canonic
   } finally {
     fakePty.emitExit();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('cold Codex discovery preserves queued terminal input and never launches a superseded or closed init', { timeout: 10_000 }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-codex-discovery-'));
+  const previous = process.env.CODEX_CLI_PATH;
+  const cli = path.join(root, 'fixture.cjs');
+  const release = path.join(root, 'release');
+  fs.writeFileSync(cli, `const fs=require('node:fs');const interval=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(interval);console.log('codex-cli 999.0.0');}},10)`);
+  process.env.CODEX_CLI_PATH = cli;
+  const spawned: string[] = [];
+  const operations: (string | number[])[] = [];
+  const ptys: ReturnType<typeof createFakePty>[] = [];
+  const launch = deferredLaunch();
+  const dependencies = {
+    resolveProviderSessionId: () => null,
+    spawnPty: (_file: string, args: string | string[]) => {
+      spawned.push(String(args));
+      const pty = createFakePty();
+      pty.write = (input?: string) => { operations.push(input ?? ''); };
+      pty.resize = (cols?: number, rows?: number) => { operations.push([cols!, rows!]); };
+      ptys.push(pty);
+      if (spawned.length === 2) launch.resolve();
+      return pty as never;
+    },
+  };
+  const attach = () => {
+    const sock = createFakeSocket();
+    handleShellConnection(sock as never, dependencies);
+    return sock;
+  };
+  const init = (sock: ReturnType<typeof createFakeSocket>, sessionId: string, provider = 'codex') =>
+    sock.emit('message', JSON.stringify({ type: 'init', mode: 'agent', projectPath: root, provider, sessionId }));
+  try {
+    const waiting = attach();
+    init(waiting, 'awaiting');
+    waiting.emit('message', JSON.stringify({type:'input',data:'first'}));
+    waiting.emit('message', JSON.stringify({type:'resize',cols:88,rows:32}));
+    waiting.emit('message', JSON.stringify({type:'input',data:'second'}));
+
+    const stale = attach();
+    init(stale, 'replaced');
+    stale.emit('message', JSON.stringify({type:'input',data:'must-not-leak'}));
+    init(stale, 'replacement', 'zcode');
+    const closed = attach();
+    init(closed, 'closed');
+    closed.readyState = WebSocket.CLOSED;
+    closed.emit('close');
+    assert.equal(spawned.length, 1, 'only replacement may launch before the slow child completes');
+    fs.writeFileSync(release, '');
+    await launch.promise;
+    // All identical selection waiters share the same resolved promise.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(spawned.length, 2);
+    assert.deepEqual(operations, ['first', [88,32], 'second']);
+    assert.match(spawned[0]!, /zcode/);
+    assert.match(spawned[1]!, /fixture.cjs/);
+  } finally {
+    fs.writeFileSync(release,'');
+    for (const pty of ptys) pty.emitExit();
+    if (previous === undefined) delete process.env.CODEX_CLI_PATH;
+    else process.env.CODEX_CLI_PATH = previous;
+    fs.rmSync(root,{recursive:true,force:true});
   }
 });

@@ -269,7 +269,7 @@ Bot 的外部知识库使用 `server/shared/types.ts` 中的 `BotExternalMemoryP
 
 都在 `server/modules/providers/shared/`：
 
-- `engine-path/cli-engine-path.ts`：引擎二进制定位工厂——env 覆盖 → PATH → 平台安装路径，带 TTL 正/负缓存。配套 `installation/cli-installation-probe.ts` 探测原语。zcode / antigravity 有各自薄封装（`list/zcode/zcode-engine-path.ts` 等；ZCode 支持桌面 App 与 `~/.zcode/runtime/current/agent/zcode.cjs` 独立 CLI，`isNodeExecutableFile` 拒绝非 node shebang 的 shell wrapper，协议基线 `EXPECTED_ZCODE_VERSION = '0.18.4'`）。
+- `engine-path/cli-engine-path.ts`：引擎二进制定位工厂——env 覆盖 → PATH → 平台安装路径，带 TTL 正/负缓存。CLI 版本子进程由 `server/shared/utils.ts` 的非阻塞探测原语负责；同命令、参数、超时、输出模式和执行环境的在途探测共用一个子进程，结束后 status 可再次读取实际安装版本。引擎定位缓存失效时，旧版本探测结果不得写回新一代缓存。Codex 覆盖路径首次验证的结果直接用于 auth status，不重复启动同一版本命令。zcode / antigravity 有各自薄封装（`list/zcode/zcode-engine-path.ts` 等；ZCode 支持桌面 App 与 `~/.zcode/runtime/current/agent/zcode.cjs` 独立 CLI，`isNodeExecutableFile` 拒绝非 node shebang 的 shell wrapper，协议基线 `EXPECTED_ZCODE_VERSION = '0.18.4'`）。
 - `sessions/sqlite-session-synchronizer.provider.ts`：`SqliteSessionSynchronizer<Row>` 模板方法基类——watch 过滤、高水位增量、只读短连接、pending-app-session 绑定、工作树认亲。zcode / antigravity / opencode 共用；claude / codex 解析 JSONL，各自实现。
 - `sessions/workspace-admission.ts`：会话入库前的工作区准入闸门，见下节。
 - `sessions/session-worktree-placement.ts`：会话目录的工作树认亲改判，见下节。
