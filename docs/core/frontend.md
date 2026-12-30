@@ -308,3 +308,5 @@ Git 面板按操作语义刷新：fetch 同步本地状态、远程状态和分�
 
 
 `ReasoningEffortControl` 支持点选、拖动、方向键及 Home、End。换模型后不支持原档位时回到默认，执行模式单独显示。权限模式使用 `PermissionModePicker`，默认呈现当前项，展开后才列出可选项。图标和颜色来自共享的 `getPermissionModeAppearance`，可选模式仍由具体场景提供。
+
+Bot 协调引擎的模型选择遵循共用工具文件约定（`src/shared/utils.ts`），不为个别设置页另开 lint 模块边界。

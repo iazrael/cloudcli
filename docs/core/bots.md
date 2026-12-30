@@ -155,7 +155,7 @@
 
 ## 前端模块（`src/modules/bots/`）
 
-各 Bot 面板用 `useBotChangeRefresh` 订阅当前 Bot 的变更；无 Bot ID 的变更广播给所有已启用的面板。议程读取产生的 `agenda_read` 不触发议程自刷新。全局设置与 Bot 自动化使用相同的后台模型选择规则；切换模型只保留新模型显式支持的推理档位。
+各 Bot 面板用 `useBotChangeRefresh` 订阅当前 Bot 的变更；无 Bot ID 的变更广播给所有已启用的面板。议程读取产生的 `agenda_read` 不触发议程自刷新。全局设置与 Bot 自动化使用 `src/shared/utils.ts` 中同一份后台模型选择规则；切换模型只保留新模型显式支持的推理档位。
 
 - **共享契约与缓存**：类型与常量收口于 `src/shared/types.ts` 与 `src/shared/constants.ts`，API 收口于 `src/shared/api.ts`（`api.bots.*`、`api.imChannels.*`）；`useBotsList` 提供按 `projectPath + includeArchived` 键控的 SWR 缓存，账号变更/失效时清空。
 - **侧栏与聊天工作台**：`SidebarBotsList` 展示工作区卡片与 `agendaUnread` 徽章；`BotSessionBar` 提供身份、权限上限、归档/恢复/删除与配置入口；`BotMemoryPanel` 为三标签停靠面板（窄屏抽屉）：「工作台」（只读议程与自主复查开关）、「长期记忆」（梦境卡与含待淘汰/晋升明细的提案审阅、专题与冷归档查阅、待观察候选晋升/忽略区、搜索筛选、来源与召回命中徽章、按 `opId` 撤销与重建索引）、「动态」（7 天 token/费用汇总与筛选时间线）。`MessageComponent` 与 `BotReplyAvatarHeader` 展示 `botContextBadge` 与回合级查阅徽章。

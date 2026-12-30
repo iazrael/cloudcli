@@ -137,7 +137,6 @@
           "src/shared/constants.ts",
           "src/shared/api.ts",
           "src/shared/batchedRequester.ts",
-          "src/shared/botCoordinatorModel.ts",
           "src/shared/uiPreferences.ts",
           "src/shared/selectedProvider.ts",
           "src/shared/providerCatalogFallback.ts",

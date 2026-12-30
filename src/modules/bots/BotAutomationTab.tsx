@@ -3,7 +3,6 @@ import { AlertTriangle, BellOff, CalendarClock, ChevronDown, Clock, Loader2, Moo
 import { useTranslation } from 'react-i18next';
 
 import { BotSettingsSwitch } from '@/modules/bots/BotSettingsPrimitives';
-import { coordinatorModelDisplay, selectCoordinatorModel } from '@/shared/botCoordinatorModel';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
 import { api, readApiPayload } from '@/shared/api';
 import { BOT_COORDINATOR_PROVIDERS, DEFAULT_EFFORT_VALUE } from '@/shared/constants';
@@ -19,7 +18,7 @@ import type {
   LLMProvider,
 } from '@/shared/types';
 import { Button, HelpTip, LLMProviderLogo, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
-import { cn } from '@/shared/utils';
+import { cn, coordinatorModelDisplay, selectCoordinatorModel } from '@/shared/utils';
 
 type BotAutomationTabProps = {
   bot: BotSummary;

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Cpu, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { coordinatorModelDisplay, coordinatorOr, selectCoordinatorModel } from '@/shared/botCoordinatorModel';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
 import SettingsToggle from '@/modules/settings/SettingsToggle';
 import { api, readApiPayload } from '@/shared/api';
@@ -22,7 +21,7 @@ import type {
   LLMProvider,
 } from '@/shared/types';
 import { Button, HelpTip, LLMProviderLogo, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
-import { cn } from '@/shared/utils';
+import { cn, coordinatorModelDisplay, coordinatorOr, selectCoordinatorModel } from '@/shared/utils';
 
 const TASK_KINDS: readonly BotBackgroundTaskKind[] = [
   'consolidation',

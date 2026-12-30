@@ -3,9 +3,13 @@ import { clsx, type ClassValue } from 'clsx';
 import { defaultUrlTransform } from 'react-markdown';
 import { twMerge } from 'tailwind-merge';
 
-import { ESCAPE_LAYER_SELECTOR, PLUGIN_TRANSLATION_KEYS } from '@/shared/constants';
+import { BOT_COORDINATOR_PROVIDERS, ESCAPE_LAYER_SELECTOR, PLUGIN_TRANSLATION_KEYS } from '@/shared/constants';
+import { PROVIDER_FALLBACK_CATALOG } from '@/shared/providerCatalogFallback';
 import type {
+  BotCoordinatorProvider,
   ChatAttachment,
+  LLMProvider,
+  ProviderModelsDefinition,
   Plugin,
   Project,
   ProjectSession,
@@ -1012,6 +1016,32 @@ export const findCatalogModelOption = (
   const base = model.slice(0, -ONE_MILLION_CONTEXT_SUFFIX.length);
   return options.find((option) => option.value === base) ?? null;
 };
+
+type CoordinatorModelCatalog = Partial<Record<LLMProvider, ProviderModelsDefinition>>;
+const coordinators = /* @__PURE__ */ new Set<string>(BOT_COORDINATOR_PROVIDERS);
+
+/** Narrow a selected engine to the provider kinds supported by a Bot coordinator. */
+export function coordinatorOr(provider: LLMProvider, fallback: BotCoordinatorProvider): BotCoordinatorProvider {
+  return coordinators.has(provider) ? provider as BotCoordinatorProvider : fallback;
+}
+
+/** Local override, server model default, built-in default, then caller's translated placeholder. */
+export function coordinatorModelDisplay(catalog: CoordinatorModelCatalog, provider: BotCoordinatorProvider, model: string, placeholder: () => string) {
+  const entry = catalog[provider];
+  const effectiveId = model.trim() || entry?.DEFAULT || PROVIDER_FALLBACK_CATALOG[provider]?.defaultModel || '';
+  const option = findCatalogModelOption(entry?.OPTIONS ?? [], effectiveId);
+  return { effectiveId, option, label: option?.label || effectiveId || placeholder() };
+}
+
+/** Preserve explicit model effort only if the selected model advertises that choice. */
+export function selectCoordinatorModel(
+  catalog: CoordinatorModelCatalog, nextProvider: LLMProvider, model: string, fallback: BotCoordinatorProvider, currentEffort: string,
+) {
+  const provider = coordinatorOr(nextProvider, fallback);
+  const option = findCatalogModelOption(catalog[provider]?.OPTIONS ?? [], model);
+  const effort = option?.effort?.values?.some(({ value }) => value === currentEffort) ? currentEffort : '';
+  return { provider, model, effort };
+}
 
 // ---------------------------
 

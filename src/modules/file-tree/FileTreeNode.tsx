@@ -92,10 +92,32 @@ function TreeItemIcon({ item, isOpen, symlinkLabel, renderFileIcon }: TreeItemIc
 /** Rendered by FileTreeList for each file or directory row, including its context menu and inline rename input. */
 export default function FileTreeNode(props: FileTreeNodeProps) {
   const {
-    item, level, viewMode, expandedDirs, onItemClick, onRetryDirectory, renderFileIcon, formatFileSize,
-    formatRelativeTime, onRename, onDelete, onNewFile, onNewFolder, onCopyPath, onDownload,
-    onUpload, onRefresh, dropTarget, onItemDragOver, renamingItem, renameValue, setRenameValue,
-    handleConfirmRename, handleCancelRename, renameInputRef, operationLoading,
+    item,
+    level,
+    viewMode,
+    expandedDirs,
+    onItemClick,
+    onRetryDirectory,
+    renderFileIcon,
+    formatFileSize,
+    formatRelativeTime,
+    onRename,
+    onDelete,
+    onNewFile,
+    onNewFolder,
+    onCopyPath,
+    onDownload,
+    onUpload,
+    onRefresh,
+    dropTarget,
+    onItemDragOver,
+    renamingItem,
+    renameValue,
+    setRenameValue,
+    handleConfirmRename,
+    handleCancelRename,
+    renameInputRef,
+    operationLoading,
   } = props;
   const { t } = useTranslation();
   const symlinkLabel = t('fileTree.symlink', 'Symlink');
