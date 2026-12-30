@@ -1249,27 +1249,42 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
 
       const tokens = input.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
       const phrase = tokens.join(' ');
-      const candidates = input.type === 'file'
-        ? index.entries.filter((entry) => entry.type === 'file')
-        : index.entries;
-      // An empty query browses the index, which is already in path order.
-      const matches = tokens.length === 0
-        ? candidates
-        : candidates
-          .filter((entry) => tokens.every((token) => entry.lowerPath.includes(token)))
-          .map((entry) => ({ entry, rank: rankSearchEntry(entry, tokens, phrase) }))
-          .sort((left, right) => left.rank - right.rank
-            || left.entry.relativePath.length - right.entry.relativePath.length
-            || compareRelativePaths(left.entry.relativePath, right.entry.relativePath))
-          .map(({ entry }) => entry);
+      // The index is already in path order. Take the first limit+1 for a
+      // browser listing; for a query, each (rank, path length) bucket therefore
+      // already has its final tie order. Only the first limit items per bin can contribute.
+      const matches: SearchIndexEntry[] = [];
+      const buckets = Array.from({ length: 4 }, () => new Map<number, SearchIndexEntry[]>());
+      let matchCount = 0;
+      for (const entry of index.entries) {
+        if (input.type === 'file' && entry.type !== 'file') continue;
+        if (!tokens.every(token => entry.lowerPath.includes(token))) continue;
+        matchCount++;
+        if (!tokens.length) {
+          if (matches.length === input.limit) break;
+          matches.push(entry);
+        } else {
+          const bucket = buckets[rankSearchEntry(entry, tokens, phrase)]!;
+          const length = entry.relativePath.length;
+          const peers = bucket.get(length);
+          if (!peers) bucket.set(length, [entry]);
+          else if (peers.length < input.limit) peers.push(entry);
+        }
+      }
+      for (const bucket of buckets) {
+        if (matches.length === input.limit) break;
+        for (const length of [...bucket.keys()].sort((a, b) => a - b)) {
+          matches.push(...bucket.get(length)!.slice(0, input.limit - matches.length));
+          if (matches.length === input.limit) break;
+        }
+      }
 
-      const described = await Promise.all(matches.slice(0, input.limit).map(async (entry) => {
+      const described = await Promise.all(matches.map(async (entry) => {
         const node = await describeEntry(path.join(projectRoot, ...entry.relativePath.split('/')), entry.type);
         return node ? { ...node, relativePath: entry.relativePath } : null;
       }));
       return {
         results: described.filter((match): match is FileTreeSearchMatch => match !== null),
-        truncated: matches.length > input.limit,
+        truncated: matchCount > input.limit,
         indexIncomplete: index.incomplete,
       };
     },

@@ -8,7 +8,7 @@ import type {
   BotRow,
   BotStatus,
 } from '@/shared/types.js';
-import { normalizeProjectPath } from '@/shared/utils.js';
+import { AppError, normalizeProjectPath } from '@/shared/utils.js';
 
 const BOT_COLUMNS =
   'bot_id, project_path, slug, name, avatar, status, default_provider, default_model, default_effort, '
@@ -112,6 +112,13 @@ export const botsDb = {
     return normalizeBotRow(row ?? null);
   },
 
+  /** Looks up the Bot required by Bot/agenda actions without changing its workspace or visibility. */
+  requireById(botId: string): BotRow {
+    const row = this.getById(botId);
+    if (!row) throw new AppError(`Bot not found: ${botId}`, { code: 'BOT_NOT_FOUND', statusCode: 404 });
+    return row;
+  },
+
   getByProjectSlug(projectPath: string, slug: string): BotRow | null {
     const normalizedProjectPath = normalizeProjectPath(projectPath);
     const row = getConnection()
@@ -165,6 +172,24 @@ export const botsDb = {
       )
       .all() as BotRow[];
     return rows.map((row) => normalizeBotRow(row));
+  },
+
+  /** Adds counters for exactly the Bots selected by bots.service, in input order and in one SQLite snapshot. */
+  withActivitySummary<T extends { botId: string }>(bots: T[]) {
+    if (!bots.length) return [];
+    // The low-cardinality enabled/archive flags are common; prefer the owner-key index, not a full active-table scan per Bot.
+    const rows = getConnection().prepare(`
+      SELECT
+        (SELECT COUNT(*) FROM scheduled_jobs WHERE bot_id = ids.value) AS scheduledJobCount,
+        (SELECT COUNT(*) FROM scheduled_jobs WHERE bot_id = ids.value AND likely(enabled = 1)) AS enabledScheduledJobCount,
+        (SELECT COUNT(*) FROM sessions WHERE bot_id = ids.value AND likely(isArchived = 0)) AS activeSessionCount,
+        (SELECT session_id FROM sessions WHERE bot_id = ids.value AND likely(isArchived = 0)
+           ORDER BY datetime(COALESCE(updated_at, created_at)) DESC, rowid DESC LIMIT 1) AS latestSessionId
+      FROM json_each(?) AS ids ORDER BY ids.key
+    `).all(JSON.stringify(bots.map(bot => bot.botId))) as {
+      scheduledJobCount: number; enabledScheduledJobCount: number; activeSessionCount: number; latestSessionId: string | null;
+    }[];
+    return bots.map((bot, i) => ({ ...bot, ...rows[i]! }));
   },
 
   // The Bots MCP records a receipt without storing a second copy of the persona.

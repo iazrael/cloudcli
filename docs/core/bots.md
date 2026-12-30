@@ -48,6 +48,7 @@
 | `.bot/consolidation-cursors.json` | 按 `sessionId` 持久化的后台整理增量游标与重试检查点 |
 
 - `.bot/`（子目录工作区写入 `/<rel>/.bot/`）自动加入真实 Git 仓的 `.git/info/exclude`（兼容 linked worktree）。
+- Bot 列表与详情只对已选中的 Bot 汇总任务数、启用任务数、活跃会话数及最近会话 ID；一条 SQLite 读语句取得同一快照，不加载任务提示词或聊天记录。
 - 创建写盘失败自动回滚 `bots` 行；读取/列表按单 Bot 隔离文件系统异常并通过 `workspaceSyncError` 报告。
 - 工作台写操作遵循 DB-first：事务更新 `bots.working_state_json` 与 `bot_agenda_items` 后，再 best-effort 单向导出 `.bot/STATE.md`。
 

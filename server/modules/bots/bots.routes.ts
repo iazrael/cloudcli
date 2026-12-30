@@ -85,10 +85,7 @@ const workingStatePatchSchema = z.object({
   nextWakeupNote: z.string().optional(),
 }).strict();
 
-const createBotBodySchema = z.object({
-  projectPath: z.string().min(1),
-  slug: z.string().optional(),
-  name: z.string().min(1),
+const botConfigurationFields = {
   avatar: z.string().max(256).nullable().optional(),
   defaultProvider: z.string().min(1).max(64).optional(),
   defaultModel: z.string().max(200).nullable().optional(),
@@ -97,6 +94,13 @@ const createBotBodySchema = z.object({
   allowUnattendedElevation: z.boolean().optional(),
   soulPrompt: z.string().optional(),
   workingState: workingStatePatchSchema.optional(),
+};
+
+const createBotBodySchema = z.object({
+  projectPath: z.string().min(1),
+  slug: z.string().optional(),
+  name: z.string().min(1),
+  ...botConfigurationFields,
 }).strict();
 
 const updateBotBodySchema = z.object({
@@ -104,14 +108,7 @@ const updateBotBodySchema = z.object({
   legacyProposalSessionId: z.string().trim().min(1).max(512).optional(),
   slug: z.string().optional(),
   name: z.string().optional(),
-  avatar: z.string().max(256).nullable().optional(),
-  defaultProvider: z.string().min(1).max(64).optional(),
-  defaultModel: z.string().max(200).nullable().optional(),
-  defaultEffort: z.string().max(64).nullable().optional(),
-  permissionMode: z.string().min(1).max(64).optional(),
-  allowUnattendedElevation: z.boolean().optional(),
-  soulPrompt: z.string().optional(),
-  workingState: workingStatePatchSchema.optional(),
+  ...botConfigurationFields,
 }).strict();
 
 const openSessionBodySchema = z.object({
@@ -302,69 +299,65 @@ export function createBotsRouter(options: {
   const router = express.Router();
   const ownerId = (req: Request) => Number((req as Request & { user?: { id?: number } }).user?.id);
 
-  router.get('/:botId/agenda', asyncHandler(async (req: Request, res: Response) => {
+  // Most endpoints return one success envelope. Routes with a distinct or dynamic HTTP status stay explicit.
+  const json = (handle: (req: Request) => unknown) =>
+    asyncHandler(async (req, res) => res.json(createApiSuccessResponse(await handle(req))));
+
+  router.get('/:botId/agenda', json(req => {
     const botId = readRequiredParam(req.params.botId, 'botId');
     const markRead = parseBooleanQuery(req.query.markRead, 'markRead');
     const userId = ownerId(req);
-    const board = getBotAgendaBoard(botId, {
+    return getBotAgendaBoard(botId, {
       userId: Number.isSafeInteger(userId) && userId > 0 ? userId : null,
       markRead,
     });
-    res.json(createApiSuccessResponse(board));
   }));
 
-  router.put('/:botId/agenda/settings', asyncHandler(async (req: Request, res: Response) => {
+  router.put('/:botId/agenda/settings', json(req => {
     const userId = ownerId(req);
     if (!Number.isSafeInteger(userId) || userId <= 0) {
       throw new AppError('需要登录', { code: 'UNAUTHORIZED', statusCode: 401 });
     }
     const botId = readRequiredParam(req.params.botId, 'botId');
     const body = parseBody(botAgendaSettingsUpdateSchema, req.body);
-    const board = updateBotAgendaSettings(botId, userId, body);
-    res.json(createApiSuccessResponse(board));
+    return updateBotAgendaSettings(botId, userId, body);
   }));
 
-  router.get('/:botId/automation', asyncHandler(async (req: Request, res: Response) => {
+  router.get('/:botId/automation', json(req => {
     const botId = readRequiredParam(req.params.botId, 'botId');
     const userId = ownerId(req);
-    const settings = getBotAutomationSettings(botId, {
+    return { settings: getBotAutomationSettings(botId, {
       userId: Number.isSafeInteger(userId) && userId > 0 ? userId : null,
-    });
-    res.json(createApiSuccessResponse({ settings }));
+    }) };
   }));
 
-  router.put('/:botId/automation', asyncHandler(async (req: Request, res: Response) => {
+  router.put('/:botId/automation', json(req => {
     const userId = ownerId(req);
     if (!Number.isSafeInteger(userId) || userId <= 0) {
       throw new AppError('需要登录', { code: 'UNAUTHORIZED', statusCode: 401 });
     }
     const botId = readRequiredParam(req.params.botId, 'botId');
     const body = parseBody(botAutomationSettingsUpdateSchema, req.body);
-    const settings = updateBotAutomationSettings(botId, userId, body, Date.now(), { validated: true });
-    res.json(createApiSuccessResponse({ settings }));
+    return { settings: updateBotAutomationSettings(botId, userId, body, Date.now(), { validated: true }) };
   }));
 
-  router.get('/:botId/activity', asyncHandler(async (req: Request, res: Response) => {
+  router.get('/:botId/activity', json(req => {
     const botId = readRequiredParam(req.params.botId, 'botId');
     const types = parseEnumListQuery(req.query.type, req.query.types, VALID_ACTIVITY_TYPES, 'type');
     const limit = parseOptionalIntQuery(req.query.limit, 'limit', { min: 1, max: 100 });
     const offset = parseOptionalIntQuery(req.query.offset, 'offset', { min: 0, max: 10_000 });
-    const result = listBotActivities(botId, { types, limit, offset });
-    res.json(createApiSuccessResponse(result));
+    return listBotActivities(botId, { types, limit, offset });
   }));
 
-  router.get(
-    '/',
-    asyncHandler(async (req: Request, res: Response) => {
-      const rawProjectPath = readQueryString(req.query.projectPath).trim();
-      const includeArchived = parseBooleanQuery(req.query.includeArchived, 'includeArchived');
-      const bots = botsService.listBotsByProjectWithSummary(
-        rawProjectPath || undefined,
-        { includeArchived },
-      );
-      res.json(createApiSuccessResponse({ bots: withAgendaUnreadCounts(bots) }));
-    }),
-  );
+  router.get('/', json(req => {
+    const rawProjectPath = readQueryString(req.query.projectPath).trim();
+    const includeArchived = parseBooleanQuery(req.query.includeArchived, 'includeArchived');
+    const bots = botsService.listBotsByProjectWithSummary(
+      rawProjectPath || undefined,
+      { includeArchived },
+    );
+    return { bots: withAgendaUnreadCounts(bots) };
+  }));
 
   router.post(
     '/',
@@ -380,208 +373,136 @@ export function createBotsRouter(options: {
   );
 
   // Static `/settings/embedding*` routes MUST precede `/:botId`.
-  router.get(
-    '/settings/embedding',
-    asyncHandler(async (_req: Request, res: Response) => {
-      const settings = getBotEmbeddingSettingsView();
-      res.json(createApiSuccessResponse({ settings }));
-    }),
-  );
+  router.get('/settings/embedding', json(() =>
+    ({ settings: getBotEmbeddingSettingsView() })));
 
-  router.put(
-    '/settings/embedding',
-    asyncHandler(async (req: Request, res: Response) => {
-      const body = parseBody(updateEmbeddingSettingsBodySchema, req.body);
-      const settings = updateBotEmbeddingSettings(body);
-      res.json(createApiSuccessResponse({ settings }));
-    }),
-  );
+  router.put('/settings/embedding', json(req => {
+    const body = parseBody(updateEmbeddingSettingsBodySchema, req.body);
+    return { settings: updateBotEmbeddingSettings(body) };
+  }));
 
-  router.delete(
-    '/settings/embedding',
-    asyncHandler(async (_req: Request, res: Response) => {
-      const settings = resetBotEmbeddingSettings();
-      res.json(createApiSuccessResponse({ settings }));
-    }),
-  );
+  router.delete('/settings/embedding', json(() =>
+    ({ settings: resetBotEmbeddingSettings() })));
 
-  router.post(
-    '/settings/embedding/test',
-    asyncHandler(async (req: Request, res: Response) => {
-      const body = parseBody(testEmbeddingBodySchema, req.body);
-      const result = await testBotEmbeddingConnection(body);
-      res.json(createApiSuccessResponse({ result }));
-    }),
-  );
+  router.post('/settings/embedding/test', json(async req => {
+    const body = parseBody(testEmbeddingBodySchema, req.body);
+    return { result: await testBotEmbeddingConnection(body) };
+  }));
 
-  router.post(
-    '/settings/embedding/models',
-    asyncHandler(async (req: Request, res: Response) => {
-      const body = parseBody(fetchEmbeddingModelsBodySchema, req.body);
-      const result = await fetchBotEmbeddingModels(body);
-      res.json(createApiSuccessResponse(result));
-    }),
-  );
+  router.post('/settings/embedding/models', json(req => {
+    const body = parseBody(fetchEmbeddingModelsBodySchema, req.body);
+    return fetchBotEmbeddingModels(body);
+  }));
 
   // Static `/settings/consolidation` routes MUST precede `/:botId`.
-  router.get(
-    '/settings/consolidation',
-    asyncHandler(async (_req: Request, res: Response) => {
-      const settings = getBotConsolidationSettingsView();
-      res.json(createApiSuccessResponse({ settings }));
-    }),
-  );
+  router.get('/settings/consolidation', json(() =>
+    ({ settings: getBotConsolidationSettingsView() })));
 
-  router.put(
-    '/settings/consolidation',
-    asyncHandler(async (req: Request, res: Response) => {
-      assertProviderNotRetired(req.body?.provider);
-      const body = parseBody(updateConsolidationSettingsBodySchema, req.body);
-      const settings = updateBotConsolidationSettings({
-        mode: body.mode,
-        provider: (body.provider ?? null) as BotCoordinatorProvider | null,
-        model: body.model ?? null,
-        effort: body.effort ?? null,
-        ...(body.overrides ? { overrides: body.overrides } : {}),
-      });
-      res.json(createApiSuccessResponse({ settings }));
-    }),
-  );
+  router.put('/settings/consolidation', json(req => {
+    assertProviderNotRetired(req.body?.provider);
+    const body = parseBody(updateConsolidationSettingsBodySchema, req.body);
+    return { settings: updateBotConsolidationSettings({
+      mode: body.mode,
+      provider: (body.provider ?? null) as BotCoordinatorProvider | null,
+      model: body.model ?? null,
+      effort: body.effort ?? null,
+      ...(body.overrides ? { overrides: body.overrides } : {}),
+    }) };
+  }));
 
-  router.delete(
-    '/settings/consolidation',
-    asyncHandler(async (_req: Request, res: Response) => {
-      const settings = resetBotConsolidationSettings();
-      res.json(createApiSuccessResponse({ settings }));
-    }),
-  );
+  router.delete('/settings/consolidation', json(() =>
+    ({ settings: resetBotConsolidationSettings() })));
 
   // Static `/settings/external-memory*` routes MUST precede `/:botId`.
-  router.get(
-    '/settings/external-memory',
-    asyncHandler(async (_req: Request, res: Response) => {
-      const status = getBotExternalMemoryStatus();
-      res.json(createApiSuccessResponse({ status }));
-    }),
-  );
+  router.get('/settings/external-memory', json(() =>
+    ({ status: getBotExternalMemoryStatus() })));
 
-  router.post(
-    '/settings/external-memory/test',
-    asyncHandler(async (_req: Request, res: Response) => {
-      const result = await testBotExternalMemoryConnection();
-      res.json(createApiSuccessResponse({ result }));
-    }),
-  );
+  router.post('/settings/external-memory/test', json(async () =>
+    ({ result: await testBotExternalMemoryConnection() })));
 
   // Local-only usage telemetry; static route MUST precede `/:botId`.
-  router.get(
-    '/metrics',
-    asyncHandler(async (req: Request, res: Response) => {
-      const parsed = botMetricsQuerySchema.safeParse({
-        days: typeof req.query.days === 'string' ? req.query.days : undefined,
-        botId: typeof req.query.botId === 'string' && req.query.botId.trim()
-          ? req.query.botId.trim()
-          : undefined,
+  router.get('/metrics', json(req => {
+    const parsed = botMetricsQuerySchema.safeParse({
+      days: typeof req.query.days === 'string' ? req.query.days : undefined,
+      botId: typeof req.query.botId === 'string' && req.query.botId.trim()
+        ? req.query.botId.trim()
+        : undefined,
+    });
+    if (!parsed.success) {
+      throw new AppError('Invalid metrics query parameters. Expected days to be 7, 30, or 90.', {
+        code: 'VALIDATION_ERROR',
+        statusCode: 400,
       });
-      if (!parsed.success) {
-        throw new AppError('Invalid metrics query parameters. Expected days to be 7, 30, or 90.', {
-          code: 'VALIDATION_ERROR',
-          statusCode: 400,
-        });
+    }
+    const days = (parsed.data.days ? Number(parsed.data.days) : 30) as BotMetricsWindowDays;
+    let embedding = { enabled: false, model: null as string | null };
+    try {
+      const view = getBotEmbeddingSettingsView();
+      embedding = { enabled: Boolean(view.enabled), model: view.model.trim() || null };
+    } catch (error) {
+      console.warn('[BotsRoutes] Failed to read embedding settings for metrics:', error instanceof Error ? error.message : String(error));
+    }
+    let externalMemoryConfigured = false;
+    try {
+      externalMemoryConfigured = Boolean(getBotExternalMemoryStatus().qmd.configured);
+    } catch (error) {
+      console.warn('[BotsRoutes] Failed to read external memory status for metrics:', error instanceof Error ? error.message : String(error));
+    }
+    return { metrics: getBotMetrics({
+      days,
+      botId: parsed.data.botId,
+      embedding,
+      externalMemoryConfigured,
+    }) };
+  }));
+
+  router.get('/:botId', json(req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const [bot] = withAgendaUnreadCounts([botsService.getBotSummaryById(botId)]);
+    return { bot };
+  }));
+
+  router.put('/:botId', json(async req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const { legacyProposalSessionId, ...body } = parseBody(updateBotBodySchema, req.body);
+    if (legacyProposalSessionId) {
+      if (!body.proposalId || !body.soulPrompt) {
+        throw new AppError('Missing proposal ID or persona.', { code: 'VALIDATION_ERROR', statusCode: 400 });
       }
-      const days = (parsed.data.days ? Number(parsed.data.days) : 30) as BotMetricsWindowDays;
-      let embedding = { enabled: false, model: null as string | null };
-      try {
-        const view = getBotEmbeddingSettingsView();
-        embedding = { enabled: Boolean(view.enabled), model: view.model.trim() || null };
-      } catch (error) {
-        console.warn('[BotsRoutes] Failed to read embedding settings for metrics:', error instanceof Error ? error.message : String(error));
-      }
-      let externalMemoryConfigured = false;
-      try {
-        externalMemoryConfigured = Boolean(getBotExternalMemoryStatus().qmd.configured);
-      } catch (error) {
-        console.warn('[BotsRoutes] Failed to read external memory status for metrics:', error instanceof Error ? error.message : String(error));
-      }
-      const metrics = getBotMetrics({
-        days,
-        botId: parsed.data.botId,
-        embedding,
-        externalMemoryConfigured,
-      });
-      res.json(createApiSuccessResponse({ metrics }));
-    }),
-  );
+      await botsService.registerLegacyProposal(botId, legacyProposalSessionId, body.proposalId, body.soulPrompt);
+    }
+    botsService.updateBot(botId, {
+      ...body,
+      defaultProvider: body.defaultProvider as BotCoordinatorProvider | undefined,
+    });
+    return { bot: botsService.getBotSummaryById(botId) };
+  }));
 
-  router.get(
-    '/:botId',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const [bot] = withAgendaUnreadCounts([botsService.getBotSummaryById(botId)]);
-      res.json(createApiSuccessResponse({ bot }));
-    }),
-  );
+  router.patch('/:botId/working-state', json(req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const body = parseBody(workingStatePatchSchema, req.body);
+    botsService.patchWorkingState(botId, body);
+    return { bot: botsService.getBotSummaryById(botId) };
+  }));
 
-  router.put(
-    '/:botId',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const { legacyProposalSessionId, ...body } = parseBody(updateBotBodySchema, req.body);
-      if (legacyProposalSessionId) {
-        if (!body.proposalId || !body.soulPrompt) {
-          throw new AppError('Missing proposal ID or persona.', { code: 'VALIDATION_ERROR', statusCode: 400 });
-        }
-        await botsService.registerLegacyProposal(botId, legacyProposalSessionId, body.proposalId, body.soulPrompt);
-      }
-      botsService.updateBot(botId, {
-        ...body,
-        defaultProvider: body.defaultProvider as BotCoordinatorProvider | undefined,
-      });
-      const bot = botsService.getBotSummaryById(botId);
-      res.json(createApiSuccessResponse({ bot }));
-    }),
-  );
+  router.post('/:botId/resume', json(req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    botsService.resumeBot(botId);
+    return { bot: botsService.getBotSummaryById(botId) };
+  }));
 
-  router.patch(
-    '/:botId/working-state',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const body = parseBody(workingStatePatchSchema, req.body);
-      botsService.patchWorkingState(botId, body);
-      const bot = botsService.getBotSummaryById(botId);
-      res.json(createApiSuccessResponse({ bot }));
-    }),
-  );
+  router.post('/:botId/archive', json(async req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const { disabledJobCount } = await botsService.archiveBot(botId);
+    const bot = botsService.getBotSummaryById(botId);
+    return { bot, disabledJobCount };
+  }));
 
-  router.post(
-    '/:botId/resume',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      botsService.resumeBot(botId);
-      const bot = botsService.getBotSummaryById(botId);
-      res.json(createApiSuccessResponse({ bot }));
-    }),
-  );
-
-  router.post(
-    '/:botId/archive',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const { disabledJobCount } = await botsService.archiveBot(botId);
-      const bot = botsService.getBotSummaryById(botId);
-      res.json(createApiSuccessResponse({ bot, disabledJobCount }));
-    }),
-  );
-
-  router.delete(
-    '/:botId',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const cleanWorkspaceMeta = parseBooleanQuery(req.query.cleanWorkspaceMeta, 'cleanWorkspaceMeta');
-      const result = await botsService.deleteBot(botId, { cleanWorkspaceMeta }, memoryManager);
-      res.json(createApiSuccessResponse(result));
-    }),
-  );
+  router.delete('/:botId', json(req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const cleanWorkspaceMeta = parseBooleanQuery(req.query.cleanWorkspaceMeta, 'cleanWorkspaceMeta');
+    return botsService.deleteBot(botId, { cleanWorkspaceMeta }, memoryManager);
+  }));
 
   router.post(
     '/:botId/sessions',
@@ -593,177 +514,129 @@ export function createBotsRouter(options: {
     }),
   );
 
-  router.get(
-    '/:botId/memory',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const query = readQueryString(req.query.query).trim() || undefined;
-      const includeInvalidated = parseBooleanQuery(req.query.includeInvalidated, 'includeInvalidated');
-      const tiers = parseEnumListQuery(req.query.tier, req.query.tiers, VALID_TIERS, 'tier');
-      const categories = parseEnumListQuery(
-        req.query.category,
-        req.query.categories,
-        VALID_CATEGORIES,
-        'category',
-      );
-      const limit = parseOptionalIntQuery(req.query.limit, 'limit', { min: 1, max: 200 });
-      const offset = parseOptionalIntQuery(req.query.offset, 'offset', { min: 0, max: 1_000_000 });
+  router.get('/:botId/memory', json(req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const query = readQueryString(req.query.query).trim() || undefined;
+    const includeInvalidated = parseBooleanQuery(req.query.includeInvalidated, 'includeInvalidated');
+    const tiers = parseEnumListQuery(req.query.tier, req.query.tiers, VALID_TIERS, 'tier');
+    const categories = parseEnumListQuery(
+      req.query.category,
+      req.query.categories,
+      VALID_CATEGORIES,
+      'category',
+    );
+    const limit = parseOptionalIntQuery(req.query.limit, 'limit', { min: 1, max: 200 });
+    const offset = parseOptionalIntQuery(req.query.offset, 'offset', { min: 0, max: 1_000_000 });
 
-      const result = await botsService.listBotMemory(
-        botId,
-        {
-          query,
-          includeInvalidated,
-          tiers,
-          categories,
-          limit,
-          offset,
-        },
-        memoryManager,
-      );
-      res.json(createApiSuccessResponse(result));
-    }),
-  );
+    return botsService.listBotMemory(
+      botId,
+      {
+        query,
+        includeInvalidated,
+        tiers,
+        categories,
+        limit,
+        offset,
+      },
+      memoryManager,
+    );
+  }));
 
-  router.get(
-    '/:botId/memory/candidates',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const result = botsService.listBotMemoryCandidates(botId);
-      res.json(createApiSuccessResponse(result));
-    }),
-  );
+  router.get('/:botId/memory/candidates', json(req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    return botsService.listBotMemoryCandidates(botId);
+  }));
 
-  router.post(
-    '/:botId/memory/candidates/:candidateId/promote',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const candidateId = readRequiredParam(req.params.candidateId, 'candidateId');
-      const userId = (req as Request & { user?: { id?: number } }).user?.id;
-      const result = await botsService.promoteBotMemoryCandidate(
-        botId,
-        candidateId,
-        { principal: typeof userId === 'number' ? `user:${userId}` : 'user:unknown' },
-        memoryManager,
-      );
-      res.json(createApiSuccessResponse(result));
-    }),
-  );
+  router.post('/:botId/memory/candidates/:candidateId/promote', json(req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const candidateId = readRequiredParam(req.params.candidateId, 'candidateId');
+    const userId = (req as Request & { user?: { id?: number } }).user?.id;
+    return botsService.promoteBotMemoryCandidate(
+      botId,
+      candidateId,
+      { principal: typeof userId === 'number' ? `user:${userId}` : 'user:unknown' },
+      memoryManager,
+    );
+  }));
 
-  router.post(
-    '/:botId/memory/candidates/:candidateId/dismiss',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const candidateId = readRequiredParam(req.params.candidateId, 'candidateId');
-      const result = botsService.dismissBotMemoryCandidate(botId, candidateId);
-      res.json(createApiSuccessResponse(result));
-    }),
-  );
+  router.post('/:botId/memory/candidates/:candidateId/dismiss', json(req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const candidateId = readRequiredParam(req.params.candidateId, 'candidateId');
+    return botsService.dismissBotMemoryCandidate(botId, candidateId);
+  }));
 
-  router.post(
-    '/:botId/memory/rebuild',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const result = await botsService.rebuildBotMemoryIndex(botId, memoryManager);
-      res.json(createApiSuccessResponse(result));
-    }),
-  );
+  router.post('/:botId/memory/rebuild', json(req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    return botsService.rebuildBotMemoryIndex(botId, memoryManager);
+  }));
 
-  router.post(
-    '/:botId/memory/dream',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const result = await dreamService.runDream(botId, { trigger: 'manual' });
-      res.json(createApiSuccessResponse({ result }));
-    }),
-  );
+  router.post('/:botId/memory/dream', json(async req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    return { result: await dreamService.runDream(botId, { trigger: 'manual' }) };
+  }));
 
-  router.post(
-    '/:botId/memory/dream/proposal/apply',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const body = parseBody(dreamProposalActionBodySchema, req.body);
-      if (!dreamService.applyDreamProposal) {
-        throw new AppError('Dream proposal confirmation is unavailable.', {
-          code: 'BOT_DREAM_PROPOSAL_UNAVAILABLE',
-          statusCode: 501,
-        });
-      }
-      const result = await dreamService.applyDreamProposal(botId, body.proposalId);
-      res.json(createApiSuccessResponse({ result }));
-    }),
-  );
+  router.post('/:botId/memory/dream/proposal/apply', json(async req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const body = parseBody(dreamProposalActionBodySchema, req.body);
+    if (!dreamService.applyDreamProposal) {
+      throw new AppError('Dream proposal confirmation is unavailable.', {
+        code: 'BOT_DREAM_PROPOSAL_UNAVAILABLE',
+        statusCode: 501,
+      });
+    }
+    return { result: await dreamService.applyDreamProposal(botId, body.proposalId) };
+  }));
 
-  router.post(
-    '/:botId/memory/dream/proposal/dismiss',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const body = parseBody(dreamProposalActionBodySchema, req.body);
-      if (!dreamService.dismissDreamProposal) {
-        throw new AppError('Dream proposal dismissal is unavailable.', {
-          code: 'BOT_DREAM_PROPOSAL_UNAVAILABLE',
-          statusCode: 501,
-        });
-      }
-      const result = await dreamService.dismissDreamProposal(botId, body.proposalId);
-      res.json(createApiSuccessResponse(result));
-    }),
-  );
+  router.post('/:botId/memory/dream/proposal/dismiss', json(req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const body = parseBody(dreamProposalActionBodySchema, req.body);
+    if (!dreamService.dismissDreamProposal) {
+      throw new AppError('Dream proposal dismissal is unavailable.', {
+        code: 'BOT_DREAM_PROPOSAL_UNAVAILABLE',
+        statusCode: 501,
+      });
+    }
+    return dreamService.dismissDreamProposal(botId, body.proposalId);
+  }));
 
-  router.post(
-    '/:botId/memory/ops/:opId/undo',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const opId = readRequiredParam(req.params.opId, 'opId');
-      const body = parseBody(undoMemoryOpBodySchema, req.body);
-      const userId = (req as Request & { user?: { id?: number } }).user?.id;
-      const result = await botsService.undoBotMemoryOp(
-        botId,
-        opId,
-        {
-          undoOpId: body.undoOpId,
-          principal: typeof userId === 'number' ? `user:${userId}` : 'user:unknown',
-        },
-        memoryManager,
-      );
-      res.json(createApiSuccessResponse(result));
-    }),
-  );
+  router.post('/:botId/memory/ops/:opId/undo', json(req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const opId = readRequiredParam(req.params.opId, 'opId');
+    const body = parseBody(undoMemoryOpBodySchema, req.body);
+    const userId = (req as Request & { user?: { id?: number } }).user?.id;
+    return botsService.undoBotMemoryOp(
+      botId,
+      opId,
+      {
+        undoOpId: body.undoOpId,
+        principal: typeof userId === 'number' ? `user:${userId}` : 'user:unknown',
+      },
+      memoryManager,
+    );
+  }));
 
-  router.get(
-    '/:botId/knowledge',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const result = dreamService.listKnowledge(botId);
-      res.json(createApiSuccessResponse(result));
-    }),
-  );
+  router.get('/:botId/knowledge', json(req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    return dreamService.listKnowledge(botId);
+  }));
 
-  router.get(
-    '/:botId/knowledge/:slug',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const slug = readRequiredParam(req.params.slug, 'slug');
-      const note = dreamService.getKnowledgeNote(botId, slug);
-      res.json(createApiSuccessResponse({ note }));
-    }),
-  );
+  router.get('/:botId/knowledge/:slug', json(req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const slug = readRequiredParam(req.params.slug, 'slug');
+    return { note: dreamService.getKnowledgeNote(botId, slug) };
+  }));
 
-  router.post(
-    '/:botId/memory/:recordId/invalidate',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const recordId = readRequiredParam(req.params.recordId, 'recordId');
-      const body = parseBody(invalidateMemoryBodySchema, req.body);
-      const result = await botsService.invalidateBotMemory(
-        botId,
-        recordId,
-        { opId: body.opId },
-        memoryManager,
-      );
-      res.json(createApiSuccessResponse(result));
-    }),
-  );
+  router.post('/:botId/memory/:recordId/invalidate', json(req => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const recordId = readRequiredParam(req.params.recordId, 'recordId');
+    const body = parseBody(invalidateMemoryBodySchema, req.body);
+    return botsService.invalidateBotMemory(
+      botId,
+      recordId,
+      { opId: body.opId },
+      memoryManager,
+    );
+  }));
 
   return router;
 }

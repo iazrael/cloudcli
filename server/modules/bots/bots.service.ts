@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { botsDb, getConnection, projectsDb, scheduledJobsDb, sessionsDb } from '@/modules/database/index.js';
+import { botsDb, getConnection, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import type { ProjectDeleteLifecycleHook } from '@/modules/projects/index.js';
 import { providerCapabilitiesService, sessionsService } from '@/modules/providers/index.js';
@@ -359,6 +359,17 @@ function mapBotRow(row: BotRow): BotRecord {
   };
 }
 
+/** Only active Bots accept memory mutations; reading an archived workspace remains supported. */
+function requireWritableMemoryWorkspace(botId: string): BotRow {
+  const bot = botsDb.requireById(botId);
+  if (bot.status !== 'active') {
+    throw new AppError(`Bot "${bot.name}" is ${bot.status} and memory records are read-only.`, {
+      code: 'BOT_INACTIVE', statusCode: 409,
+    });
+  }
+  return bot;
+}
+
 function isUniqueConstraintError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return message.includes('UNIQUE constraint failed');
@@ -601,41 +612,15 @@ export const botsService = {
     const rows = trimmedPath
       ? botsDb.listByProjectPath(trimmedPath, options)
       : botsDb.listAll(options);
-    return rows.map((row) => {
-      const record = hydrateBotFromWorkspace(row);
-      const jobs = scheduledJobsDb.listByBotId(record.botId);
-      const sessions = sessionsDb.getSessionsByBotId(record.botId, { includeArchived: false });
-      return {
-        ...record,
-        scheduledJobCount: jobs.length,
-        enabledScheduledJobCount: jobs.filter((job) => job.enabled === 1).length,
-        activeSessionCount: sessions.length,
-        latestSessionId: sessions[0]?.session_id ?? null,
-      };
-    });
+    return botsDb.withActivitySummary(rows.map(row => hydrateBotFromWorkspace(row)));
   },
 
   /**
    * Loads one Bot with live scheduled-job and session counts, throwing 404 when absent.
    */
   getBotSummaryById(botId: string): BotListSummary {
-    const row = botsDb.getById(botId);
-    if (!row) {
-      throw new AppError(`Bot not found: ${botId}`, {
-        code: 'BOT_NOT_FOUND',
-        statusCode: 404,
-      });
-    }
-    const record = hydrateBotFromWorkspace(row);
-    const jobs = scheduledJobsDb.listByBotId(record.botId);
-    const sessions = sessionsDb.getSessionsByBotId(record.botId, { includeArchived: false });
-    return {
-      ...record,
-      scheduledJobCount: jobs.length,
-      enabledScheduledJobCount: jobs.filter((job) => job.enabled === 1).length,
-      activeSessionCount: sessions.length,
-      latestSessionId: sessions[0]?.session_id ?? null,
-    };
+    const row = botsDb.requireById(botId);
+    return botsDb.withActivitySummary([hydrateBotFromWorkspace(row)])[0]!;
   },
 
   /**
@@ -647,13 +632,7 @@ export const botsService = {
     botId: string,
     options: { reuseLatest?: boolean; initialMessage?: string } = {},
   ): Promise<OpenBotSessionResult> {
-    const row = botsDb.getById(botId);
-    if (!row) {
-      throw new AppError(`Bot not found: ${botId}`, {
-        code: 'BOT_NOT_FOUND',
-        statusCode: 404,
-      });
-    }
+    const row = botsDb.requireById(botId);
     const bot = mapBotRow(row);
     if (bot.status !== 'active') {
       throw new AppError(`Bot "${bot.name}" is ${bot.status} and cannot open new sessions.`, {
@@ -767,12 +746,7 @@ export const botsService = {
     offset: number;
     hasMore: boolean;
   }> {
-    if (!botsDb.getById(botId)) {
-      throw new AppError(`Bot not found: ${botId}`, {
-        code: 'BOT_NOT_FOUND',
-        statusCode: 404,
-      });
-    }
+    botsDb.requireById(botId);
     const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)));
     const offset = Math.max(0, Math.floor(options.offset ?? 0));
     const result = await memoryManager.listRecords(botId, {
@@ -802,19 +776,7 @@ export const botsService = {
     options: { opId?: string } = {},
     memoryManager: BotMemoryManager = botMemoryManager,
   ): Promise<{ opId: string; targetRecordId: string; deduplicated: boolean }> {
-    const existing = botsDb.getById(botId);
-    if (!existing) {
-      throw new AppError(`Bot not found: ${botId}`, {
-        code: 'BOT_NOT_FOUND',
-        statusCode: 404,
-      });
-    }
-    if (existing.status !== 'active') {
-      throw new AppError(`Bot "${existing.name}" is ${existing.status} and memory records are read-only.`, {
-        code: 'BOT_INACTIVE',
-        statusCode: 409,
-      });
-    }
+    requireWritableMemoryWorkspace(botId);
     const trimmedRecordId = targetRecordId.trim();
     if (!trimmedRecordId) {
       throw new AppError('recordId is required.', {
@@ -845,19 +807,7 @@ export const botsService = {
     options: { undoOpId?: string; principal?: string } = {},
     memoryManager: BotMemoryManager = botMemoryManager,
   ) {
-    const existing = botsDb.getById(botId);
-    if (!existing) {
-      throw new AppError(`Bot not found: ${botId}`, {
-        code: 'BOT_NOT_FOUND',
-        statusCode: 404,
-      });
-    }
-    if (existing.status !== 'active') {
-      throw new AppError(`Bot "${existing.name}" is ${existing.status} and memory records are read-only.`, {
-        code: 'BOT_INACTIVE',
-        statusCode: 409,
-      });
-    }
+    requireWritableMemoryWorkspace(botId);
     const result = await memoryManager.undoOp({
       botId,
       targetOpId,
@@ -873,13 +823,7 @@ export const botsService = {
    * (`GET /api/bots/:botId/memory/candidates`).
    */
   listBotMemoryCandidates(botId: string) {
-    const existing = botsDb.getById(botId);
-    if (!existing) {
-      throw new AppError(`Bot not found: ${botId}`, {
-        code: 'BOT_NOT_FOUND',
-        statusCode: 404,
-      });
-    }
+    const existing = botsDb.requireById(botId);
     return {
       candidates: listMemoryCandidates(existing.project_path),
     };
@@ -895,19 +839,7 @@ export const botsService = {
     options: { principal?: string } = {},
     memoryManager: BotMemoryManager = botMemoryManager,
   ) {
-    const existing = botsDb.getById(botId);
-    if (!existing) {
-      throw new AppError(`Bot not found: ${botId}`, {
-        code: 'BOT_NOT_FOUND',
-        statusCode: 404,
-      });
-    }
-    if (existing.status !== 'active') {
-      throw new AppError(`Bot "${existing.name}" is ${existing.status} and memory records are read-only.`, {
-        code: 'BOT_INACTIVE',
-        statusCode: 409,
-      });
-    }
+    const existing = requireWritableMemoryWorkspace(botId);
     const candidate = getMemoryCandidateById(existing.project_path, candidateId);
     if (!candidate) {
       throw new AppError(`Memory candidate not found: ${candidateId}`, {
@@ -1134,19 +1066,7 @@ export const botsService = {
    * (`POST /api/bots/:botId/memory/candidates/:candidateId/dismiss`).
    */
   dismissBotMemoryCandidate(botId: string, candidateId: string) {
-    const existing = botsDb.getById(botId);
-    if (!existing) {
-      throw new AppError(`Bot not found: ${botId}`, {
-        code: 'BOT_NOT_FOUND',
-        statusCode: 404,
-      });
-    }
-    if (existing.status !== 'active') {
-      throw new AppError(`Bot "${existing.name}" is ${existing.status} and memory records are read-only.`, {
-        code: 'BOT_INACTIVE',
-        statusCode: 409,
-      });
-    }
+    const existing = requireWritableMemoryWorkspace(botId);
     const removed = removeMemoryCandidates(existing.project_path, [candidateId]);
     if (removed === 0) {
       throw new AppError(`Memory candidate not found: ${candidateId}`, {
@@ -1166,12 +1086,7 @@ export const botsService = {
     botId: string,
     memoryManager: BotMemoryManager = botMemoryManager,
   ): Promise<{ indexedCount: number; appliedOffset: number; workspaceChunkCount?: number }> {
-    if (!botsDb.getById(botId)) {
-      throw new AppError(`Bot not found: ${botId}`, {
-        code: 'BOT_NOT_FOUND',
-        statusCode: 404,
-      });
-    }
+    botsDb.requireById(botId);
     return memoryManager.rebuildFromLedger(botId);
   },
 
@@ -1204,13 +1119,7 @@ export const botsService = {
   },
 
   updateBot(botId: string, patch: UpdateBotInput): BotRecord {
-    const existing = botsDb.getById(botId);
-    if (!existing) {
-      throw new AppError(`Bot not found: ${botId}`, {
-        code: 'BOT_NOT_FOUND',
-        statusCode: 404,
-      });
-    }
+    const existing = botsDb.requireById(botId);
     if (existing.status !== 'active') {
       throw new AppError(`Bot "${existing.name}" is ${existing.status} and configuration is read-only.`, {
         code: 'BOT_INACTIVE',
@@ -1386,13 +1295,7 @@ export const botsService = {
     patch: PatchBotWorkingStateInput,
     options: { expectedWorkingState?: BotWorkingState } = {},
   ): BotRecord {
-    const existing = botsDb.getById(botId);
-    if (!existing) {
-      throw new AppError(`Bot not found: ${botId}`, {
-        code: 'BOT_NOT_FOUND',
-        statusCode: 404,
-      });
-    }
+    const existing = botsDb.requireById(botId);
     if (existing.status !== 'active') {
       throw new AppError(`Bot "${existing.name}" is ${existing.status} and working state is read-only.`, {
         code: 'BOT_INACTIVE',
@@ -1511,13 +1414,7 @@ export const botsService = {
     workspaceMetaCleaned: boolean;
     workspaceMetaCleanupError: string | null;
   }> {
-    const existing = botsDb.getById(botId);
-    if (!existing) {
-      throw new AppError(`Bot not found: ${botId}`, {
-        code: 'BOT_NOT_FOUND',
-        statusCode: 404,
-      });
-    }
+    const existing = botsDb.requireById(botId);
     if (existing.status !== 'archived') {
       throw new AppError(`Bot "${existing.name}" must be archived before it can be permanently deleted.`, {
         code: 'BOT_NOT_ARCHIVED',
@@ -1600,13 +1497,7 @@ export const botsService = {
    * Previously disabled scheduled jobs remain disabled until explicitly re-enabled by the user.
    */
   resumeBot(botId: string): BotRecord {
-    const existing = botsDb.getById(botId);
-    if (!existing) {
-      throw new AppError(`Bot not found: ${botId}`, {
-        code: 'BOT_NOT_FOUND',
-        statusCode: 404,
-      });
-    }
+    const existing = botsDb.requireById(botId);
     const activeInProject = botsDb.getByProjectPath(existing.project_path, { includeArchived: false });
     if (activeInProject && activeInProject.bot_id !== botId) {
       throw new AppError(
