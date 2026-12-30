@@ -30,10 +30,13 @@ def run(source, candidate, output, http_harness=None):
     def git(*args):
         return cli('git', '-C', source, *args)
 
-    head = git('rev-parse', '--verify', '--end-of-options', candidate + '^{commit}')
-    if head == BASE:
-        raise ValueError('base and candidate must differ')
-    subprocess.run(['git', '-C', source, 'merge-base', '--is-ancestor', BASE, head], check=True)
+    def resolve(ref):
+        head = git('rev-parse', '--verify', '--end-of-options', ref + '^{commit}')
+        if head == BASE:
+            raise ValueError('base and candidate must differ')
+        subprocess.run(['git', '-C', source, 'merge-base', '--is-ancestor', BASE, head], check=True)
+        return head
+    head = None if candidate == '-' else resolve(candidate)
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     with TemporaryDirectory(prefix='cloudcli-package-pair-') as scratch:
@@ -53,9 +56,14 @@ def run(source, candidate, output, http_harness=None):
         def write(name, data):
             (output / name).write_text(json.dumps(data, indent=2) + '\n')
         write('pinned-policy.json', policy)
-        write('environment.json', {'base': BASE, 'candidate': head, 'node': cli('node', '--version'),
-                'npm': cli('npm', '--version'), 'platform': sys.platform})
-        for name, sha in [('base', BASE), ('candidate', head)]:
+        for name in ('base', 'candidate'):
+            if name == 'candidate' and head is None:
+                print('Baseline complete. Enter the candidate commit:', flush=True)
+                head = resolve(input().strip())
+            sha = BASE if name == 'base' else head
+            if name == 'candidate':
+                write('environment.json', {'base': BASE, 'candidate': head, 'node': cli('node', '--version'),
+                      'npm': cli('npm', '--version'), 'platform': sys.platform})
             repo = tmp / name
             subprocess.run(['git', 'clone', '--local', '--no-hardlinks', '--no-checkout', '-q', source, repo], check=True)
             subprocess.run(['git', '-C', repo, 'checkout', '--detach', '-q', sha], check=True)
@@ -84,7 +92,7 @@ def run(source, candidate, output, http_harness=None):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('repo', type=Path)
-    p.add_argument('candidate')
+    p.add_argument('candidate', help='commit or - to read it on stdin after the baseline finishes')
     p.add_argument('output', type=Path)
     p.add_argument('--http', action='store_true', help='also time a fixed set of authenticated UI API requests')
     a = p.parse_args()
