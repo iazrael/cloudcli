@@ -1,0 +1,55 @@
+{
+  "ref": "70b98159a0229a98d4c33e957ee0831ded67051f",
+  "scope_counts": {
+    "asset-or-config": 278,
+    "tooling": 48,
+    "business": 1035,
+    "test-generated-third-party": 725
+  },
+  "scc": {
+    "Count": 1035,
+    "Code": 235632,
+    "Lines": 296354,
+    "Comment": 37710,
+    "Blank": 23012,
+    "Complexity": 42664
+  },
+  "ast": {
+    "sloc": 229072,
+    "tokens": 1521837,
+    "functions": 16232,
+    "decisionSyntax": 39356
+  },
+  "jscpd": {
+    "exact": {
+      "clones": 334,
+      "duplicatedLines": 5024,
+      "duplicatedTokens": 25131,
+      "lines": 295940,
+      "newClones": 0,
+      "newDuplicatedLines": 0,
+      "percentage": 1.6976414138000946,
+      "percentageTokens": 1.607470442398176,
+      "sources": 980,
+      "tokens": 1563388
+    },
+    "renamed": {
+      "clones": 1950,
+      "duplicatedLines": 29188,
+      "duplicatedTokens": 139497,
+      "lines": 295940,
+      "newClones": 0,
+      "newDuplicatedLines": 0,
+      "percentage": 9.862810029059945,
+      "percentageTokens": 8.922737030091058,
+      "sources": 980,
+      "tokens": 1563388
+    }
+  },
+  "knip_reported_files": 240,
+  "graph": {
+    "fileCount": 1812,
+    "nodeCount": 37773,
+    "edgeCount": 130630
+  }
+}
