@@ -8,7 +8,7 @@ const initial = { enabled: true, allowWorktreePostCreate: false, globalConcurren
 vi.mock('@/shared/api', () => ({
   api: { executions: {
     settings: vi.fn(async () => Response.json(initial)),
-    capabilities: async () => Response.json({ providers: [] }),
+    capabilities: vi.fn(async () => Response.json({ providers: [] })),
     saveSettings: vi.fn(async patch => Response.json({ ...initial, ...patch })),
   } },
 }));
@@ -87,4 +87,54 @@ it('reports an unreadable settings error without changing the saved timeout', as
   fireEvent.change(select, { target: { value: '7200' } });
   expect(await screen.findByText('execution.saveError')).toBeTruthy();
   expect(select.value).toBe(String(initial.taskTimeoutSec));
+});
+
+it('shows only installed providers with graphical capacity progressbars and clamps to the global limit', async () => {
+  vi.mocked(api.executions.capabilities).mockResolvedValueOnce(Response.json({
+    providers: [
+      { provider: 'claude', installed: true, supportsTaskExecution: true, supportsCoordinator: true, maxConcurrency: null, active: 2, queued: 0 },
+      { provider: 'codex', installed: true, supportsTaskExecution: true, supportsCoordinator: true, maxConcurrency: 4, active: 4, queued: 2 },
+      { provider: 'opencode', installed: false, supportsTaskExecution: true, supportsCoordinator: true, maxConcurrency: null, active: 0, queued: 0 },
+    ],
+  }));
+  render(<ExecutionSettingsTab />);
+
+  const bars = await screen.findAllByRole('progressbar');
+  expect(bars).toHaveLength(2);
+  expect(bars[0].getAttribute('aria-valuenow')).toBe('2');
+  expect(bars[0].getAttribute('aria-valuemax')).toBe('6');
+  expect(bars[1].getAttribute('aria-valuenow')).toBe('4');
+  expect(bars[1].getAttribute('aria-valuemax')).toBe('4');
+
+  expect(screen.getByText('Claude')).toBeTruthy();
+  expect(screen.getByText('Codex')).toBeTruthy();
+  expect(screen.queryByText('OpenCode')).toBeNull();
+  expect(screen.queryByText('execution.roles')).toBeNull();
+  expect(screen.getByText('2/6')).toBeTruthy();
+  expect(screen.getByText('4/4')).toBeTruthy();
+});
+
+it('clamps provider bar max to global limit when global limit is lower and falls back to continuous bar above 12 slots', async () => {
+  vi.mocked(api.executions.settings).mockResolvedValueOnce(Response.json({ ...initial, globalConcurrencyLimit: 2 }));
+  vi.mocked(api.executions.capabilities).mockResolvedValueOnce(Response.json({
+    providers: [
+      { provider: 'codex', installed: true, supportsTaskExecution: true, supportsCoordinator: true, maxConcurrency: 4, active: 1, queued: 0 },
+    ],
+  }));
+  const { unmount } = render(<ExecutionSettingsTab />);
+  const clampedBar = await screen.findByRole('progressbar');
+  expect(clampedBar.getAttribute('aria-valuemax')).toBe('2');
+  expect(screen.getByText('1/2')).toBeTruthy();
+  unmount();
+
+  vi.mocked(api.executions.settings).mockResolvedValueOnce(Response.json({ ...initial, globalConcurrencyLimit: 16 }));
+  vi.mocked(api.executions.capabilities).mockResolvedValueOnce(Response.json({
+    providers: [
+      { provider: 'claude', installed: true, supportsTaskExecution: true, supportsCoordinator: true, maxConcurrency: null, active: 4, queued: 0 },
+    ],
+  }));
+  render(<ExecutionSettingsTab />);
+  const continuousBar = await screen.findByRole('progressbar');
+  expect(continuousBar.getAttribute('aria-valuemax')).toBe('16');
+  expect(screen.getByText('4/16')).toBeTruthy();
 });

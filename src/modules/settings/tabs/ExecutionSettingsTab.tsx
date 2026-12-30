@@ -1,3 +1,4 @@
+import { Clock } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -6,7 +7,13 @@ import SettingsRow from '@/modules/settings/SettingsRow';
 import SettingsSection from '@/modules/settings/SettingsSection';
 import SettingsToggle from '@/modules/settings/SettingsToggle';
 import { api } from '@/shared/api';
+import { getProviderDisplayName } from '@/shared/providerDisplay';
 import type { ExecutionSettings, ExecutionProviderCapability } from '@/shared/types';
+import LLMProviderLogo from '@/shared/ui/LLMProviderLogo';
+import { cn } from '@/shared/utils';
+
+// Above 12 slots, segmented pips become too narrow to read cleanly; switch to a continuous fill bar.
+const MAX_SEGMENTED_SLOTS = 12;
 
 /** Settings uses this tab for global worker controls. */
 export function ExecutionSettingsTab() {
@@ -86,6 +93,11 @@ export function ExecutionSettingsTab() {
       : t('execution.timeoutMinutes', { minutes });
     return seconds === 1800 ? t('execution.timeoutDefault', { label }) : label;
   };
+  const installedProviders = providers.filter(
+    item => item.installed && (item.supportsTaskExecution || item.supportsCoordinator),
+  );
+  const hasQueued = installedProviders.some(item => item.queued > 0);
+
   return (
     <div className="space-y-6 text-sm">
       <SettingsSection title={t('execution.settings')}>
@@ -94,14 +106,79 @@ export function ExecutionSettingsTab() {
             <SettingsToggle ariaLabel={t('execution.enable')} checked={settings.enabled} disabled={isSaving}
               onChange={enabled => void save({ enabled })} />
           </SettingsRow>
-          <div className="flex flex-wrap gap-2 p-4">
-            {providers.filter(item => item.supportsTaskExecution || item.supportsCoordinator).map(item => (
-              <span key={item.provider} className="rounded-full bg-muted px-3 py-1 text-xs">
-                {item.provider} · {item.supportsCoordinator ? t('execution.roles') : 'Worker'} · {' '}
-                {item.installed ? t('execution.slots', { active: item.active, max: item.maxConcurrency ?? settings.globalConcurrencyLimit, queued: item.queued }) : t('execution.missing')}
-              </span>
-            ))}
-          </div>
+          {installedProviders.length > 0 && (
+            <div className={cn('space-y-3 px-4 py-3.5 transition-opacity', !settings.enabled && 'opacity-50')}>
+              {installedProviders.map(item => {
+                const displayName = getProviderDisplayName(item.provider);
+                const max = Math.max(
+                  1,
+                  Math.min(item.maxConcurrency ?? settings.globalConcurrencyLimit, settings.globalConcurrencyLimit),
+                );
+                const active = Math.max(0, item.active);
+                const isFull = active >= max;
+                const fillClass = isFull ? 'bg-amber-500' : 'bg-primary';
+                const statusLabel = `${displayName} · ${t('execution.slots', { active, max, queued: item.queued })}`;
+
+                return (
+                  <div key={item.provider} className="flex items-center gap-3">
+                    <div className="flex w-28 shrink-0 items-center gap-2.5">
+                      <LLMProviderLogo provider={item.provider} className="h-4 w-4 shrink-0" />
+                      <span className="truncate text-sm font-medium text-foreground">{displayName}</span>
+                    </div>
+                    <div
+                      role="progressbar"
+                      aria-label={statusLabel}
+                      aria-valuenow={active}
+                      aria-valuemin={0}
+                      aria-valuemax={max}
+                      title={statusLabel}
+                      className="flex flex-1 items-center"
+                    >
+                      {max <= MAX_SEGMENTED_SLOTS ? (
+                        <div className="flex h-2 w-full items-center gap-1">
+                          {Array.from({ length: max }, (_, index) => (
+                            <span
+                              key={index}
+                              className={cn(
+                                'h-full flex-1 rounded-full transition-colors duration-200',
+                                index < active ? fillClass : 'bg-foreground/10',
+                              )}
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-foreground/10">
+                          <div
+                            className={cn('h-full rounded-full transition-[width] duration-200', fillClass)}
+                            style={{ width: `${Math.min(100, (active / max) * 100)}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                    <div
+                      className={cn(
+                        'flex shrink-0 items-center justify-end gap-1.5 text-xs tabular-nums',
+                        hasQueued ? 'w-20' : 'w-10',
+                      )}
+                    >
+                      <span className={active > 0 ? 'font-medium text-foreground' : 'text-muted-foreground'}>
+                        {active}/{max}
+                      </span>
+                      {item.queued > 0 && (
+                        <span
+                          className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+                          title={statusLabel}
+                        >
+                          <Clock className="h-3 w-3" aria-hidden="true" />
+                          {item.queued}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {notice && <p role="alert" className="p-3 text-destructive">{notice}</p>}
         </SettingsCard>
       </SettingsSection>
