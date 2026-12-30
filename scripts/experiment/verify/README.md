@@ -28,3 +28,23 @@ The script clones the target into disposable scratch, copies its actual compiled
 ## Baseline limitations
 
 Baseline source-suite client 355 files / 2729 tests passed. Local backend 3637 tests: 3621 passed, 11 failed, 5 skipped; failures concern native nested sandbox (`sandbox-exec: sandbox_apply: Operation not permitted`) and watcher/environment limitations. No test was removed or an assertion changed. Use clean same-platform CI evidence and report local environment restrictions. Real vendor ASR/TTS model operation, live IM provider authorization/delivery, Windows binaries, and physical iPhone are **not** verified here. UI headless Chrome is desktop/mobile viewport, not physical iOS.
+
+### Native recheck of the initial baseline's 11 failures
+
+Unchanged suites and exact same macOS Node 26.13.1 runtime, separate isolated HOME, `--test-concurrency=2`; run outside the parent tool's nested sandbox restriction (normal host capability to spawn an already-sandboxed worker). All 73 tests in the six suites passed, 0 skipped, 0 failed. The original log is still retained, not overwritten. Re-run `PATH=/path/to/node26/bin:$PATH sh scripts/experiment/verify/native-recheck.sh "$REPO" "$ARTIFACTS"` for both frozen and candidate in the same environment. No tests were filtered by name or loosened. This is specifically a comparative recheck, not a rewrite of the original full-suite count.
+
+| Existing failing test (original run) | Observed symptom |
+|---|---|
+| BotWorkspaceWatcher emits debounced change notifications on AGENTS.md/MEMORY.md edits, ignores read-only .bot/STATE.md, and auto-attaches when .bot appears later | 3000ms condition timeout |
+| BotWorkspaceWatcher closes its handles when watched directories are deleted and re-attaches once they return | 3000ms condition timeout |
+| P2: createBotsRuntime immediately watches newly created Bots before their first chat turn | 3000ms condition timeout |
+| P1 watcher integration: editing MEMORY.md on disk reconciles into ledger & backfills anchors without self-echo broadcast loops | 3000ms condition timeout |
+| Review hardening (P1-3): read-path recall racing ahead of watcher debounce never swallows bots_changed broadcast | 3000ms condition timeout |
+| recovery cancel kills surviving postCreate children before settling | postCreate grandchild not alive before recovery |
+| watcher ignores only excluded paths below its root | EMFILE, FSWatcher |
+| a detached Codex worker survives host exit and its result is recovered from disk | sandbox_apply: Operation not permitted, exit 71 |
+| real Codex command/exec writes a bounded result and task output without host credentials | sandbox_apply: Operation not permitted, exit 71 |
+| a stop request in the task directory terminates the command and records it as cancelled | sandbox_apply: Operation not permitted, exit 71 |
+| stdio MCP registers a real sandbox worker and returns its output through task status | sandbox_apply: Operation not permitted, exit 71 |
+
+Baseline artifact SHA256: full backend log `ae8cb5ab1483816d2da02b910610fd9acd93ebd08cf8a06f8681e8b4e6df4fca`; eleven exact failing test traces JSON `5257a1cf2e376bd1e26ace632d4c791b4d8792745ef402b1d22970a08c569dfd`; native recheck log `aba51f927bfe32fe8bc9085c958cd0956ffa67cb81abb7a231c70f292939bcb2`; full client log `08184de6799f92585810e4ccd692563b5330e3fd3315f086b9392038587e6f80`; public nonbrowser trace SHA256 (normalized JSON trace, not file digest) `85cdc4c5828918187a03fa8fded8cba4fcacf9aba75ca50a481dda7095cbbb96`; public real Chrome trace `cc22a72a72b810750f91201be64e546f750a0864bc4e9e147a1babeee2ac0f67`; mutation report file digest `2a98bbb673bb783062db96e6b0d340138370ee53e7f5ee3b0c147ab21c6a61e5`. Independent held-out inputs+outputs salted commitment `1fe12a17a7503a7741bbfda7b95542f5046f7bccbd52a6c7eb92c9a504733c2a` (revealed only after the final candidate is frozen).
