@@ -18,3 +18,5 @@ No change to registered capabilities, API schema, CLI launch, cache TTL, or mode
 | Missing PATH executable not installed | direct missing absolute executable, provider missing CLI tests and native path lookup suite; old 1ms Windows shim policy only belonged to removed factory |
 
 The new shared implementation's generation regression is covered by actual child version snapshots for same path before/after cache invalidation; old result must not be reused or write back. All tests are on synthetic fixture paths, no external model execution.
+
+For audit, `legacy-fixtures/cli-installation-probe.original.ts.txt` is the exact unmodified 70b98159 test source (not compiled or counted as production); the original test remains runnable in its pinned baseline checkout. Its unused library-specific API is not an active product acceptance requirement.
