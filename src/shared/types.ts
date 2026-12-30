@@ -1,3 +1,56 @@
+import type {
+  UndoBotMemoryOpResult,
+  TestBotExternalMemoryResult,
+  TestBotEmbeddingResult,
+  FetchBotEmbeddingModelsResult,
+} from '@shared/protocol/bot-contracts';
+export type {
+  UndoBotMemoryOpResult,
+  TestBotExternalMemoryResult,
+  TestBotEmbeddingResult,
+  FetchBotEmbeddingModelsResult,
+} from '@shared/protocol/bot-contracts';
+import type {
+  ProviderModelOption,
+  ProviderModelsDefinition,
+  ProviderAuthSubscriptionOverride,
+  ExecutionTaskState,
+} from '@shared/protocol/common-wire-contracts';
+export type {
+  ProviderModelOption,
+  ProviderModelsDefinition,
+  ProviderAuthSubscriptionOverride,
+  ExecutionTaskState,
+} from '@shared/protocol/common-wire-contracts';
+// Producer and consumer refer to the same Bot and IM wire contracts.
+import type {
+  ImConnectionModelMode, ImConnectionStatus, ImInboxQueueSnapshot, ImLatencySummary,
+  ImOpsBotSnapshot, ImOpsConnectionSnapshot, ImOutboxQueueSnapshot, ImPlatform,
+  ImRemotePermissionMode,
+} from '@shared/protocol/im-contracts';
+export type {
+  ImConnectionModelMode, ImConnectionStatus, ImConnectionTestResult, ImInboxQueueSnapshot,
+  ImLatencySummary, ImModuleHealthStatus, ImOpsBotSnapshot, ImOpsConnectionSnapshot,
+  ImOutboxQueueSnapshot, ImPlatform, ImRemotePermissionMode,
+} from '@shared/protocol/im-contracts';
+import type {
+  BotAgendaModelMode, BotBackgroundTaskKind, BotBackgroundTaskOverrideMode, BotConsolidationEngineMode,
+  BotDreamLastRunStats, BotDreamModelMode, BotDreamProposalRiskReason, BotKnowledgeNoteSummary,
+  BotMemoryCategory, BotMemorySourceType, BotMemoryTier, BotMemoryTrustLevel,
+  BotStatus, BotWorkingState,
+} from '@shared/protocol/bot-contracts';
+export type {
+  BotActivityEntry, BotActivityListResponse, BotActivityStatus, BotActivitySummary,
+  BotActivityType, BotActivityUsage, BotAgendaModelMode, BotAutomationSettingsView,
+  BotBackgroundTaskKind, BotBackgroundTaskOverride, BotBackgroundTaskOverrideMode, BotBackgroundTaskOverrides,
+  BotBoundScheduledJobSummary, BotConsolidationEngineMode, BotConsolidationSettingsView, BotDreamLastRunStats,
+  BotDreamModelMode, BotDreamProposalRiskReason, BotEmbeddingSettingsSource, BotEmbeddingSettingsView,
+  BotExternalMemoryStatusView, BotKnowledgeNoteDetail, BotKnowledgeNoteSummary, BotMemoryCandidateRecord,
+  BotMemoryCategory, BotMemorySourceType, BotMemoryTier, BotMemoryTrustLevel,
+  BotMetricsResponse, BotMetricsWindowDays, BotResolvedBackgroundEngine, BotStatus,
+  BotWorkingState,
+} from '@shared/protocol/bot-contracts';
+
 import type { TFunction } from 'i18next';
 import type { CSSProperties } from 'react';
 import type { NavigateFunction } from 'react-router-dom';
@@ -123,38 +176,6 @@ export type NormalizedMessage = Omit<WireNormalizedMessage, 'kind'> & {
    * this stamp from being dropped with the turns it replaces.
    */
   replacesAnchorId?: string;
-};
-
-
-/** One selectable model in a provider's model menu, including its optional reasoning-effort choices. */
-export type ProviderModelOption = {
-  value: string;
-  label: string;
-  group?: string;
-  description?: string;
-  recordId?: number;
-  isCustom?: boolean;
-  effort?: {
-    default?: string;
-    values: {
-      value: string;
-      description?: string;
-    }[];
-  };
-};
-
-/**
- * The full model catalog for one provider: every option plus the value used when the user has not chosen one.
- * `EFFORT_LEVELS` lists, weakest first, the reasoning-effort levels a custom model may declare in the model
- * library; the server derives it from the provider, not from the options, and it is empty without effort support.
- * `CUSTOM_MODELS_ONLY` is the user's "use only my models" flag: while it is on and a custom model exists, the
- * server lists only custom models and the first is `DEFAULT`. Older servers omit it, which means off.
- */
-export type ProviderModelsDefinition = {
-  OPTIONS: ProviderModelOption[];
-  DEFAULT: string;
-  EFFORT_LEVELS?: string[];
-  CUSTOM_MODELS_ONLY?: boolean;
 };
 
 /**
@@ -392,7 +413,6 @@ export type Project = {
   [key: string]: unknown;
 }
 
-
 // ---------------------------
 
 //----------------- SELF-UPDATE ------------
@@ -554,8 +574,6 @@ export type SessionActivitySnapshot = {
 
 //----------------- REALTIME TRANSPORT ------------
 
-
-
 // ---------------------------
 
 //----------------- SHARED UI PRIMITIVES ------------
@@ -566,7 +584,6 @@ export type QueueItemStatus = 'completed' | 'in_progress' | 'pending' | 'failed'
 // ---------------------------
 
 //----------------- AUTH ------------
-
 
 // ---------------------------
 
@@ -628,9 +645,6 @@ export type ChatImage = {
   /** Inline data URL (Claude history stores image attachments as base64). */
   data?: string;
 } & ChatAttachment;
-
-
-
 
 /** One rendered entry in a chat transcript — a user turn, an assistant turn (plain text, tool call, thinking, interactive prompt, task notification, compaction summary, streaming segment) or an error row — and the shape the chat message list and message components consume. `isToolUse`/`isThinking`/… flags distinguish the assistant sub-shapes; `type` only carries user/assistant/error. */
 export type ChatMessageType = 'user' | 'assistant' | 'error';
@@ -846,9 +860,6 @@ export type QuestionOption = {
 // ---------------------------
 
 //----------------- CHAT SESSION STORE ------------
-
-
-
 
 // ---------------------------
 
@@ -1134,7 +1145,6 @@ export type AsrModelStatus = {
 /** A concrete authorized chat target for a local ASR turn. */
 export type VoiceTurnTarget = { sessionId: string; options: Record<string, unknown>; attachmentIds?: string[] };
 
-
 /** Immutable snapshot of the app-level text-to-speech player for one utterance — its play state plus any error message — read by components so read-aloud state survives re-renders and chat switches. */
 export type VoiceSnapshot = { state: VoicePlayState; error: string | null };
 
@@ -1315,7 +1325,6 @@ export type FileTreeImageSelection = {
   projectId: string;
 };
 
-
 /** Whether a file tree entry is a file or a directory; use it instead of repeating the string union wherever `FileTreeNode`-shaped data is handled. */
 type FileTreeItemType = 'file' | 'directory';
 
@@ -1331,7 +1340,6 @@ type FileDiffInfo = {
 
 /** Callback the git panel calls to open a file in the code editor, optionally focused on one edit. */
 export type FileOpenHandler = (filePath: string, diffInfo?: FileDiffInfo) => void;
-
 
 /** Which tab the git panel is showing (changes, compare, history, branches or worktrees), driving both the tab bar and which data its controller loads. */
 export type GitPanelView = 'changes' | 'compare' | 'history' | 'branches' | 'worktrees';
@@ -1494,8 +1502,6 @@ export type CommitGraphRow = {
 /** The LLM provider whose MCP server configuration is being read or written; use it to key provider-specific MCP capabilities such as supported scopes and transports. */
 export type McpProvider = ActiveLLMProvider;
 
-
-
 /** A plain string-to-string map used for the MCP environment variables and HTTP headers that are edited as `KEY=value` lines and sent as objects. */
 export type KeyValueMap = Record<string, string>;
 
@@ -1646,13 +1652,6 @@ export type ProjectWorkspaceShellProps = RealtimeProps & {
 // ---------------------------
 
 //----------------- PROVIDER AUTHENTICATION ------------
-
-/** Reported by the server when an ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN is taking precedence over a still-valid `claude /login` subscription, so every request is billed pay-as-you-go to the key; says which variable won, where it was found (the fix differs: restart after unsetting a process env var, or edit the `env` block of ~/.claude/settings.json) and the bypassed account's email when the credentials file records one. Rendered as a warning by the settings account view. */
-export type ProviderAuthSubscriptionOverride = {
-  variable: 'ANTHROPIC_API_KEY' | 'ANTHROPIC_AUTH_TOKEN';
-  source: 'process_env' | 'settings_file';
-  subscriptionEmail: string | null;
-};
 
 /** Sign-in state of one LLM provider CLI - whether it is authenticated, the account email and method, plus in-flight loading and error state - polled by the provider-auth module and rendered by the settings and onboarding account views. `subscriptionOverride` is only present when an API key is bypassing a valid subscription login. */
 export type ProviderAuthStatus = {
@@ -2171,7 +2170,6 @@ export type ProviderSkillCreateEntryPayload = {
   }>;
 };
 
-
 // ─── Fork additions consolidated from src/types/app, chat/types, settings/types ───
 /** The four permission modes every plan-and-edit engine accepts: prompt for everything (default), auto-approve edits, read-only plan agent, or skip every check. Each provider alias below names the engine whose setting stores it. */
 export type SessionScopedPermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypassPermissions';
@@ -2344,17 +2342,6 @@ export type BrowserUseSession = {
 
 //----------------- EXECUTION ORCHESTRATION ------------
 
-/** Lifecycle state of a unified execution task. */
-export type ExecutionTaskState =
-  | 'queued'
-  | 'preparing'
-  | 'running'
-  | 'waiting_approval'
-  | 'succeeded'
-  | 'failed'
-  | 'cancelled'
-  | 'interrupted';
-
 /** Objective Git and reply summary captured when a task settles. */
 export type ExecutionTaskSummary = {
   headCommitSha: string | null;
@@ -2439,16 +2426,6 @@ export type ExecutionSettings = {
 // ---------------------------
 
 //----------------- MULTI-INSTANCE BOTS ------------
-
-/** Lifecycle state of a project-scoped Bot (`active` or read-only `archived`). */
-export type BotStatus = 'active' | 'archived';
-
-/** Structured L1 working state (strictly capped at 2048 UTF-8 bytes serialized JSON). */
-export type BotWorkingState = {
-  activeGoals: string[];
-  blockers: string[];
-  nextWakeupNote: string;
-};
 
 /** Lifecycle status of an item on a Bot's single-source-of-truth workbench agenda. */
 export type BotAgendaStatus = 'waiting_user' | 'active' | 'completed' | 'dropped';
@@ -2535,26 +2512,6 @@ export type BotSummary = {
   latestSessionId: string | null;
 };
 
-/** Memory retention tier in a Bot's append-only ledger (`L2` episodic vs `L3` semantic). */
-export type BotMemoryTier = 'episodic' | 'semantic';
-
-/** Structured category tagging each memory ledger entry. */
-export type BotMemoryCategory = 'observation' | 'experience' | 'decision' | 'preference';
-
-/** Origin channel recorded for each Bot memory ledger event. */
-export type BotMemorySourceType =
-  | 'user_direct'
-  | 'mcp_agent'
-  | 'auto_consolidator'
-  | 'dream'
-  | 'workspace_edit'
-  | 'agenda_resolution'
-  | 'candidate_promotion'
-  | 'undo';
-
-/** Trust classification attached to a Bot memory record. */
-export type BotMemoryTrustLevel = 'verified' | 'inferred' | 'untrusted_fallback';
-
 /** One inspectable memory record returned by `GET /api/bots/:botId/memory`. */
 export type BotMemoryInspectRecord = {
   recordId: string;
@@ -2577,33 +2534,6 @@ export type BotMemoryInspectRecord = {
   recallCount?: number;
   /** Timestamp (ms) when this ledger record was last returned by recall. */
   lastRecalledAtMs?: number;
-};
-
-/** One staged memory candidate awaiting cross-session rehearsal, dreaming review, or user promotion. */
-export type BotMemoryCandidateRecord = {
-  id: string;
-  content: string;
-  category: BotMemoryCategory;
-  importance: 1 | 2 | 3 | 4 | 5;
-  tags: string[];
-  sourceType: BotMemorySourceType;
-  sourceSessionId?: string;
-  sessionIds: string[];
-  evidenceNote?: string;
-  seenCount: number;
-  firstSeenAtMs: number;
-  lastSeenAtMs: number;
-  expiresAtMs: number;
-};
-
-/** Result payload returned by `POST /api/bots/:botId/memory/ops/:opId/undo`. */
-export type UndoBotMemoryOpResult = {
-  undoOpId: string;
-  targetOpId: string;
-  action: 'invalidated_upsert' | 'reverted_supersede' | 'restored_invalidated';
-  restoredRecordId?: string;
-  invalidatedRecordId?: string;
-  deduplicated: boolean;
 };
 
 /** Paginated memory response returned by `GET /api/bots/:botId/memory`. */
@@ -2660,59 +2590,6 @@ export type UpdateBotPayload = {
 /** Request body for `PATCH /api/bots/:botId/working-state`. */
 export type BotPatchWorkingStatePayload = Partial<BotWorkingState>;
 
-/** Origin of the active Bot memory embedding configuration (`ui`, `disabled`, `env`, or `none`). */
-export type BotEmbeddingSettingsSource = 'ui' | 'disabled' | 'env' | 'none';
-
-/** Redacted view of Bot memory embedding settings returned by `/api/bots/settings/embedding`. */
-export type BotEmbeddingSettingsView = {
-  enabled: boolean;
-  endpointUrl: string;
-  model: string;
-  timeoutMs: number;
-  minVectorCosine: number;
-  hasApiKey: boolean;
-  apiKeyPreview: string;
-  source: BotEmbeddingSettingsSource;
-  envConfigured: boolean;
-};
-
-/** Mode selecting whether background Bot tasks follow each Bot or use a fixed global engine. */
-export type BotConsolidationEngineMode = 'bot_default' | 'custom';
-
-/** Distinct background LLM task kinds configurable under global Bot background settings. */
-export type BotBackgroundTaskKind = 'consolidation' | 'dream' | 'agenda_check' | 'title_generation';
-
-/** Mode selecting whether one global background task inherits the default, follows each Bot, or uses a custom engine. */
-export type BotBackgroundTaskOverrideMode = 'follow_default' | 'bot_default' | 'custom';
-
-/** Global per-task background engine override returned by `/api/bots/settings/consolidation`. */
-export type BotBackgroundTaskOverride = {
-  mode: BotBackgroundTaskOverrideMode;
-  provider: BotCoordinatorProvider | null;
-  model: string | null;
-  effort: string | null;
-};
-
-/** Map of global per-task overrides for all Bot background LLM task kinds. */
-export type BotBackgroundTaskOverrides = Record<BotBackgroundTaskKind, BotBackgroundTaskOverride>;
-
-/** Resolved effective engine/model/effort for a Bot background task, plus which tier produced it. */
-export type BotResolvedBackgroundEngine = {
-  provider: BotCoordinatorProvider;
-  model: string | null;
-  effort: string | null;
-  source: 'bot_custom' | 'global_override' | 'global_default' | 'bot_default';
-};
-
-/** Global Bot background engine settings returned by `/api/bots/settings/consolidation`. */
-export type BotConsolidationSettingsView = {
-  mode: BotConsolidationEngineMode;
-  provider: BotCoordinatorProvider | null;
-  model: string | null;
-  effort: string | null;
-  overrides: BotBackgroundTaskOverrides;
-};
-
 /** Payload accepted by `PUT /api/bots/settings/consolidation`. */
 export type UpdateBotConsolidationSettingsPayload = {
   mode: BotConsolidationEngineMode;
@@ -2728,50 +2605,6 @@ export type UpdateBotConsolidationSettingsPayload = {
 };
 
 //----------------- BOT MEMORY DREAMING, AUTOMATION & ACTIVITY ------------
-
-/** Per-Bot dreaming model selection mode. */
-export type BotDreamModelMode = 'follow_consolidation' | 'bot_default' | 'custom';
-
-/** Per-Bot autonomous workbench check model selection mode. */
-export type BotAgendaModelMode = 'follow_global' | 'bot_default' | 'custom';
-
-/** Lightweight summary of a scheduled job bound to a Bot. */
-export type BotBoundScheduledJobSummary = {
-  id: string;
-  name: string;
-  cronExpression: string;
-  timezone: string;
-  enabled: boolean;
-  lastRunAt: string | null;
-  lastStatus: string | null;
-};
-
-/** Unified per-Bot automation & dreaming settings returned by `/api/bots/:botId/automation`. */
-export type BotAutomationSettingsView = {
-  botId: string;
-  schedulerEnabled: boolean;
-  agendaEnabled: boolean;
-  timezone: string;
-  quietStart: string;
-  quietEnd: string;
-  maxDailyChecks: number;
-  dailyRuns: number;
-  lastCheckAt: number | null;
-  agendaModelMode: BotAgendaModelMode;
-  agendaProvider: BotCoordinatorProvider | null;
-  agendaModel: string | null;
-  agendaEffort: string | null;
-  resolvedAgendaEngine: BotResolvedBackgroundEngine;
-  dreamEnabled: boolean;
-  dreamWindowStart: string;
-  dreamWindowEnd: string;
-  dreamModelMode: BotDreamModelMode;
-  dreamProvider: BotCoordinatorProvider | null;
-  dreamModel: string | null;
-  dreamEffort: string | null;
-  resolvedDreamEngine: BotResolvedBackgroundEngine;
-  boundJobs: BotBoundScheduledJobSummary[];
-};
 
 /** Payload accepted by `PUT /api/bots/:botId/automation`. */
 export type UpdateBotAutomationSettingsPayload = {
@@ -2792,114 +2625,6 @@ export type UpdateBotAutomationSettingsPayload = {
   dreamModel?: string | null;
   dreamEffort?: string | null;
 };
-
-/** Category of one Bot background activity entry. */
-export type BotActivityType =
-  | 'dream'
-  | 'consolidation'
-  | 'agenda_check'
-  | 'title_generation'
-  | 'archive'
-  | 'scheduled_job';
-
-/** Outcome status of one Bot background activity entry. */
-export type BotActivityStatus = 'running' | 'completed' | 'skipped' | 'preempted' | 'failed';
-
-/** Token and cost usage reported for one background Bot activity entry. */
-export type BotActivityUsage = {
-  inputTokens?: number | null;
-  outputTokens?: number | null;
-  cacheReadTokens?: number | null;
-  totalTokens?: number | null;
-  costUsd?: number | null;
-};
-
-/** 7-day rolling usage rollup returned by `GET /api/bots/:botId/activity`. */
-export type BotActivitySummary = {
-  windowDays: number;
-  totalRuns: number;
-  totalTokens: number;
-  totalCostUsd: number;
-  byType: Partial<Record<BotActivityType, { runs: number; totalTokens: number; costUsd: number }>>;
-};
-
-/** Single timeline entry returned by `GET /api/bots/:botId/activity`. */
-export type BotActivityEntry = {
-  id: string;
-  botId: string;
-  type: BotActivityType;
-  status: BotActivityStatus;
-  trigger: string;
-  atMs: number;
-  durationMs?: number | null;
-  provider?: string | null;
-  model?: string | null;
-  summary: string;
-  sessionId?: string | null;
-  error?: string | null;
-  usage?: BotActivityUsage | null;
-  details?: Record<string, unknown> | null;
-};
-
-/** Paginated response payload returned by `GET /api/bots/:botId/activity`. */
-export type BotActivityListResponse = {
-  entries: BotActivityEntry[];
-  total: number;
-  hasMore: boolean;
-  summary: BotActivitySummary;
-};
-
-/** Secret-masked read-only view of the QMD provider (`/api/bots/settings/external-memory`). */
-export type BotExternalMemoryStatusView = {
-  qmd: {
-    configured: boolean;
-    url: string | null;
-    collections: string[];
-    searchMode: 'lex' | 'hybrid' | 'deep';
-    timeoutMs: number;
-    hasApiKey: boolean;
-  };
-};
-
-/** Connectivity probe result returned by `POST /api/bots/settings/external-memory/test`. */
-export type TestBotExternalMemoryResult = {
-  ok: boolean;
-  provider: 'qmd' | 'none';
-  latencyMs: number;
-  hitsCount?: number;
-  error?: string;
-};
-
-/** Metadata summary of one topic knowledge note under `.bot/knowledge/<slug>.md`. */
-export type BotKnowledgeNoteSummary = {
-  slug: string;
-  relPath: string;
-  title: string;
-  sizeBytes: number;
-  updatedAtMs: number;
-};
-
-/** Full topic knowledge note payload returned by `GET /api/bots/:botId/knowledge/:slug`. */
-export type BotKnowledgeNoteDetail = BotKnowledgeNoteSummary & {
-  content: string;
-};
-
-/** Mutation counts recorded by a completed Bot memory dreaming run. */
-export type BotDreamLastRunStats = {
-  coreUpserted: number;
-  coreRetired: number;
-  knowledgeUpserted: number;
-  knowledgeDeleted: number;
-  episodesCleaned: number;
-  candidatesPromoted?: number;
-  candidatesDismissed?: number;
-};
-
-/** Risk reason code explaining why a dreaming plan requires manual confirmation. */
-export type BotDreamProposalRiskReason =
-  | 'delete_knowledge_notes'
-  | 'high_core_churn'
-  | 'bulk_episode_cleanup';
 
 /** Pending high-risk dreaming proposal summary shown in `BotMemoryPanel`. */
 export type BotDreamProposalSummary = {
@@ -2974,15 +2699,6 @@ export type TestBotEmbeddingPayload = {
   timeoutMs?: number;
 };
 
-/** Connectivity probe result returned by `POST /api/bots/settings/embedding/test`. */
-export type TestBotEmbeddingResult = {
-  ok: boolean;
-  latencyMs: number;
-  model: string;
-  dimensions?: number;
-  error?: string;
-};
-
 /** Payload accepted by `POST /api/bots/settings/embedding/models`. */
 export type FetchBotEmbeddingModelsPayload = {
   endpointUrl: string;
@@ -2991,26 +2707,9 @@ export type FetchBotEmbeddingModelsPayload = {
   timeoutMs?: number;
 };
 
-/** Result returned by `POST /api/bots/settings/embedding/models`. */
-export type FetchBotEmbeddingModelsResult = {
-  models: string[];
-  modelsUrl: string;
-};
-
 // ---------------------------
 
 //----------------- IM CHANNELS ----------------
-/** Supported IM platform identifier for Bot IM channel connections. */
-export type ImPlatform = 'slack' | 'weixin';
-
-/** Live connection status of a configured Bot IM channel. */
-export type ImConnectionStatus = 'unconfigured' | 'disconnected' | 'connecting' | 'connected' | 'error' | 'disabled';
-
-/** Remote permission ceiling allowed for IM-triggered Bot turns. */
-export type ImRemotePermissionMode = 'default' | 'acceptEdits';
-
-/** Model selection mode for an individual IM channel connection. */
-export type ImConnectionModelMode = 'bot_default' | 'custom';
 
 /** Safe public summary of a Bot IM connection returned by `/api/im-channels`. */
 export type ImConnectionSummary = {
@@ -3068,25 +2767,6 @@ export type ImConversationRecord = {
   status: 'active' | 'invalidated' | 'needs_reconciliation';
   createdAt: string;
   updatedAt: string;
-};
-
-/** Result of testing a Slack IM connection (`auth.test`). */
-export type ImConnectionTestResult = {
-  ok: boolean;
-  platform: ImPlatform;
-  workspaceId?: string;
-  teamName?: string;
-  botUserId?: string;
-  botId?: string;
-  appId?: string;
-  error?: string;
-};
-
-/** Overall health and auto-connect state of the isolated IM channels subsystem. */
-export type ImModuleHealthStatus = {
-  status: 'ready' | 'disabled_error' | 'disabled_by_env';
-  reason?: string;
-  autoConnectEnabled: boolean;
 };
 
 /** Admin-reviewable `im_inbox` item requiring manual reconciliation after a mid-run restart. */
@@ -3182,113 +2862,6 @@ export type VoiceDiagnosticEvent = {
 // ---------------------------
 //----------------- BOT TELEMETRY & IM OPS METRICS ------------
 
-/** Supported window sizes (in days) for local Bot usage telemetry (`GET /api/bots/metrics`). */
-export type BotMetricsWindowDays = 7 | 30 | 90;
-
-/** Local-only Bot feature usage telemetry snapshot (numeric counters, rates, durations only). */
-export type BotMetricsResponse = {
-  windowDays: BotMetricsWindowDays;
-  retentionDays: 90;
-  generatedAt: string;
-  storageScope: 'local_only';
-  adoption: {
-    activeBots: number;
-    dreamEnabledBots: number;
-    dreamEnabledRate: number;
-    agendaEnabledBots: number;
-    agendaEnabledRate: number;
-  };
-  dream: {
-    triggers: { scheduled: number; manual: number };
-    outcomes: {
-      completed: number;
-      skipped: number;
-      proposalCreated: number;
-      proposalApplied: number;
-      proposalDismissed: number;
-      safetyBlocked: number;
-      failed: number;
-      preempted: number;
-    };
-  };
-  agenda: {
-    items: { created: number; completed: number; dropped: number };
-    checks: {
-      runs: number;
-      findingWaitingUser: number;
-      findingCompleted: number;
-      silentDefer: number;
-      error: number;
-      preempted: number;
-      effectiveFindingRate: number | null;
-      silentDeferRate: number | null;
-    };
-  };
-  memory: {
-    recall: {
-      warm: { total: number; hit: number; timeout: number; error: number; hitRate: number | null; timeoutRate: number | null };
-      auto: { total: number; hit: number; timeout: number; error: number; hitRate: number | null; timeoutRate: number | null };
-      mcp: { total: number; hit: number; hitRate: number | null };
-    };
-    mcpTools: { recall: number; read: number; readFound: number; retain: number; invalidate: number };
-    writes: { autoConsolidator: number; mcpAgent: number; dream: number };
-    undo: {
-      total: number;
-      bySource: { autoConsolidator: number; dream: number; mcpAgent: number; other: number };
-      autoConsolidatorUndoRate: number | null;
-    };
-    userManualInvalidates: number;
-  };
-  retrieval: {
-    embedding: {
-      enabled: boolean;
-      model: string | null;
-      queryCount: number;
-      queryDegradedCount: number;
-      queryDegradedRate: number | null;
-      queryAvgMs: number | null;
-      queryMaxMs: number | null;
-      batchCount: number;
-      batchDegradedCount: number;
-    };
-    externalMemory: {
-      configured: boolean;
-      recall: {
-        count: number;
-        degradedCount: number;
-        degradedRate: number | null;
-        avgMs: number | null;
-        maxMs: number | null;
-      };
-    };
-  };
-};
-
-/** Active or unresolved `im_inbox` counts returned by `GET /api/im-channels/health`. */
-export type ImInboxQueueSnapshot = {
-  queued: number;
-  awaitingInstruction: number;
-  dispatching: number;
-  running: number;
-  needsReconciliation: number;
-};
-
-/** Active or unresolved `im_outbox` counts returned by `GET /api/im-channels/health`. */
-export type ImOutboxQueueSnapshot = {
-  pending: number;
-  sending: number;
-  uncertain: number;
-  failedPermanent: number;
-};
-
-/** Percentile summary over bounded in-memory IM latency samples. */
-export type ImLatencySummary = {
-  sampleCount: number;
-  p50Ms: number | null;
-  p95Ms: number | null;
-  maxMs: number | null;
-};
-
 /** Sliding-window operational metrics for IM channels (1h or 24h). */
 export type ImWindowMetrics = {
   windowMinutes: 60 | 1440;
@@ -3312,29 +2885,6 @@ export type ImWindowMetrics = {
   outboxUncertain: number;
   queueWaitLatency: ImLatencySummary;
   turnDurationLatency: ImLatencySummary;
-};
-
-/** Per-connection realtime status and queue snapshot visible to the signed-in user. */
-export type ImOpsConnectionSnapshot = {
-  connectionId: string;
-  botId: string;
-  platform: ImPlatform;
-  displayName: string;
-  enabled: boolean;
-  status: ImConnectionStatus;
-  transportActive: boolean;
-  lastConnectedAt: string | null;
-  lastDisconnectedAt: string | null;
-  lastError: string | null;
-  inbox: ImInboxQueueSnapshot;
-  outbox: ImOutboxQueueSnapshot;
-};
-
-/** Per-bot aggregated realtime IM queue depth across visible connections. */
-export type ImOpsBotSnapshot = {
-  botId: string;
-  inbox: ImInboxQueueSnapshot;
-  outbox: ImOutboxQueueSnapshot;
 };
 
 /** Operational metrics snapshot returned alongside `health` by `GET /api/im-channels/health`. */

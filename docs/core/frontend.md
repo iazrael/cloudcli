@@ -1,4 +1,6 @@
 # 前端架构（Frontend）
+
+Bot/IM 响应中与服务端相同的 DTO 由 [shared/protocol](../../shared/protocol/) 提供，界面仍从原 shared types 入口导入。前端特有的展示状态不进入协议。
 > 基准：771267fd6 / 2026-12-30
 > **核心文档**：改动 `src/shared/**` 或聊天渲染/性能相关代码时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
