@@ -7,19 +7,18 @@ import { beforeEach, test, vi } from 'vitest';
 import type { Project, RecentConversationListItem } from '@/shared/types';
 
 /**
- * A pinned session sits above every unpinned one, in a project's list and in
- * the cross-project Conversations list alike; inside each group activity time
- * still decides the order. Pinning is not activity, so unpinning drops the
- * session back to where its time puts it.
+ * Projects keep pinned sessions at the top of each project's session list;
+ * Conversations renders pinned sessions in a dedicated top section via
+ * SessionPinsContext and keeps the paginated recent list in recency order.
  */
 
 const recentConversationsResponse = vi.fn();
-const pinSessionResponse = vi.fn();
+const setSessionPinnedResponse = vi.fn();
 
 vi.mock('@/shared/api', () => ({
   api: {
     recentConversations: () => recentConversationsResponse(),
-    pinSession: (sessionId: string, isPinned: boolean) => pinSessionResponse(sessionId, isPinned),
+    setSessionPinned: (sessionId: string, isPinned: boolean) => setSessionPinnedResponse(sessionId, isPinned),
     archivedProjects: () => Promise.resolve({ ok: true, json: async () => ({ data: { projects: [] } }) }),
     getArchivedSessions: () => Promise.resolve({ ok: true, json: async () => ({ data: { sessions: [] } }) }),
   },
@@ -44,8 +43,6 @@ const conversation = (
   isPinned,
 });
 
-// Hoisted so every render sees the same references; fresh arrays and sets
-// would re-fire the controller's effects on each render.
 const NO_PROJECTS: Project[] = [];
 const NO_SESSIONS: ReadonlySet<string> = new Set<string>();
 
@@ -81,12 +78,10 @@ const openConversationsTab = async (onRefresh = vi.fn()) => {
   return rendered;
 };
 
-const rowIds = (rows: RecentConversationListItem[]) => rows.map((row) => row.sessionId);
-
 beforeEach(() => {
   localStorage.clear();
   recentConversationsResponse.mockReset();
-  pinSessionResponse.mockReset();
+  setSessionPinnedResponse.mockReset();
   recentConversationsResponse.mockResolvedValue({
     ok: true,
     json: async () => ({
@@ -101,7 +96,7 @@ beforeEach(() => {
       },
     }),
   });
-  pinSessionResponse.mockResolvedValue({ ok: true, json: async () => ({ data: {} }) });
+  setSessionPinnedResponse.mockResolvedValue({ ok: true, json: async () => ({ data: {} }) });
 });
 
 test('a project lists pinned sessions first, each group newest first', () => {
@@ -120,7 +115,7 @@ test('a project lists pinned sessions first, each group newest first', () => {
   assert.deepEqual(getAllSessions(project).map((session) => session.id), ['mid-pinned', 'old-pinned', 'new', 'mid']);
 });
 
-test('pinning a conversation moves it to the top and refreshes the projects', async () => {
+test('pinning updates the session flag in place without triggering a full projects refresh', async () => {
   const onRefresh = vi.fn();
   const { result } = await openConversationsTab(onRefresh);
 
@@ -128,39 +123,23 @@ test('pinning a conversation moves it to the top and refreshes the projects', as
     await result.current.setSessionPinned('oldest', true);
   });
 
-  assert.deepEqual(pinSessionResponse.mock.calls, [['oldest', true]]);
-  assert.deepEqual(rowIds(result.current.recentConversations), ['oldest', 'newest', 'middle']);
-  assert.equal(result.current.recentConversations[0]?.isPinned, true);
-  assert.equal(onRefresh.mock.calls.length, 1);
+  assert.deepEqual(setSessionPinnedResponse.mock.calls, [['oldest', true]]);
+  assert.equal(result.current.recentConversations.find((c) => c.sessionId === 'oldest')?.isPinned, true);
+  assert.equal(onRefresh.mock.calls.length, 0);
 });
 
-test('unpinning a conversation puts it back where its activity time belongs', async () => {
-  const { result } = await openConversationsTab();
-
-  await act(async () => {
-    await result.current.setSessionPinned('middle', true);
-  });
-  assert.deepEqual(rowIds(result.current.recentConversations), ['middle', 'newest', 'oldest']);
-
-  await act(async () => {
-    await result.current.setSessionPinned('middle', false);
-  });
-  assert.deepEqual(rowIds(result.current.recentConversations), ['newest', 'middle', 'oldest']);
-});
-
-test('a failed pin request leaves the list untouched and tells the user', async () => {
+test('a failed pin request leaves the list untouched and does not call window.alert', async () => {
   const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
   const onRefresh = vi.fn();
-  pinSessionResponse.mockResolvedValue({ ok: false, status: 500, json: async () => ({}) });
+  setSessionPinnedResponse.mockResolvedValue({ ok: false, status: 500, json: async () => ({}) });
   const { result } = await openConversationsTab(onRefresh);
 
   await act(async () => {
     await result.current.setSessionPinned('oldest', true);
   });
 
-  assert.deepEqual(rowIds(result.current.recentConversations), ['newest', 'middle', 'oldest']);
-  assert.equal(result.current.recentConversations[2]?.isPinned, false);
+  assert.equal(result.current.recentConversations.find((c) => c.sessionId === 'oldest')?.isPinned, false);
+  assert.equal(alertSpy.mock.calls.length, 0);
   assert.equal(onRefresh.mock.calls.length, 0);
-  assert.equal(alertSpy.mock.calls.length, 1);
   alertSpy.mockRestore();
 });

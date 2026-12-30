@@ -4,8 +4,10 @@ import { useTranslation } from 'react-i18next';
 import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
 import { useVersionCheck } from '@/shared/hooks/useVersionCheck';
 import { useUiPreferences, useSetUiPreference } from '@/shared/context/UiPreferencesContext';
+import { useWebSocket } from '@/shared/context/WebSocketContext';
 import { GITHUB_REPO_NAME, GITHUB_REPO_OWNER } from '@/shared/constants';
 import { useSidebarController } from '@/modules/sidebar/hooks/useSidebarController';
+import { SessionPinsProvider } from '@/modules/sidebar/context/SessionPinsContext';
 import { usePaletteOps } from '@/modules/command-palette';
 import { useBackgroundSessionIdSet, useBusySessionIdSet } from '@/shared/context/SessionProtectionContext';
 import type { LLMProvider, LoadingProgress, Project, ProjectSession, SidebarProjectListProps, SystemUpdateController } from '@/shared/types';
@@ -41,8 +43,7 @@ type SidebarProps = {
   selfUpdate: SystemUpdateController;
 };
 
-/** Exported through the sidebar barrel; the project-workspace module renders it as the app's project and session navigation panel. */
-function Sidebar({
+function SidebarInner({
   projects,
   selectedProject,
   selectedSession,
@@ -421,6 +422,16 @@ function Sidebar({
       )}
 
     </>
+  );
+}
+
+/** Exported through the sidebar barrel; the project-workspace module renders it as the app's project and session navigation panel. */
+function Sidebar(props: SidebarProps) {
+  const { subscribe } = useWebSocket();
+  return (
+    <SessionPinsProvider subscribe={subscribe}>
+      <SidebarInner {...props} />
+    </SessionPinsProvider>
   );
 }
 

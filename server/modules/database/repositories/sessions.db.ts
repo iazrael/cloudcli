@@ -1160,12 +1160,10 @@ export const sessionsDb = {
   },
 
   /**
-   * Returns one globally ordered page of visible conversations.
-   *
-   * Pagination happens after archived sessions and sessions belonging to an
-   * archived project have been excluded. This keeps the sidebar feed complete
-   * and correctly ordered across projects instead of flattening only the
-   * per-project slices already loaded by the client.
+   * Returns one globally ordered page of visible conversations in pure recency
+   * order. Pinned conversations are fetched separately via `getPinnedSessions`
+   * so they stay visible regardless of the recent-feed pagination window and
+   * cannot crowd out page one.
    */
   getRecentSessionsPage(limit: number, offset: number): RecentSessionsPage {
     const db = getConnection();
@@ -1179,8 +1177,7 @@ export const sessionsDb = {
          FROM sessions
          LEFT JOIN projects ON projects.project_path = sessions.project_path
          WHERE ${visibilityClause}
-         ORDER BY sessions.isPinned DESC,
-                  julianday(COALESCE(sessions.updated_at, sessions.created_at)) DESC,
+         ORDER BY julianday(COALESCE(sessions.updated_at, sessions.created_at)) DESC,
                   sessions.session_id DESC
          LIMIT ? OFFSET ?`
       )
@@ -1198,6 +1195,28 @@ export const sessionsDb = {
       sessions: normalizeSessionRows(rows),
       total: Number(countRow?.count ?? 0),
     };
+  },
+
+  /**
+   * Returns every active pinned session across all non-archived projects in
+   * recency order. Unpaginated so pinned sessions never fall out of view.
+   */
+  getPinnedSessions(): SessionRow[] {
+    const db = getConnection();
+    const rows = db
+      .prepare(
+        `SELECT sessions.*
+         FROM sessions
+         LEFT JOIN projects ON projects.project_path = sessions.project_path
+         WHERE sessions.isPinned = 1
+           AND sessions.isArchived = 0
+           AND (projects.isArchived IS NULL OR projects.isArchived = 0)
+         ORDER BY julianday(COALESCE(sessions.updated_at, sessions.created_at)) DESC,
+                  sessions.session_id DESC`
+      )
+      .all() as SessionRow[];
+
+    return normalizeSessionRows(rows);
   },
 
   /**

@@ -90,7 +90,9 @@ Git 面板接近底部时请求[下一页提交](overview.md#git-提交历史)�
 
 同一个会话在前端有两份拷贝：侧边栏那一行（`projects[].sessions`）和当前打开的会话（`selectedSession`）。工作区头部和浏览器标题读的是后者，所以所有项目/会话刷新入口（`fetchProjects` 与断线重连静默刷新、`handleSidebarRefresh`、`session_upserted` 增量、URL/列表同步）都统一经 `mergeSessionSelectionMetadata`（`src/modules/project-workspace/utils/sessionSelectionMetadata.ts`）将工作区可见的稳定元数据（`summary`、`__provider`、`__projectId`、worktree、`isPinned`、`botId` 等）合并到 `selectedSession`，忽略 `lastActivity` / `messageCount` 等侧边栏高频字段以保持对象引用稳定；字段实际变更时剥离一次性搜索定位字段，防止新标题把对话滚回先前搜索命中的位置。侧边栏重命名与顶栏重命名复用同一个 `useProjectsState.renameSession` 回调，不再在改名后全量拉取项目列表；`useChatSessionState` 的 `chat.subscribe` effect 只依赖 `sessionId` 和 `projectId`，避免元数据更新触发重复订阅。
 
-引擎自动标题、Bot 起名以及后端 `sessionsService.renameSessionById`（手动改名与定时任务命名）均以「仅元数据」增量（`session_upserted` 带 `metadataOnly`）广播，只更新元数据：不重读消息、不打待看标记、不改列表排序与活跃时间。带新名字的普通增量仍然按原义处理（会话有动静），但元数据照样合并。
+引擎自动标题、Bot 起名、后端 `sessionsService.renameSessionById`（手动改名与定时任务命名）以及 `sessionsService.setSessionPinnedById`（置顶/取消置顶）均以「仅元数据」增量（`session_upserted` 带 `metadataOnly`）广播，只更新元数据：不重读消息、不打待看标记、不改活跃时间。带新名字的普通增量仍然按原义处理（会话有动静），但元数据照样合并。
+
+侧边栏跨项目置顶会话由 `SessionPinsProvider`（`src/modules/sidebar/context/SessionPinsContext.tsx`）统一管理：挂载时通过 `GET /api/providers/sessions/pinned` 拉取全量活跃置顶会话，之后**无常驻定时轮询**，改为订阅 WebSocket `session_upserted` / `session_removed` / `websocket_reconnected` 实时同步与断线重连兜底；写操作串行排队并区分读写序列号防乱序与吞错，失败时由 `SidebarPinnedSessions` 展示可重试错误条而非 `alert()`。Conversations 视图在顶部展示独立置顶区，下方 Recent 列表通过 `excludePinned` 去重；Projects 视图仅挂载错误条并在每项目内按 `isPinned` 置前渲染。
 
 ### 消息类型的归属
 

@@ -6,8 +6,10 @@ import { SidebarBotsList } from '@/modules/bots';
 import { LLMProviderLogo, ScrollArea } from '@/shared/ui';
 import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationSearchResults, Project, RecentConversationListItem, ReleaseInfo, SystemUpdateController, SearchProgress, SessionWithProvider, SidebarBotsListState, SidebarProjectListProps, SidebarSearchMode } from '@/shared/types';
 import { formatCompactAge, getAllSessions } from '@/modules/sidebar/utils/sidebarProjectFormatting';
+import { useOptionalSessionPins } from '@/modules/sidebar/context/SessionPinsContext';
 import SidebarFooter from '@/modules/sidebar/SidebarFooter';
 import SidebarHeader from '@/modules/sidebar/SidebarHeader';
+import SidebarPinnedSessions from '@/modules/sidebar/SidebarPinnedSessions';
 import SidebarProjectList from '@/modules/sidebar/SidebarProjectList';
 import SidebarRecentConversations from '@/modules/sidebar/SidebarRecentConversations';
 import SidebarSessionItem from '@/modules/sidebar/SidebarSessionItem';
@@ -226,6 +228,7 @@ export default function SidebarContent({
   projectListProps,
   t,
 }: SidebarContentProps) {
+  const sessionPins = useOptionalSessionPins();
   const showConversationSearch = searchMode === 'conversations' && searchFilter.trim().length >= 2;
   const hasSearchResults = Boolean(
     conversationResults
@@ -627,21 +630,33 @@ export default function SidebarContent({
             }}
           />
         ) : searchMode === 'conversations' ? (
-          <SidebarRecentConversations
-            conversations={recentConversations}
-            total={recentConversationsTotal}
-            hasMore={recentConversationsHasMore}
-            isLoading={isRecentConversationsLoading}
-            isLoadingMore={isLoadingMoreRecentConversations}
-            hasError={recentConversationsError}
-            selectedSession={projectListProps.selectedSession}
-            currentTime={projectListProps.currentTime}
-            sessionActions={projectListProps}
-            onConversationSelect={onConversationResultClick}
-            onLoadMore={onLoadMoreRecentConversations}
-            onRetry={onRetryRecentConversations}
-            t={t}
-          />
+          <>
+            <SidebarPinnedSessions
+              showSessions
+              selectedSession={projectListProps.selectedSession}
+              currentTime={projectListProps.currentTime}
+              sessionActions={projectListProps}
+              onConversationSelect={onConversationResultClick}
+              t={t}
+            />
+            <SidebarRecentConversations
+              excludePinned
+              pinnedSessionIds={sessionPins?.pinnedSessionIds}
+              conversations={recentConversations}
+              total={recentConversationsTotal}
+              hasMore={recentConversationsHasMore}
+              isLoading={isRecentConversationsLoading}
+              isLoadingMore={isLoadingMoreRecentConversations}
+              hasError={recentConversationsError}
+              selectedSession={projectListProps.selectedSession}
+              currentTime={projectListProps.currentTime}
+              sessionActions={projectListProps}
+              onConversationSelect={onConversationResultClick}
+              onLoadMore={onLoadMoreRecentConversations}
+              onRetry={onRetryRecentConversations}
+              t={t}
+            />
+          </>
         ) : searchMode === 'running' ? (
           projectListProps.filteredProjects.length === 0 ? (
             <div className="px-4 py-12 text-center md:py-8">
@@ -762,7 +777,17 @@ export default function SidebarContent({
             </div>
           )
         ) : (
-          <SidebarProjectList {...projectListProps} />
+          <>
+            <SidebarPinnedSessions
+              showSessions={false}
+              selectedSession={projectListProps.selectedSession}
+              currentTime={projectListProps.currentTime}
+              sessionActions={projectListProps}
+              onConversationSelect={onConversationResultClick}
+              t={t}
+            />
+            <SidebarProjectList {...projectListProps} />
+          </>
         )}
       </ScrollArea>
 

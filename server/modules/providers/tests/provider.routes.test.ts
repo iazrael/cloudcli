@@ -728,7 +728,7 @@ test('Antigravity title settings default on and validate the persisted switch', 
   });
 });
 
-test('the pin route pins and unpins a session, and lists it in the recent feed', async () => {
+test('the pin route pins and unpins a session, and exposes it on the pinned feed', async () => {
   await withProviderServer(async (baseUrl, workspacePath) => {
     const olderTimestamp = '2026-01-01T00:00:00.000Z';
     const newerTimestamp = '2026-01-02T00:00:00.000Z';
@@ -745,13 +745,35 @@ test('the pin route pins and unpins a session, and lists it in the recent feed',
     assert.deepEqual(pinPayload.data, { sessionId: 'ses_pin_old', isPinned: true });
     assert.equal(sessionsDb.getSessionById('ses_pin_old')?.isPinned, 1);
 
+    const pinnedResponse = await fetch(`${baseUrl}/api/providers/sessions/pinned`);
+    assert.equal(pinnedResponse.status, 200);
+    const pinnedPayload = await pinnedResponse.json() as {
+      data: {
+        conversations: Array<{
+          sessionId: string;
+          isPinned: boolean;
+          forkedFromSessionId: string | null;
+          forkAncestors: unknown[];
+        }>;
+      };
+    };
+    assert.deepEqual(
+      pinnedPayload.data.conversations.map((conversation) => ({
+        sessionId: conversation.sessionId,
+        isPinned: conversation.isPinned,
+        forkedFromSessionId: conversation.forkedFromSessionId,
+        forkAncestors: conversation.forkAncestors,
+      })),
+      [{ sessionId: 'ses_pin_old', isPinned: true, forkedFromSessionId: null, forkAncestors: [] }],
+    );
+
     const recentResponse = await fetch(`${baseUrl}/api/providers/sessions/recent?limit=10&offset=0`);
     const recentPayload = await recentResponse.json() as {
       data: { conversations: Array<{ sessionId: string; isPinned: boolean }> };
     };
     assert.deepEqual(
       recentPayload.data.conversations.map((conversation) => [conversation.sessionId, conversation.isPinned]),
-      [['ses_pin_old', true], ['ses_pin_new', false]],
+      [['ses_pin_new', false], ['ses_pin_old', true]],
     );
 
     const unpinResponse = await fetch(`${baseUrl}/api/providers/sessions/ses_pin_old/pin`, {
@@ -761,6 +783,10 @@ test('the pin route pins and unpins a session, and lists it in the recent feed',
     });
     assert.equal(unpinResponse.status, 200);
     assert.equal(sessionsDb.getSessionById('ses_pin_old')?.isPinned, 0);
+
+    const emptyPinnedResponse = await fetch(`${baseUrl}/api/providers/sessions/pinned`);
+    const emptyPinnedPayload = await emptyPinnedResponse.json() as { data: { conversations: unknown[] } };
+    assert.deepEqual(emptyPinnedPayload.data.conversations, []);
   });
 });
 

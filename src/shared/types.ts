@@ -2018,7 +2018,7 @@ export type RecentConversationListItem = Pick<
   ArchivedSessionListItem,
   'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity' | 'botId' | 'imChannelType' | 'scheduledJobId'
 > & {
-  /** True when the user pinned the session; the feed lists pinned rows first. */
+  /** True when the user pinned the session. */
   isPinned?: boolean;
 };
 

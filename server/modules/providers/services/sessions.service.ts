@@ -21,6 +21,7 @@ import type {
   ImSessionPlatformLookup,
   LLMProvider,
   NormalizedMessage,
+  SessionForkAncestor,
   SessionInterruption,
   WorkflowAgentActivity,
 } from '@/shared/types.js';
@@ -154,12 +155,19 @@ type RecentSessionListItem = Pick<
   ArchivedSessionListItem,
   'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity' | 'botId'
 > & {
-  /** True when the user pinned the session; the feed already lists pinned rows first. */
+  /** True when the user pinned the session. */
   isPinned: boolean;
   /** IM platform bound through an active IM conversation; null for non-IM sessions. */
   imChannelType: ImPlatform | null;
   /** Scheduled job this session belongs to (bound `reuse` target or a run's session); null otherwise. */
   scheduledJobId: string | null;
+};
+
+type PinnedSessionListItem = RecentSessionListItem & {
+  /** Canonical app id of the fork source; null for unrelated sessions. */
+  forkedFromSessionId: string | null;
+  /** Ancestor context so Projects can attach pinned forks outside the loaded page. */
+  forkAncestors: SessionForkAncestor[];
 };
 
 type RecentSessionsPage = {
@@ -613,6 +621,42 @@ async function readCurrentContextHistory(
   return readPage(requestedLimit, Math.max(0, requestedOffset));
 }
 
+function mapSessionRowsToConversationItems(
+  sessions: ReturnType<typeof sessionsDb.getPinnedSessions>,
+): RecentSessionListItem[] {
+  const sessionIds = sessions.map((session) => session.session_id);
+  const sessionPlatforms = imSessionPlatformLookup
+    ? imSessionPlatformLookup(sessionIds)
+    : new Map<string, ImPlatform>();
+  const scheduledJobIds = scheduledJobsDb.getScheduledJobSessionIds(sessionIds);
+  const projectCache = new Map<string, ReturnType<typeof projectsDb.getProjectPath>>();
+
+  return sessions.map((session) => {
+    const projectPath = session.project_path?.trim() ? session.project_path : null;
+    let project = null;
+
+    if (projectPath) {
+      if (!projectCache.has(projectPath)) {
+        projectCache.set(projectPath, projectsDb.getProjectPath(projectPath));
+      }
+      project = projectCache.get(projectPath) ?? null;
+    }
+
+    return {
+      sessionId: session.session_id,
+      provider: session.provider as LLMProvider,
+      projectId: project?.project_id ?? null,
+      projectDisplayName: resolveProjectDisplayName(projectPath, project?.custom_project_name),
+      sessionTitle: session.custom_name?.trim() || session.session_id,
+      lastActivity: session.updated_at ?? session.created_at ?? null,
+      isPinned: Boolean(session.isPinned),
+      botId: session.bot_id ?? null,
+      imChannelType: sessionPlatforms.get(session.session_id) ?? null,
+      scheduledJobId: scheduledJobIds.get(session.session_id) ?? null,
+    };
+  });
+}
+
 export const sessionsService = {
   /** Check the stored owner, not a client-supplied provider, before admitting a turn. */
   assertSessionExecutable(sessionId: string): void {
@@ -720,42 +764,31 @@ export const sessionsService = {
    */
   listRecentSessions(limit: number, offset: number): RecentSessionsPage {
     const page = sessionsDb.getRecentSessionsPage(limit, offset);
-    const sessionIds = page.sessions.map((session) => session.session_id);
-    const sessionPlatforms = imSessionPlatformLookup
-      ? imSessionPlatformLookup(sessionIds)
-      : new Map<string, ImPlatform>();
-    const scheduledJobIds = scheduledJobsDb.getScheduledJobSessionIds(sessionIds);
-    const projectCache = new Map<string, ReturnType<typeof projectsDb.getProjectPath>>();
-    const conversations = page.sessions.map((session) => {
-      const projectPath = session.project_path?.trim() ? session.project_path : null;
-      let project = null;
-
-      if (projectPath) {
-        if (!projectCache.has(projectPath)) {
-          projectCache.set(projectPath, projectsDb.getProjectPath(projectPath));
-        }
-        project = projectCache.get(projectPath) ?? null;
-      }
-
-      return {
-        sessionId: session.session_id,
-        provider: session.provider as LLMProvider,
-        projectId: project?.project_id ?? null,
-        projectDisplayName: resolveProjectDisplayName(projectPath, project?.custom_project_name),
-        sessionTitle: session.custom_name?.trim() || session.session_id,
-        lastActivity: session.updated_at ?? session.created_at ?? null,
-        isPinned: Boolean(session.isPinned),
-        botId: session.bot_id ?? null,
-        imChannelType: sessionPlatforms.get(session.session_id) ?? null,
-        scheduledJobId: scheduledJobIds.get(session.session_id) ?? null,
-      };
-    });
+    const conversations = mapSessionRowsToConversationItems(page.sessions);
 
     return {
       conversations,
       total: page.total,
       hasMore: offset + conversations.length < page.total,
     };
+  },
+
+  /**
+   * Returns every active pinned conversation across all non-archived projects,
+   * including fork ancestry so the Projects view can place pinned forks.
+   */
+  listPinnedSessions(): PinnedSessionListItem[] {
+    const rows = sessionsDb.getPinnedSessions();
+    const baseItems = mapSessionRowsToConversationItems(rows);
+
+    return rows.map((session, index) => ({
+      ...baseItems[index]!,
+      isPinned: true,
+      forkedFromSessionId: session.forked_from_session_id ?? null,
+      forkAncestors: session.forked_from_session_id
+        ? sessionsDb.getForkAncestors(session.session_id)
+        : [],
+    }));
   },
 
   /**
@@ -1407,6 +1440,11 @@ export const sessionsService = {
     }
 
     sessionsDb.updateSessionIsPinned(session.session_id, isPinned);
+    if (Boolean(session.isPinned) !== isPinned) {
+      void broadcastSessionUpserted(session.session_id, { metadataOnly: true }).catch((error: unknown) => {
+        console.warn('[Sessions] Failed to broadcast pinned session:', error);
+      });
+    }
     return { sessionId: session.session_id, isPinned };
   },
 

@@ -1019,6 +1019,14 @@ router.get(
 );
 
 router.get(
+  '/sessions/pinned',
+  asyncHandler(async (_req: Request, res: Response) => {
+    const conversations = sessionsService.listPinnedSessions();
+    res.json(createApiSuccessResponse({ conversations }));
+  }),
+);
+
+router.get(
   '/sessions/recent',
   asyncHandler(async (req: Request, res: Response) => {
     const limit = parseBoundedIntegerQuery(req.query.limit, 'limit', 40, 1, 100);

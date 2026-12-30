@@ -11,6 +11,12 @@ import { formatCompactAge } from '@/modules/sidebar/utils/sidebarProjectFormatti
 import SessionOptions from '@/modules/sidebar/SessionOptions';
 
 type SidebarRecentConversationsProps = {
+  /** Selects pinned-section styling and test ids versus the paginated recent feed. */
+  listKind?: 'recent' | 'pinned';
+  /** When true, hides sessions that already appear in the dedicated pinned section above. */
+  excludePinned?: boolean;
+  /** Authoritative set of pinned session ids from SessionPinsContext for deduplication. */
+  pinnedSessionIds?: ReadonlySet<string>;
   conversations: RecentConversationListItem[];
   total: number;
   hasMore: boolean;
@@ -50,8 +56,11 @@ function RecentConversationSkeleton() {
   );
 }
 
-/** Rendered by SidebarContent in the recents search mode to list recently active sessions across all projects. */
+/** Rendered by SidebarContent and SidebarPinnedSessions to list cross-project recent or pinned sessions. */
 export default function SidebarRecentConversations({
+  listKind = 'recent',
+  excludePinned = false,
+  pinnedSessionIds,
   conversations,
   total,
   hasMore,
@@ -66,6 +75,15 @@ export default function SidebarRecentConversations({
   onRetry,
   t,
 }: SidebarRecentConversationsProps) {
+  const isPinnedList = listKind === 'pinned';
+  const visibleConversations = !isPinnedList && excludePinned
+    ? conversations.filter((conversation) => (
+      !(pinnedSessionIds ? pinnedSessionIds.has(conversation.sessionId) : Boolean(conversation.isPinned))
+    ))
+    : conversations;
+  const displayTotal = !isPinnedList && excludePinned && pinnedSessionIds
+    ? Math.max(visibleConversations.length, total - pinnedSessionIds.size)
+    : total;
   // Ported from upstream #1784: once the load-more row scrolls into view, the
   // next page loads without a click.
   const loadMoreSentinelRef = useRef<HTMLDivElement>(null);
@@ -114,11 +132,11 @@ export default function SidebarRecentConversations({
     return () => observer.disconnect();
   }, [canAutoLoadMore, conversationCount]);
 
-  if (isLoading && conversations.length === 0) {
+  if (!isPinnedList && isLoading && visibleConversations.length === 0) {
     return <RecentConversationSkeleton />;
   }
 
-  if (hasError && conversations.length === 0) {
+  if (!isPinnedList && hasError && visibleConversations.length === 0) {
     return (
       <div className="px-4 py-10 text-center">
         <MessageSquare className="mx-auto mb-3 h-6 w-6 text-muted-foreground" />
@@ -132,31 +150,47 @@ export default function SidebarRecentConversations({
     );
   }
 
-  if (conversations.length === 0) {
-    return (
-      <div className="px-4 py-10 text-center">
-        <MessageSquare className="mx-auto mb-3 h-6 w-6 text-muted-foreground" />
-        <p className="text-sm font-medium text-foreground">
-          {t('recent.emptyTitle', 'No conversations yet')}
-        </p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {t('recent.emptyDescription', 'Your most recently updated conversations will appear here.')}
-        </p>
-      </div>
-    );
+  if (visibleConversations.length === 0) {
+    // When every loaded conversation is already shown in the pinned section
+    // above: if no more pages exist, omit the contradicting empty state; if
+    // more pages exist, fall through so the load-more sentinel can fetch page 2.
+    if (isPinnedList || (excludePinned && conversations.length > 0 && !hasMore)) {
+      return null;
+    }
+    if (!excludePinned || conversations.length === 0) {
+      return (
+        <div className="px-4 py-10 text-center">
+          <MessageSquare className="mx-auto mb-3 h-6 w-6 text-muted-foreground" />
+          <p className="text-sm font-medium text-foreground">
+            {t('recent.emptyTitle', 'No conversations yet')}
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t('recent.emptyDescription', 'Your most recently updated conversations will appear here.')}
+          </p>
+        </div>
+      );
+    }
   }
 
   return (
-    <div className="px-1" data-testid="recent-conversations-list">
+    <div
+      className="px-1"
+      data-testid={isPinnedList ? 'pinned-conversations-list' : 'recent-conversations-list'}
+    >
       <div className="flex items-center justify-between px-2 pb-1.5 pt-0.5">
-        <span className="text-[11px] font-medium text-muted-foreground">
-          {t('recent.title', 'Recent conversations')}
+        <span className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+          {isPinnedList && <Pin className="h-3 w-3 flex-shrink-0" />}
+          {isPinnedList
+            ? t('pinned.title', 'Pinned sessions')
+            : t('recent.title', 'Recent conversations')}
         </span>
-        <span className="text-[10px] tabular-nums text-muted-foreground/70">{total}</span>
+        <span className="text-[10px] tabular-nums text-muted-foreground/70">{displayTotal}</span>
       </div>
 
       <div className="space-y-0.5">
-        {conversations.map((conversation) => {
+        {visibleConversations.map((conversation) => {
+          const isRowPinned = isPinnedList
+            || (pinnedSessionIds ? pinnedSessionIds.has(conversation.sessionId) : Boolean(conversation.isPinned));
           const isSelected = String(selectedSession?.id ?? '') === conversation.sessionId;
           const age = formatCompactAge(conversation.lastActivity, currentTime);
           const hasBackgroundWork = sessionActions.backgroundSessionIds.has(conversation.sessionId);
@@ -205,7 +239,7 @@ export default function SidebarRecentConversations({
               <a
                 href={`/session/${conversation.sessionId}`}
                 onClick={handleClick}
-                data-testid="recent-conversation-row"
+                data-testid={isPinnedList ? 'pinned-conversation-row' : 'recent-conversation-row'}
                 className={cn(
                   'flex min-w-0 items-center gap-2 rounded-lg px-2 py-2 pr-11 text-left transition-colors',
                   sessionRename !== null && 'hidden',
@@ -223,7 +257,7 @@ export default function SidebarRecentConversations({
 
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-center gap-1 text-[13px] font-normal leading-4">
-                    {conversation.isPinned && (
+                    {isRowPinned && (
                       <Pin aria-label={t('sessions.pinned')} className="h-3 w-3 flex-shrink-0 text-muted-foreground" />
                     )}
                     <span className="truncate">{conversation.sessionTitle}</span>
@@ -297,7 +331,7 @@ export default function SidebarRecentConversations({
                     __projectId: conversation.projectId ?? undefined,
                   })
                   : undefined}
-                isPinned={Boolean(conversation.isPinned)}
+                isPinned={isRowPinned}
                 onSetPinned={sessionActions.onSetSessionPinned}
                 t={t}
               />
@@ -306,7 +340,7 @@ export default function SidebarRecentConversations({
         })}
       </div>
 
-      {hasMore && (
+      {!isPinnedList && hasMore && (
         // Kept as a button (upstream #1784): a fallback where scrolling cannot
         // trigger the load (no IntersectionObserver, a failed page) and for
         // keyboard users; the sentinel above makes it automatic on scroll.

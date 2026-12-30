@@ -7,6 +7,7 @@ import { BOTS_CHANGED_EVENT } from '@/shared/constants';
 import { useBotsList } from '@/shared/hooks/useBotsList';
 import { subscribeToUserPreferences } from '@/shared/userSettings';
 import { usePaletteOps } from '@/modules/command-palette';
+import { useOptionalSessionPins } from '@/modules/sidebar/context/SessionPinsContext';
 import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationProjectResult, ConversationSearchResults, LLMProvider, Project, ProjectSession, ProjectSortOrder, RecentConversationListItem, SearchProgress, ActiveSidebarRename, PendingSidebarDeletion, SessionTitleSearchResult, SessionWithProvider, SidebarBotsListState, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
 import {
   filterProjects,
@@ -55,21 +56,6 @@ type RecentConversationsApiPayload = {
     total?: number;
     hasMore?: boolean;
   };
-};
-
-/**
- * Orders Conversations rows the way the server pages them: pinned first, then
- * newest activity first. Used after a pin change re-sorts the loaded rows.
- */
-const orderRecentConversations = (
-  conversations: RecentConversationListItem[],
-): RecentConversationListItem[] => {
-  const activityTime = (conversation: RecentConversationListItem) =>
-    new Date(conversation.lastActivity ?? 0).getTime() || 0;
-  return [...conversations].sort((a, b) => (
-    Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned))
-    || activityTime(b) - activityTime(a)
-  ));
 };
 
 type UseSidebarControllerArgs = {
@@ -130,6 +116,7 @@ export function useSidebarController({
   keepProjectsExpanded = false,
 }: UseSidebarControllerArgs) {
   const paletteOps = usePaletteOps();
+  const sessionPins = useOptionalSessionPins();
   // Remember whether a saved set existed before the first persistence effect.
   const restoredExpandedProjects = useRef<Set<string> | null>(null);
   // Project expansion is browser-local; the opt-in preference follows the user.
@@ -1250,7 +1237,10 @@ export function useSidebarController({
         onProjectDelete?.(project.projectId);
         // Deleting an archived project must also collapse its card in the
         // archive view; the active-list cleanup stays in onProjectDelete.
-        await fetchArchivedSessions();
+        await Promise.all([
+          fetchArchivedSessions(),
+          sessionPins ? sessionPins.refreshPins() : Promise.resolve(),
+        ]);
       } else {
         const data = (await response.json()) as { error?: string | { message?: string } };
         const err = data.error;
@@ -1268,7 +1258,7 @@ export function useSidebarController({
         return next;
       });
     }
-  }, [pendingDeletion, onProjectDelete, fetchArchivedSessions, t]);
+  }, [pendingDeletion, onProjectDelete, fetchArchivedSessions, sessionPins, t]);
 
   const handleProjectSelect = useCallback(
     (project: Project) => {
@@ -1318,12 +1308,13 @@ export function useSidebarController({
       await Promise.all([
         Promise.resolve(onRefresh()),
         fetchArchivedSessions(),
+        sessionPins ? sessionPins.refreshPins() : Promise.resolve(),
       ]);
     } catch (error) {
       console.error('[Sidebar] Error restoring project:', error);
       alert(t('messages.restoreProjectError', 'Error restoring project. Please try again.'));
     }
-  }, [fetchArchivedSessions, onRefresh, t]);
+  }, [fetchArchivedSessions, onRefresh, sessionPins, t]);
 
   const restoreArchivedSession = useCallback(async (sessionId: string) => {
     try {
@@ -1341,12 +1332,13 @@ export function useSidebarController({
       await Promise.all([
         Promise.resolve(onRefresh()),
         fetchArchivedSessions(),
+        sessionPins ? sessionPins.refreshPins() : Promise.resolve(),
       ]);
     } catch (error) {
       console.error('[Sidebar] Error restoring session:', error);
       alert(t('messages.restoreSessionError', 'Error restoring session. Please try again.'));
     }
-  }, [fetchArchivedSessions, onRefresh, t]);
+  }, [fetchArchivedSessions, onRefresh, sessionPins, t]);
 
   const refreshProjects = useCallback(async () => {
     setIsRefreshing(true);
@@ -1354,6 +1346,7 @@ export function useSidebarController({
       await Promise.all([
         Promise.resolve(onRefresh()),
         fetchArchivedSessions(),
+        sessionPins ? sessionPins.refreshPins() : Promise.resolve(),
         searchMode === 'conversations'
           ? fetchRecentConversationsPage(0, false)
           : searchMode === 'bots'
@@ -1363,7 +1356,7 @@ export function useSidebarController({
     } finally {
       setIsRefreshing(false);
     }
-  }, [fetchArchivedSessions, fetchRecentConversationsPage, onRefresh, reloadBots, searchMode]);
+  }, [fetchArchivedSessions, fetchRecentConversationsPage, onRefresh, reloadBots, searchMode, sessionPins]);
 
   const updateSessionSummary = useCallback(
     // `_projectId` and `_provider` are preserved for compatibility with
@@ -1410,32 +1403,37 @@ export function useSidebarController({
   );
 
   /**
-   * Pins or unpins a session.
-   *
-   * The Conversations rows are patched and re-ordered in place, which keeps
-   * the pages already loaded past the first; the project lists pick the flag
-   * up from the refresh, whose session pages the server orders pinned-first.
+   * Pins or unpins a session through SessionPinsContext (serialized writes and
+   * recoverable sidebar error banner). Projects and other devices receive the
+   * updated pin state over the `session_upserted` WebSocket delta without a
+   * full `/api/projects` refresh.
    */
   const setSessionPinned = useCallback(
     async (sessionId: string, isPinned: boolean) => {
-      try {
-        const response = await api.pinSession(sessionId, isPinned);
-        if (!response.ok) {
-          console.error('[Sidebar] Failed to pin session:', response.status);
-          alert(t('messages.pinSessionError'));
-          return;
+      let ok = false;
+      if (sessionPins) {
+        ok = await sessionPins.setSessionPinned(sessionId, isPinned);
+      } else {
+        try {
+          const response = await api.setSessionPinned(sessionId, isPinned);
+          ok = response.ok;
+          if (!response.ok) {
+            console.error('[Sidebar] Failed to pin session:', response.status);
+          }
+        } catch (error) {
+          console.error('[Sidebar] Error pinning session:', error);
         }
-
-        setRecentConversations((previous) => orderRecentConversations(previous.map((conversation) => (
-          conversation.sessionId === sessionId ? { ...conversation, isPinned } : conversation
-        ))));
-        await onRefresh();
-      } catch (error) {
-        console.error('[Sidebar] Error pinning session:', error);
-        alert(t('messages.pinSessionError'));
       }
+
+      if (!ok) {
+        return;
+      }
+
+      setRecentConversations((previous) => previous.map((conversation) => (
+        conversation.sessionId === sessionId ? { ...conversation, isPinned } : conversation
+      )));
     },
-    [onRefresh, t],
+    [sessionPins],
   );
 
   /**

@@ -820,3 +820,33 @@ test('renameSessionById broadcasts metadataOnly session_upserted only when title
     assert.equal(client.frames.length, 1);
   });
 });
+
+test('setSessionPinnedById broadcasts metadataOnly session_upserted only when pin state changes', { concurrency: false }, async () => {
+  await withIsolatedDatabase(async () => {
+    const projectPath = '/tmp/pin-broadcast-project';
+    projectsDb.updateCustomProjectName(projectPath, 'Pin Broadcast');
+    sessionsDb.createAppSession('pin-session-1', 'claude', projectPath, 'Pinned Session');
+
+    const client = new FakeConnection();
+    connectedClients.add(client as never);
+
+    sessionsService.setSessionPinnedById('pin-session-1', true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(client.frames.length, 1);
+    assert.equal(client.frames[0]?.kind, 'session_upserted');
+    assert.equal(client.frames[0]?.sessionId, 'pin-session-1');
+    assert.equal(client.frames[0]?.metadataOnly, true);
+    assert.equal((client.frames[0]?.session as { isPinned?: boolean })?.isPinned, true);
+
+    // Re-applying the identical pin state does not emit a redundant broadcast.
+    sessionsService.setSessionPinnedById('pin-session-1', true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(client.frames.length, 1);
+
+    sessionsService.setSessionPinnedById('pin-session-1', false);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(client.frames.length, 2);
+    assert.equal((client.frames[1]?.session as { isPinned?: boolean })?.isPinned, false);
+  });
+});

@@ -86,16 +86,41 @@ test('pinned sessions keep activity order among themselves', async () => {
   });
 });
 
-test('the recent conversations feed lists pinned sessions from every project first', async () => {
+test('the recent conversations feed stays in recency order while getPinnedSessions returns every pinned session', async () => {
   await withIsolatedDatabase(() => {
     seedSessions('/repo-a', ['ses_a_old', 'ses_a_new']);
     seedSessions('/repo-b', ['ses_b_old', 'ses_b_new']);
     sessionsDb.updateSessionIsPinned('ses_a_old', true);
+    sessionsDb.updateSessionIsPinned('ses_b_old', true);
 
     const page = sessionsDb.getRecentSessionsPage(2, 0);
     assert.equal(page.total, 4);
-    assert.equal(page.sessions[0]?.session_id, 'ses_a_old');
-    assert.equal(page.sessions[0]?.isPinned, 1);
+    assert.deepEqual(
+      page.sessions.map((row) => row.session_id),
+      ['ses_b_new', 'ses_a_new'],
+    );
+
+    const pinned = sessionsDb.getPinnedSessions();
+    assert.deepEqual(
+      pinned.map((row) => row.session_id),
+      ['ses_b_old', 'ses_a_old'],
+    );
+  });
+});
+
+test('getPinnedSessions excludes archived sessions and sessions in archived projects', async () => {
+  await withIsolatedDatabase(() => {
+    seedSessions('/repo-active', ['ses_keep', 'ses_archived']);
+    seedSessions('/repo-archived', ['ses_in_archived_project']);
+    sessionsDb.updateSessionIsPinned('ses_keep', true);
+    sessionsDb.updateSessionIsPinned('ses_archived', true);
+    sessionsDb.updateSessionIsPinned('ses_in_archived_project', true);
+
+    sessionsDb.updateSessionIsArchived('ses_archived', true);
+    projectsDb.updateProjectIsArchived('/repo-archived', true);
+
+    const pinned = sessionsDb.getPinnedSessions();
+    assert.deepEqual(pinned.map((row) => row.session_id), ['ses_keep']);
   });
 });
 

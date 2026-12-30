@@ -132,23 +132,35 @@ const removeSessionAliasesFromProject = (project: Project, aliasIds: Set<string>
   return updatedProject;
 };
 
-// Writes a session's title onto the sidebar row that holds it. The row keeps
-// its message count, its activity time and its place in the list: only the
-// title changed, and a title that re-orders the sidebar would move the
-// session under the user's cursor for a change they cannot see.
-const applySessionTitleToProject = (
+// Writes a session's metadata-only update (title and/or pin flag) onto the
+// sidebar row that holds it. The row keeps its message count, its activity
+// time and its place in the raw array (Projects orders pinned rows on render).
+const applySessionMetadataToProject = (
   project: Project,
   aliasIds: Set<string>,
-  summary: string,
+  metadata: { summary?: string; isPinned?: boolean },
 ): Project => {
   const sessions = project.sessions ?? [];
   let changed = false;
   const nextSessions = sessions.map((session) => {
-    if (!aliasIds.has(String(session.id)) || session.summary === summary) {
+    if (!aliasIds.has(String(session.id))) {
+      return session;
+    }
+    const nextSummary = metadata.summary && metadata.summary !== session.summary
+      ? metadata.summary
+      : undefined;
+    const nextPinned = typeof metadata.isPinned === 'boolean' && Boolean(session.isPinned) !== metadata.isPinned
+      ? metadata.isPinned
+      : undefined;
+    if (nextSummary === undefined && nextPinned === undefined) {
       return session;
     }
     changed = true;
-    return { ...session, summary };
+    return {
+      ...session,
+      ...(nextSummary !== undefined ? { summary: nextSummary } : {}),
+      ...(nextPinned !== undefined ? { isPinned: nextPinned } : {}),
+    };
   });
   if (!changed) {
     return project;
@@ -823,15 +835,19 @@ export function useProjectsState({
       mergeSelectedSessionFromUpsert(upsert);
 
       if (upsert.metadataOnly) {
-        // A name-only update: the sidebar row takes the title and nothing
-        // else moves — no transcript re-read, no attention mark, no
-        // re-ordering, no navigation.
-        if (summary) {
+        // A metadata-only update (rename or pin toggle): update the sidebar
+        // row in place without touching the transcript, attention mark, or
+        // navigation.
+        const hasPinFlag = typeof upsert.session.isPinned === 'boolean';
+        if (summary || hasPinFlag) {
           const aliasIds = getSessionAliasIds(upsert);
           setProjects((previousProjects) => {
             let changed = false;
             const nextProjects = previousProjects.map((project) => {
-              const updatedProject = applySessionTitleToProject(project, aliasIds, summary);
+              const updatedProject = applySessionMetadataToProject(project, aliasIds, {
+                ...(summary ? { summary } : {}),
+                ...(hasPinFlag ? { isPinned: upsert.session.isPinned } : {}),
+              });
               if (updatedProject !== project) {
                 changed = true;
               }
