@@ -9,7 +9,7 @@ import {
   probeCliVersion, extractEmailFromJwt, readObjectRecord, readOptionalString } from '@/shared/utils.js';
 
 import { resolveCodexCliLaunchSpec } from './codex-cli-path.js';
-import { consumeCodexQuotaReset, fetchCodexQuota } from './codex-quota.provider.js';
+import { consumeCodexQuotaReset, fetchCodexQuota, readCodexPlan } from './codex-quota.provider.js';
 
 type CodexCredentialsStatus = {
   authenticated: boolean;
@@ -49,6 +49,16 @@ export class CodexProviderAuth implements IProviderAuth {
       method: credentials.method,
       error: credentials.authenticated ? undefined : credentials.error || 'Not authenticated',
     };
+  }
+
+  /** Only a signed-in ChatGPT account can supply a subscription plan. */
+  async getAccountDetails(): Promise<{ plan?: string; email?: string }> {
+    const before = await this.checkCredentials();
+    if (before.method !== 'credentials_file' || !before.email?.includes('@')) return {};
+    const plan = await readCodexPlan();
+    const after = await this.checkCredentials();
+    if (!plan || after.method !== before.method || after.email !== before.email) return {};
+    return { plan, email: before.email };
   }
 
   /**

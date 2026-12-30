@@ -677,6 +677,15 @@ router.post(
 );
 
 router.get(
+  '/:provider/auth/details',
+  asyncHandler(async (req: Request, res: Response) => {
+    const provider = parseProvider(req.params.provider);
+    res.set('Cache-Control', 'no-store');
+    res.json(createApiSuccessResponse(await providerAuthService.getAccountDetails(provider)));
+  }),
+);
+
+router.get(
   '/:provider/auth/status',
   asyncHandler(async (req: Request, res: Response) => {
     const provider = parseProvider(req.params.provider);

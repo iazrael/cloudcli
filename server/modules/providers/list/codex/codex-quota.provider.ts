@@ -371,6 +371,16 @@ async function readCodexRateLimits(
   return result;
 }
 
+/** CodexProviderAuth uses a fresh main quota snapshot so switching accounts cannot reuse a cached plan. */
+export async function readCodexPlan(startAppServer = defaultDependencies.startAppServer): Promise<string | undefined> {
+  const response = readObjectRecord(await readCodexRateLimits(startAppServer));
+  const byId = readObjectRecord(response?.rateLimitsByLimitId);
+  const plan = readOptionalString(readObjectRecord(byId?.codex)?.planType)
+    ?? readOptionalString(readObjectRecord(response?.rateLimits)?.planType);
+  if (!plan || !/^[a-z][a-z0-9_-]{0,31}$/i.test(plan) || plan.toLowerCase() === 'unknown') return undefined;
+  return 'ChatGPT ' + plan.toLowerCase().replace(/[_-]/g, ' ').replace(/\b[a-z]/g, letter => letter.toUpperCase());
+}
+
 /**
  * Reads the current Codex account rate limits through the supported app-server
  * protocol and maps its rolling windows into the provider-neutral quota model.

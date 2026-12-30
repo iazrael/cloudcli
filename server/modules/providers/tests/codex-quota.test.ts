@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   consumeCodexQuotaReset,
   fetchCodexQuota,
+  readCodexPlan,
   resetCodexQuotaCache,
 } from '../list/codex/codex-quota.provider.js';
 
@@ -377,4 +378,12 @@ test('consumeCodexQuotaReset invalidates the quota cache after a successful spen
 
   assert.ok(await fetchCodexQuota({}, dependencies));
   assert.equal(processCount, 3, 'the fetch right after the spend must re-read, not reuse the stale cache');
+});
+
+test('account plan reads the main Codex limit and ignores unrelated or missing plans', async () => {
+  const read = (snapshot: unknown) => readCodexPlan(() => createAppServer(snapshot, []));
+  assert.equal(await read({ rateLimits: { planType: 'plus' } }), 'ChatGPT Plus');
+  assert.equal(await read({ rateLimitsByLimitId: { codex: { planType: 'pro' } } }), 'ChatGPT Pro');
+  assert.equal(await read({ rateLimitsByLimitId: { reserve: { planType: 'pro' } } }), undefined);
+  assert.equal(await read({ rateLimits: { planType: 'unknown' } }), undefined);
 });

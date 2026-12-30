@@ -1,5 +1,5 @@
 # Provider 架构与接入指南
-> 基准：f6b5a525a / 2026-12-29
+> 基准：d18cdd826 / 2026-12-30
 > **核心文档**：改动 `server/modules/providers/**` 或 `server/shared/{types,interfaces}.ts` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 > 引用一律给"文件路径 + 符号名"，不用行号。
@@ -86,6 +86,10 @@ flowchart TD
 ```
 
 需求与开关接口见 [引擎 · Codex（存档汇总）](../archive/引擎-Codex_2026-12-25.md)。验证使用 providers 模块的标题客户端、任务服务和 runtime 测试，以及 `scripts/probe/codex-title-service.probe.ts` 的隔离引擎探针；探针支持可控模型、真实账号与临时工作进程路径。
+
+## 账户页按需查询
+
+`GET /api/providers/:provider/auth/details` 通过 `IProviderAuth.getAccountDetails` 返回可选的 `email`、`plan`。响应禁止缓存，查询失败或不支持时返回空对象，不改变登录判断。Antigravity 从 `agy login --status` 的登录确认行提取邮箱，沿用引擎路径和数据目录，超时五秒。Codex 使用 `account/rateLimits/read` 的主额度 `planType`，绕过额度缓存，查询前后的登录方式和邮箱必须一致。
 
 ## Antigravity 原生模型和账户
 

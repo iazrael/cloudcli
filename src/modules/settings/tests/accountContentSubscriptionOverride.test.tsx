@@ -17,11 +17,12 @@ const NOTICE = 'provider-auth-subscription-override';
 
 // The panel's CLI version row (#1529) asks the server for the CLI status; it
 // is not what these tests are about, so that request just never answers.
+const accountDetails = vi.hoisted(() => vi.fn(async () => Response.json({ data: {} })));
 vi.mock('@/shared/api', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
-    api: { providers: { cliStatus: () => new Promise<Response>(() => {}) } },
+    api: { providers: { accountDetails, cliStatus: () => new Promise<Response>(() => {}) } },
   };
 });
 
@@ -115,7 +116,7 @@ describe('Antigravity account evidence', () => {
   it('renders only the plan from the most recent passive verified ACP session', () => {
     render(<AccountContent agent="antigravity" authStatus={apiKeyStatus({
       method: 'Google OAuth',
-      antigravityAccount: {state: 'verified', tier: 'Google AI Pro', observedAt: 1},
+      antigravityAccount: {state: 'verified', tier: 'Google AI Pro', observedAt: Date.now()},
     })} onLogin={() => {}} />);
     expect(screen.getByText('Connected')).toBeTruthy();
     expect(screen.getByTestId('antigravity-account-tier').textContent).toBe('Google AI Pro');
@@ -128,7 +129,7 @@ describe('Antigravity account evidence', () => {
       antigravityAccount: {state: 'unknown', tier: 'stale'},
     })} onLogin={() => {}} />);
     expect(screen.getByText('Connected')).toBeTruthy();
-    expect(screen.getByText('Logged in as authenticated user')).toBeTruthy();
+    expect(screen.queryByText(/Logged in as/)).toBeNull();
     expect(screen.queryByTestId('antigravity-account-tier')).toBeNull();
   });
 
@@ -141,5 +142,37 @@ describe('Antigravity account evidence', () => {
     expect(screen.getByText('Not connected')).toBeTruthy();
     expect(screen.queryByText(/previous@example.test/)).toBeNull();
     expect(screen.queryByTestId('antigravity-account-tier')).toBeNull();
+  });
+});
+
+describe('Account details on demand', () => {
+  it('fills in a missing Antigravity email without showing an expired plan', async () => {
+    accountDetails.mockResolvedValueOnce(Response.json({ data: { email: 'live@example.test' } }));
+    render(<AccountContent agent="antigravity" authStatus={apiKeyStatus({
+      method: 'Google OAuth', email: null,
+      antigravityAccount: {state: 'verified', tier: 'stale', observedAt: 1},
+    })} onLogin={() => {}} />);
+    expect(await screen.findByText('Logged in as live@example.test')).toBeTruthy();
+    expect(screen.queryByText('stale')).toBeNull();
+  });
+
+  it('does not treat a Codex login placeholder as an account identity', () => {
+    accountDetails.mockClear();
+    render(<AccountContent agent="codex" authStatus={apiKeyStatus({
+      method: 'credentials_file', email: 'Authenticated',
+    })} onLogin={() => {}} />);
+    expect(screen.getByText('Connected')).toBeTruthy();
+    expect(screen.queryByText(/Logged in as/)).toBeNull();
+    expect(accountDetails).not.toHaveBeenCalled();
+  });
+
+  it('shows the Codex plan only for the matching login and clears it on switch', async () => {
+    const status = apiKeyStatus({ method: 'credentials_file', email: 'first@example.test' });
+    accountDetails.mockResolvedValueOnce(Response.json({ data: { email: status.email, plan: 'ChatGPT Plus' } }));
+    const { rerender } = render(<AccountContent agent="codex" authStatus={status} onLogin={() => {}} />);
+    expect(await screen.findByText('ChatGPT Plus')).toBeTruthy();
+    expect(screen.getByText('Current plan')).toBeTruthy();
+    rerender(<AccountContent agent="codex" authStatus={{ ...status, email: 'other@example.test' }} onLogin={() => {}} />);
+    expect(screen.queryByText('ChatGPT Plus')).toBeNull();
   });
 });

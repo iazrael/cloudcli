@@ -704,12 +704,12 @@
       "checkingAuth": "Checking authentication status...",
       "loggedInAs": "Logged in as {{email}}",
       "authenticatedUser": "authenticated user",
+      "currentPlan": "Current plan",
       "antigravity": {
         "stored": {"badge": "Stored login", "description": "Local login found; ACP not yet verified."},
         "verified": {"badge": "ACP verified", "description": "A recent ACP session opened successfully."},
         "auth_required": {"badge": "Login required", "description": "ACP requested sign-in."},
-        "unknown": {"badge": "Unverified", "description": "Current ACP login status is unknown."},
-        "lastTier": "Last observed plan"
+        "unknown": {"badge": "Unverified", "description": "Current ACP login status is unknown."}
       }
     },
     "account": {

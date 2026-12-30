@@ -203,7 +203,7 @@ test('retired provider endpoints reject old clients without activating another e
   await withProviderServer(async (baseUrl, projectPath) => {
     const cases = [
       ['POST', 'sessions', { provider: 'cursor', projectPath }],
-      ['GET', 'cursor/capabilities'], ['GET', 'cursor/auth/status'],
+      ['GET', 'cursor/capabilities'], ['GET', 'cursor/auth/status'], ['GET', 'cursor/auth/details'],
       ['GET', 'cursor/cli'], ['POST', 'cursor/cli/update'],
       ['GET', 'cursor/models'], ['POST', 'cursor/models', { id: 'blocked', model: 'Blocked' }],
       ['GET', 'cursor/skills'], ['GET', 'cursor/mcp/servers'],
@@ -781,5 +781,20 @@ test('the pin route rejects a missing flag and an unknown session', async () => 
       body: JSON.stringify({ isPinned: true }),
     });
     assert.equal(unknownSession.status, 404);
+  });
+});
+
+test('account details are never cached and a failed CLI read exposes no error output', async (t) => {
+  await withProviderServer(async (baseUrl) => {
+    const auth = providerRegistry.resolveProvider('codex').auth;
+    const original = auth.getAccountDetails;
+    t.after(() => { auth.getAccountDetails = original; });
+    auth.getAccountDetails = async () => ({ plan: 'ChatGPT Plus' });
+    const url = baseUrl + '/api/providers/codex/auth/details';
+    const response = await fetch(url);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual((await response.json() as { data: unknown }).data, { plan: 'ChatGPT Plus' });
+    auth.getAccountDetails = async () => { throw new Error('private output'); };
+    assert.deepEqual((await (await fetch(url)).json() as { data: unknown }).data, {});
   });
 });

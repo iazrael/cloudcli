@@ -1,7 +1,9 @@
 import { AlertTriangle, LogIn } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import ProviderCliVersion from '@/modules/settings/tabs/agents-settings/sections/content/ProviderCliVersion';
+import { api } from '@/shared/api';
 import { Badge, Button, LLMProviderLogo } from '@/shared/ui';
 import type { AgentProvider, ProviderAuthStatus as AuthStatus, ProviderAuthSubscriptionOverride } from '@/shared/types';
 
@@ -106,13 +108,60 @@ function SubscriptionOverrideNotice({ override }: SubscriptionOverrideNoticeProp
 }
 
 /** Rendered by AgentCategoryContentSection for the "account" category to show sign-in state for one provider. */
-export default function AccountContent({ agent, authStatus, onLogin }: AccountContentProps) {
+export default function AccountContent(props: AccountContentProps) {
+  const { agent, authStatus: status } = props;
+  // A provider or login change must discard even an in-flight result from the previous account.
+  const key = JSON.stringify([agent, status.loading, status.authenticated, status.email, status.method, status.antigravityAccount]);
+  return <AccountPanel key={key} {...props} />;
+}
+
+function AccountPanel({ agent, authStatus, onLogin }: AccountContentProps) {
   const { t } = useTranslation('settings');
   const config = agentConfig[agent];
-  const antigravityAccount = agent === 'antigravity' && !authStatus.loading
-    ? authStatus.antigravityAccount
-    : undefined;
-  const verifiedAcp = antigravityAccount?.state === 'verified';
+  const connected = !authStatus.loading && authStatus.authenticated;
+  const observation = connected && agent === 'antigravity' ? authStatus.antigravityAccount : undefined;
+  const expiresAt = observation?.state === 'verified' && observation.observedAt
+    ? observation.observedAt + 5 * 60_000 : 0;
+  // The page can remain open past the server's five-minute ACP evidence window.
+  const [fresh, setFresh] = useState(() => expiresAt > Date.now());
+  useEffect(() => {
+    if (!expiresAt) return;
+    const timer = setTimeout(() => setFresh(false), Math.max(0, expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [expiresAt]);
+
+  // Slow CLI metadata belongs only to this open account panel.
+  const [details, setDetails] = useState<{ email?: string; plan?: string }>({});
+  const codexLogin = agent === 'codex' && authStatus.method === 'credentials_file';
+  const localEmail = codexLogin && !authStatus.email?.includes('@') ? null : authStatus.email;
+  const lookup = connected && ((agent === 'antigravity' && !authStatus.email)
+    || (codexLogin && Boolean(localEmail)));
+  useEffect(() => {
+    if (!lookup) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    void api.providers.accountDetails(agent).then(async response => {
+      if (!response.ok) throw new Error('Account details unavailable');
+      const { data } = await response.json();
+      if (!active || !data) return;
+      if (agent === 'codex') {
+        if (!data.plan || data.email !== authStatus.email) return;
+        setDetails({ plan: data.plan });
+        timer = setTimeout(() => setDetails({}), 120_000);
+      } else if (data.email) {
+        setDetails({ email: data.email });
+      }
+    }).catch(() => {
+      if (active) console.warn('Could not load account details for', agent);
+    });
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [agent, lookup, authStatus.email]);
+
+  const email = localEmail || details.email;
+  const plan = fresh ? observation?.tier : details.plan;
 
   return (
     <div className="space-y-6">
@@ -139,8 +188,8 @@ export default function AccountContent({ agent, authStatus, onLogin }: AccountCo
                 {authStatus.loading ? (
                   t('agents.authStatus.checkingAuth')
                 ) : authStatus.authenticated ? (
-                  t('agents.authStatus.loggedInAs', {
-                    email: authStatus.email || t('agents.authStatus.authenticatedUser'),
+                  (email || (agent !== 'antigravity' && agent !== 'codex')) && t('agents.authStatus.loggedInAs', {
+                    email: email || t('agents.authStatus.authenticatedUser'),
                   })
                 ) : (
                   t('agents.authStatus.notConnected')
@@ -164,13 +213,13 @@ export default function AccountContent({ agent, authStatus, onLogin }: AccountCo
             </div>
           </div>
 
-          {verifiedAcp && antigravityAccount?.tier && (
+          {plan && (
             <div className="flex items-center justify-between gap-3">
               <span className={`font-medium ${config.textClass}`}>
-                {t('agents.authStatus.antigravity.lastTier')}
+                {t('agents.authStatus.currentPlan')}
               </span>
-              <Badge variant="secondary" className="min-w-0 break-all" data-testid="antigravity-account-tier">
-                {antigravityAccount.tier}
+              <Badge variant="secondary" className="min-w-0 break-all" data-testid={`${agent}-account-tier`}>
+                {plan}
               </Badge>
             </div>
           )}

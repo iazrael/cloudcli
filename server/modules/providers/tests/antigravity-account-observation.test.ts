@@ -15,6 +15,12 @@ import { clearEnginePathCache } from '../list/antigravity/antigravity-engine-pat
 const stub = `#!/usr/bin/env node
 const fs = require('node:fs');
 if (process.argv.includes('--version')) { process.stdout.write('fixture-version'); process.exit(0); }
+if (process.argv.includes('login') && process.argv.includes('--status')) {
+  process.stdout.write(process.env.ACCOUNT_FIXTURE_OUTCOME === 'success'
+    ? 'Signed in as live@example.test (Google OAuth).'
+    : 'Unrelated output: other@example.test');
+  process.exit(0);
+}
 const rl = require('node:readline').createInterface({ input: process.stdin });
 rl.on('line', line => {
   const frame = JSON.parse(line);
@@ -144,5 +150,16 @@ test('observations reject stale accounts, concurrent stale results, opaque plan 
     const keychainOnly = beginAntigravityAccountObservation(engine);
     keychainOnly.succeeded({_meta:{antigravity:{tier:{name:'Unscoped Plan'}}}});
     assert.equal(readAntigravityAccountObservation(engine), undefined);
+  });
+});
+
+test('account details accept only an explicit signed-in email from login --status', async () => {
+  await fixture(async ({ token }) => {
+    await fs.writeFile(token, JSON.stringify({refresh_token: 'synthetic'}));
+    const auth = new AntigravityProviderAuth();
+    assert.equal((await auth.getStatus()).email, null);
+    assert.deepEqual(await auth.getAccountDetails(), {email: 'live@example.test'});
+    process.env.ACCOUNT_FIXTURE_OUTCOME = 'transient';
+    assert.deepEqual(await auth.getAccountDetails(), {});
   });
 });

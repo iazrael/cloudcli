@@ -748,6 +748,8 @@ export const api = {
   // Provider (coding agent) endpoints — models, capabilities, sessions, MCP, skills.
   providers: {
     capabilities: () => get('/api/providers/capabilities'),
+    accountDetails: (provider: string) =>
+      get(`/api/providers/${encodeURIComponent(provider)}/auth/details`),
     authStatus: (provider: string) =>
       get(`/api/providers/${encodeURIComponent(provider)}/auth/status`),
     // The installed CLI version, the newest npm release, whether this server

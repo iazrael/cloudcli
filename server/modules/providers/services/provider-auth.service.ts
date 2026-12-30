@@ -2,6 +2,19 @@ import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import type { LLMProvider, ProviderAuthStatus } from '@/shared/types.js';
 
 export const providerAuthService = {
+  /** Settings may request slower CLI metadata without changing the login decision. */
+  async getAccountDetails(providerName: string) {
+    const { auth } = providerRegistry.resolveProvider(providerName);
+    if (!auth.getAccountDetails) return {};
+    try {
+      return await auth.getAccountDetails();
+    } catch {
+      // CLI errors may include stdout containing private account information.
+      console.warn('[Providers] Account details unavailable for', providerName);
+      return {};
+    }
+  },
+
   /**
    * Resolves a provider and returns its installation/authentication status.
    */

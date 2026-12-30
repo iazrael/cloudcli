@@ -7,7 +7,9 @@
  * @module antigravity-auth.provider
  */
 
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import { promisify } from 'node:util';
 
 import type { IProviderAuth } from '@/shared/interfaces.js';
 import type { CliVersionProbe, ProviderAuthStatus, ProviderQuotaData } from '@/shared/types.js';
@@ -15,7 +17,7 @@ import { extractEmailFromJwt } from '@/shared/utils.js';
 
 import { readAntigravityAccountObservation } from './antigravity-account-observation.js';
 import { hasStoredAntigravityCredential } from './antigravity-credential-store.js';
-import { getAntigravityOauthTokenPath } from './antigravity-data-root.js';
+import { getAntigravityCliDataDirArgs, getAntigravityOauthTokenPath } from './antigravity-data-root.js';
 import { getEngineVersion, tryResolveEnginePath } from './antigravity-engine-path.js';
 import { fetchAntigravityQuota } from './antigravity-quota.provider.js';
 
@@ -242,6 +244,18 @@ export class AntigravityProviderAuth implements IProviderAuth {
           : 'Antigravity CLI is not logged in. Run `agy` in your terminal to log in.'),
       loginCommand: 'agy',
     };
+  }
+
+  /** Settings fallback for logins whose local credential does not expose an email. */
+  async getAccountDetails(): Promise<{ email?: string }> {
+    const engine = tryResolveEnginePath();
+    if (!engine) return {};
+    const { stdout } = await promisify(execFile)(
+      engine, ['login', '--status', ...getAntigravityCliDataDirArgs()],
+      { timeout: 5000, maxBuffer: 8192, windowsHide: true, encoding: 'utf8' },
+    );
+    const match = /^Signed in as ([^\s@()<>]+@[^\s@()<>]+\.[^\s@()<>]+)(?: \(Google OAuth\))?\.?$/u.exec(stdout.trim());
+    return match ? { email: match[1] } : {};
   }
 
   /**

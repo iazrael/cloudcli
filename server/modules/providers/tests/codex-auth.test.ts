@@ -16,8 +16,10 @@ test('Codex credential status reads the same alternate CODEX_HOME as the engine'
     await writeFile(path.join(directory, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'fixture-not-a-secret' }));
     const auth = new CodexProviderAuth();
     assert.equal((await auth.getStatus()).method, 'api_key');
+    assert.deepEqual(await auth.getAccountDetails(), {});
     await writeFile(path.join(directory, 'auth.json'), JSON.stringify({ tokens: { access_token: 'fixture-not-a-token' } }));
     assert.equal((await auth.getStatus()).method, 'credentials_file');
+    assert.deepEqual(await auth.getAccountDetails(), {});
     await writeFile(path.join(directory, 'config.toml'), 'model = "alternate-chat"\n');
     assert.equal((await new CodexProviderModels().getCurrentActiveModel()).model, 'alternate-chat');
     assert.equal(new CodexSessionSynchronizer().getSessionWatchTarget().rootPath, path.join(directory, 'sessions'));
