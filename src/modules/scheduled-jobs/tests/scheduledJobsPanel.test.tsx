@@ -101,12 +101,16 @@ test('each job row shows the provider logo in front of its name', async () => {
   // and render catalog model labels and localized permission labels instead of raw keys.
   assert.equal((newRow.textContent ?? '').includes('claude ·'), false);
   assert.match(newRow.textContent ?? '', /Reasoner/);
+  const modelMeta = newRow.querySelector('span[title="reasoner"]');
+  assert.ok(modelMeta);
+  assert.equal(modelMeta.querySelector('svg'), null);
   assert.equal((newRow.textContent ?? '').includes('permissionMode'), false);
 
   const boundRow = Array.from(container.querySelectorAll('li'))
     .find((node) => (node.textContent ?? '').includes('Panel Bound Job'));
   assert.ok(boundRow);
   assert.equal((boundRow.textContent ?? '').includes('form.boundModel'), false);
+  assert.equal(boundRow.querySelector('span[title="reasoner"]'), null);
 });
 
 test('editing switches to the form subview and returns via back, cancel, or Escape while restoring scroll', async () => {

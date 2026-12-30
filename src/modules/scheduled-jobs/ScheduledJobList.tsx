@@ -3,7 +3,6 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Clock,
-  Cpu,
   Folder,
   History,
   Link2,
@@ -306,7 +305,6 @@ export function ScheduledJobList({
                       className="inline-flex max-w-[220px] items-center gap-1.5 text-foreground/80"
                       title={rawModel || modelLabel}
                     >
-                      <Cpu className="h-3 w-3 shrink-0 text-muted-foreground/80" aria-hidden="true" />
                       <span className="truncate">
                         {retired ? `${providerName} · ${modelLabel}` : modelLabel}
                       </span>
