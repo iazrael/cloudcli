@@ -87,7 +87,7 @@ React 18 + TypeScript + Vite 7（`vite.config.js`，别名 `@` → `src/`，`@sh
 
 浏览器标题由常驻的 `useProjectsState` 根据当前项目和会话更新。Projects、Conversations、搜索结果和移动端折叠侧栏共用这一个入口；条件显示的项目列表不负责 `document.title`，列表卸载后改名仍可同步。基础标题与完成提醒共用 `src/shared/utils.ts` 的标题入口：同一会话改名保留 `[Done]`，用户返回后按原期限清除；切换会话清除上一会话的提醒。
 
-同一个会话在前端有两份拷贝：侧边栏那一行（`projects[].sessions`）和当前打开的会话（`selectedSession`）。工作区头部和浏览器标题读的是后者，所以所有项目/会话刷新入口（`fetchProjects` 与断线重连静默刷新、`handleSidebarRefresh`、`session_upserted` 增量、URL/列表同步）都统一经 `mergeSessionSelectionMetadata`（`src/modules/project-workspace/utils/sessionSelectionMetadata.ts`）将工作区可见的稳定元数据（`summary`、`__provider`、`__projectId`、worktree、`isPinned`、`botId` 等）合并到 `selectedSession`，忽略 `lastActivity` / `messageCount` 等侧边栏高频字段以保持对象引用稳定；字段实际变更时剥离一次性搜索定位字段，防止新标题把对话滚回先前搜索命中的位置。侧边栏重命名与顶栏重命名复用同一个 `useProjectsState.renameSession` 回调，不再在改名后全量拉取项目列表；`useChatSessionState` 的 `chat.subscribe` effect 只依赖 `sessionId` 和 `projectId`，避免元数据更新触发重复订阅。
+工作区项目和会话的权威行只由 projects[].sessions / 项目分页持有。每次业务更新通过一份不可变 WorkspaceCatalog 快照计算只读投影，外部事件只读取已提交快照，不在 React render 期间写入投影缓存。选中态保存项目/会话身份与一次性搜索定位意图；对于未加载到列表的深链接/归档会话，保留独立的最小描述，待权威行出现后直接读取它。逐项目缓存行索引避免切换路由时重复扫描所有会话。主区通过稳定元数据投影（mergeSessionSelectionMetadata、mergeProjectSelectionMetadata）读取当前项目/会话，忽略高频 lastActivity / messageCount，字段实际变更时清除旧搜索定位。名称专用 metadataOnly 帧不改变列表活动/计数/排序，其额外工作区可见字段仅在与列表不同的情况下作为稀疏临时补充，下一次相应权威更新取代它。只有挂载的定时任务面板订阅项目当前分页，聊天和标题栏不因列表分页而重渲染。侧栏与顶栏重命名仍共用 useProjectsState.renameSession，不新增全量查询；useChatSessionState 的 chat.subscribe 依旧只依赖 sessionId 和 projectId。
 
 引擎自动标题、Bot 起名以及后端 `sessionsService.renameSessionById`（手动改名与定时任务命名）均以「仅元数据」增量（`session_upserted` 带 `metadataOnly`）广播，只更新元数据：不重读消息、不打待看标记、不改列表排序与活跃时间。带新名字的普通增量仍然按原义处理（会话有动静），但元数据照样合并。
 

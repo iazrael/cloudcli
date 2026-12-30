@@ -105,6 +105,7 @@ export const projectsHaveChanges = (
       nextProject.projectId !== prevProject.projectId ||
       nextProject.displayName !== prevProject.displayName ||
       nextProject.fullPath !== prevProject.fullPath ||
+      nextProject.path !== prevProject.path ||
       Boolean(nextProject.isStarred) !== Boolean(prevProject.isStarred) ||
       serialize(nextProject.sessionMeta) !== serialize(prevProject.sessionMeta) ||
       serialize(nextProject.sessions) !== serialize(prevProject.sessions)
@@ -113,28 +114,36 @@ export const projectsHaveChanges = (
 };
 
 /**
- * Removes one session from a project's loaded list and shrinks `total`
- * accordingly. Returns the same object when the session is not in the list,
- * so callers can keep React state identity stable.
+ * Drop a canonical row or alias group. The caller treats aliases as one
+ * session, so total shrinks once. Ancestor references are removed only on
+ * actual deletion, not when a provider alias moves to another project.
  */
-export const removeSessionFromProject = (project: Project, sessionIdToDelete: string): Project => {
+export const removeSessionIdsFromProject = (
+  project: Project, ids: ReadonlySet<string>, stripAncestors = false,
+): Project => {
   const sessions = project.sessions ?? [];
-  const nextSessions = sessions.filter((session) => session.id !== sessionIdToDelete);
-  if (nextSessions.length === sessions.length) {
-    return project;
-  }
-
-  const updatedProject: Project = {
-    ...project,
-    sessions: nextSessions,
-  };
-
+  let changed = false;
+  const nextSessions = sessions.filter((session) => {
+    if (!ids.has(String(session.id))) return true;
+    changed = true;
+    return false;
+  }).map((session) => {
+    const ancestors = session.forkAncestors;
+    if (!stripAncestors || !ancestors?.some((ancestor) => ids.has(ancestor.id))) return session;
+    changed = true;
+    return { ...session, forkAncestors: ancestors.filter((ancestor) => !ids.has(ancestor.id)) };
+  });
+  if (!changed) return project;
+  const updatedProject: Project = { ...project, sessions: nextSessions };
   const totalSessions = Math.max(0, Number(project.sessionMeta?.total ?? 0) - 1);
   updatedProject.sessionMeta = {
     ...project.sessionMeta,
     total: totalSessions,
     hasMore: countLoadedProjectSessions(updatedProject) < totalSessions,
   };
-
   return updatedProject;
 };
+
+/** Removes an actually deleted session, including any fork ancestor context. */
+export const removeSessionFromProject = (project: Project, id: string): Project =>
+  removeSessionIdsFromProject(project, new Set([id]), true);

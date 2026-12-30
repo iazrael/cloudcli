@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, render, renderHook, waitFor } from '@testing-library/react';
+import { createElement, startTransition, Suspense, useLayoutEffect } from 'react';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import type { ServerEvent, Project } from '@/shared/types';
 
 /**
- * Regression guard for the denormalized selection copy.
+ * Regression guard for the stable workspace selection projection.
  *
- * `selectedProject` is a copy of one row of `projects`. `fetchProjects` used to
+ * `selectedProject` used to hold a full copy of one row of `projects`. `fetchProjects` used to
  * write only `projects`, so renaming the selected project — which reaches this
  * path through paletteOps.refreshProjects — left the workspace header and the
  * document title showing the old name until an unrelated websocket frame
@@ -16,12 +17,13 @@ import type { ServerEvent, Project } from '@/shared/types';
  */
 
 const projectsResponse = vi.fn();
+const sessionDetailsResponse = vi.fn();
 
 vi.mock('@/shared/api', () => ({
   api: {
     projects: () => projectsResponse(),
     projectTaskmaster: () => Promise.resolve({ ok: false }),
-    sessionDetails: () => Promise.resolve({ ok: false }),
+    sessionDetails: () => sessionDetailsResponse(),
     projectSessions: () => Promise.resolve({ ok: false }),
   },
 }));
@@ -54,14 +56,14 @@ const emit = (event: ServerEvent) => {
   }
 };
 
-const renderProjectsState = async () => {
+const renderProjectsState = async (sessionId?: string) => {
   const { useProjectsState } = await import(
     '@/modules/project-workspace/hooks/useProjectsState'
   );
 
   return renderHook(() =>
     useProjectsState({
-      sessionId: undefined,
+      sessionId,
       navigate: vi.fn(),
       subscribe: (listener: ServerEventListener) => {
         listeners.add(listener);
@@ -76,6 +78,8 @@ const renderProjectsState = async () => {
 beforeEach(() => {
   localStorage.clear();
   projectsResponse.mockReset();
+  sessionDetailsResponse.mockReset();
+  sessionDetailsResponse.mockResolvedValue({ ok: false });
   listeners.clear();
 });
 
@@ -418,4 +422,73 @@ test('session_upserted syncs worktree metadata onto selectedSession even when su
 
   assert.equal(result.current.selectedSession?.worktreeBranch, 'fix/sync');
   assert.equal(result.current.selectedSession?.worktreePath, '/repo/.worktrees/fix');
+});
+
+test('an off-page session keeps only lookup selection metadata until its authoritative page arrives', async () => {
+  const project = buildProject({
+    sessions: [{ id: 'recent', summary: 'Recent', __provider: 'codex' }],
+    sessionMeta: { total: 2, hasMore: true },
+  });
+  respondWith([project]);
+  sessionDetailsResponse.mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      data: { sessionId: 'older', provider: 'codex', summary: 'Off-page title', project: {
+        projectId: project.projectId, path: project.path, fullPath: project.fullPath, displayName: project.displayName,
+      } },
+    }),
+  });
+  const { result } = await renderProjectsState('older');
+  await waitFor(() => assert.equal(result.current.selectedSession?.summary, 'Off-page title'));
+  assert.deepEqual(result.current.projects[0].sessions?.map((row) => row.id), ['recent']);
+  assert.equal(result.current.selectedProject?.projectId, project.projectId);
+  assert.equal(result.current.selectedProject?.sessions, undefined);
+
+  respondWith([buildProject({
+    sessions: [project.sessions![0], { id: 'older', summary: 'Current title', __provider: 'codex' }],
+    sessionMeta: { total: 2, hasMore: false },
+  })]);
+  await act(async () => result.current.refreshProjectsSilently());
+  await waitFor(() => assert.equal(result.current.selectedSession?.summary, 'Current title'));
+  assert.deepEqual(result.current.projects[0].sessions?.map((row) => row.id), ['recent', 'older']);
+  assert.equal(sessionDetailsResponse.mock.calls.length, 1);
+});
+
+test('a suspended selection render cannot change the identity seen by an external removal event', async () => {
+  const { useProjectsState } = await import('@/modules/project-workspace/hooks/useProjectsState');
+  const a = { id: 'a', summary: 'Visible A', __provider: 'codex' as const };
+  const b = { id: 'b', summary: 'Pending B', __provider: 'codex' as const };
+  respondWith([buildProject({ sessions: [a, b], sessionMeta: { total: 2, hasMore: false } })]);
+  const navigate = vi.fn();
+  const subscribe = (listener: ServerEventListener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const never = new Promise<void>(() => {});
+  let committed: ReturnType<typeof useProjectsState> | null = null;
+  const attemptedPending = vi.fn();
+  function Probe() {
+    const state = useProjectsState({ navigate: navigate as never, subscribe, isMobile: false, isSessionProcessing: () => false });
+    useLayoutEffect(() => { committed = state; }, [state]);
+    if (state.selectedSession?.id === 'b') {
+      attemptedPending();
+      throw never;
+    }
+    return createElement('span', null, state.selectedSession?.id || 'draft');
+  }
+  const screen = render(createElement(Suspense, { fallback: 'Loading' }, createElement(Probe)));
+  await waitFor(() => assert.equal(committed?.projects.length, 1));
+  await act(async () => committed!.handleSessionSelect(a));
+  assert.equal(screen.container.textContent, 'a');
+
+  await act(async () => startTransition(() => committed!.handleSessionSelect(b)));
+  await waitFor(() => assert.ok(attemptedPending.mock.calls.length > 0));
+  assert.equal(screen.container.textContent, 'a', 'A is still the committed visible selection');
+  navigate.mockClear();
+
+  // An external delete should compare against the committed selection A,
+  // not B from the interrupted/suspended render.
+  act(() => emit({ kind: 'session_removed', sessionIds: ['a'], timestamp: Date.now() }));
+  assert.ok(navigate.mock.calls.some(([path]) => path === '/'), 'removing the visible selection still leaves it');
+  screen.unmount();
 });
