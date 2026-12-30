@@ -1,3 +1,7 @@
+# Rejected installation-status retirement trial
+
+**Final decision: preserve the legacy factory and every original test in active CI.** The unused helper reflects earlier private policy with no one-to-one correspondence to active auth semantics. Removing it would delete existing assertions, which this experiment prohibits. The proposed deletion is withdrawn; the independent current-probe tests are additive. The original transcript below records the failed hypothesis, not current production state.
+
 # Removed installation-status dead implementation
 
 At baseline 70b98159, `createCliInstallationProbe` and `TIMED_OUT_PROBE_TTL_MS` are not used by any production caller, dynamic import, top-level package entrypoint or current documentation API. 
@@ -19,4 +23,4 @@ No change to registered capabilities, API schema, CLI launch, cache TTL, or mode
 
 The new shared implementation's generation regression is covered by actual child version snapshots for same path before/after cache invalidation; old result must not be reused or write back. All tests are on synthetic fixture paths, no external model execution.
 
-For audit, `legacy-fixtures/cli-installation-probe.original.ts.txt` is the exact unmodified 70b98159 test source (not compiled or counted as production); the original test remains runnable in its pinned baseline checkout. Its unused library-specific API is not an active product acceptance requirement.
+For audit, `legacy-fixtures/cli-installation-probe.original.ts.txt` is the exact unmodified 70b98159 test source (not compiled or counted as production); the original test remains runnable in its pinned baseline checkout. The old .test.ts and its factory are also retained byte-for-byte in the candidate and still run automatically; the four active-probe assertions run separately in active-cli-probe.test.ts.
