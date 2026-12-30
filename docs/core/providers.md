@@ -61,7 +61,7 @@ Codex 的聊天、认证状态里的版本探测和额度读取共用一个启�
 
 Codex 历史读取与实时消息共享条目解析器；旧 session 模块仍支持原有的深路径导入，引用提取和统一 diff 重建委托同一份实现，不再维护两套规则。
 
-Codex 没有引擎标题时，会话同步器先在滚动日志最后 64 KiB 中查找最近的有效完成消息。窗口开头的半条记录不参与匹配；没有命中且窗口未覆盖整份日志时仍完整扫描。标题不按路径缓存，原地改写或截断不会复用旧值。
+Codex 没有引擎标题时，会话同步器先在滚动日志最后 64 KiB 中查找最近的有效完成消息。窗口开头的半条记录不参与匹配；没有命中且窗口未覆盖整份日志时仍完整扫描。标题不按路径缓存，原地改写或截断不会复用旧值。单文件监听只查当前会话最后一次引擎改名，采用同样的尾部窗口与完整索引回退；批量扫描仍只构造一次完整索引供所有会话共用。
 
 **回合中途提问与插话。** `request_user_input_async` 让模型在不结束回合的情况下提问：工具立即返回 `{"accepted":true}`，提问作为 `agentMessage`（`delivery: "async"` + `questions[{title, options}]`）下发，正文是引擎自己拼的「标题 + 选项行」。`codex-thread-items.ts` 的两个读取器（rollout 与 app-server 字段名相同）把问题收进 `agent_message.questions`，id 取官方客户端回信信封里的 `questionItemId`（`JSON.stringify(["request_user_input_async", <消息项 id>, <问题下标>])`）；只在正文与引擎拼法完全一致时剥掉选项行，对不上就保留原文（与官方 TUI 一致：元数据与正文分歧就不再修饰）。用户消息是官方应答信封（`<send_user_message_question_reply>` 包 `[{answer, question, questionItemId}]`，单对象或数组都可）时解析成 `answeredQuestions`、正文换成回答本身；信封不完整或前后有别的文字时按普通文字处理。运行时的 `steer` 用 `turn/steer`（`expectedTurnId` 前置条件）把消息写进在途回合，常驻进程经会话管理器在它自己的连接上调用并校验进程代次，短连接用本轮连接；无在途回合、回合已终态或引擎拒绝都返回 false，消息由网关回退成普通发送。发送（`chat.send` 的 `answeredQuestions` 选项）与插话两个方向都由服务端把答案包成官方信封再交引擎，前端只见到友好文本与结构化答案。
 

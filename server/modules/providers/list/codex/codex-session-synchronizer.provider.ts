@@ -35,6 +35,42 @@ function completedMessage(record: unknown): string | undefined {
     && typeof message === 'string' && message.trim() ? message : undefined;
 }
 
+// Distinct from a wholly scanned file with no match, or an explicit empty engine title.
+const SCAN_FULL_FILE = Symbol('scan full file');
+
+/** A bounded last-match lookup for append-only Codex JSONL. Never trusts a partial first line. */
+async function lastStringInTail(
+  file: string,
+  select: (row: unknown) => string | undefined,
+  trimBeforeParsing = false,
+): Promise<string | undefined | typeof SCAN_FULL_FILE> {
+  const handle = await open(file, 'r');
+  try {
+    const { size } = await handle.stat();
+    const length = Math.min(size, TITLE_TAIL_BYTES);
+    const start = size - length;
+    const buffer = Buffer.allocUnsafe(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, start);
+    if (bytesRead !== length || (await handle.stat()).size !== size) return SCAN_FULL_FILE;
+    const lines = buffer.toString('utf8', 0, bytesRead).split(/\r\n|[\r\n]/);
+    for (let i = lines.length - 1; i >= (start ? 1 : 0); i--) {
+      // buildLookupMap trims the index (including a BOM); readJsonlRecords does not trim rollout JSON.
+      const line = trimBeforeParsing ? lines[i].trim() : lines[i];
+      if (!line.trim()) continue;
+      let row: unknown;
+      try { row = JSON.parse(line); } catch (error) {
+        if (error instanceof SyntaxError) continue;
+        throw error;
+      }
+      const value = select(row);
+      if (value !== undefined) return value;
+    }
+    return start === 0 ? undefined : SCAN_FULL_FILE;
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * Session indexer for Codex transcript artifacts.
  */
@@ -83,11 +119,10 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
       return null;
     }
 
-    const nameMap = await buildLookupMap(path.join(this.codexHome, 'session_index.jsonl'), 'id', 'thread_name', 'last');
-    return this.upsertFile(filePath, nameMap);
+    return this.upsertFile(filePath);
   }
 
-  private async upsertFile(filePath: string, nameMap: Map<string, string>): Promise<string | null> {
+  private async upsertFile(filePath: string, nameMap?: Map<string, string>): Promise<string | null> {
     const parsed = await this.processSessionFile(filePath, nameMap);
     if (!parsed) {
       return null;
@@ -125,7 +160,7 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
    */
   private async processSessionFile(
     filePath: string,
-    nameMap: Map<string, string>
+    nameMap?: Map<string, string>
   ): Promise<ParsedSession | null> {
     const parsed = await extractFirstValidJsonlData(filePath, (rawData) => {
       const data = rawData as Record<string, unknown>;
@@ -174,7 +209,7 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
       }
       return stripped;
     };
-    const threadName = sanitizeCandidate(nameMap.get(parsed.sessionId));
+    const threadName = sanitizeCandidate(nameMap ? nameMap.get(parsed.sessionId) : await this.readLatestThreadName(parsed.sessionId));
     let sessionName = threadName;
     let titleSource: SessionTitleSource = threadName ? 'engine' : 'placeholder';
     if (!sessionName) {
@@ -213,37 +248,27 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
     return typeof source === 'object' && source !== null && 'subagent' in source;
   }
 
+  /** Bulk discovery already materialized the index once; a watcher needs only one thread's last rename. */
+  private async readLatestThreadName(id: string): Promise<string | undefined> {
+    const file = path.join(this.codexHome, 'session_index.jsonl');
+    try {
+      const recent = await lastStringInTail(file, (value) => {
+        const row = value as { id?: unknown; thread_name?: unknown } | null;
+        return row?.id === id && typeof row.thread_name === 'string' ? row.thread_name : undefined;
+      }, true);
+      if (recent !== SCAN_FULL_FILE) return recent;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      // The existing full lookup handles partial/unreadable indexes.
+    }
+    return (await buildLookupMap(file, 'id', 'thread_name', 'last')).get(id);
+  }
+
   private async extractLastAgentMessageFromEnd(filePath: string): Promise<string | undefined> {
     let latest: string | undefined;
     try {
-      // Recent completions normally sit near EOF. Discard the first (possibly
-      // split) line of a partial window; if it hides the last complete event,
-      // the original forward scan remains authoritative. No cache survives a
-      // truncation or replacement. readline also accepts CR-only records.
-      const handle = await open(filePath, 'r');
-      try {
-        const { size } = await handle.stat();
-        const length = Math.min(TITLE_TAIL_BYTES, size);
-        const start = size - length;
-        const buffer = Buffer.allocUnsafe(length);
-        const { bytesRead } = await handle.read(buffer, 0, length, start);
-        if (bytesRead === length && (await handle.stat()).size === size) {
-          const lines = buffer.toString('utf8', 0, bytesRead).split(/\r\n|[\r\n]/);
-          for (let i = lines.length - 1; i >= (start ? 1 : 0); i--) {
-            if (!lines[i].trim()) continue;
-            let row: unknown;
-            try { row = JSON.parse(lines[i]); } catch (error) {
-              if (error instanceof SyntaxError) continue;
-              throw error;
-            }
-            const message = completedMessage(row);
-            if (message !== undefined) return message;
-          }
-          if (start === 0) return undefined;
-        }
-      } finally {
-        await handle.close();
-      }
+      const recent = await lastStringInTail(filePath, completedMessage);
+      if (recent !== SCAN_FULL_FILE) return recent;
       for await (const record of readJsonlRecords(filePath)) {
         latest = completedMessage(record) ?? latest;
       }

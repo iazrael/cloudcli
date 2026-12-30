@@ -50,6 +50,20 @@ test('Codex file watcher preserves the last valid title across EOFs, wide rows, 
     assert.equal(sessionsDb.getSessionById(id)?.custom_name, title);
   }
 
+  const rename = (id: string, thread_name: unknown) => JSON.stringify({ id, thread_name });
+  const padding = JSON.stringify({ unused: '填'.repeat(30_000) });
+  for (const [id, records, expected] of [
+    ['ancient', [rename('ancient', '回退的旧索引'), padding], '回退的旧索引'],
+    ['nearby', [rename('nearby', '旧'), padding, '\uFEFF' + rename('nearby', '新'), rename('nearby', 12), '{'], '新'],
+    ['cleared', [rename('cleared', '改名前'), padding, rename('cleared', '')], '正文标题'],
+    ['missing', [padding, rename('some-other-thread', '不应串会话')], '正文标题'],
+  ] as const) {
+    await writeFile(file, [meta(id), event('正文标题')].join('\n'));
+    await writeFile(index, records.join('\r'));
+    assert.equal(await watcher.synchronizeFile(file), id);
+    assert.equal(sessionsDb.getSessionById(id)?.custom_name, expected);
+  }
+  await writeFile(index, '');
   // An atomic writer may replace equally sized data under the same path and
   // deliberately restore mtime; no previous thread's title may survive.
   const fixedTime = new Date('2020-01-02T00:00:00Z');
@@ -85,6 +99,7 @@ test('Codex file watcher preserves the last valid title across EOFs, wide rows, 
     const filler = JSON.stringify({ type: 'response_item', payload: { type: 'message', text: 'a'.repeat(192) } });
     for (const [scenario, count, completionLast] of [
       ['recent', 48_000, true], ['distant', 48_000, false], ['small', 64, true],
+      ['index-recent', 64, true], ['index-distant', 64, true],
     ] as const) {
       const id = `perf-${scenario}`;
       const title = 'performance fixture title';
@@ -92,6 +107,13 @@ test('Codex file watcher preserves the last valid title across EOFs, wide rows, 
       if (completionLast) rows.push(event(title)); else rows.unshift(event(title));
       const rollout = [meta(id), ...rows].join('\n');
       await writeFile(file, rollout);
+      const indexRows = scenario.startsWith('index-')
+        ? Array.from({ length: 48_000 }, (_, i) => rename('other-' + i, 'other title'))
+        : [];
+      if (scenario === 'index-recent') indexRows.push(rename(id, title));
+      if (scenario === 'index-distant') indexRows.unshift(rename(id, title));
+      const indexText = indexRows.join('\n');
+      await writeFile(index, indexText);
       const ms: number[] = [];
       for (let run = 0; run < 19; run++) {
         const start = performance.now();
@@ -100,7 +122,7 @@ test('Codex file watcher preserves the last valid title across EOFs, wide rows, 
         assert.equal(sessionsDb.getSessionById(id)?.custom_name, title);
       }
       ms.sort((a, b) => a-b);
-      t.diagnostic(JSON.stringify({ scenario, bytes: Buffer.byteLength(rollout), samples: ms.length, p50: ms[7], p95: ms[14] }));
+      t.diagnostic(JSON.stringify({ scenario, indexBytes: Buffer.byteLength(indexText), bytes: Buffer.byteLength(rollout), samples: ms.length, p50: ms[7], p95: ms[14] }));
     }
   }
 });
