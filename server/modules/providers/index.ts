@@ -87,6 +87,9 @@ export { shutdownZCodeRuntime } from './list/zcode/index.js';
 // getAntigravityBrainRoots: used by the File Tree composition root as the
 // read-only allowlist for workspace-external Antigravity plan documents.
 export { getAntigravityBrainRoots } from './list/antigravity/index.js';
+// getAntigravitySkillsRoot: used by the Antigravity skills provider and by the
+// File Tree composition root as the read-only allowlist for user-level skills.
+export { getAntigravitySkillsRoot } from './list/antigravity/index.js';
 export { closeAntigravityAcpSessions } from './list/antigravity/index.js';
 
 // getClaudeExternalReadOnlyRoots: used by the File Tree composition root as

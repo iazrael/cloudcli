@@ -350,7 +350,7 @@ opencode 的自动命名由引擎自己做，CloudCLI 只负责不挡路。引�
 | cursor | `~/.cursor`（`CLOUDCLI_CURSOR_DATA_DIR` 可覆盖） | 仅限已索引的历史，不再自动发现或同步。正文只读打开 `chats/<项目路径 MD5>/<provider_session_id>/store.db`。HTTP 接口里的会话 ID、返回消息的归属仍是应用 `session_id`，不能用它代替原生目录名 |
 | opencode | `~/.local/share/opencode` | `opencode.db`（共享 SQLite，`jsonl_path` 存 null） |
 | zcode | `~/.zcode`（`zcode-data-root.ts`） | 引擎自有会话存储 |
-| antigravity | `~/.gemini/antigravity-cli`（`antigravity-data-root.ts`） | `~/.gemini/cloudcli-acp` 为已停用的托管目录（2026-11-22 前的 ACP 会话，只读保留；设 `CLOUDCLI_ANTIGRAVITY_DATA_DIR` 时随覆盖根移到 `<覆盖根>/cloudcli-acp`，与模块其余位置一致）；其与旧版 `~/.gemini/antigravity/brain` 的 brain 目录均供文件树只读访问 |
+| antigravity | `~/.gemini/antigravity-cli`（`antigravity-data-root.ts`） | `~/.gemini/cloudcli-acp` 为已停用的托管目录（2026-11-22 前的 ACP 会话，只读保留；设 `CLOUDCLI_ANTIGRAVITY_DATA_DIR` 时随覆盖根移到 `<覆盖根>/cloudcli-acp`，与模块其余位置一致）；其与旧版 `~/.gemini/antigravity/brain` 的 brain 目录均供文件树只读访问；用户级技能目录 `~/.gemini/config/skills`（`getAntigravitySkillsRoot`，不随覆盖根移动）同样只读放行，其条目多为链入 `~/.agents/skills` 的软链，目标根须一并列入放行清单 |
 
 **fork 的存储形态决定读法**（`fork` 切面在即能力在，缺省即无 fork 入口）。codex 与 opencode 的 fork 是真复制：新会话名下就有全部行，读法与普通会话无异；opencode 的切点参数 `before` 是排除语义，facet 负责换算成"锚点后一条消息"。zcode 的 fork 是引用：`session/fork` 的新会话在 `session` 表以 `parent_id` 链回父会话，自身只存 fork 之后的行和一条 fork 通知（截断边界记在通知的 `forkContext.targetMessageId`），引擎自己的 `session/messages` RPC 同样不解析链——所以 `fetchHistory` 必须沿 `parent_id` 递归拼接祖先行、按边界（含边界消息）截断再接上自己的行（`selectResolvedHistoryRows`）。fork 前会话须先 `session/resume` 激活；运行中的回合被引擎拒绝。两家历史读取都为真实 user 提示发射 `transcriptAnchorId`（= 该回合最后一条消息的引擎 id），fork 入口据此保住提示与其回答。
 

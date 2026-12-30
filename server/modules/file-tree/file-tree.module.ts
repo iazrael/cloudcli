@@ -14,6 +14,7 @@ import { createFileTreeRouter } from '@/modules/file-tree/file-tree.routes.js';
 import { createFileTreeService } from '@/modules/file-tree/file-tree.service.js';
 import {
   getAntigravityBrainRoots,
+  getAntigravitySkillsRoot,
   getClaudeExternalReadOnlyRoots,
   getZcodeExternalReadOnlyRoots,
 } from '@/modules/providers/index.js';
@@ -223,6 +224,7 @@ const fileTreeServices = createFileTreeService({
   // (resolveWorkspaceReadOnlyRoot logs it) instead of granting the whole disk.
   externalReadOnlyRoots: [
     ...getAntigravityBrainRoots(),
+    getAntigravitySkillsRoot(),
     ...getClaudeExternalReadOnlyRoots(),
     getGlobalImageAssetsDir(),
     ...getExternalTempRoots(),

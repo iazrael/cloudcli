@@ -8,6 +8,7 @@ import {
   getAntigravityBrainRoots,
   getAntigravityCliDataDirArgs,
   getAntigravityDataRoot,
+  getAntigravitySkillsRoot,
   getAntigravityTranscriptCandidates,
 } from '@/modules/providers/list/antigravity/antigravity-data-root.js';
 
@@ -57,6 +58,20 @@ test('CLI data dir flags are empty by default and map CLOUDCLI_ANTIGRAVITY_DATA_
       '--app-data-dir',
       'antigravity-cli',
     ]);
+  });
+});
+
+test('the skills root stays at the home Gemini config path regardless of the data dir override', () => {
+  const homeSkillsRoot = path.join(os.homedir(), '.gemini', 'config', 'skills');
+  withDataDirOverride(undefined, () => {
+    assert.equal(getAntigravitySkillsRoot(), homeSkillsRoot);
+  });
+  withDataDirOverride('/tmp/agy-override-root', () => {
+    // The override isolates the agy data tree only; `~/.gemini/config/skills`
+    // belongs to the shared Gemini config and must keep resolving to the home
+    // path so the File Tree allowlist and skill discovery stay in agreement.
+    assert.equal(getAntigravitySkillsRoot(), homeSkillsRoot);
+    assert.equal(getAntigravityDataRoot(), '/tmp/agy-override-root');
   });
 });
 

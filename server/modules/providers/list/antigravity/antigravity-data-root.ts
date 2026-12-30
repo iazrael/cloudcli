@@ -114,6 +114,22 @@ export function getAntigravityBrainRoots(): string[] {
 }
 
 /**
+ * Resolves the Antigravity user-level skills directory
+ * (`~/.gemini/config/skills`). agy reads user-level skills from
+ * `<name>/SKILL.md` here and writes globally created skills back to it; the
+ * entries are typically symlinks into `~/.agents/skills`, so reading a skill
+ * document through this root also requires that target root on the read
+ * allowlist. Unlike the data roots above, the Gemini config tree does not
+ * follow `CLOUDCLI_ANTIGRAVITY_DATA_DIR`. Consumed by
+ * `antigravity-skills.provider.ts` (skill discovery and global write source)
+ * and the File Tree composition root (read-only allowlist for skill
+ * documents opened in the editor).
+ */
+export function getAntigravitySkillsRoot(): string {
+  return path.join(os.homedir(), '.gemini', 'config', 'skills');
+}
+
+/**
  * Returns transcript.jsonl candidates for one session, newest layout first:
  * the print and ACP brain directories, then the pre-1.1 legacy
  * `~/.gemini/antigravity` tree kept for old installations. When
