@@ -138,10 +138,16 @@ try{
    for(let w=-(process.env.V3_SMOKE==='1'?0:5);w<warmRepetitions;w++){
     const batch=[];
     batch.push(await d.measure('warm-switch',async()=>{await d.clickSession('long');await d.clickSession('short');}));
-    await d.clickSession('long');
+    await d.nav('long');
+    // Each history-load sample begins from the latest page, not prior iterations’ prepended cache.
+    await page.locator(state.paneSelector).evaluate(el=>{el.scrollTop=el.scrollHeight;});
+    await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
     batch.push(await d.measure('history-scroll-compose',async()=>{
-     const firstCount=await page.locator(state.messageSelector).count();await page.locator(state.paneSelector).evaluate(el=>el.scrollTop=0);
-     await page.waitForFunction(n=>document.querySelectorAll('.chat-message').length>n,firstCount);
+     const oldest=await page.locator(state.messageSelector).evaluateAll(nodes=>Math.min(...nodes.flatMap(e=>[...e.textContent.matchAll(/long-(\d+) message (\d+)/g)].map(m=>1200*Number(m[1])+Number(m[2])))));
+     assert(Number.isFinite(oldest)&&oldest>0,'fixture must be browsing newest history');
+     const pane=page.locator(state.paneSelector);await pane.hover();await page.mouse.wheel(0,-100000);
+     // A virtualized implementation may render fewer nodes; use actual older message content, not DOM count.
+     await page.waitForFunction(n=>Array.from(document.querySelectorAll('.chat-message')).some(e=>[...e.textContent.matchAll(/long-(\d+) message (\d+)/g)].some(m=>1200*Number(m[1])+Number(m[2])<n)),oldest);
      await page.locator(state.composer).first().fill('synthetic draft');await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));assert.equal(await page.locator(state.composer).first().inputValue(),'synthetic draft');
     }));
     await page.locator(state.composer).first().clear();
