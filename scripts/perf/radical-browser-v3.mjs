@@ -64,8 +64,17 @@ const observations=[];
 // Use this isolated harness checkout, never a normal user workspace.
 const base=await mkdtemp(path.join(path.dirname(SELF),'..','..','node_modules','.radical-v3-perf-'));
 const bin=await folder(path.join(base,'bin'));await symlink(process.execPath,path.join(bin,'node'));
+ // Never inspect a developer’s login keychain or dispatch a real provider CLI.
+ await writeFile(path.join(bin,'security'),'#!/bin/sh\nexit 44\n',{mode:0o700});
+ for(const [name,version] of [['claude','2.1.0'],['codex','0.177.1'],['opencode','1.0.0'],['agy','1.0.0']]){
+  await writeFile(path.join(bin,name),'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "'+version+'"; exit 0; fi\nexit 1\n',{mode:0o700});
+ }
+ await writeFile(path.join(bin,'zcode.cjs'),"if(['--version','version'].includes(process.argv[2]))console.log('0.18.4');else process.exitCode=1;");
+
 const envFor=home=>({PATH:bin+':/usr/bin:/bin',HOME:home,USERPROFILE:home,CI:'true',HOST:'127.0.0.1',SERVER_PORT:'0',NODE_ENV:'production',
- DATABASE_PATH:path.join(home,'auth.db'),CLOUDCLI_DATA_DIR:home,CLOUDCLI_SYNC_MANAGED_MCP:'false',
+ DATABASE_PATH:path.join(home,'auth.db'),CLOUDCLI_DATA_DIR:home,CLOUDCLI_SYNC_MANAGED_MCP:'false',CLOUDCLI_SKIP_KEYCHAIN:'1',CLOUDCLI_ANTIGRAVITY_SKIP_KEYCHAIN:'1',
+ CLAUDE_CLI_PATH:path.join(bin,'claude'),CODEX_CLI_PATH:path.join(bin,'codex'),CLOUDCLI_OPENCODE_CLI:path.join(bin,'opencode'),
+ CLOUDCLI_AGY_PATH:path.join(bin,'agy'),CLOUDCLI_ZCODE_ENGINE:path.join(bin,'zcode.cjs'),
  XDG_CACHE_HOME:path.join(home,'cache'),XDG_CONFIG_HOME:path.join(home,'config'),XDG_DATA_HOME:path.join(home,'data'),GIT_CONFIG_NOSYSTEM:'1'});
 async function start(home){
  const rssFile=path.join(home,'resource.json'),preload=path.join(home,'resource.mjs');
@@ -177,7 +186,7 @@ try{
  }
  const names=['cold-restore','warm-switch','history-scroll-compose','file-tree','mobile-sidebar'];
  const metrics=Object.fromEntries(names.map(n=>{const v=observations.flatMap(b=>b.results.filter(r=>r.name===n).map(r=>r.ms));return[n,{n:v.length,p50:q(v,.5),p95:q(v,.95),p99:q(v,.99)}]}));
- const report={schema:1,sha:id,baseline:BASE,machine:cpus()[0].model,os:release(),node:process.version,runnerSHA:sha(await readFile(SELF)),seedBase:seedInfo.commit,packageDigest,smoke:process.env.V3_SMOKE==='1',coldBlocks,warmRepetitions,metrics,observations};
+ const report={schema:1,sha:id,baseline:BASE,machine:cpus()[0].model,os:release(),node:process.version,runnerSHA:sha(await readFile(SELF)),seedBase:seedInfo.commit,packageDigest,isolatedProviders:'version-only stubs; macOS keychain disabled',smoke:process.env.V3_SMOKE==='1',coldBlocks,warmRepetitions,metrics,observations};
  await writeFile(out,JSON.stringify(report,null,2)+'\n',{flag:'wx'});
  console.log(metrics);
 }finally{await rm(base,{recursive:true,force:true,maxRetries:8,retryDelay:200});}

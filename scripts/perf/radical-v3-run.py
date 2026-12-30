@@ -56,7 +56,8 @@ def main():
   source=packageDirs[side]/'source'
   for i in range(3):
    with tempfile.TemporaryDirectory(prefix='cloudcli-turn-perf-') as home:
-    e={'PATH':os.environ['PATH'],'HOME':home,'USERPROFILE':home,'CI':'true','GIT_CONFIG_NOSYSTEM':'1','BENCH_ROUNDS':'4','BENCH_WARMUP':'5','CLOUDCLI_SYNC_MANAGED_MCP':'false'}
+    bin=P(home)/'bin';bin.mkdir();sec=bin/'security';sec.write_text('#!/bin/sh\nexit 44\n');sec.chmod(0o700)
+    e={'PATH':str(bin)+':'+os.environ['PATH'],'HOME':home,'CLOUDCLI_SKIP_KEYCHAIN':'1','CLOUDCLI_ANTIGRAVITY_SKIP_KEYCHAIN':'1','USERPROFILE':home,'CI':'true','GIT_CONFIG_NOSYSTEM':'1','BENCH_ROUNDS':'4','BENCH_WARMUP':'5','CLOUDCLI_SYNC_MANAGED_MCP':'false'}
     raw=command([str(source/'node_modules/.bin/tsx'),'--tsconfig','server/tsconfig.json',str(runtime)],cwd=source,env=e)
     r=json.loads(raw.splitlines()[-1]);runtimeRows.append(r)
     samples=r['samples']

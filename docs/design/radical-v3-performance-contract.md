@@ -28,3 +28,5 @@
 统一执行入口：在冻结 harness checkout 启动 `PLAYWRIGHT_MODULE=<固定安装路径> python3 scripts/perf/radical-v3-run.py <repo> 70b98159a0229a98d4c33e957ee0831ded67051f <candidate> <new-report-dir>`。若候选为 `-`，只收集基准，不作通过判断（exit 2），主比较需填满原始运行 manifest 方可通过。运行者用冻结 runtime 脚本，不从待验候选取测试定义。
 
 校准记录（仅基准）：初次正式预跑因历史虚拟列表复用既有顶部滚动位置超时，没有采样写盘；后续显式恢复最新页、使用真实 wheel 和较旧消息内容断言而非 DOM 节点数量（支持虚拟化）。在任何候选样本之前完成，重新从第0区块开始，禁止把校准耗时混入正式结果。
+
+隔离校准补充：2026-12-30 初轮烟测/试跑废弃，发现 macOS 认证状态的系统钥匙串探针不受临时 HOME 控制，绝对路径还可解析已安装的 ZCode/AGY。必须固定 CLOUDCLI_SKIP_KEYCHAIN=1、失败的本地 security shim、各引擎明确的 version-only stub（非版本指令失败），浏览器阻断非 loopback。两版完全同环境，真实已授权引擎、真实 OS keychain 查询与原生 CLI启动开销未覆盖；禁止将其排除算入性能提升。早期样本及受同时 Stryker mutation 污染的样本永久排除，全量从第0块重新开始。
