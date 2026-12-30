@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { CodexSessionSynchronizer } from '@/modules/providers/list/codex/codex-session-synchronizer.provider.js';
+
 import { createWorkspaceFixture } from './workspace-fixture.js';
 
 const event = (message: string) => JSON.stringify({
@@ -48,19 +50,57 @@ test('Codex file watcher preserves the last valid title across EOFs, wide rows, 
     assert.equal(sessionsDb.getSessionById(id)?.custom_name, title);
   }
 
+  // An atomic writer may replace equally sized data under the same path and
+  // deliberately restore mtime; no previous thread's title may survive.
+  const fixedTime = new Date('2020-01-02T00:00:00Z');
+  let previousSize = 0;
+  for (const [id, title] of [['equal-A', '红红'], ['equal-B', '绿绿']]) {
+    await writeFile(file, [meta(id), wide, event(title)].join('\n'));
+    await utimes(file, fixedTime, fixedTime);
+    const { size } = await stat(file);
+    if (previousSize) assert.equal(size, previousSize);
+    previousSize = size;
+    assert.equal(await watcher.synchronizeFile(file), id);
+    assert.equal(sessionsDb.getSessionById(id)?.custom_name, title);
+  }
+
+  // Simulate a torn append in the middle of a UTF-8 code point: it is not a
+  // completed turn. Reopen the same database and resume with the remaining
+  // bytes and no terminal newline, as happens after an application restart.
+  const id = 'restart';
+  const title = '新🌿标题';
+  const final = Buffer.from(event(title));
+  const split = final.indexOf(Buffer.from('🌿')) + 2;
+  await writeFile(file, Buffer.concat([Buffer.from([meta(id), wide, ''].join('\n')), final.subarray(0, split)]));
+  assert.equal(await watcher.synchronizeFile(file), id);
+  assert.equal(sessionsDb.getSessionById(id)?.custom_name, 'Untitled Codex Session');
+  closeConnection();
+  await initializeDatabase();
+  await appendFile(file, final.subarray(split));
+  assert.equal(await new CodexSessionSynchronizer().synchronizeFile(file), id);
+  assert.equal(sessionsDb.getSessionById(id)?.custom_name, title);
+
   // Opt-in timing compares exactly the same public watcher call and SQLite postcondition on both revisions.
   if (process.env.CLOUDCLI_BENCH_CODEX_TITLE === '1') {
     const filler = JSON.stringify({ type: 'response_item', payload: { type: 'message', text: 'a'.repeat(192) } });
-    const rollout = [meta('perf'), ...Array(48_000).fill(filler), event('performance fixture title')].join('\n');
-    await writeFile(file, rollout);
-    const ms: number[] = [];
-    for (let run = 0; run < 19; run++) {
-      const start = performance.now();
-      assert.equal(await watcher.synchronizeFile(file), 'perf');
-      if (run >= 4) ms.push(performance.now() - start);
-      assert.equal(sessionsDb.getSessionById('perf')?.custom_name, 'performance fixture title');
+    for (const [scenario, count, completionLast] of [
+      ['recent', 48_000, true], ['distant', 48_000, false], ['small', 64, true],
+    ] as const) {
+      const id = `perf-${scenario}`;
+      const title = 'performance fixture title';
+      const rows = Array<string>(count).fill(filler);
+      if (completionLast) rows.push(event(title)); else rows.unshift(event(title));
+      const rollout = [meta(id), ...rows].join('\n');
+      await writeFile(file, rollout);
+      const ms: number[] = [];
+      for (let run = 0; run < 19; run++) {
+        const start = performance.now();
+        assert.equal(await watcher.synchronizeFile(file), id);
+        if (run >= 4) ms.push(performance.now() - start);
+        assert.equal(sessionsDb.getSessionById(id)?.custom_name, title);
+      }
+      ms.sort((a, b) => a-b);
+      t.diagnostic(JSON.stringify({ scenario, bytes: Buffer.byteLength(rollout), samples: ms.length, p50: ms[7], p95: ms[14] }));
     }
-    ms.sort((a, b) => a-b);
-    t.diagnostic(JSON.stringify({ bytes: Buffer.byteLength(rollout), samples: ms.length, p50: ms[7], p95: ms[14] }));
   }
 });
