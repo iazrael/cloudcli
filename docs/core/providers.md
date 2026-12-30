@@ -11,6 +11,7 @@ Bot/IM 的跨端数据类型沿用 shared types 公共入口；完全一致的�
 ## 可运行引擎与只读历史
 
 跨 `/clear` 的历史按同一对话倒序分页：清除标记占一行，旧段仍参与总数、按文件状态验证缓存，但仅对本页返回行重写会话 ID 和编辑锚点。不可缓存或已变化的转录仍须读取；不要把热缓存收益当作冷读取收益。
+Antigravity 历史按原生步骤顺序一次配对工具结果：普通结果归给最早的待完成普通调用，子代理回执单独处理；不要按工具名或步号合并多个结果。
 
 五个可运行引擎：`claude | codex | opencode | zcode | antigravity`。`shared/protocol/chatEvents.ts` 区分持久化身份 `LLMProvider`（仍包含 `cursor`）与 `ActiveLLMProvider`。注册表 `server/modules/providers/provider.registry.ts` 以 `Record<ActiveLLMProvider, IProvider>` 组装五家实例。模型、能力、设置和启动发现遍历活跃注册表，不由历史记录推断。Bot/IM 的协调引擎约束见 `shared/protocol/capabilities.ts` 的 `BOT_COORDINATOR_PROVIDERS`。
 

@@ -598,7 +598,7 @@ async function readCurrentContextHistory(
   });
 
   if (fullHistory) {
-    if (requestedLimit === null && requestedOffset === 0) return fullHistory;
+    if (requestedLimit === null && requestedOffset === 0 && !fullHistory.hasMore) return fullHistory;
     // Providers slice with this same helper, so a cached page is identical
     // to what a direct `(limit, offset)` read would have returned.
     const { page, hasMore } = sliceTailPage(fullHistory.messages, requestedLimit, Math.max(0, requestedOffset));

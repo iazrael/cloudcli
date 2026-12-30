@@ -2276,3 +2276,34 @@ test('AntigravitySessionsProvider strips Created At / Completed At header from p
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('batched Antigravity calls keep FIFO receipts through repeated steps and background output', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-batch-history-'));
+  const restore = withEnvValue('CLOUDCLI_ANTIGRAVITY_DATA_DIR', root);
+  try {
+    const id = 'batched-fifo';
+    const dir = path.join(root, 'brain', id, '.system_generated', 'logs');
+    await fs.mkdir(dir, { recursive: true });
+    const rows = [
+      { step_index: 0, type: 'GENERIC', content: 'before calls' },
+      { step_index: 1, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'view_file' }, { name: 'view_file' }] },
+      { step_index: 2, type: 'VIEW_FILE', content: 'first-result' },
+      // A repeated native index does not identify a unique receipt.
+      { step_index: 2, type: 'VIEW_FILE', content: 'second-result', exit_code: 1 },
+      { step_index: 4, type: 'GENERIC', content: 'after calls' },
+      { step_index: 5, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'view_file' }] },
+    ];
+    await fs.writeFile(path.join(dir, 'transcript.jsonl'), rows.map(row => JSON.stringify({
+      source: 'MODEL', created_at: '2026-01-01T00:00:00Z', status: 'DONE', ...row,
+    })).join('\n'));
+    const result = await new AntigravitySessionsProvider().fetchHistory(id);
+    const tools = result.messages.filter(row => row.kind === 'tool_use');
+    assert.equal(new Set(tools.map(row => row.toolId)).size, 3);
+    assert.deepEqual(tools.map(row => row.toolResult?.content), ['first-result', 'second-result', undefined]);
+    assert.deepEqual(tools.map(row => row.toolResult?.isError), [false, true, undefined]);
+    assert.deepEqual(result.messages.filter(row => row.kind === 'text').map(row => row.content), ['before calls', 'after calls']);
+  } finally {
+    restore();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

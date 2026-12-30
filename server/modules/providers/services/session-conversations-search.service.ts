@@ -8,6 +8,7 @@ import { rgPath } from '@vscode/ripgrep';
 import { isClaudeNonTurnMessageRow, stripAnsiSequences } from '@/shared/utils.js';
 import { isClaudeConversationRecord } from '@/shared/index.js';
 import { projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { readClaudeCommandStdout, readClaudeLocalCommand } from '../list/claude/claude-transcript-command.js';
 import { readCodexRolloutItem } from '@/modules/providers/list/codex/codex-thread-items.js';
 
 type AnyRecord = Record<string, any>;
@@ -269,10 +270,6 @@ function createWordMatcher(
       return true;
     }
 
-    if (words.length === 1) {
-      return allWordsMatch(text.toLowerCase());
-    }
-
     return allWordsMatch(text.toLowerCase());
   };
 
@@ -371,47 +368,6 @@ function extractClaudeText(content: unknown): string {
     .join(' ');
 }
 
-function extractTaggedContent(content: string, tagName: string): string | null {
-  const escapedTagName = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(`<${escapedTagName}>([\\s\\S]*?)<\\/${escapedTagName}>`).exec(content);
-  return match ? match[1] : null;
-}
-
-type ClaudeLocalCommandPayload = {
-  commandName: string;
-  commandMessage: string;
-  commandArgs: string;
-};
-
-function parseClaudeLocalCommandPayload(content: string): ClaudeLocalCommandPayload | null {
-  const commandName = extractTaggedContent(content, 'command-name');
-  const commandMessage = extractTaggedContent(content, 'command-message');
-  const commandArgs = extractTaggedContent(content, 'command-args');
-
-  if (commandName === null && commandMessage === null && commandArgs === null) {
-    return null;
-  }
-
-  return {
-    commandName: commandName ?? '',
-    commandMessage: commandMessage ?? '',
-    commandArgs: commandArgs ?? '',
-  };
-}
-
-function buildClaudeLocalCommandDisplayText(payload: ClaudeLocalCommandPayload): string {
-  const commandName = payload.commandName.trim();
-  const commandMessage = payload.commandMessage.trim();
-  const commandArgs = payload.commandArgs.trim();
-  const baseCommand = commandName || commandMessage;
-
-  if (!baseCommand) {
-    return '';
-  }
-
-  return commandArgs ? `${baseCommand} ${commandArgs}` : baseCommand;
-}
-
 type ClaudeSearchableMessage = {
   text: string;
   role: 'user' | 'assistant';
@@ -442,9 +398,9 @@ function extractClaudeSearchableMessage(entry: AnyRecord): ClaudeSearchableMessa
       };
     }
 
-    const localCommand = parseClaudeLocalCommandPayload(content);
+    const localCommand = readClaudeLocalCommand(content);
     if (localCommand) {
-      const displayText = buildClaudeLocalCommandDisplayText(localCommand);
+      const displayText = localCommand.text;
       return displayText
         ? {
             text: displayText,
@@ -453,7 +409,7 @@ function extractClaudeSearchableMessage(entry: AnyRecord): ClaudeSearchableMessa
         : null;
     }
 
-    const localCommandStdout = extractTaggedContent(content, 'local-command-stdout');
+    const localCommandStdout = readClaudeCommandStdout(content);
     if (localCommandStdout !== null) {
       const stdoutText = stripAnsiSequences(localCommandStdout).trim();
       return stdoutText
@@ -698,59 +654,11 @@ async function runRipgrepFilesWithMatches(
 
 async function findMatchedFileKeys(
   searchablePathEntries: SearchablePathEntry[],
-  rawQuery: string,
   words: string[],
   signal?: AbortSignal,
 ): Promise<Set<string>> {
   if (searchablePathEntries.length === 0 || words.length === 0 || signal?.aborted) {
     return new Set();
-  }
-
-  const normalizedQuery = rawQuery.trim().replace(/\s+/g, ' ');
-  const requireExactPhrase = words.length > 1 && normalizedQuery.length > 0;
-
-  if (requireExactPhrase) {
-    let matchedForPhrase = searchablePathEntries.slice();
-
-    // Keep ripgrep as an over-approximation for exact phrase mode by requiring
-    // each word to appear somewhere in the file, then defer strict phrase
-    // validation to the in-memory matcher.
-    for (const word of words) {
-      if (signal?.aborted) {
-        return new Set();
-      }
-
-      const matchedForWord = new Set<string>();
-      const fileChunks = chunkArray(
-        matchedForPhrase.map((entry) => entry.absolutePath),
-        RIPGREP_FILE_CHUNK_SIZE,
-      );
-
-      let nextChunkIndex = 0;
-      const workerCount = Math.min(RIPGREP_CHUNK_CONCURRENCY, fileChunks.length);
-      const workers = Array.from({ length: workerCount }, async () => {
-        while (nextChunkIndex < fileChunks.length && !signal?.aborted) {
-          const currentIndex = nextChunkIndex;
-          nextChunkIndex += 1;
-          const chunkMatches = await runRipgrepFilesWithMatches(word, fileChunks[currentIndex], signal);
-          for (const matchedPath of chunkMatches) {
-            matchedForWord.add(matchedPath);
-          }
-        }
-      });
-
-      await Promise.all(workers);
-      if (signal?.aborted) {
-        return new Set();
-      }
-
-      matchedForPhrase = matchedForPhrase.filter((entry) => matchedForWord.has(entry.normalizedPath));
-      if (matchedForPhrase.length === 0) {
-        break;
-      }
-    }
-
-    return new Set(matchedForPhrase.map((entry) => entry.normalizedPath));
   }
 
   let remainingEntries = searchablePathEntries.slice();
@@ -1155,7 +1063,6 @@ export async function searchConversations(
 
   const matchedFileKeys = await findMatchedFileKeys(
     searchablePathEntries,
-    safeQuery,
     words,
     signal ?? undefined,
   );
