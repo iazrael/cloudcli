@@ -70,6 +70,7 @@ for side in A B; do
   run_gate "$side-behavior" node "$T/experiment/verify/behavior.mjs" --repo "$PWD" --scratch "$OUT/differential" --out "$OUT/differential/$side.json" --fast-check "$TOOLS/node_modules/fast-check" --seed 271828 --playwright "$PLAYWRIGHT_MODULE" --chrome "$CHROME_PATH" ${compare[@]+"${compare[@]}"}
   run_gate "$side-mutations" node "$T/experiment/verify/mutation.mjs" --repo "$PWD" --scratch "$OUT/differential" --out "$OUT/differential/$side-mutations.json" --fast-check "$TOOLS/node_modules/fast-check"
   run_gate "$side-pagination-mutations" node "$T/experiment/verify/pagination-check.mjs" --repo "$PWD" --scratch "$OUT/differential" --out "$OUT/differential/$side-pagination" --stryker-tools "$TOOLS"
+  run_gate "$side-pagination-identity" node "$T/experiment/verify/pagination-check.mjs" --repo "$PWD" --scratch "$OUT/differential" --out "$OUT/differential/$side-history-identity" --identity-edge
  )
 done
 run_gate mutation-score python3 "$T/experiment/verify/mutation-score.py" "$OUT/differential/A-pagination.stryker.json" "$OUT/differential/B-pagination.stryker.json"
@@ -86,7 +87,7 @@ run_gate performance python3 "$T/perf/radical-v3-run.py" "$REPO" "$BASE" "$CANDI
 if [ -z "${INDEPENDENT_HOLDOUT_REPORT:-}" ]; then
  printf 'independent-holdout\t2\n' >>"$GATES"
 else
- run_gate independent-holdout python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); assert a["base"]==sys.argv[2] and a["candidate"]==sys.argv[3] and a["verdict"]=="PASS"' "$INDEPENDENT_HOLDOUT_REPORT" "$BASE" "$(git -C "$REPO" rev-parse "$CANDIDATE")"
+ run_gate independent-holdout python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); assert a["baseline_sha"]==sys.argv[2] and a["candidate_sha"]==sys.argv[3] and a["holdout_commitment"]=="1fe12a17a7503a7741bbfda7b95542f5046f7bccbd52a6c7eb92c9a504733c2a" and all(a[k]["pass"] is True for k in ["held_api_ws_db","held_im"]) and a["native_6_suites"]["failed"]==0 and a["identity_edges"]["baseline_pass"] is True and a["identity_edges"]["candidate_pass"] is True' "$INDEPENDENT_HOLDOUT_REPORT" "$BASE" "$(git -C "$REPO" rev-parse "$CANDIDATE")"
 fi
 cat "$GATES"
 if awk -F '\t' '$2!=0 { bad=1 } END { exit bad?0:1 }' "$GATES"; then echo 'NO-GO: at least one frozen gate rejects or lacks evidence'; exit 2; fi
