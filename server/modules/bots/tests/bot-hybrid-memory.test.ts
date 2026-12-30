@@ -10,7 +10,7 @@ import {
   initializeDatabase,
   projectsDb,
 } from '@/modules/database/index.js';
-import type { BotEmbeddingProvider, BotExternalMemoryProvider } from '@/shared/types.js';
+import type { BotEmbeddingProvider, BotExternalMemoryProvider, BotMemoryLedgerRecord } from '@/shared/types.js';
 
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import type { BotMemoryManager, RetainBotMemoryInput } from '../bot-memory-manager.service.js';
@@ -213,6 +213,44 @@ test('workspace .bot/index.db supports zero-config FTS5 recall and full reconstr
     }
   });
 });
+
+test('ledger inspection and Markdown/ledger recall preserve strict match, filtered OR fallback, and literal pagination', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
+    const index = createWorkspaceMarkdownIndex({ embeddingProvider: null });
+    const memoryText = '# 长期记忆\n## 用户偏好\nalpha beta\n## 关键决策\nalpha gamma\n';
+    mkdirSync(path.dirname(getBotMemoryFilePath(projectPath)), { recursive: true });
+    writeFileSync(getBotMemoryFilePath(projectPath), memoryText);
+    const make = (id: string, text: string, time: number): BotMemoryLedgerRecord => ({
+      opId: 'write-' + id, botId: 'bot', recordId: id, op: 'upsert', content: text,
+      tier: 'semantic', category: 'decision', importance: 3, tags: [], recordedAtMs: time,
+    });
+    const a = make('a', 'alpha beta 95%', 100);
+    const b = make('b', 'alpha gamma 85%', 200);
+    try {
+      await index.syncWorkspace(projectPath);
+      await index.applyCommittedBatch(projectPath, [a, b], 100);
+      const strict = { projectPath, query: 'alpha beta', nowMs: 300 };
+      assert.deepEqual((await index.recallLedger(strict)).map(r => r.recordId), ['a']);
+      assert.deepEqual((await index.recallWorkspace(strict)).map(r => r.content), ['alpha beta']);
+      // The full strict match is filtered out: OR must still find the eligible single-token record.
+      const fallback = await index.recallWorkspace({...strict, categories: ['decision']});
+      assert.deepEqual(fallback.map(r => r.content), ['alpha gamma']);
+      assert.equal((await index.listLedgerRecords(projectPath, { query: 'alpha absent' })).total, 2);
+      assert.equal((await index.listLedgerRecords(projectPath, { query: 'alpha beta' })).total, 1);
+      await index.applyCommittedBatch(projectPath, [{
+        ...b, opId: 'invalidate-b', targetRecordId: b.recordId, op: 'invalidate', recordedAtMs: 400,
+      }], 200);
+      assert.deepEqual((await index.recallLedger({...strict, query: 'alpha gamma'})).map(r => r.recordId), ['a']);
+      assert.deepEqual((await index.listLedgerRecords(projectPath, {query: '%', limit: 1})).records.map(r => r.recordId), ['a']);
+      const page = await index.listLedgerRecords(projectPath, {query: '%', includeInvalidated: true, limit: 1, offset: 1});
+      assert.equal(page.total, 2);
+      assert.deepEqual(page.records.map(r => r.recordId), ['a']);
+    } finally {
+      index.close();
+    }
+  });
+});
+
 
 test('hybrid RRF recalls synonym queries via embeddings and gracefully degrades to FTS5 on embedding failure', async () => {
   await withIsolatedHybridEnv(async ({ projectPath }) => {

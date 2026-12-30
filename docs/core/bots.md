@@ -69,6 +69,7 @@
 
 ### 混合索引与向量检索（默认关闭）
 
+- Markdown 与账本先在各自语料的 tier/category 范围内做全词匹配（AND），无命中才回退任一词（OR）；两者共享筛选策略，不共享语料权重或向量候选上限。账本召回排除失效记录，历史查阅可显式包含。
 - 无 UI 配置且未设 `CLOUDCLI_BOT_EMBEDDING_URL` + `MODEL` 时返回 `enabled: false, source: 'none'`，完全跳过向量计算，仅跑 FTS5。
 - 启用 Embedding 后，账本与 Markdown 切片双路共用内部 `rankRowsByVectorCosine` 与 `fuseFtsAndVectorRrf` 辅助函数做余弦过滤与 RRF 融合；单次 `recall()` 只算一次 query 向量。
 - 探测失败单次快速降级 FTS5；嵌入按 32 条切批串行发送。设置页「Bots → 检索与知识库」（`/api/bots/settings/embedding*`）热生效并覆盖环境变量；`clearApiKey` 阻止同源回退 env Key。
