@@ -30,6 +30,8 @@ def main():
   tgzs=list(manifest_dir.glob('*.tgz'));assert len(tgzs)==1 and sha(tgzs[0])==p['packageSHA256']
   assert p['sha']==command(['git','-C',str(repo),'rev-parse',commit+'^{commit}'])
   if key=='B':m['candidate']=p['sha']
+ if candidate!='-':
+  assert packages['A']['runtimeDependencyTreeSHA256']==packages['B']['runtimeDependencyTreeSHA256'],'consumer dependency graph differs: cannot attribute timings to business-code refactor'
  m['packages']={k:{k:v for k,v in p.items() if k!='packageRoot'} for k,p in packages.items()}
  def save(): (out/'manifest.json').write_text(json.dumps(m,indent=2)+'\n')
  def block(side,label,throughput=False):

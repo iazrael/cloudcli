@@ -21,9 +21,11 @@ assert not run(['git','status','--porcelain'],src,env)
 consumer=out/'consumer';consumer.mkdir()
 (consumer/'package.json').write_text('{"name":"perf-fixture-consumer","version":"1.0.0","private":true}')
 tgz=out/json.loads(run(['npm','pack','--ignore-scripts','--json','--pack-destination',str(out)],src,env))[0]['filename']
-subprocess.run(['npm','install','--no-audit','--no-fund','--omit=dev','--save-exact',str(tgz)],cwd=consumer,env=env,check=True)
+subprocess.run(['npm','install','--no-audit','--no-fund','--prefer-offline','--omit=dev','--save-exact',str(tgz)],cwd=consumer,env=env,check=True)
 name=json.loads((src/'package.json').read_text())['name']
 installed=consumer/'node_modules'/name
 build=json.loads((installed/'dist/build-info.json').read_text());assert build['commit']==sha and build['dirty'] is False
-m={'sha':sha,'node':run(['node','-v'],src,env),'npm':run(['npm','-v'],src,env),'sourceLockSHA256':hashlib.sha256((src/'package-lock.json').read_bytes()).hexdigest(),'consumerLockSHA256':hashlib.sha256((consumer/'package-lock.json').read_bytes()).hexdigest(),'packageSHA256':hashlib.sha256(tgz.read_bytes()).hexdigest(),'packageBytes':tgz.stat().st_size,'packageRoot':str(installed)}
+lock=json.loads((consumer/'package-lock.json').read_text())
+deps={k:(v.get('version'),v.get('integrity'),v.get('optional'),v.get('dev')) for k,v in lock['packages'].items() if k not in ['', 'node_modules/'+name]}
+m={'sha':sha,'runtimeDependencyTreeSHA256':hashlib.sha256(json.dumps(deps,sort_keys=True).encode()).hexdigest(),'node':run(['node','-v'],src,env),'npm':run(['npm','-v'],src,env),'sourceLockSHA256':hashlib.sha256((src/'package-lock.json').read_bytes()).hexdigest(),'consumerLockSHA256':hashlib.sha256((consumer/'package-lock.json').read_bytes()).hexdigest(),'packageSHA256':hashlib.sha256(tgz.read_bytes()).hexdigest(),'packageBytes':tgz.stat().st_size,'packageRoot':str(installed)}
 (out/'manifest.json').write_text(json.dumps(m,indent=2)+'\n');print(json.dumps(m))
