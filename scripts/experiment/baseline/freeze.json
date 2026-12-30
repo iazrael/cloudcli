@@ -1,0 +1,65 @@
+{
+  "base": "70b98159a0229a98d4c33e957ee0831ded67051f",
+  "size": {
+    "sccCode": 235632,
+    "targetMax": 117816
+  },
+  "performance": {
+    "rawSummarySHA256": "1bf815b16419db89d6d37d734ffd65af4135782c8207b46da48ef17721ea85cc",
+    "rawManifestSHA256": "54328d394c04cdf7fbb2756803c3cb56f38e533511dc1c50ce673b796fea7674",
+    "formalBaselineComplete": true,
+    "separateNode": [
+      "24.22.1",
+      "26.13.1"
+    ],
+    "minSpeedup": 2
+  },
+  "behavior": {
+    "publicSHA256": "85cdc4c5828918187a03fa8fded8cba4fcacf9aba75ca50a481dda7095cbbb96",
+    "holdoutCommitment": "1fe12a17a7503a7741bbfda7b95542f5046f7bccbd52a6c7eb92c9a504733c2a",
+    "mutationCounts": {
+      "Killed": 214,
+      "Survived": 18,
+      "NoCoverage": 3
+    },
+    "nativeRecheckPassed": 73,
+    "identityEdges": "preregistered; supplemental baseline/candidate run required before final attestation"
+  },
+  "freezeInputsSha256": {
+    "scripts/experiment/accept.sh": "bc59053965cf30958e76a9d3fd9c42e9f38e6378f669ebc9d76d9e4a40218a01",
+    "scripts/experiment/analysis/knip.json": "dbf1d0054c831100721722e5b7504e3f790f19333b778198b87e24095a7877b1",
+    "scripts/experiment/analysis/scope.test.mjs": "7414851ecad9565dbd0550711c5bef2ef1845e1106a7f30b41e620a553c3b3f3",
+    "scripts/experiment/analysis/ast.mjs": "a23031ec0f7e891f837c3fdaea8d77dc9e19324f0dc5802c75090d7fbf2666bf",
+    "scripts/experiment/analysis/run.sh": "ed9a86203d25c08a7add77b6e3d7aaa350d541b83fe59545a372e66559cb2096",
+    "scripts/experiment/analysis/summary.py": "fdb2d735eb53f7c6141f7633691b8a4d09b8213e95be22c18cdfa3f7dc42f070",
+    "scripts/experiment/analysis/scope.mjs": "e54182cedcdae25c0ac462948a3ba3e0c77c5d94308311b8b89490f7bd87d85e",
+    "scripts/experiment/analysis/compare.py": "d637e498ec0f6a20ccd43a5633ea79a5609642cbb44db5a4bbf281e1d65dc42c",
+    "scripts/experiment/analysis/tooling/package-lock.json": "5f3d885d07ba28674a49e3dba1a3016551152397be25247d3c48939ed46e9137",
+    "scripts/experiment/analysis/tooling/package.json": "65295b92635dd80a4ff9ac1de85f372ee00856a28a97d2fc17bde2254b1b4e65",
+    "scripts/experiment/analysis/baseline/static-summary.json": "15ceb0ae105f9400124c476204f4d7d3677a71642b2752a5b1924d42d089dd14",
+    "scripts/experiment/analysis/baseline/scope.json": "9be76ee931c3d305b6af53079c206ed9acf4a021bdfb3db22fbc867c9ca7d0f6",
+    "scripts/experiment/analysis/baseline/static-freeze.json": "e5a6be9e4d302a195e7d87e3f6b7d38ef01087bb5415b590f0c9de55429596d0",
+    "scripts/experiment/verify/pagination.identity-edge.test.ts": "d3bb2770a6a45a7c72e051d539bb38e866335379918a50469ac821cdb0a3280c",
+    "scripts/experiment/verify/pagination-check.mjs": "07c7516b7e2443a1d2b505fbcd41e95ee25e5adda1aea7862a284b25b5c2ddce",
+    "scripts/experiment/verify/native-recheck.sh": "146a6305af77d801e0b9bf32bf9ff0693094020d61a1e2bbd4c2f0015697b564",
+    "scripts/experiment/verify/behavior.mjs": "106a0ba697bf49abd9a5d290445ac8b440ad593b17e012d3718a39dba1f47afa",
+    "scripts/experiment/verify/pagination.property.test.ts": "11ba4744c3a06c6a4c3f4824f8076ee73ff9ba5f54d86160791304bf14fce545",
+    "scripts/experiment/verify/README.md": "9e6ecce40eae73f6d8c89fedcc2932bf144d5fe7aaef6868869f6833aa93a99e",
+    "scripts/experiment/verify/mutation.mjs": "e161c462b867e67f1735273720806fbebb13f8598b0022d53152434837685558",
+    "scripts/experiment/verify/mutation-score.py": "4bd8852bca5528d7a256754965a4fa0b8b14bc4e02665f95aaf001720b36c3b2",
+    "scripts/experiment/baseline/performance-summary.json": "1bf815b16419db89d6d37d734ffd65af4135782c8207b46da48ef17721ea85cc",
+    "scripts/experiment/baseline/performance-manifest.json": "54328d394c04cdf7fbb2756803c3cb56f38e533511dc1c50ce673b796fea7674",
+    "scripts/experiment/facts/server-data.md": "cea77bb136d11efdccb9d351c258a6a6756ea1cabaa15d178ba5a4454b17884c",
+    "scripts/experiment/facts/frontend.md": "3473e40fb4b7b818772c7cf7772dcd1dec13aaaaeb848a6a18fbcaa77a6ceb8a",
+    "scripts/experiment/facts/runtime/turn-trace.mts": "322974c2be82d3516f56140a45999461dbd28545a14057147731d53b2594691d",
+    "scripts/experiment/facts/runtime/README.md": "81351a49a75ec28eceae3db91d5e9414f42ab5077ab632d90c849eff025c4b70",
+    "scripts/experiment/facts/runtime/ws-perf.mts": "d08d5d2b641d42a3508af76ee2915d9eddb54960c1c7538f20048c5070998cf7",
+    "scripts/perf/radical-v3-compare.py": "d1b9612d5a0482fd577e94da769e40100bc3d457d1934869ebf7e594590d6e56",
+    "scripts/perf/chat-scroll-perf.mjs": "865491eb944fa0e9d633d50170b68aa2442ebba618e1408f382b894db6a0e378",
+    "scripts/perf/radical-v3-run.py": "b420d6fa49a10dfeef5494f0cb42d0d42e336139282f1442035047c05ddbc245",
+    "scripts/perf/chat-scroll-perf.baseline.json": "acf7de4a25ca3008d7fb61754662b73b1a41693a307ff9d69d4f692a7a94a72b",
+    "scripts/perf/chat-scroll-up-stability.mjs": "687190f045e5b187f86ede054abddc7b4903a0c7e2504eac71c1175b91e27d52",
+    "scripts/perf/radical-browser-v3.mjs": "4ab0f3a9ad21e59a4ab3ce81c122910004a438812a8592edc3645f45a3d74772",
+    "scripts/perf/radical-v3-package.py": "9cbc8fc85b8f3aeaa81eefb592ec14a798f0c2dd47956d7cc8e9f4b9847da76b"
+  }
+}
