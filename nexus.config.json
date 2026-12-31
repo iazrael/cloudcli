@@ -4,11 +4,28 @@
     "base": "main",
     "portBase": 3001,
     "portStep": 10,
+    "ports": {
+      "SERVER_PORT": 0,
+      "VITE_PORT": 1
+    },
+    "envFile": ".env.worktree",
+    "devHint": "npm run dev",
     "share": [],
-    "disposable": [".husky/_", ".dev-runtime", "dist-server", "dist-server.next", "dist-server.old", "release", ".desktop-build", "run"],
-    "postCreate": [["node", "scripts/dev/sync-worktree-deps.mjs", "post-create"]],
+    "disposable": [".dev-runtime", "dist-server", "dist-server.next", "dist-server.old", "release", ".desktop-build", "run"],
+    "postCreate": [
+      [
+        "sh",
+        "-c",
+        "m=$(git rev-parse --path-format=absolute --git-common-dir); bin=\"${m%/.git}/node_modules/.bin/nexus-devflow\"; if [ -x \"$bin\" ]; then exec \"$bin\" worktree sync-deps post-create; else exec nexus-devflow worktree sync-deps post-create; fi"
+      ],
+      ["node", "scripts/fix-node-pty.js"]
+    ],
     "postMerge": [
-      ["node", "scripts/dev/sync-worktree-deps.mjs", "post-merge"],
+      [
+        "sh",
+        "-c",
+        "if ./node_modules/.bin/nexus-devflow worktree --help 2>/dev/null | grep -q sync-deps; then exec ./node_modules/.bin/nexus-devflow worktree sync-deps post-merge; else exec npm ci --no-audit --no-fund --prefer-offline; fi"
+      ],
       ["npm", "run", "build"]
     ]
   }

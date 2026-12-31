@@ -75,7 +75,7 @@
     "worktree:isolate": "nexus-devflow worktree isolate",
     "prepublishOnly": "npm run build",
     "postinstall": "node scripts/fix-node-pty.js",
-    "prepare": "husky"
+    "prepare": "git config core.hooksPath .githooks 2>/dev/null || true"
   },
   "build": {
     "appId": "ai.cloudcli.desktop",
@@ -261,10 +261,9 @@
     "eslint-plugin-boundaries": "^6.0.2",
     "eslint-plugin-import-x": "^4.16.1",
     "eslint-plugin-tailwindcss": "^3.18.2",
-    "husky": "^9.1.7",
     "jsdom": "^26.1.0",
     "lint-staged": "^16.3.2",
-    "nexus-kit": "github:iazrael/nexus-kit#v0.16.2",
+    "nexus-kit": "github:iazrael/nexus-kit#v0.17.0",
     "node-gyp": "^12.4.0",
     "oxlint": "^1.79.0",
     "oxlint-tsgolint": "^7.0.2001",

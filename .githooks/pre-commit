@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+
+run_devflow() {
+  if [ -x node_modules/.bin/nexus-devflow ]; then node_modules/.bin/nexus-devflow "$@"; return $?; fi
+  if command -v nexus-devflow >/dev/null 2>&1; then nexus-devflow "$@"; return $?; fi
+  echo "[pre-commit] 找不到 nexus-devflow：项目依赖里没有，PATH 上也没有。" >&2
+  return 1
+}
+
+run_devflow worktree guard-commit
+npx --no-install lint-staged
+node scripts/hooks/check-doc-sync.mjs

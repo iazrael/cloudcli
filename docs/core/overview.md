@@ -48,7 +48,7 @@ flowchart LR
 ```
 server/
   index.ts                 进程入口：路由挂载、静态资源、WS、监听与停机
-  load-env.ts              最早加载 .env；npm 生产默认 ~/.cloudcli/auth.db，git 开发模式默认隔离至 .dev-runtime 与独立引擎目录
+  load-env.ts              最早按「显式环境变量 > .env.worktree > .env」加载端口与配置；npm 生产默认 ~/.cloudcli/auth.db，git 开发模式默认隔离至 .dev-runtime 与独立引擎目录
   error-response.ts        全局错误中间件的响应翻译（AppError 保留自身；请求体不合法保留 4xx；其余通用 500）
   modules/
     providers/             ★ 引擎接入层（registry + 5 家在役 provider + Cursor 只读历史 + services），见 providers.md
@@ -163,7 +163,7 @@ npm run typecheck    # 前后端双 tsconfig --noEmit
 ```
 
 - 本仓库生产实例用 **PM2** 托管，应用名为 `cloudcli`（npm 包名为 `@azrael/cloudcli`），服务入口固定为 `~/.cloudcli/runtime/node_modules/@azrael/cloudcli/dist-server/server/index.js`。CLI 部署入口 `pnpm run deploy`（`scripts/deploy.mjs [--bump]`）与 Web 一键部署共用同一个 `scripts/self-update.mjs` 执行器与 `fixed-runtime` 策略：CLI 启动时先预检 `deploy.lock`，再拉起后台 detached 执行器写日志到 `~/.cloudcli/deploy.log`，前台终端只 `tail -f` 跟读日志，终端断开或宿主服务重启均不中断部署。`@anthropic-ai/claude-agent-sdk` 在 `package.json` 精确钉版以避免每次暂存安装重下大二进制包。PM2 配置在宿主机，不在仓库内；重启会切断在线 WebSocket（详见根目录 `AGENTS.md`）。推送 `v*` tag 后由 `.github/workflows/publish-npm.yml` 自动发布 `@azrael/cloudcli` 到 npm。
-- 提交钩子：husky + lint-staged（oxlint）+ commitlint（Conventional Commits）+ 核心文档同步守卫（`scripts/hooks/check-doc-sync.mjs`）。
+- 提交钩子：`.githooks/`（`nexus-devflow` 主仓守卫 + lint-staged/oxlint + commitlint + 核心文档同步守卫 `scripts/hooks/check-doc-sync.mjs`）。
 
 ## 开发检查
 

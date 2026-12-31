@@ -1,0 +1,33 @@
+{
+  "nexus-worktree-guard": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "cd .. && if [ -x node_modules/.bin/nexus-devflow ]; then exec node_modules/.bin/nexus-devflow worktree guard-session; else exec nexus-devflow worktree guard-session; fi",
+        "timeout": 15
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|.*apply_edits.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd .. && if [ -x node_modules/.bin/nexus-devflow ]; then exec node_modules/.bin/nexus-devflow worktree guard-write; else exec nexus-devflow worktree guard-write; fi",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd .. && exec node scripts/hooks/guard-prod-cmd.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

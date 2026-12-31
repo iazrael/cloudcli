@@ -22,25 +22,45 @@ function getBootstrapApplicationRoot(importMetaUrl: string) {
 // same top-level .env file from both /server/load-env.ts and /dist-server/server/load-env.js.
 const APP_ROOT = getBootstrapApplicationRoot(import.meta.url);
 
-try {
-  const envPath = path.join(APP_ROOT, '.env');
-  const envFile = fs.readFileSync(envPath, 'utf8');
-  envFile.split('\n').forEach(line => {
-    const trimmedLine = line.trim();
-    if (trimmedLine && !trimmedLine.startsWith('#')) {
-      const [key, ...valueParts] = trimmedLine.split('=');
-      if (key && valueParts.length > 0 && !process.env[key]) {
-        process.env[key] = valueParts.join('=').trim();
+type LoadEnvFilesOptions = {
+  appRoot: string;
+  env: NodeJS.ProcessEnv;
+};
+
+function readEnvFileInto(filePath: string, env: NodeJS.ProcessEnv, label: string): void {
+  try {
+    const envFile = fs.readFileSync(filePath, 'utf8');
+    envFile.split('\n').forEach(line => {
+      const trimmedLine = line.trim();
+      if (trimmedLine && !trimmedLine.startsWith('#')) {
+        const [rawKey, ...valueParts] = trimmedLine.split('=');
+        const key = rawKey?.trim();
+        if (key && valueParts.length > 0 && !env[key]) {
+          env[key] = valueParts.join('=').trim();
+        }
       }
+    });
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code !== 'ENOENT') {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`Error reading ${label} file:`, message);
     }
-  });
-} catch (error: unknown) {
-  const code = (error as NodeJS.ErrnoException | null)?.code;
-  if (code !== 'ENOENT') {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error('Error reading .env file:', message);
   }
 }
+
+/**
+ * Loads `.env.worktree` first and `.env` second without overwriting variables
+ * already present in `env`, giving explicit env > `.env.worktree` > `.env`.
+ *
+ * Consumers: `server/load-env.ts` bootstrap and unit tests.
+ */
+export function loadEnvFiles({ appRoot, env }: LoadEnvFilesOptions): void {
+  readEnvFileInto(path.join(appRoot, '.env.worktree'), env, '.env.worktree');
+  readEnvFileInto(path.join(appRoot, '.env'), env, '.env');
+}
+
+loadEnvFiles({ appRoot: APP_ROOT, env: process.env });
 
 function isTruthyEnvFlag(value: string | undefined): boolean {
   const normalized = value?.trim().toLowerCase();

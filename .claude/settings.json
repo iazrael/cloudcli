@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"$CLAUDE_PROJECT_DIR\" && ./node_modules/.bin/nexus-devflow worktree hook-create",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && if [ -x node_modules/.bin/nexus-devflow ]; then exec node_modules/.bin/nexus-devflow worktree hook-create; else exec nexus-devflow worktree hook-create; fi",
             "timeout": 300
           }
         ]
@@ -16,8 +16,30 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"$CLAUDE_PROJECT_DIR\" && ./node_modules/.bin/nexus-devflow worktree hook-remove",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && if [ -x node_modules/.bin/nexus-devflow ]; then exec node_modules/.bin/nexus-devflow worktree hook-remove; else exec nexus-devflow worktree hook-remove; fi",
             "timeout": 60
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && if [ -x node_modules/.bin/nexus-devflow ]; then exec node_modules/.bin/nexus-devflow worktree guard-write; else exec nexus-devflow worktree guard-write; fi",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && exec node scripts/hooks/guard-prod-cmd.mjs",
+            "timeout": 10
           }
         ]
       }

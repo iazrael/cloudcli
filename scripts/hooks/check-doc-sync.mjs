@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Doc-sync guard: core code changes must arrive together with their
-// architecture doc (docs/core/). Enforced from .husky/pre-commit.
+// architecture doc (docs/core/). Enforced from .githooks/pre-commit.
 //
 // Two sanctioned exits (also printed on failure):
 //   - architecture changed → update the doc, `git add`, commit again;

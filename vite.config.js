@@ -1,5 +1,7 @@
 import { execSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { join } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -12,9 +14,31 @@ import { reportRollupWarning } from './src/shared/rollupWarningFilter.ts'
 // injecting it keeps the frontend free of imports that reach outside src/.
 const pkg = createRequire(import.meta.url)('./package.json')
 
+function loadWorktreeEnv(cwd) {
+  const result = {}
+  try {
+    const content = readFileSync(join(cwd, '.env.worktree'), 'utf8')
+    for (const line of content.split('\n')) {
+      const trimmed = line.trim()
+      if (!trimmed || trimmed.startsWith('#')) continue
+      const [rawKey, ...valueParts] = trimmed.split('=')
+      const key = rawKey?.trim()
+      if (key && valueParts.length > 0) {
+        result[key] = valueParts.join('=').trim()
+      }
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      console.error('Error reading .env.worktree file:', error instanceof Error ? error.message : String(error))
+    }
+  }
+  return result
+}
+
 export default defineConfig(({ mode }) => {
   // Load env file based on `mode` in the current working directory.
   const env = loadEnv(mode, process.cwd(), '')
+  const worktreeEnv = loadWorktreeEnv(process.cwd())
 
   const configuredHost = env.HOST || '0.0.0.0'
   // if the host is not a loopback address, it should be used directly. 
@@ -25,7 +49,8 @@ export default defineConfig(({ mode }) => {
   
   const proxyHost = getConnectableHost(configuredHost)
   // TODO: Remove support for legacy PORT variables in all locations in a future major release, leaving only SERVER_PORT.
-  const serverPort = env.SERVER_PORT || env.PORT || 3001
+  const serverPort = process.env.SERVER_PORT || process.env.PORT || worktreeEnv.SERVER_PORT || env.SERVER_PORT || env.PORT || 3001
+  const vitePort = parseInt(process.env.VITE_PORT || worktreeEnv.VITE_PORT || env.VITE_PORT, 10) || 5173
 
   // Build fingerprint shown in the UI (splash + About). It changes on every build,
   // so a long-lived PWA window can be told apart from the latest deploy. `-dirty`
@@ -81,7 +106,7 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       host,
-      port: parseInt(env.VITE_PORT) || 5173,
+      port: vitePort,
       proxy: {
         '/api': `http://${proxyHost}:${serverPort}`,
         '/ws': {

@@ -9,7 +9,7 @@
 
 只读任务无需建工作树。改动一律在 `.worktrees/` 下完成，禁止直接改主仓或手动执行 `git worktree add`（发版按 `release` 技能例外）。
 
-1. 在主仓运行 `npm run worktree:new <branch>`。需要预览时，用分配的端口 `P` 启动 `SERVER_PORT=<P> VITE_PORT=<P+1> npm run dev`，忽略脚本打印的 `--port` 提示。
+1. 在主仓运行 `npm run worktree:new <branch>`（会自动生成 `.env.worktree` 分配独立端口）。需要预览时在工作树内直接运行 `npm run dev`。
 2. 在工作树内验证并提交，执行 `git rebase main` 后重新验证。
 3. 回主仓单独运行 `npm run worktree:merge <branch>`。快进合入后会按 [nexus.config.json](nexus.config.json) 同步依赖并构建。若命令失败，保留工作树，用 `git merge-base --is-ancestor <branch> main` 确认是否已合入，再排查对应步骤。修复仍走工作树。
 4. 确认已合入且合入后验证通过，再从主仓运行 `npm run worktree:rm <name>` 回收本次工作树。
