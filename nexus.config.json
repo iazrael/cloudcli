@@ -12,18 +12,9 @@
     "devHint": "npm run dev",
     "share": [],
     "disposable": [".dev-runtime", "dist-server", "dist-server.next", "dist-server.old", "release", ".desktop-build", "run"],
-    "postCreate": [
-      [
-        "sh",
-        "-c",
-        "m=$(git rev-parse --path-format=absolute --git-common-dir); bin=\"${m%/.git}/node_modules/.bin/nexus-devflow\"; if [ -x \"$bin\" ]; then exec \"$bin\" worktree sync-deps post-create; else exec nexus-devflow worktree sync-deps post-create; fi"
-      ],
-      ["node", "scripts/fix-node-pty.js"]
-    ],
-    "postMerge": [
-      ["./node_modules/.bin/nexus-devflow", "worktree", "sync-deps", "post-merge"],
-      ["npm", "run", "build"]
-    ]
+    "syncDeps": true,
+    "postCreate": [],
+    "postMerge": [["npm", "run", "build"]]
   },
   "release": {
     "holdTtlMin": 120
