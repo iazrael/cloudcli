@@ -77,7 +77,7 @@ export function setImSessionPlatformLookup(hook: ImSessionPlatformLookup | null)
 /**
  * Reads the registered IM session platform lookup, or `null` before the
  * composition root has wired one (e.g. isolated tests).
- * Consumed by the projects sessions fetch service.
+ * Consumed by the projects sessions fetch service and websocket session-upsert broadcast.
  */
 export function getImSessionPlatformLookup(): ImSessionPlatformLookup | null {
   return imSessionPlatformLookup;

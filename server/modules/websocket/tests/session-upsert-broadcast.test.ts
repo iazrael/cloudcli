@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
+import { closeConnection, initializeDatabase, scheduledJobsDb, sessionsDb, userDb } from '@/modules/database/index.js';
+import { setImSessionPlatformLookup } from '@/modules/providers/index.js';
 import {
   broadcastSessionRemoved,
   broadcastSessionUpserted,
@@ -32,6 +33,7 @@ async function withIsolatedDatabase(runTest: () => void | Promise<void>): Promis
   try {
     await runTest();
   } finally {
+    setImSessionPlatformLookup(null);
     connectedClients.clear();
     closeConnection();
     if (previousDatabasePath === undefined) {
@@ -159,4 +161,60 @@ test('an empty removal list broadcasts nothing', () => {
   broadcastSessionRemoved([]);
 
   assert.deepEqual(connection.frames, []);
+});
+
+test('an upsert includes IM channel and scheduled job origin fields when bound', async () => {
+  await withIsolatedDatabase(async () => {
+    const user = userDb.createUser('origin-tester', 'hash');
+    sessionsDb.createAppSession('app-origin-1', 'claude', '/workspace/demo', 'Scheduled IM session');
+    const job = scheduledJobsDb.create({
+      userId: Number(user.id),
+      name: 'Hourly check',
+      provider: 'claude',
+      projectPath: '/workspace/demo',
+      sessionId: 'app-origin-1',
+      sessionMode: 'reuse',
+      rotateAfterDays: null,
+      prompt: 'Check status',
+      options: {},
+      cronExpression: '0 * * * *',
+      timezone: 'UTC',
+      runAt: null,
+      nextRunAt: new Date(Date.now() + 60_000),
+      botId: null,
+    });
+    setImSessionPlatformLookup((sessionIds) => {
+      const map = new Map<string, 'weixin' | 'slack'>();
+      if (sessionIds.includes('app-origin-1')) {
+        map.set('app-origin-1', 'weixin');
+      }
+      return map;
+    });
+
+    const connection = new FakeConnection();
+    connectedClients.add(connection as never);
+
+    await broadcastSessionUpserted('app-origin-1');
+
+    assert.equal(connection.frames.length, 1);
+    const session = connection.frames[0].session as Record<string, unknown>;
+    assert.equal(session.imChannelType, 'weixin');
+    assert.equal(session.scheduledJobId, job.id);
+  });
+});
+
+test('an upsert reports null origin fields for plain sessions', async () => {
+  await withIsolatedDatabase(async () => {
+    sessionsDb.createAppSession('app-plain-1', 'claude', '/workspace/demo', 'Plain session');
+
+    const connection = new FakeConnection();
+    connectedClients.add(connection as never);
+
+    await broadcastSessionUpserted('app-plain-1');
+
+    assert.equal(connection.frames.length, 1);
+    const session = connection.frames[0].session as Record<string, unknown>;
+    assert.equal(session.imChannelType, null);
+    assert.equal(session.scheduledJobId, null);
+  });
 });

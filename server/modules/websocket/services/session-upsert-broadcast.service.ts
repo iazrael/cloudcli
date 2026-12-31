@@ -1,7 +1,8 @@
 import path from 'node:path';
 
-import { executionsDb, hasConnection, projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { executionsDb, hasConnection, projectsDb, scheduledJobsDb, sessionsDb } from '@/modules/database/index.js';
 import { generateDisplayName } from '@/modules/projects/index.js';
+import { getImSessionPlatformLookup } from '@/modules/providers/index.js';
 import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 import type { ScheduledJobsChangedEvent, SessionRemovedEvent, SessionUpsertedEvent } from '@/shared/types.js';
 
@@ -37,6 +38,11 @@ async function buildSessionUpsertedEvent(
   const displayName = project?.custom_project_name?.trim()
     ? project.custom_project_name
     : await generateDisplayName(path.basename(projectPath ?? '') || (projectPath ?? ''), projectPath);
+  const imLookup = getImSessionPlatformLookup();
+  const imChannelType = imLookup ? (imLookup([row.session_id]).get(row.session_id) ?? null) : null;
+  const scheduledJobId = hasConnection()
+    ? (scheduledJobsDb.getScheduledJobSessionIds([row.session_id]).get(row.session_id) ?? null)
+    : null;
 
   return {
     kind: 'session_upserted',
@@ -60,6 +66,8 @@ async function buildSessionUpsertedEvent(
         ? (executionsDb.getTaskByWorkerSessionId(row.session_id)?.coordinator_session_id ?? null)
         : null,
       botId: row.bot_id ?? null,
+      imChannelType,
+      scheduledJobId,
     },
     project: project
       ? {

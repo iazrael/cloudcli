@@ -16,6 +16,8 @@
  * deliberately visible rather than blended into the wire shape.
  */
 
+import type { ImPlatform } from './im-contracts.js';
+
 /**
  * Provider identities that may appear in persisted sessions and historical chat events.
  *
@@ -433,6 +435,10 @@ export type SessionUpsertedEvent = {
     orchestrationParentSessionId?: string | null;
     /** Owning project Bot id when this session belongs to a Bot; null for plain sessions. */
     botId?: string | null;
+    /** IM platform bound through an active IM conversation; null for non-IM sessions. */
+    imChannelType?: ImPlatform | null;
+    /** Scheduled job this session belongs to (bound target or a run's session); null otherwise. */
+    scheduledJobId?: string | null;
   };
   project: SessionUpsertedProject | null;
   timestamp: string;

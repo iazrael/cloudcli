@@ -92,7 +92,7 @@ Git 面板接近底部时请求[下一页提交](overview.md#git-提交历史)�
 
 引擎自动标题、Bot 起名、后端 `sessionsService.renameSessionById`（手动改名与定时任务命名）以及 `sessionsService.setSessionPinnedById`（置顶/取消置顶）均以「仅元数据」增量（`session_upserted` 带 `metadataOnly`）广播，只更新元数据：不重读消息、不打待看标记、不改活跃时间。带新名字的普通增量仍然按原义处理（会话有动静），但元数据照样合并。
 
-侧边栏跨项目置顶会话由 `SessionPinsProvider`（`src/modules/sidebar/context/SessionPinsContext.tsx`）统一管理：挂载时通过 `GET /api/providers/sessions/pinned` 拉取全量活跃置顶会话，之后**无常驻定时轮询**，改为订阅 WebSocket `session_upserted` / `session_removed` / `websocket_reconnected` 实时同步与断线重连兜底；写操作串行排队并区分读写序列号防乱序与吞错，失败时由 `SidebarPinnedSessions` 展示可重试错误条而非 `alert()`。Conversations 视图在顶部展示独立置顶区，下方 Recent 列表通过 `excludePinned` 去重；Projects 视图仅挂载错误条并在每项目内按 `isPinned` 置前渲染。
+侧边栏跨项目置顶会话由 `SessionPinsProvider`（`src/modules/sidebar/context/SessionPinsContext.tsx`）统一管理：挂载时通过 `GET /api/providers/sessions/pinned` 拉取全量活跃置顶会话，之后**无常驻定时轮询**，改为订阅 WebSocket `session_upserted` / `session_removed` / `websocket_reconnected` 实时同步与断线重连兜底；写操作串行排队并区分读写序列号防乱序与吞错，失败时由 `SidebarPinnedSessions` 展示可重试错误条而非 `alert()`。Conversations 视图在顶部展示独立置顶区，下方 Recent 列表通过 `excludePinned` 去重，并在非搜索态下同样订阅 `session_upserted` / `session_removed` / `websocket_reconnected` 做零额外 HTTP 请求的增量插入、排序、删除与静默重连同步；Projects 视图仅挂载错误条并在每项目内按 `isPinned` 置前渲染。
 
 ### 消息类型的归属
 

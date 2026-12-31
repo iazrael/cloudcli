@@ -10,7 +10,7 @@ import { useSidebarController } from '@/modules/sidebar/hooks/useSidebarControll
 import { SessionPinsProvider } from '@/modules/sidebar/context/SessionPinsContext';
 import { usePaletteOps } from '@/modules/command-palette';
 import { useBackgroundSessionIdSet, useBusySessionIdSet } from '@/shared/context/SessionProtectionContext';
-import type { LLMProvider, LoadingProgress, Project, ProjectSession, SidebarProjectListProps, SystemUpdateController } from '@/shared/types';
+import type { LLMProvider, LoadingProgress, Project, ProjectSession, ServerEvent, SidebarProjectListProps, SystemUpdateController } from '@/shared/types';
 import SidebarCollapsed from '@/modules/sidebar/SidebarCollapsed';
 import SidebarContent from '@/modules/sidebar/SidebarContent';
 import SidebarModals from '@/modules/sidebar/SidebarModals';
@@ -43,6 +43,10 @@ type SidebarProps = {
   selfUpdate: SystemUpdateController;
 };
 
+type SidebarInnerProps = SidebarProps & {
+  subscribe: (listener: (event: ServerEvent) => void) => () => void;
+};
+
 function SidebarInner({
   projects,
   selectedProject,
@@ -64,7 +68,8 @@ function SidebarInner({
   onCloseSettings,
   isMobile,
   selfUpdate,
-}: SidebarProps) {
+  subscribe,
+}: SidebarInnerProps) {
   const { t } = useTranslation(['sidebar', 'common']);
   const { isPWA } = useDeviceSettings({ trackMobile: false });
   const { updateAvailable, restartRequired, latestVersion, currentVersion, releaseInfo } = useVersionCheck(
@@ -171,6 +176,7 @@ function SidebarInner({
     setSidebarVisible: (visible) => setPreference('sidebarVisible', visible),
     sidebarVisible,
     keepProjectsExpanded: preferences.keepProjectsExpanded,
+    subscribe,
   });
 
   const tasksHub = useSidebarTasksHub();
@@ -430,7 +436,7 @@ function Sidebar(props: SidebarProps) {
   const { subscribe } = useWebSocket();
   return (
     <SessionPinsProvider subscribe={subscribe}>
-      <SidebarInner {...props} />
+      <SidebarInner {...props} subscribe={subscribe} />
     </SessionPinsProvider>
   );
 }

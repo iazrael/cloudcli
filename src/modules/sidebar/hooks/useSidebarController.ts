@@ -8,7 +8,7 @@ import { useBotsList } from '@/shared/hooks/useBotsList';
 import { subscribeToUserPreferences } from '@/shared/userSettings';
 import { usePaletteOps } from '@/modules/command-palette';
 import { useOptionalSessionPins } from '@/modules/sidebar/context/SessionPinsContext';
-import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationProjectResult, ConversationSearchResults, LLMProvider, Project, ProjectSession, ProjectSortOrder, RecentConversationListItem, SearchProgress, ActiveSidebarRename, PendingSidebarDeletion, SessionTitleSearchResult, SessionWithProvider, SidebarBotsListState, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
+import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationProjectResult, ConversationSearchResults, LLMProvider, Project, ProjectSession, ProjectSortOrder, RecentConversationListItem, SearchProgress, ActiveSidebarRename, PendingSidebarDeletion, ServerEvent, SessionRemovedEvent, SessionTitleSearchResult, SessionUpsertedEvent, SessionWithProvider, SidebarBotsListState, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
 import {
   filterProjects,
   getAllSessions,
@@ -79,6 +79,104 @@ type UseSidebarControllerArgs = {
   setSidebarVisible: (visible: boolean) => void;
   sidebarVisible: boolean;
   keepProjectsExpanded?: boolean;
+  /** Optional WebSocket event subscriber for real-time recent-conversations updates. */
+  subscribe?: (listener: (event: ServerEvent) => void) => () => void;
+};
+
+const sortRecentConversationsDesc = (
+  conversations: RecentConversationListItem[],
+): RecentConversationListItem[] => {
+  const activityTime = (item: RecentConversationListItem) =>
+    new Date(item.lastActivity ?? 0).getTime() || 0;
+  return [...conversations].sort(
+    (a, b) => activityTime(b) - activityTime(a) || b.sessionId.localeCompare(a.sessionId),
+  );
+};
+
+const applySessionUpsertToRecentConversations = (
+  previous: RecentConversationListItem[],
+  upsert: SessionUpsertedEvent,
+): { conversations: RecentConversationListItem[]; inserted: boolean; changed: boolean } => {
+  const aliasIds = new Set<string>([upsert.sessionId]);
+  if (typeof upsert.providerSessionId === 'string' && upsert.providerSessionId) {
+    aliasIds.add(upsert.providerSessionId);
+  }
+
+  const existing = previous.find((item) => aliasIds.has(item.sessionId)) ?? null;
+
+  if (upsert.metadataOnly) {
+    if (!existing) {
+      return { conversations: previous, inserted: false, changed: false };
+    }
+
+    const nextTitle = upsert.session.summary?.trim();
+    const hasPinFlag = typeof upsert.session.isPinned === 'boolean';
+    const hasBotId = 'botId' in upsert.session;
+    const hasImChannelType = 'imChannelType' in upsert.session;
+    const hasScheduledJobId = 'scheduledJobId' in upsert.session;
+
+    let changed = false;
+    const next: RecentConversationListItem[] = [];
+    for (const item of previous) {
+      if (!aliasIds.has(item.sessionId)) {
+        next.push(item);
+        continue;
+      }
+      if (item !== existing) {
+        changed = true;
+        continue;
+      }
+
+      const updated: RecentConversationListItem = {
+        ...item,
+        sessionId: upsert.sessionId,
+        ...(nextTitle ? { sessionTitle: nextTitle } : {}),
+        ...(hasPinFlag ? { isPinned: upsert.session.isPinned } : {}),
+        ...(hasBotId ? { botId: upsert.session.botId ?? null } : {}),
+        ...(hasImChannelType ? { imChannelType: upsert.session.imChannelType ?? null } : {}),
+        ...(hasScheduledJobId ? { scheduledJobId: upsert.session.scheduledJobId ?? null } : {}),
+      };
+      if (
+        updated.sessionId !== item.sessionId
+        || updated.sessionTitle !== item.sessionTitle
+        || updated.isPinned !== item.isPinned
+        || updated.botId !== item.botId
+        || updated.imChannelType !== item.imChannelType
+        || updated.scheduledJobId !== item.scheduledJobId
+      ) {
+        changed = true;
+        next.push(updated);
+      } else {
+        next.push(item);
+      }
+    }
+
+    return { conversations: changed ? next : previous, inserted: false, changed };
+  }
+
+  const nextItem: RecentConversationListItem = {
+    sessionId: upsert.sessionId,
+    provider: upsert.provider,
+    projectId: upsert.project?.projectId ?? existing?.projectId ?? null,
+    projectDisplayName: upsert.project?.displayName ?? existing?.projectDisplayName ?? '',
+    sessionTitle: upsert.session.summary?.trim() || existing?.sessionTitle || upsert.sessionId,
+    lastActivity: upsert.session.lastActivity || existing?.lastActivity || upsert.timestamp,
+    isPinned: typeof upsert.session.isPinned === 'boolean' ? upsert.session.isPinned : existing?.isPinned,
+    botId: 'botId' in upsert.session ? (upsert.session.botId ?? null) : (existing?.botId ?? null),
+    imChannelType: 'imChannelType' in upsert.session
+      ? (upsert.session.imChannelType ?? null)
+      : (existing?.imChannelType ?? null),
+    scheduledJobId: 'scheduledJobId' in upsert.session
+      ? (upsert.session.scheduledJobId ?? null)
+      : (existing?.scheduledJobId ?? null),
+  };
+
+  const remaining = previous.filter((item) => !aliasIds.has(item.sessionId));
+  return {
+    conversations: sortRecentConversationsDesc([nextItem, ...remaining]),
+    inserted: !existing,
+    changed: true,
+  };
 };
 
 /**
@@ -114,6 +212,7 @@ export function useSidebarController({
   setSidebarVisible,
   sidebarVisible,
   keepProjectsExpanded = false,
+  subscribe,
 }: UseSidebarControllerArgs) {
   const paletteOps = usePaletteOps();
   const sessionPins = useOptionalSessionPins();
@@ -217,6 +316,12 @@ export function useSidebarController({
   const loadingMoreProjectsRef = useRef<Set<string>>(new Set());
   const searchSeqRef = useRef(0);
   const recentConversationsSeqRef = useRef(0);
+  const recentConversationsRef = useRef<RecentConversationListItem[]>(recentConversations);
+  recentConversationsRef.current = recentConversations;
+  const recentConversationsHasMoreRef = useRef(recentConversationsHasMore);
+  recentConversationsHasMoreRef.current = recentConversationsHasMore;
+  const projectsRef = useRef<Project[]>(projects);
+  projectsRef.current = projects;
   const eventSourceRef = useRef<EventSource | null>(null);
   const starToggleSequenceByProjectRef = useRef<Map<string, number>>(new Map());
   const migrationStartedRef = useRef(false);
@@ -369,11 +474,15 @@ export function useSidebarController({
     }
   }, []);
 
-  const fetchRecentConversationsPage = useCallback(async (offset: number, append: boolean) => {
+  const fetchRecentConversationsPage = useCallback(async (
+    offset: number,
+    append: boolean,
+    options: { silent?: boolean } = {},
+  ) => {
     const requestSequence = ++recentConversationsSeqRef.current;
     if (append) {
       setIsLoadingMoreRecentConversations(true);
-    } else {
+    } else if (!options.silent) {
       setIsRecentConversationsLoading(true);
     }
     setRecentConversationsError(false);
@@ -473,6 +582,78 @@ export function useSidebarController({
 
     reloadRecentConversations();
   }, [debouncedSearchQuery, reloadRecentConversations, searchMode]);
+
+  // Keep the Conversations feed synchronized via WebSocket deltas without polling.
+  // Only active while the unfiltered Conversations tab is open; switching back
+  // from another tab or clearing a search already triggers a fresh page load.
+  useEffect(() => {
+    if (!subscribe || searchMode !== 'conversations' || debouncedSearchQuery.length >= 2) {
+      return;
+    }
+
+    const handleEvent = (event: ServerEvent) => {
+      if (event.kind === 'websocket_reconnected') {
+        void fetchRecentConversationsPage(0, false, { silent: true });
+        return;
+      }
+
+      if (event.kind === 'session_removed') {
+        const removal = event as SessionRemovedEvent;
+        const removedIds = Array.isArray(removal.sessionIds)
+          ? new Set(removal.sessionIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
+          : null;
+        if (!removedIds || removedIds.size === 0) {
+          return;
+        }
+
+        const current = recentConversationsRef.current;
+        const next = current.filter((conversation) => !removedIds.has(conversation.sessionId));
+        const removedCount = current.length - next.length;
+        if (removedCount === 0) {
+          return;
+        }
+
+        setRecentConversations(next);
+        setRecentConversationsTotal((previous) => Math.max(next.length, previous - removedCount));
+        return;
+      }
+
+      if (event.kind !== 'session_upserted') {
+        return;
+      }
+
+      const upsert = event as SessionUpsertedEvent;
+      if (!upsert.sessionId || !upsert.session) {
+        return;
+      }
+
+      const current = recentConversationsRef.current;
+      const { conversations: next, inserted, changed } = applySessionUpsertToRecentConversations(current, upsert);
+      if (!changed) {
+        return;
+      }
+
+      setRecentConversations(next);
+      if (inserted) {
+        if (!recentConversationsHasMoreRef.current) {
+          setRecentConversationsTotal(next.length);
+        } else {
+          const aliasIds = new Set<string>([upsert.sessionId]);
+          if (typeof upsert.providerSessionId === 'string' && upsert.providerSessionId) {
+            aliasIds.add(upsert.providerSessionId);
+          }
+          const alreadyLoadedInProjects = projectsRef.current.some((project) =>
+            (project.sessions ?? []).some((session) => aliasIds.has(String(session.id))),
+          );
+          setRecentConversationsTotal((previous) => (
+            alreadyLoadedInProjects ? Math.max(previous, next.length) : previous + 1
+          ));
+        }
+      }
+    };
+
+    return subscribe(handleEvent);
+  }, [debouncedSearchQuery, fetchRecentConversationsPage, searchMode, subscribe]);
 
   // The Conversations list is only fetched when its tab opens, while `projects`
   // is patched the moment a session is renamed from the workspace header. Fold
