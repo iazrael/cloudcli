@@ -23,6 +23,23 @@ const batchSchema = z.object({ files: z.array(sourceSchema).min(1).max(50) }).st
 
 type ByteRange = { start: number; end: number };
 
+const CLIENT_DISCONNECT_CODES = new Set([
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'ERR_STREAM_UNABLE_TO_PIPE',
+  'ECONNRESET',
+  'EPIPE',
+  'ABORT_ERR',
+]);
+
+function isClientDisconnect(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return typeof code === 'string' && CLIENT_DISCONNECT_CODES.has(code);
+}
+
+function isResponseClosed(response: express.Response): boolean {
+  return response.destroyed || response.closed || response.writableEnded;
+}
+
 type SigningRequest = express.Request & { user?: { id?: string | number }; authExpiresAt?: number };
 
 /** Reads the authenticate middleware's user id and auth expiry off a signing route request. */
@@ -59,6 +76,10 @@ export function createMediaRouter(service: ReturnType<typeof createMediaTicketSe
   const signed = express.Router();
   const signing = express.Router();
   const fail = (error: unknown, response: express.Response) => {
+    if (isResponseClosed(response) || isClientDisconnect(error)) {
+      if (!response.destroyed) response.destroy();
+      return;
+    }
     const status = errorStatusCode(error);
     if (response.headersSent) { response.destroy(); return; }
     response.setHeader('Cache-Control', 'no-store');
@@ -113,21 +134,28 @@ export function createMediaRouter(service: ReturnType<typeof createMediaTicketSe
         response.status(416).end();
         return;
       }
+      if (isResponseClosed(response)) return;
       // 打开文件时再次核对身份，避免检查与打开之间目标被替换。
       const stream = await file.open(range ?? undefined);
-      if (download) {
-        const filename = file.source.kind === 'asset' ? file.source.filename : path.basename(file.source.path);
-        response.attachment(file.downloadName ?? filename);
-        response.setHeader('Content-Type', file.contentType);
+      try {
+        // 打开文件期间若客户端已取消请求（如视频 Range 拖动/预加载中断），必须销毁流以关闭底层 FileHandle。
+        if (isResponseClosed(response)) return;
+        if (download) {
+          const filename = file.source.kind === 'asset' ? file.source.filename : path.basename(file.source.path);
+          response.attachment(file.downloadName ?? filename);
+          response.setHeader('Content-Type', file.contentType);
+        }
+        if (range) {
+          response.status(206);
+          response.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${file.size}`);
+          response.setHeader('Content-Length', range.end - range.start + 1);
+        } else {
+          response.setHeader('Content-Length', file.size);
+        }
+        await pipeline(stream, response);
+      } finally {
+        if (!stream.destroyed) stream.destroy();
       }
-      if (range) {
-        response.status(206);
-        response.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${file.size}`);
-        response.setHeader('Content-Length', range.end - range.start + 1);
-      } else {
-        response.setHeader('Content-Length', file.size);
-      }
-      await pipeline(stream, response);
     } catch (error) { fail(error, response); }
   });
   return { signed, signing };

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 
@@ -251,4 +255,113 @@ test('attachment downloads restore matching original names and reject path compo
     const renamed = await (await sign('记录.html')).json() as { url: string };
     assert.match((await fetch(base + renamed.url)).headers.get('content-disposition')!, /stored-__.png/);
   });
+});
+
+test('aborted client requests close FileHandle streams and skip opening files after disconnect', async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-media-abort-'));
+  const sampleFile = path.join(temp, 'clip.mp4');
+  await writeFile(sampleFile, '0123456789');
+
+  let openCalls = 0;
+  let delayResolve: (() => Promise<void>) | null = null;
+  let delayOpen: (() => Promise<void>) | null = null;
+  const opened: { handle: FileHandle | null; stream: Readable | null; closed: Promise<unknown> | null } = {
+    handle: null,
+    stream: null,
+    closed: null,
+  };
+
+  const service = createMediaTicketService({
+    secret: 'test-only-media-secret',
+    now: () => 1_800_000_000,
+    userExists: () => true,
+    resolveMedia: async (source) => {
+      if (delayResolve) await delayResolve();
+      return { source, contentType: 'video/mp4', etag: '"v1"', size: 10 };
+    },
+    openMedia: async (_file, range) => {
+      openCalls += 1;
+      const handle = await open(sampleFile, 'r');
+      opened.handle = handle;
+      if (delayOpen) await delayOpen();
+      const stream = handle.createReadStream(range);
+      opened.stream = stream;
+      opened.closed = once(stream, 'close');
+      return stream;
+    },
+  });
+  const routers = createMediaRouter(service, (req, _res, next) => {
+    Object.assign(req, { user: { id: 'user-1' }, authExpiresAt: 1_800_000_400 });
+    next();
+  });
+  const app = express();
+  app.use(express.json());
+  app.use('/api/media', routers.signed);
+  app.use('/api/media', routers.signing);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const originalConsoleError = console.error;
+  const loggedErrors: unknown[][] = [];
+  console.error = (...args: unknown[]) => { loggedErrors.push(args); };
+
+  try {
+    const { files: [video] } = await readBatch(await fetch(`${base}/api/media/signed-urls`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ files: [{ id: 'v', kind: 'asset', filename: 'clip.mp4' }] }),
+    }));
+
+    // 1. Client disconnects while file.open() is in flight: FileHandle stream must be destroyed and closed.
+    let releaseOpen!: () => void;
+    const openEntered = new Promise<void>((resolve) => {
+      delayOpen = async () => {
+        resolve();
+        await new Promise<void>((done) => { releaseOpen = done; });
+      };
+    });
+    const abortDuringOpen = new AbortController();
+    const abortedOpenFetch = fetch(base + video.url, {
+      headers: { range: 'bytes=0-4' },
+      signal: abortDuringOpen.signal,
+    }).catch(() => undefined);
+    await openEntered;
+    abortDuringOpen.abort();
+    await abortedOpenFetch;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    releaseOpen();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.ok(opened.stream);
+    assert.ok(opened.closed);
+    await opened.closed;
+    assert.equal(opened.stream.destroyed, true);
+    assert.equal(opened.handle!.fd, -1);
+
+    // 2. Client disconnects during resolveMedia(): file.open() must not be called at all.
+    delayOpen = null;
+    const callsBeforeResolveAbort = openCalls;
+    let releaseResolve!: () => void;
+    const resolveEntered = new Promise<void>((resolve) => {
+      delayResolve = async () => {
+        resolve();
+        await new Promise<void>((done) => { releaseResolve = done; });
+      };
+    });
+    const abortDuringResolve = new AbortController();
+    const abortedResolveFetch = fetch(base + video.url, { signal: abortDuringResolve.signal }).catch(() => undefined);
+    await resolveEntered;
+    abortDuringResolve.abort();
+    await abortedResolveFetch;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    releaseResolve();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(openCalls, callsBeforeResolveAbort);
+
+    assert.equal(loggedErrors.length, 0);
+  } finally {
+    console.error = originalConsoleError;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(temp, { recursive: true, force: true });
+  }
 });
