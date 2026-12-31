@@ -864,6 +864,49 @@ test('openExternalFile streams a file inside an allowlisted external root', asyn
   assert.ok(result.stream);
 });
 
+test('openExternalFile allows explicitly allowlisted /tmp artifacts while blocking unallowlisted roots and escapes', async () => {
+  if (process.platform === 'win32') return;
+
+  const realTmp = process.platform === 'darwin' ? '/private/tmp' : '/tmp';
+  const tempReport = '/tmp/cloudcli-report.html';
+  const escapedLink = '/tmp/escape-link';
+  const fileSystem = createFakeFileSystem({
+    realpath: async (candidatePath) => {
+      if (candidatePath === '/tmp') return realTmp;
+      if (candidatePath === tempReport) return `${realTmp}/cloudcli-report.html`;
+      if (candidatePath === escapedLink) return '/etc/passwd';
+      return candidatePath;
+    },
+    access: async () => {},
+    createReadStream: () => Readable.from(Buffer.from('<h1>ok</h1>')) as any,
+  });
+
+  // Explicitly allowlisted /tmp permits reading artifacts inside /tmp.
+  const allowedService = createFileTreeService({
+    ...createDependencies(fileSystem, path.resolve('file-tree-test-project'), ['/tmp']),
+    resolveMimeType: () => 'text/html',
+  });
+  const opened = await allowedService.openExternalFile(tempReport);
+  assert.equal(opened.contentType, 'text/html');
+  assert.ok(opened.stream);
+
+  // Symlink inside /tmp pointing to /etc/passwd is still rejected.
+  await assert.rejects(
+    () => allowedService.openExternalFile(escapedLink),
+    (error: unknown) => error instanceof AppError && error.statusCode === 403 && error.code === 'PATH_NOT_ALLOWED',
+  );
+
+  // Misconfigured '/' root never unlocks /tmp when /tmp is not itself allowlisted.
+  const rootOnlyService = createFileTreeService({
+    ...createDependencies(fileSystem, path.resolve('file-tree-test-project'), ['/']),
+    resolveMimeType: () => 'text/html',
+  });
+  await assert.rejects(
+    () => rootOnlyService.openExternalFile(tempReport),
+    (error: unknown) => error instanceof AppError && error.statusCode === 403 && error.code === 'PATH_NOT_ALLOWED',
+  );
+});
+
 test('browseWorkspace returns available drives when requested on Windows', async () => {
   const fileSystem = createFakeFileSystem();
   const dependencies: FileTreeServiceDependencies = {

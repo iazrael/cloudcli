@@ -569,6 +569,24 @@ test('retired provider returns 410 consistently for consolidation overrides and 
     assert.equal(retiredOverride.status, 410);
     assert.equal(retiredOverride.body.error?.code, 'PROVIDER_RETIRED');
 
+    const retiredAgendaOverride = await request('PUT', '/api/bots/settings/consolidation', {
+      mode: 'bot_default',
+      overrides: {
+        agenda_check: { mode: 'custom', provider: 'cursor', model: 'auto' },
+      },
+    });
+    assert.equal(retiredAgendaOverride.status, 410);
+    assert.equal(retiredAgendaOverride.body.error?.code, 'PROVIDER_RETIRED');
+
+    const retiredTitleOverride = await request('PUT', '/api/bots/settings/consolidation', {
+      mode: 'bot_default',
+      overrides: {
+        title_generation: { mode: 'custom', provider: 'cursor', model: 'auto' },
+      },
+    });
+    assert.equal(retiredTitleOverride.status, 410);
+    assert.equal(retiredTitleOverride.body.error?.code, 'PROVIDER_RETIRED');
+
     const retiredAutomation = await request('PUT', `/api/bots/${botId}/automation`, {
       agendaCheckProvider: 'cursor',
     });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -48,7 +48,18 @@ export default function ImOpsMetricsCard() {
   // Holds load error copy when `/api/im-channels/health` fails.
   const [error, setError] = useState<string | null>(null);
 
+  const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const load = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setIsLoading(true);
     setError(null);
     try {
@@ -57,11 +68,19 @@ export default function ImOpsMetricsCard() {
         throw new Error(`HTTP ${response.status}`);
       }
       const data = await readApiJson<ImHealthStatusResponse>(response);
+      if (!mountedRef.current || seq !== requestSeqRef.current) {
+        return;
+      }
       setPayload(data);
     } catch (err) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) {
+        return;
+      }
       setError(err instanceof Error ? err.message : t('imOpsMetrics.loadError'));
     } finally {
-      setIsLoading(false);
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [t]);
 

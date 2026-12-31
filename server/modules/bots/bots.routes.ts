@@ -405,7 +405,8 @@ export function createBotsRouter(options: {
       const overrides = req.body.overrides as Record<string, { provider?: unknown } | null | undefined>;
       assertProviderNotRetired(overrides.consolidation?.provider);
       assertProviderNotRetired(overrides.dream?.provider);
-      assertProviderNotRetired(overrides.agenda?.provider);
+      assertProviderNotRetired(overrides.agenda_check?.provider);
+      assertProviderNotRetired(overrides.title_generation?.provider);
     }
     const body = parseBody(updateConsolidationSettingsBodySchema, req.body);
     return { settings: updateBotConsolidationSettings({

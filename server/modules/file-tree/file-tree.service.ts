@@ -194,15 +194,30 @@ function isPathUnderRealRoots(candidatePath: string, realRoots: string[]): boole
   });
 }
 
+function isAllowedExternalTempPath(candidatePath: string): boolean {
+  if (process.platform === 'win32') {
+    return false;
+  }
+  const normalized = path.posix.normalize(candidatePath);
+  const candidates = process.platform === 'darwin' && normalized.startsWith('/private/')
+    ? [normalized, normalized.slice('/private'.length)]
+    : [normalized];
+  return candidates.some((entry) => entry === '/tmp' || entry.startsWith('/tmp/'));
+}
+
 async function resolveRealRoots(
   fileSystem: FileTreeFileSystem,
   roots: string[],
-  options?: { excludeSystemCritical?: boolean },
+  options?: { excludeSystemCritical?: boolean; allowExternalTempRoot?: boolean },
 ): Promise<string[]> {
   const resolved = await Promise.all(roots.map(async (rootPath) => {
     try {
       const realRoot = await fileSystem.realpath(rootPath);
-      if (options?.excludeSystemCritical && isForbiddenSystemDirectory(realRoot).forbidden) {
+      if (
+        options?.excludeSystemCritical
+        && isForbiddenSystemDirectory(realRoot).forbidden
+        && !(options.allowExternalTempRoot && isAllowedExternalTempPath(realRoot))
+      ) {
         return null;
       }
       return realRoot;
@@ -298,7 +313,10 @@ async function resolvePathInsideExternalRoots(
     );
   }
 
-  const realRoots = await resolveRealRoots(fileSystem, externalReadOnlyRoots, { excludeSystemCritical: true });
+  const realRoots = await resolveRealRoots(fileSystem, externalReadOnlyRoots, {
+    excludeSystemCritical: true,
+    allowExternalTempRoot: true,
+  });
 
   let realTargetPath: string;
   try {
@@ -310,7 +328,7 @@ async function resolvePathInsideExternalRoots(
     });
   }
 
-  if (isForbiddenSystemDirectory(realTargetPath).forbidden) {
+  if (isForbiddenSystemDirectory(realTargetPath).forbidden && !isAllowedExternalTempPath(realTargetPath)) {
     throw createFileTreeError(
       'Path is not in an allowed external read-only root',
       403,

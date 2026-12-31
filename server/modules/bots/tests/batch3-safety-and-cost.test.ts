@@ -327,6 +327,13 @@ test('dream enforces >75% drop guard, stages high-risk plans into .bot/dream-pro
       // Check usage recorded in activity.jsonl.
       const activities = listBotActivities(bot.botId, { types: ['dream'] });
       assert.ok(activities.entries.some((e) => e.usage?.totalTokens === 380));
+
+      // Dismissing after shutdown must reject with 503 BOT_DREAM_DISPOSED.
+      dreamService.shutdown();
+      await assert.rejects(
+        () => dreamService.dismissDreamProposal!(bot.botId, staged2.proposal!.proposalId),
+        (error: unknown) => error instanceof AppError && error.code === 'BOT_DREAM_DISPOSED' && error.statusCode === 503,
+      );
     } finally {
       dreamService.shutdown();
       memory.close();

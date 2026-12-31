@@ -2125,9 +2125,18 @@ export function createBotMemoryDreamService(
     botId: string,
     proposalId: string,
   ): Promise<{ dismissed: boolean; dreamState: BotDreamState }> => {
+    if (disposed) {
+      throw new AppError('Bot dream service is shutting down.', { code: 'BOT_DREAM_DISPOSED', statusCode: 503 });
+    }
     const bot = botsService.getBotById(botId);
     if (!bot || bot.status !== 'active') {
       throw new AppError('Bot does not exist or is not active.', { code: 'BOT_INACTIVE', statusCode: 404 });
+    }
+    if (inFlightByBot.has(botId)) {
+      throw new AppError('该 Bot 正在进行梦境整理，请勿重复操作。', {
+        code: 'BOT_DREAM_IN_PROGRESS',
+        statusCode: 409,
+      });
     }
     botWorkspaceStore.assertDreamPaths(bot.projectPath);
     const proposal = botWorkspaceStore.readDreamProposal(bot.projectPath);
