@@ -9,7 +9,7 @@
     "postInfo": "允许所有项目使用 postCreate，仅在信任仓库时开启。",
     "concurrency": "并发与超时",
     "global": "全局并发上限",
-    "timeout": "单轮超时（含审批）",
+    "timeout": "无活动超时",
     "timeoutMinutes": "{{minutes}} 分钟",
     "timeoutHours": "{{hours}} 小时",
     "timeoutDefault": "{{label}}（默认）",

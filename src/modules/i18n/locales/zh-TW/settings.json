@@ -9,7 +9,7 @@
     "postInfo": "允許所有專案使用 postCreate，僅在信任儲存庫時啟用。",
     "concurrency": "並行與逾時",
     "global": "全域並行上限",
-    "timeout": "單輪逾時（含審批）",
+    "timeout": "無活動逾時",
     "timeoutMinutes": "{{minutes}} 分鐘",
     "timeoutHours": "{{hours}} 小時",
     "timeoutDefault": "{{label}}（預設）",

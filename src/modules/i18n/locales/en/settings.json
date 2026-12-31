@@ -9,7 +9,7 @@
     "postInfo": "Allow postCreate in all projects. Enable only for trusted repositories.",
     "concurrency": "Concurrency and timeouts",
     "global": "Global worker limit",
-    "timeout": "Turn timeout including approvals",
+    "timeout": "Inactivity timeout",
     "timeoutMinutes": "{{minutes}} min",
     "timeoutHours": "{{hours}} h",
     "timeoutDefault": "{{label}} (default)",

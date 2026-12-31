@@ -9,7 +9,7 @@
     "postInfo": "모든 프로젝트에 postCreate를 허용합니다. 신뢰하는 저장소에서만 사용하세요.",
     "concurrency": "동시 실행 및 시간 제한",
     "global": "전체 동시 실행 한도",
-    "timeout": "승인 포함 제한 시간",
+    "timeout": "비활성 시간 제한",
     "timeoutMinutes": "{{minutes}}분",
     "timeoutHours": "{{hours}}시간",
     "timeoutDefault": "{{label}} (기본값)",

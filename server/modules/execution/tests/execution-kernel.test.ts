@@ -1971,3 +1971,243 @@ test('JSONL execution journal preserves exact UTF-8 event bytes and truncation',
     teardownTestEnv(env.root, env.repoDir);
   }
 });
+
+test('inactivity timeout renews on worker events and does not cancel active runs', async () => {
+  const env = setupTestEnv();
+  try {
+    let cancelCalls = 0;
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId, {
+      launchImpl: (input, onEvent) => {
+        sessionsDb.assignProviderSessionId(input.workerSessionId, `native-${input.workerSessionId}`);
+        let resolveDone!: (value: KernelLaunchResult) => void;
+        const done = new Promise<KernelLaunchResult>((resolve) => {
+          resolveDone = resolve;
+        });
+        let ticks = 0;
+        const interval = setInterval(() => {
+          ticks += 1;
+          onEvent({ kind: 'stream_delta', role: 'assistant', content: `tick-${ticks} ` });
+          if (ticks >= 6) {
+            clearInterval(interval);
+            resolveDone({ success: true, stopped: true });
+          }
+        }, 50);
+        return {
+          done,
+          cancel: async () => {
+            cancelCalls += 1;
+            clearInterval(interval);
+            resolveDone({ success: false, cancelled: true, stopped: true });
+            return true;
+          },
+        };
+      },
+    });
+    const caller: ExecutionCaller = {
+      principalKey: 'session:coord-a', callerType: 'session', userId: env.userId,
+      coordinatorSessionId: 'coord-a', coordinatorPermissionMode: 'bypassPermissions',
+      projectPath: env.repoDir, depth: 0,
+    };
+    const task = await kernel.dispatchTask({
+      requestId: 'idle-timeout-renew',
+      provider: 'zcode',
+      prompt: 'keep working',
+      workspaceMode: 'inplace',
+      timeoutSec: 0.15,
+    }, caller);
+    await waitUntil(() => kernel.getTask({ taskId: task.taskId }, caller).state === 'succeeded', 4000);
+    const view = kernel.getTask({ taskId: task.taskId }, caller);
+    assert.equal(cancelCalls, 0);
+    assert.equal(view.state, 'succeeded');
+    assert.equal(view.error, null);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('inactivity timeout cancels silent worker and records timeout error', async () => {
+  const env = setupTestEnv();
+  try {
+    let cancelCalls = 0;
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId, {
+      launchImpl: (input) => {
+        sessionsDb.assignProviderSessionId(input.workerSessionId, `native-${input.workerSessionId}`);
+        let resolveDone!: (value: KernelLaunchResult) => void;
+        const done = new Promise<KernelLaunchResult>((resolve) => {
+          resolveDone = resolve;
+        });
+        return {
+          done,
+          cancel: async () => {
+            cancelCalls += 1;
+            resolveDone({ success: false, cancelled: true, stopped: true });
+            return true;
+          },
+        };
+      },
+    });
+    const caller: ExecutionCaller = {
+      principalKey: 'session:coord-a', callerType: 'session', userId: env.userId,
+      coordinatorSessionId: 'coord-a', coordinatorPermissionMode: 'bypassPermissions',
+      projectPath: env.repoDir, depth: 0,
+    };
+    const task = await kernel.dispatchTask({
+      requestId: 'idle-timeout-silent',
+      provider: 'zcode',
+      prompt: 'hang forever',
+      workspaceMode: 'inplace',
+      timeoutSec: 0.12,
+    }, caller);
+    await waitUntil(() => kernel.getTask({ taskId: task.taskId }, caller).state === 'cancelled', 4000);
+    const view = kernel.getTask({ taskId: task.taskId }, caller);
+    assert.equal(cancelCalls, 1);
+    assert.equal(view.state, 'cancelled');
+    assert.equal(view.stopConfirmed, true);
+    assert.match(view.error ?? '', /无活动.*已超时取消/);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('inactivity timeout pauses while waiting_approval and resumes after approval resolves', async () => {
+  const env = setupTestEnv();
+  try {
+    let emitEvent!: (msg: unknown) => void;
+    let cancelCalls = 0;
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId, {
+      launchImpl: (input, onEvent) => {
+        sessionsDb.assignProviderSessionId(input.workerSessionId, `native-${input.workerSessionId}`);
+        emitEvent = onEvent;
+        let resolveDone!: (value: KernelLaunchResult) => void;
+        const done = new Promise<KernelLaunchResult>((resolve) => {
+          resolveDone = resolve;
+        });
+        return {
+          done,
+          cancel: async () => {
+            cancelCalls += 1;
+            resolveDone({ success: false, cancelled: true, stopped: true });
+            return true;
+          },
+        };
+      },
+    });
+    const caller: ExecutionCaller = {
+      principalKey: 'session:coord-a', callerType: 'session', userId: env.userId,
+      coordinatorSessionId: 'coord-a', coordinatorPermissionMode: 'bypassPermissions',
+      projectPath: env.repoDir, depth: 0,
+    };
+    const task = await kernel.dispatchTask({
+      requestId: 'idle-timeout-approval-pause',
+      provider: 'zcode',
+      prompt: 'needs approval',
+      workspaceMode: 'inplace',
+      timeoutSec: 0.12,
+    }, caller);
+    await waitUntil(() => kernel.getTask({ taskId: task.taskId }, caller).state === 'running');
+    emitEvent({ kind: 'permission_request', requestId: 'perm-1' });
+    await waitUntil(() => kernel.getTask({ taskId: task.taskId }, caller).state === 'waiting_approval');
+
+    await new Promise((r) => setTimeout(r, 240));
+    assert.equal(cancelCalls, 0);
+    assert.equal(kernel.getTask({ taskId: task.taskId }, caller).state, 'waiting_approval');
+
+    emitEvent({ kind: 'permission_resolved', requestId: 'perm-1' });
+    await waitUntil(() => kernel.getTask({ taskId: task.taskId }, caller).state === 'cancelled', 4000);
+    const view = kernel.getTask({ taskId: task.taskId }, caller);
+    assert.equal(cancelCalls, 1);
+    assert.match(view.error ?? '', /无活动.*已超时取消/);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('inactivity timeout preserves timeout reason when stop is unconfirmed and ignores trailing events', async () => {
+  const env = setupTestEnv();
+  try {
+    let cancelCalls = 0;
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId, {
+      launchImpl: (input, onEvent) => {
+        sessionsDb.assignProviderSessionId(input.workerSessionId, `native-${input.workerSessionId}`);
+        let resolveDone!: (value: KernelLaunchResult) => void;
+        const done = new Promise<KernelLaunchResult>((resolve) => {
+          resolveDone = resolve;
+        });
+        return {
+          done,
+          cancel: async () => {
+            cancelCalls += 1;
+            // Trailing events emitted while cancellation is pending must not re-arm the idle timer.
+            onEvent({ kind: 'stream_end' });
+            await new Promise((r) => setTimeout(r, 180));
+            resolveDone({ success: false, cancelled: false, stopped: false, error: '执行未确认停止，已保留工作树' });
+            return true;
+          },
+        };
+      },
+    });
+    const caller: ExecutionCaller = {
+      principalKey: 'session:coord-a', callerType: 'session', userId: env.userId,
+      coordinatorSessionId: 'coord-a', coordinatorPermissionMode: 'bypassPermissions',
+      projectPath: env.repoDir, depth: 0,
+    };
+    const task = await kernel.dispatchTask({
+      requestId: 'idle-timeout-unconfirmed',
+      provider: 'zcode',
+      prompt: 'unconfirmed stop',
+      workspaceMode: 'inplace',
+      timeoutSec: 0.08,
+    }, caller);
+    await waitUntil(() => kernel.getTask({ taskId: task.taskId }, caller).state === 'interrupted', 4000);
+    const view = kernel.getTask({ taskId: task.taskId }, caller);
+    assert.equal(cancelCalls, 1);
+    assert.equal(view.stopConfirmed, false);
+    assert.match(view.error ?? '', /无活动.*超时取消但未确认停止.*执行未确认停止，已保留工作树/);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('inactivity timeout re-arms when engine rejects cancellation and retries on continued silence', async () => {
+  const env = setupTestEnv();
+  try {
+    let cancelCalls = 0;
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId, {
+      launchImpl: (input) => {
+        sessionsDb.assignProviderSessionId(input.workerSessionId, `native-${input.workerSessionId}`);
+        let resolveDone!: (value: KernelLaunchResult) => void;
+        const done = new Promise<KernelLaunchResult>((resolve) => {
+          resolveDone = resolve;
+        });
+        return {
+          done,
+          cancel: async () => {
+            cancelCalls += 1;
+            if (cancelCalls === 1) return false;
+            resolveDone({ success: false, cancelled: true, stopped: true });
+            return true;
+          },
+        };
+      },
+    });
+    const caller: ExecutionCaller = {
+      principalKey: 'session:coord-a', callerType: 'session', userId: env.userId,
+      coordinatorSessionId: 'coord-a', coordinatorPermissionMode: 'bypassPermissions',
+      projectPath: env.repoDir, depth: 0,
+    };
+    const task = await kernel.dispatchTask({
+      requestId: 'idle-timeout-reject-rearm',
+      provider: 'zcode',
+      prompt: 'reject first cancel',
+      workspaceMode: 'inplace',
+      timeoutSec: 0.08,
+    }, caller);
+    await waitUntil(() => kernel.getTask({ taskId: task.taskId }, caller).state === 'cancelled', 4000);
+    const view = kernel.getTask({ taskId: task.taskId }, caller);
+    assert.equal(cancelCalls, 2);
+    assert.equal(view.state, 'cancelled');
+    assert.match(view.error ?? '', /无活动.*已超时取消/);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});

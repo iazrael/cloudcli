@@ -9,7 +9,7 @@
     "postInfo": "全プロジェクトの postCreate を許可します。信頼するリポジトリでのみ有効にしてください。",
     "concurrency": "同時実行と時間制限",
     "global": "同時実行の上限",
-    "timeout": "承認を含む制限時間",
+    "timeout": "無応答タイムアウト",
     "timeoutMinutes": "{{minutes}} 分",
     "timeoutHours": "{{hours}} 時間",
     "timeoutDefault": "{{label}}（既定）",

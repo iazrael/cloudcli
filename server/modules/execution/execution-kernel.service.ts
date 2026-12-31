@@ -209,6 +209,7 @@ type ActiveExecution = {
   taskId: string;
   runId: string;
   cancelRequested: boolean;
+  timedOut: boolean;
   settled: boolean;
   approvals: Set<string>;
   newTextBlock: boolean;
@@ -738,6 +739,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       taskId,
       runId,
       cancelRequested: false,
+      timedOut: false,
       settled: false,
       approvals: new Set(),
       newTextBlock: true,
@@ -748,6 +750,12 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     };
     activeExecutions.set(taskId, active);
 
+    const clearIdleTimer = () => {
+      if (!active.timeoutTimer) return;
+      clearTimeout(active.timeoutTimer);
+      active.timeoutTimer = null;
+    };
+
     const finalize = async (result: {
       state: ExecutionTaskState;
       stopConfirmed: boolean;
@@ -755,10 +763,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     }) => {
       if (active.settled) return;
       active.settled = true;
-      if (active.timeoutTimer) {
-        clearTimeout(active.timeoutTimer);
-        active.timeoutTimer = null;
-      }
+      clearIdleTimer();
       activeExecutions.delete(taskId);
 
       const task = executionsDb.getTaskById(taskId);
@@ -778,11 +783,33 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       if (task.worker_session_id) assertProviderNotRetired(dependencies.getSession(task.worker_session_id)?.provider);
       task = executionsDb.updateTask(taskId, { permission_mode: taskPermission(task) })!;
 
-      const deadline = Date.now() + (task.timeout_sec ?? getExecutionSettings().taskTimeoutSec) * 1000;
-      const remaining = () => {
-        const ms = deadline - Date.now();
-        if (ms <= 0) throw new AppError('任务已超时', { code: 'TASK_TIMEOUT', statusCode: 409 });
-        return ms;
+      const timeoutSec = task.timeout_sec ?? getExecutionSettings().taskTimeoutSec;
+      const idleTimeoutMs = timeoutSec * 1000;
+      const armIdleTimer = () => {
+        clearIdleTimer();
+        // Pause while waiting for user approval, already timed out, or once cancellation/settlement starts.
+        if (active.settled || active.cancelRequested || active.timedOut || active.approvals.size > 0 || !active.cancelRun || idleTimeoutMs <= 0) {
+          return;
+        }
+        active.timeoutTimer = setTimeout(() => {
+          active.timeoutTimer = null;
+          if (active.settled || active.cancelRequested || active.timedOut || active.approvals.size > 0) return;
+          active.timedOut = true;
+          void active.cancelRun?.().then((accepted) => {
+            if (!accepted && !active.settled && !active.cancelRequested) {
+              // Engine rejected cancellation and kept running: clear timedOut and resume inactivity monitoring.
+              active.timedOut = false;
+              armIdleTimer();
+            }
+          }).catch((error) => {
+            console.error(`[ExecutionKernel] Idle timeout cancel failed for ${taskId}`, error);
+            if (!active.settled && !active.cancelRequested) {
+              active.timedOut = false;
+              armIdleTimer();
+            }
+          });
+        }, idleTimeoutMs);
+        active.timeoutTimer.unref?.();
       };
       // Step 1: Preparing phase (worktree creation + optional authorized postCreate)
       if (options.trigger === 'dispatch' && task.workspace_mode === 'worktree' && !task.worktree_path) {
@@ -859,7 +886,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
             const log = eventsFileForRun(runId);
             ensureEventsFile(log);
             appendFileSync(log, '{"kind":"post_create_started"}\n', { flush: true });
-            const handle = spawnPostCreateProcessGroup(command, scriptRoot, { timeoutMs: Math.min(180_000, remaining()) });
+            const handle = spawnPostCreateProcessGroup(command, scriptRoot, { timeoutMs: Math.min(180_000, idleTimeoutMs) });
             active.postCreateHandle = handle;
             const postResult = await handle.done;
             active.postCreateHandle = null;
@@ -944,6 +971,11 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
           active.approvals.delete(reqId);
           nextState = active.approvals.size > 0 ? 'waiting_approval' : 'running';
         }
+        if (active.approvals.size > 0) {
+          clearIdleTimer();
+        } else {
+          armIdleTimer();
+        }
         if (kind === 'stream_end') {
           active.newTextBlock = true;
         }
@@ -975,7 +1007,6 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       if (options.trigger === 'continue' && !sessionRow?.provider_session_id) {
         throw new AppError('PROVIDER_SESSION_LOST', { code: 'PROVIDER_SESSION_LOST', statusCode: 409 });
       }
-      const timeoutMs = remaining();
       const launchHandle = dependencies.launchRun({
         taskId,
         runId,
@@ -991,32 +1022,32 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         userId: task.user_id,
       }, onEvent);
       active.cancelRun = launchHandle.cancel;
-
-      if (timeoutMs > 0) {
-        active.timeoutTimer = setTimeout(() => {
-          void launchHandle.cancel().catch((error) => {
-            console.error(`[ExecutionKernel] Timeout cancel failed for ${taskId}`, error);
-          });
-        }, timeoutMs);
-        active.timeoutTimer.unref?.();
-      }
+      armIdleTimer();
 
       const outcome = await launchHandle.done;
       if (!outcome.stopped) {
+        const error = active.timedOut
+          ? (outcome.error
+            ? `任务连续 ${timeoutSec} 秒无活动，超时取消但未确认停止（${outcome.error}）`
+            : `任务连续 ${timeoutSec} 秒无活动，超时取消但未确认停止`)
+          : (outcome.error ?? '执行未确认停止');
         await finalize({
           state: 'interrupted',
           stopConfirmed: false,
-          error: outcome.error ?? '执行未确认停止',
+          error,
         });
         return;
       }
       const terminalState: ExecutionTaskState = outcome.cancelled === true
         ? 'cancelled'
         : outcome.success ? 'succeeded' : 'failed';
+      const error = outcome.error ?? (active.timedOut && terminalState === 'cancelled'
+        ? `任务连续 ${timeoutSec} 秒无活动，已超时取消`
+        : undefined);
       await finalize({
         state: terminalState,
         stopConfirmed: true,
-        ...(outcome.error ? { error: outcome.error } : {}),
+        ...(error ? { error } : {}),
       });
     } catch (error) {
       if (active.settled) throw error;
@@ -1695,6 +1726,10 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     const active = activeExecutions.get(task.task_id);
     if (active && active.runId === task.current_run_id) {
       active.cancelRequested = true;
+      if (active.timeoutTimer) {
+        clearTimeout(active.timeoutTimer);
+        active.timeoutTimer = null;
+      }
       approvals.get(task.task_id)?.decide(false);
       if (active.postCreateHandle) {
         const handle = active.postCreateHandle;
