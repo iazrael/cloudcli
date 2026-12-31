@@ -1,5 +1,5 @@
 # 系统全景（Overview）
-> 基准：70b98159a / 2026-12-30
+> 基准：7eb37544 / 2026-12-31
 
 > **核心文档**：本文描述整个系统的进程拓扑、目录地图、数据分布与部署方式。
 > 改动 `server/index.ts`、数据库 schema、构建产物结构或部署方式时**必须同步更新本文**。
@@ -15,13 +15,13 @@
 flowchart LR
   B["浏览器 / PWA"] -->|HTTP 静态资源 dist/| S
   B -->|REST /api/*| S
-  B -->|WS /ws · /shell · /desktop-notifications · /plugin-ws/:name| S
+  B -->|WS /ws · /ws/voice · /shell · /desktop-notifications · /plugin-ws/:name| S
   S["Express · server/index.ts · :3001"]
   S -->|"spawn / SDK"| E1["claude SDK"]
   S -->|stdio JSONRPC| E2["codex app-server"]
   S -->|CLI| E3["opencode"]
   S -->|协议客户端| E4["zcode 引擎"]
-  S -->|CLI print / ACP| E5["agy (Antigravity)"]
+  S -->|ACP| E5["agy (Antigravity)"]
   S -->|本轮 stdio MCP| M["Codex task bridge"]
   M -->|经已挂载的 REST API| S
   S -->|独立 app-server command/exec| W["脱离宿主的任务 worker"]
@@ -52,7 +52,7 @@ server/
   error-response.ts        全局错误中间件的响应翻译（AppError 保留自身；请求体不合法保留 4xx；其余通用 500）
   modules/
     providers/             ★ 引擎接入层（registry + 5 家在役 provider + Cursor 只读历史 + services），见 providers.md
-    websocket/             ★ WS 网关（/ws 聊天、/shell 终端、通知、插件代理），见 chat.md
+    websocket/             ★ WS 网关（/ws 聊天、/ws/voice 流式语音、/shell 终端、通知、插件代理），见 chat.md
     task-continuations/    ★ 异步任务接续（任务登记、隔离 worker、事务型发件箱、状态机、非抢断派发器与崩溃恢复）
     auth/                  JWT 注册/登录/刷新 + authenticateToken 中间件
     database/              better-sqlite3 连接、schema、migrations 与 repositories
@@ -97,7 +97,7 @@ docs/
 | 异步任务目录与产物 | `~/.cloudcli/tasks/<taskId>` | 后台命令日志 `output.log` 与原子结果 `result.json`，支持宿主断电/崩溃重启后自动扫描补录入库 |
 | 聊天上传资产 | `~/.cloudcli/assets` | 存储清理开启时，`inline-*`、`zcode-*` 按时间清理（读历史时重新生成），上传文件只在选中“同时删除对话”且无人引用时清理。`server/modules/assets`；聊天发送只信任该目录**直接子文件**（`chat-websocket.service.ts` 过滤） |
 | 插件本体与启用状态 | `~/.cloudcli/plugins` + `~/.cloudcli/plugins.json` | `server/modules/plugins`（注册表扫描 + 子进程管理）；首次访问时从旧 `~/.claude-code-ui` 一次性自动迁移（`migrateLegacyPluginPaths`）；生产安装用 `npm install --ignore-scripts --include=dev` 补齐构建依赖，装完对 `node-pty` 等原生模块 `npm rebuild`（`plugin-registry.service.ts`） |
-| 各引擎会话原件 | `~/.claude` / `~/.codex` / `~/.cursor` / `~/.local/share/opencode` / `~/.zcode` / `~/.gemini/antigravity*` | CloudCLI 不复制原件。Cursor 仅按既有索引读原生正文，不再扫描；在役引擎的同步器解析后把元数据 upsert 进 SQLite（`sessions` 表含 `jsonl_path`、`title_source`、`name_locked` 与 `auto_title_status`）；所有标题写入统一经 `sessionsDb.applySessionTitle()`（及 `createSession()` 事务内同构裁决）按 `placeholder < content < engine < ai < engine_user < user` 优先级原子执行并输出 `[SessionTitle]` 日志；`name_locked=1` 兼容标记 `title_source='user'`；`auto_title_status` 仅记录本地一次性自动命名任务的执行结果（`NULL`/`generated`/`failed`/`legacy`），不再负责拦截同步器；用户置顶的行带 `isPinned=1`，项目内会话分页和跨项目「对话」流都由服务端按「置顶优先、再按活跃时间倒序」分页，前端排序必须与之一致，否则翻页会错位。fork 出的会话带祖先链上下文（`getForkAncestors` 递归 CTE 沿 `forked_from_session_id` 同项目同 provider 上溯，止于归档、缺失、跨项目或跨 provider 的祖先，UNION 去重防环）；项目会话接口与 WS 摘要携带该上下文，侧栏把 fork 会话缩进挂到祖先树下，祖先不占分页位；祖先被删除、改名或行 upsert 时上下文实时保活 |
+| 各引擎会话原件 | `~/.claude` / `~/.codex` / `~/.cursor` / `~/.local/share/opencode` / `~/.zcode` / `~/.gemini/antigravity*` | CloudCLI 不复制原件。Cursor 仅按既有索引读原生正文，不再扫描；在役引擎的同步器解析后把元数据 upsert 进 SQLite（`sessions` 表含 `jsonl_path`、`title_source`、`name_locked` 与 `auto_title_status`）；所有标题写入统一经 `sessionsDb.applySessionTitle()`（及 `createSession()` 事务内同构裁决）按 `placeholder < content < engine < ai < engine_user < user` 优先级原子执行并输出 `[SessionTitle]` 日志；`name_locked=1` 兼容标记 `title_source='user'`；`auto_title_status` 仅记录本地一次性自动命名任务的执行结果（`NULL`/`generated`/`failed`/`legacy`），不再负责拦截同步器；用户置顶的行带 `isPinned=1`，项目内会话分页仍由服务端按「置顶优先、再按活跃时间倒序」分页（前端排序须与之保持一致）；跨项目「对话」流（`GET /api/providers/sessions/recent`）已改为纯按活跃时间倒序分页，跨项目活跃置顶会话改为经 `GET /api/providers/sessions/pinned` 全量拉取并在独立置顶区展示（见 [frontend.md](./frontend.md) 与 [providers.md](./providers.md)）。fork 出的会话带祖先链上下文（`getForkAncestors` 递归 CTE 沿 `forked_from_session_id` 同项目同 provider 上溯，止于归档、缺失、跨项目或跨 provider 的祖先，UNION 去重防环）；项目会话接口与 WS 摘要携带该上下文，侧栏把 fork 会话缩进挂到祖先树下，祖先不占分页位；祖先被删除、改名或行 upsert 时上下文实时保活 |
 | 运行结束记录 | 服务进程内存（有界，约百条） | `server/modules/diagnostics`：每个 run 为什么结束（见 [chat.md](./chat.md)）。刻意不入库——它服务于"刚刚出了什么事"，重启即弃；`GET /api/diagnostics/runs` 读出，前端诊断报告把它和浏览器侧证据合成一份文件 |
 | 回合失败最终错误（每会话一行） | `session_turn_failures` 表 | 通知编排层 `notifyRunFailed` 落库（引擎转录普遍只留逐次重试行、不留最终错误）；agy 历史读取用它把重载后时间线末尾的折叠错误行改写为用户在推送里看到的最终错误（`antigravity-sessions.provider.ts` 的 `overlayStoredTurnFailure`，仅末行为错误且记录更新时生效）；会话删除不级联清理，孤儿行无害 |
 | 进行中的会话工作与重启中断记录 | `session_work` 表 | 工作结束即删；服务启动时仍未结束的行记为中断，历史在该处显示提示（见 providers.md「服务重启中断提示」）；随会话级联删除 |
@@ -105,7 +105,7 @@ docs/
 | 执行编排索引与发件箱 | `execution_batches` / `execution_tasks` / `execution_runs` / `execution_cancellation_tombstones` / `execution_callbacks`（`auth.db`） + 事件流 `~/.cloudcli/executions/<runId>/events.jsonl` | 详见 [execution.md](./execution.md) |
 | Bot 工作台议程、自主复查与单 Bot 梦境配置 | `auth.db` 的 `bot_agenda_settings`（含单 Bot 免打扰、每日上限、定时梦境窗口与模型配置及归档停用触发器）、`bot_agenda_items`、`bot_agenda_events` | 详见 [bots.md](./bots.md) |
 | Bot 本地使用遥测（日聚合） | `auth.db` 的 `bot_telemetry_daily`（90 天滚动清理，纯数字计数与耗时） | 100% 本地零外传，详见 [bots.md](./bots.md) |
-| 多实例 Bot 控制面与工作区记忆 | `bots` / `bot_profile_proposals` + `sessions.{bot_id,bot_l0_snapshot}` + `scheduled_jobs.bot_id` + `scheduled_job_runs.launched_at` + 工作区 `{AGENTS.md, MEMORY.md, .bot/}` | 严格「一工作目录一专属 Bot」，记忆收归工作区，详见 [bots.md](./bots.md) |
+| 多实例 Bot 控制面与工作区记忆 | `bots` / `bot_profile_proposals` + `sessions.{bot_id,bot_l0_snapshot}` + `scheduled_jobs.bot_id` + `scheduled_job_runs.launched_at` + 工作区 `.bot/`（含 `.bot/AGENTS.md`、`.bot/MEMORY.md`、`.bot/STATE.md` 等） | 严格「一工作目录一专属 Bot」，记忆收归工作区，详见 [bots.md](./bots.md) |
 | Bot IM 通道状态与凭据 | `im.db`（`IM_DATABASE_PATH` 或 `DATABASE_PATH` 同目录）+ `im-credentials.json`（`0600`） | 物理隔离于 `auth.db`，带独立运行时锁与 `CLOUDCLI_ENABLE_IM` / `CLOUDCLI_DISABLE_IM` 守卫，详见 [im-channels.md](./im-channels.md) |
 | 前端构建产物 | `dist/`（vite build） | Express 静态托管 + SPA fallback |
 | 服务端构建产物 | `dist-server/` | `tsc + tsc-alias` 先产出 `dist-server.next`，`scripts/promote-dist-server.mjs` 原子晋升（保留 `dist-server.old`；`preserver` 钩子启动前自愈） |
@@ -193,9 +193,9 @@ npm run typecheck    # 前后端双 tsconfig --noEmit
 
 流式字幕和 ASR worker 最终转写共用 `shared/protocol/voice.ts` 的分段拼接语义；只有隔离的 worker 加载原生模型。
 
-本机 ASR 与现有手动朗读互相独立。聊天入口通过同步受理回调写入语音回执（`auth.db` 的 `voice_turn_receipts` 表），供重启后核对。默认未启用，不随安装下载模型。管理员操作经同一主站的已鉴权 REST，内置模型目录只列固定 ID 与版本；官方归档先校验整包再校验必要文件，缓存到 CloudCLI 用户目录。下载权重仅读取显式代理环境变量（`https_proxy`/`HTTPS_PROXY`、`http_proxy`/`HTTP_PROXY`、`no_proxy`/`NO_PROXY`），不读取 macOS 系统代理。DOM、插件和语音请求不能指定下载 URL。切换仅在无活动录音时执行，独立 worker 验证及预热成功后才写入启用标记并释放旧 worker，失败保留旧模型。重启仅恢复已记录版本，不隐式下载。音频走主站同源专用 WebSocket；主进程只协调身份、容量、帧与回执，通过有界 IPC 把音频交给无监听端口的 Node 子进程。只有该进程加载 CPU 原生识别库，崩溃不应影响文字聊天；子进程不继承 provider 凭证。回执存储保留身份、会话、状态、runId 和时间，不保留录音或字幕副本。带时间戳的请求 ID 只接受最近 24 小时；回执保留 48 小时后可清理，且限制每用户 4096 条、整个宿主 32768 条。启动引擎前以 CAS 写入 runId；若未能证明已受理，重启后置为待核对，不会再发。
+本机 ASR 与现有手动朗读互相独立。聊天入口通过同步受理回调写入语音回执（`auth.db` 的 `voice_turn_receipts` 表），供重启后核对。默认未启用，不随安装下载模型。管理员操作经同一主站的已鉴权 REST（`/api/voice/stream` 负责票据与状态，`/api/voice/asr` 负责模型目录、下载/导入/切换与标点开关），内置模型目录只列固定 ID 与版本；官方归档先校验整包再校验必要文件，缓存到 CloudCLI 用户目录。下载权重仅读取显式代理环境变量（`https_proxy`/`HTTPS_PROXY`、`http_proxy`/`HTTP_PROXY`、`no_proxy`/`NO_PROXY`），不读取 macOS 系统代理。DOM、插件和语音请求不能指定下载 URL。切换仅在无活动录音时执行，独立 worker 验证及预热成功后才写入启用标记并释放旧 worker，失败保留旧模型。重启仅恢复已记录版本，不隐式下载。音频走主站同源专用 WebSocket；主进程只协调身份、容量、帧与回执，通过有界 IPC 把音频交给无监听端口的 Node 子进程。只有该进程加载 CPU 原生识别库，崩溃不应影响文字聊天；子进程不继承 provider 凭证。回执存储保留身份、会话、状态、runId 和时间，不保留录音或字幕副本。带时间戳的请求 ID 只接受最近 24 小时；回执保留 48 小时后可清理，且限制每用户 4096 条、整个宿主 32768 条。启动引擎前以 CAS 写入 runId；若未能证明已受理，重启后置为待核对，不会再发。
 
-默认模型为 X-ASR 480ms；旧版仅含 revision 的启用标记仍解析为 Zipformer，重启只恢复已记录版本。X-ASR 160/480/960ms 与 Zipformer 使用 OnlineRecognizer 的 transducer 配置，三档仅 encoder 权重与内部 chunk 长度不同（960ms 精度最高、延迟最大），decoder、joiner 与词表逐字节一致；Paraformer INT8 可选中英或普通话/粤语/英语，仍使用同一工作进程的 OnlineRecognizer，仅切换至 encoder + decoder，无 joiner 或离线二次识别。两款 Paraformer 均按固定 Hugging Face 提交下载三个校验文件（含词表），不下载 FP32；从设置中的导入路径可离线安装。自动分段重置前和手动停止时给 Paraformer 补 1 秒静音作右侧上下文，非额外的实时等待。模型来源：[中英](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/tree/8e40c43232a1c5c66c82111efc5820d3accca11b)、[三语](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en/tree/86931b152d37c908528b44d30b431c24a19770da)（[原始权重及许可证](https://modelscope.cn/models/dengcunqin/speech_paraformer-large_asr_nat-zh-cantonese-en-16k-vocab8501-online)）。
+默认模型为 X-ASR 480ms；旧版仅含 revision 的启用标记仍解析为 Zipformer，重启只恢复已记录版本。X-ASR 160/480/960ms 与 Zipformer 使用 OnlineRecognizer 的 transducer 配置，三档仅 encoder 权重与内部 chunk 长度不同（960ms 精度最高、延迟最大），decoder、joiner 与词表逐字节一致；Paraformer INT8 可选中英或普通话/粤语/英语，仍使用同一工作进程的 OnlineRecognizer，仅切换至 encoder + decoder，无 joiner 或离线二次识别。两款 Paraformer 均按固定 Hugging Face 提交下载三个校验文件（含词表），不下载 FP32；从设置中的导入路径可离线安装。自动分段重置前和手动停止时给 Paraformer 补 1 秒静音作右侧上下文，非额外的实时等待。模型来源：[中英](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/tree/8e40c43232a1c5c66c82111efc5820d3accca11b)、[三语](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en/tree/86931b152d37c908528b44d30b431c24a19770da)（[原始权重及许可证](https://modelscope.cn/models/dengcunqin/speech_paraformer-large_asr_nat-zh-cantonese-en-16k-vocab8501-online)）。另支持可选本地 **CT-Transformer** 标点恢复子模型（独立按需开启与离线导入，与 6 款固定流式识别模型解耦，热切下载/预热期间禁用起录）。
 
 ## 会话标题写入
 

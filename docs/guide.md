@@ -1,6 +1,6 @@
 # CloudCLI User Guide
 
-> Baseline: f6b5a525a / 2026-12-29 · English | [简体中文](guide.zh-CN.md)
+> Baseline: 7eb37544 / 2026-12-31 · English | [简体中文](guide.zh-CN.md)
 
 ## Multi-Agent Orchestration
 
@@ -16,7 +16,7 @@ Isolated worktrees keep file edits separate per task. Worker agents inherit the 
 
 ## Workspace Bots & Long-Term Memory
 
-Go to **Bots → New Bot** in the sidebar to create a project maintainer bot. Discuss its responsibilities and persist the role definition into the project's `AGENTS.md`.
+Go to **Bots → New Bot** in the sidebar to create a project maintainer bot. Discuss its responsibilities and persist the role definition into the workspace's `.bot/AGENTS.md` (separate from the repository root `AGENTS.md`, which the bot never modifies).
 
 ![Workspace bot workbench](screenshots/bot-workbench.png)
 
@@ -30,9 +30,9 @@ Switch to **Long-Term Memory** to search past decisions, preferences, and lesson
 
 ![Bot long-term memory](screenshots/bot-memory.png)
 
-Bots consolidate memory automatically during session idle or context compaction, and you can also edit `MEMORY.md` directly. Local full-text search works out of the box. In **Settings → Bots** (with **Background Models** and **Retrieval & Knowledge Base** sub-tabs), you can pick the consolidation engine/model or connect an OpenAI-compatible Embedding endpoint for hybrid vector retrieval (note: notes, memories, and queries are sent to your configured embedding endpoint when enabled).
+Bots consolidate memory automatically during session idle or context compaction, and you can also edit `.bot/MEMORY.md` directly. Local full-text search works out of the box. In **Settings → Bots** (with **Background Models** and **Retrieval & Knowledge Base** sub-tabs), you can configure the global default background engine plus per-action overrides (`consolidation`, `dream`, `agenda_check`, `title_generation`; autonomous review can also be overridden per bot), or connect an OpenAI-compatible Embedding endpoint for hybrid vector retrieval (note: notes, memories, and queries are sent to your configured embedding endpoint when enabled) and inspect or test a read-only QMD external knowledge base (`CLOUDCLI_BOT_QMD_URL`).
 
-- **Dreaming & topic notes**: trigger **Dream Now** in **Long-Term Memory**, or enable scheduled dreaming under Bot **Settings → Automation & Memory** (default `04:00–06:00` window, triggered after ≥30 min idle and cooldown). Dreaming merges duplicate facts, splits long topics into `.bot/knowledge/<slug>.md` notes (up to 12), archives older cold facts above the high-water mark into `memory-archive.md`, and keeps 5 rollback backups before writing.
+- **Dreaming, candidate staging & topic notes**: trigger **Dream Now** in **Long-Term Memory**, or enable scheduled dreaming under Bot **Settings → Automation & Memory** (default `04:00–06:00` window, triggered after ≥30 min idle and cooldown). Routine inferences stage in `.bot/memory-candidates.json` first (auto-promoted after appearing across 2 sessions, or manually promoted/dismissed). Dreaming merges duplicate facts, splits long topics into `.bot/knowledge/<slug>.md` notes (up to 12), archives older cold facts above the high-water mark into `.bot/knowledge/memory-archive.md`, holds high-impact changes in a reviewable proposal before applying, keeps 5 rollback backups before writing, and supports per-operation undo by `opId`.
 - **Activity timeline**: open **Workbench & Memory → Activity** to filter dream runs, incremental consolidation, autonomous reviews, scheduled jobs, and cold archives, inspect change details, and jump back to source sessions.
 
 ## Slack DM Integration
@@ -45,7 +45,7 @@ Continue working with a workspace bot from Slack using the same workspace and lo
 
 ### Setup Steps
 
-1. Enable **Socket Mode** on your Slack App, subscribe to `message.im`, and install the app to your workspace. Collect the Bot Token and App-Level Token.
+1. Enable **Socket Mode** on your Slack App, subscribe to `message.im`, and grant `files:read` if users will send files or images to the bot in Slack DMs (`files:write` is needed for outbound files). Install the app to your workspace and collect the Bot Token and App-Level Token.
 2. Edit a bot in CloudCLI and open **IM Connections → New Slack Connection**. Enter tokens or environment variable references (`env:SLACK_BOT_TOKEN`, `env:SLACK_APP_TOKEN`), test, and save.
 3. Add your **Slack User ID** to the allowlist, enable the connection, and DM the app. Unauthorized users are blocked by default.
 
@@ -124,7 +124,8 @@ Reverse-proxy the main domain to the server port and the preview domain to loopb
 | `HOST` / `SERVER_PORT` | Listen address and port | `0.0.0.0` / `3001` |
 | `WORKSPACES_ROOTS` | Allowed workspace roots (`:` on POSIX, `;` on Windows; `WORKSPACES_ROOT` supported; also allows read/write symlink traversal inside projects) | Home directory |
 | `CLOUDCLI_EXTRA_READ_ROOTS` | Additional read-only roots for file links and read-only symlinked folders (`:` on POSIX, `;` on Windows) | — |
-| `DATABASE_PATH` | SQLite database path (single instance per DB file) | `~/.cloudcli/auth.db` |
+| `DATABASE_PATH` | SQLite database path (single instance per DB file) | npm install: `~/.cloudcli/auth.db`; Git checkout default: `<repo>/.dev-runtime/auth.db` |
+| `CLOUDCLI_DATA_DIR` / `CLOUDCLI_DEV_SHARED_HOME` | Override data directory; Git checkouts isolate data and engine roots under `.dev-runtime/` by default (`CLOUDCLI_DEV_SHARED_HOME=1` opts back into host `~/.cloudcli/` and engine dirs) | — |
 | `CLAUDE_CLI_PATH` / `CODEX_CLI_PATH` | Override engine CLI binary path | Auto / bundled |
 
 ### What to Back Up
@@ -134,9 +135,9 @@ Reverse-proxy the main domain to the server port and the preview domain to loopb
 
 | Workspace Path | Contents |
 | --- | --- |
-| `AGENTS.md` | Bot role definition and project rules |
-| `MEMORY.md` | Editable long-term memory |
-| `.bot/` | Workbench state, memory ledger, archives, rebuildable indexes (excluded from Git locally) |
+| `.bot/AGENTS.md` | Bot role definition and operating rules (separate from repository root `AGENTS.md`, which the bot never modifies) |
+| `.bot/MEMORY.md` | Editable long-term memory |
+| `.bot/` (remaining files) | Read-only workbench export (`STATE.md`), topic notes & cold archive (`knowledge/`), memory ledger & candidates, episode handoffs, dream backups, and rebuildable indexes (`.bot/` is excluded from Git locally) |
 
 ## Development & Desktop App
 
@@ -148,13 +149,13 @@ npm run typecheck
 npm run lint
 ```
 
-Run dev and production instances with separate ports and `DATABASE_PATH`. Use `cloudcli status` to inspect active configuration and data paths.
+Git checkouts automatically isolate data and engine roots under `<repo>/.dev-runtime/`, so running alongside a production instance only requires separate ports unless you opt into `CLOUDCLI_DEV_SHARED_HOME=1` (in which case use a separate `DATABASE_PATH`). Use `cloudcli status` to inspect active configuration and data paths.
 
 For the Electron desktop app, start Vite first, then run `npm run desktop:dev`. Package installers with `npm run desktop:dist:mac` or `npm run desktop:dist:win`.
 
 ### Receiving Bot files in IM conversations
 
-Ask the Bot in Slack or WeChat to send an image, file, audio recording, or video from the current project. This requires an engine with session MCP support. Slack supports PNG, JPEG and GIF image blocks. WeChat supports PNG, JPEG and WebP images and MP4 videos. Both send voice as audio attachments. Slack sends local video as a file. Each turn allows up to eight files totaling 32 MiB, with a per-file limit of 8 MiB on WeChat and 20 MiB on Slack. Ask the Bot to check whether Slack granted `files:write`. If that permission is missing, the Bot sends a text notice. Continuing in the web UI does not grant IM delivery access.
+Ask the Bot in Slack or WeChat to send an image, file, audio recording, or video from the current project. This requires an engine with session MCP support. Slack supports PNG, JPEG and GIF image blocks. WeChat supports PNG, JPEG and WebP images and MP4 videos. Both send voice as audio attachments. Slack sends local video as a file. Each turn allows up to eight files totaling 32 MiB, with a per-file limit of 8 MiB on WeChat and 20 MiB on Slack. Ask the Bot to check whether Slack granted `files:write`; if that permission is missing, the Bot sends a text notice. Slack DMs also accept inbound images and files sent to the Bot (requires `files:read`, up to 20 MiB per file, 32 MiB per batch, and 20 attachments per message; file-only messages wait for follow-up instructions). Continuing in the web UI does not grant IM delivery access.
 
 ### Optional: WeChat direct messages for workspace Bots (development preview)
 

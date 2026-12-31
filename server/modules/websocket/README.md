@@ -1,12 +1,14 @@
 # WebSocket Module
 
-> 基准：2.9.0 / 2026-10-09
+> 基准：7eb37544 / 2026-12-31
 
 This module owns the server-side WebSocket gateway used by:
 
 1. Chat streaming (`/ws`)
-2. Interactive terminal sessions (`/shell`)
-3. Plugin WebSocket passthrough (`/plugin-ws/:pluginName`)
+2. Local streaming ASR voice input (`/ws/voice`, dedicated `voiceWss` with `VOICE_MAX_TEXT_FRAME_BYTES` limit)
+3. Interactive terminal sessions (`/shell`)
+4. Desktop notifications (`/desktop-notifications`)
+5. Plugin WebSocket passthrough (`/plugin-ws/:pluginName`)
 
 It is intentionally structured as **small services** plus a **barrel export** in `index.ts`.
 
@@ -33,7 +35,7 @@ Benefits:
 
 | File | Responsibility |
 |---|---|
-| `services/websocket-server.service.ts` | Creates `WebSocketServer`, binds `verifyClient`, routes connection by pathname |
+| `services/websocket-server.service.ts` | Creates `wss` and dedicated `voiceWss` (`noServer: true`), dispatches HTTP upgrades (`/ws/voice` vs main gateway), attaches 30s heartbeat, and routes connections by pathname |
 | `services/websocket-auth.service.ts` | Authenticates upgrade requests and attaches `request.user` |
 | `services/chat-websocket.service.ts` | Handles the `/ws` chat protocol (`chat.send` / `chat.abort` / `chat.stop-task` / `chat.subscribe` / `chat.permission-response`) |
 | `services/chat-run-registry.service.ts` | Tracks live provider runs per app session id: seq numbering, event replay buffer, provider-id mapping, completion state |
@@ -47,11 +49,13 @@ Benefits:
 
 ```mermaid
 flowchart LR
-  A[HTTP Server] --> B[createWebSocketServer]
-  B --> C[verifyWebSocketClient]
-  B --> D{Pathname}
+  A[HTTP Server upgrade] --> B[createWebSocketServer]
+  B -->|/ws/voice| V[voiceWss verify + voice.attach]
+  B -->|other paths| C[wss verifyWebSocketClient]
+  C --> D{Pathname}
   D -->|/ws| E[handleChatConnection]
   D -->|/shell| F[handleShellConnection]
+  D -->|/desktop-notifications| N[handleDesktopNotificationsConnection]
   D -->|/plugin-ws/:name| G[handlePluginWsProxy]
   D -->|other| H[close()]
 
@@ -61,7 +65,7 @@ flowchart LR
   G --> L[Upstream Plugin ws://127.0.0.1:port/ws]
 
   I --> M[projects.service loading_progress]
-  I --> N[sessions-watcher.service session_upserted]
+  I --> O[sessions-watcher.service session_upserted]
 ```
 
 ## Connection Handshake + Routing
@@ -69,37 +73,48 @@ flowchart LR
 ```mermaid
 sequenceDiagram
   participant Client
-  participant WSS as WebSocketServer
+  participant HTTP as HTTP Upgrade
+  participant Voice as voiceWss (/ws/voice)
+  participant WSS as main wss
   participant Auth as verifyWebSocketClient
   participant Router as connection router
   participant Chat as /ws handler
   participant Shell as /shell handler
+  participant Notify as /desktop-notifications
   participant Proxy as /plugin-ws handler
 
-  Client->>WSS: Upgrade Request
-  WSS->>Auth: verifyClient(info)
-  alt Platform mode
-    Auth->>Auth: authenticateWebSocket(null)
-    Auth->>Auth: attach request.user
-  else OSS mode
-    Auth->>Auth: read token from ?token or Authorization
-    Auth->>Auth: authenticateWebSocket(token)
-    Auth->>Auth: attach request.user
-  end
+  Client->>HTTP: Upgrade Request
+  alt pathname == /ws/voice
+    HTTP->>Voice: handleUpgrade (denyRequest + voice.verify)
+    Voice->>Voice: attachWebSocketHeartbeat + voice.attach
+  else other paths
+    HTTP->>WSS: handleUpgrade
+    WSS->>Auth: verifyClient(info)
+    alt Platform mode
+      Auth->>Auth: authenticateWebSocket(null)
+      Auth->>Auth: attach request.user
+    else OSS mode
+      Auth->>Auth: read token from ?token or Authorization
+      Auth->>Auth: authenticateWebSocket(token)
+      Auth->>Auth: attach request.user
+    end
 
-  alt Auth failed
-    Auth-->>WSS: false (reject handshake)
-  else Auth ok
-    Auth-->>WSS: true
-    WSS->>Router: on("connection", ws, request)
-    alt pathname == /ws
-      Router->>Chat: handleChatConnection(ws, request, deps.chat)
-    else pathname == /shell
-      Router->>Shell: handleShellConnection(ws, deps.shell, request)
-    else pathname startsWith /plugin-ws/
-      Router->>Proxy: handlePluginWsProxy(ws, pathname, getPluginPort)
-    else unknown
-      Router->>Router: ws.close()
+    alt Auth failed
+      Auth-->>WSS: false (reject handshake)
+    else Auth ok
+      Auth-->>WSS: true
+      WSS->>Router: on("connection", ws, request)
+      alt pathname == /ws
+        Router->>Chat: handleChatConnection(ws, request, deps.chat)
+      else pathname == /shell
+        Router->>Shell: handleShellConnection(ws, deps.shell, request)
+      else pathname == /desktop-notifications
+        Router->>Notify: handleDesktopNotificationsConnection(ws, request)
+      else pathname startsWith /plugin-ws/
+        Router->>Proxy: handlePluginWsProxy(ws, pathname, getPluginPort)
+      else unknown
+        Router->>Router: ws.close()
+      end
     end
   end
 ```

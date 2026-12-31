@@ -1,6 +1,6 @@
 # CloudCLI 使用指南
 
-> 基准：f6b5a525a / 2026-12-29 · [English](guide.md) | 简体中文
+> 基准：7eb37544 / 2026-12-31 · [English](guide.md) | 简体中文
 
 ## 多代理编排
 
@@ -16,7 +16,7 @@
 
 ## 工作区 Bot 与长期记忆
 
-在侧栏选择 **Bots → 新建 Bot**，给项目建一个维护助手。和它商量好职责后，把角色设定写进项目的 `AGENTS.md`。
+在侧栏选择 **Bots → 新建 Bot**，给项目建一个维护助手。和它商量好职责后，把角色设定写进工作区的 `.bot/AGENTS.md`（与项目根 `AGENTS.md` 分离，Bot 不会改写项目根 `AGENTS.md`）。
 
 ![Atlas 维护助手的工作台](screenshots/bot-workbench.png)
 
@@ -30,9 +30,9 @@
 
 ![在新会话中检索长期记忆](screenshots/bot-memory.png)
 
-Bot 会在会话空闲、上下文压缩等时机自动整理记忆，你也可以直接编辑工作区的 `MEMORY.md`。默认可用本地全文检索；在 **设置 → Bots**（「后台模型 / 检索与知识库」双子页）里可指定后台整理引擎和模型，或接入兼容 OpenAI 的 Embedding 服务启用混合向量检索（启用后，待向量化的记忆、笔记和查询文本会发给你配置的服务）。
+Bot 会在会话空闲、上下文压缩等时机自动整理记忆，你也可以直接编辑工作区的 `.bot/MEMORY.md`。默认可用本地全文检索；在 **设置 → Bots**（「后台模型 / 检索与知识库」双子页）里可配置全局默认后台引擎以及按动作覆盖（`consolidation` / `dream` / `agenda_check` / `title_generation`，单 Bot 自主复查模型亦可在 Bot 设置中覆盖），或在「检索与知识库」接入兼容 OpenAI 的 Embedding 服务启用混合向量检索（启用后，待向量化的记忆、笔记和查询文本会发给你配置的服务），并查看或测试只读 QMD 外部知识库（`CLOUDCLI_BOT_QMD_URL`）。
 
-- **梦境整理与专题笔记**：可在 **长期记忆** 面板点击「立即做梦」，或在 Bot **配置 → 自动化与记忆** 开启定时梦境（默认 `04:00–06:00` 窗口，空闲 ≥30 分钟且过冷却期触发）。梦境会归并重复事实、把长主题拆成 `.bot/knowledge/<slug>.md` 专题笔记（最多 12 篇）、将超出高水位的冷记忆归档到 `memory-archive.md`，并在落盘前自动保留 5 份回滚备份。
+- **梦境整理、候选观察池与专题笔记**：可在 **长期记忆** 面板点击「立即做梦」，或在 Bot **配置 → 自动化与记忆** 开启定时梦境（默认 `04:00–06:00` 窗口，空闲 ≥30 分钟且过冷却期触发）。常规推断会先进入候选观察池（`.bot/memory-candidates.json`，跨会话复现 2 次自动晋升，也可手动晋升或忽略）；梦境会归并重复事实、把长主题拆成 `.bot/knowledge/<slug>.md` 专题笔记（最多 12 篇）、将超出高水位的冷记忆归档到 `.bot/knowledge/memory-archive.md`，高危变更暂存提案等待审阅确认，落盘前自动保留 5 份回滚备份，单条记忆操作也支持按 `opId` 撤销。
 - **动态时间线**：打开 **工作台与记忆 → 动态**，可按梦境、增量整理、自主复查、定时任务和冷归档筛选查看全部后台记录与变更明细，并一键跳回来源会话。
 
 ## 在 Slack 里和 Bot 私聊
@@ -45,7 +45,7 @@ Bot 会在会话空闲、上下文压缩等时机自动整理记忆，你也可�
 
 ### 接入步骤
 
-1. 在 Slack App 开启 Socket Mode，订阅私聊消息事件 `message.im`，安装到工作区并准备好 Bot Token 和 App-Level Token。
+1. 在 Slack App 开启 Socket Mode，订阅私聊消息事件 `message.im`；如需在 Slack 私聊向 Bot 发送图片或文件还需授予 `files:read` 权限（Bot 主动发文件需 `files:write`），安装到工作区并准备好 Bot Token 和 App-Level Token。
 2. 在 CloudCLI 编辑已有 Bot，打开 **IM 连接 → 新建 Slack 连接**，填入凭据或环境变量引用（如 `env:SLACK_BOT_TOKEN`、`env:SLACK_APP_TOKEN`），测试并保存。
 3. 把自己的 **Slack 用户 ID** 加入授权白名单，确认连接已启用，再给应用发私信。未授权账号默认无法使用 Bot。
 
@@ -124,7 +124,8 @@ Bot 会在会话空闲、上下文压缩等时机自动整理记忆，你也可�
 | `HOST` / `SERVER_PORT` | 监听地址与端口 | `0.0.0.0` / `3001` |
 | `WORKSPACES_ROOTS` | 工作区根目录（Linux/macOS 用 `:`、Windows 用 `;` 分隔，兼容 `WORKSPACES_ROOT`；显式配置后允许项目内软链目录读写） | 用户主目录 |
 | `CLOUDCLI_EXTRA_READ_ROOTS` | 聊天文件链接及项目内软链目录的额外只读目录（按系统分隔符：POSIX `:`、Windows `;`） | — |
-| `DATABASE_PATH` | SQLite 数据库路径（同一库仅允许单实例） | `~/.cloudcli/auth.db` |
+| `DATABASE_PATH` | SQLite 数据库路径（同一库仅允许单实例） | npm 安装：`~/.cloudcli/auth.db`；Git 源码默认隔离：`<仓库根>/.dev-runtime/auth.db` |
+| `CLOUDCLI_DATA_DIR` / `CLOUDCLI_DEV_SHARED_HOME` | 数据目录覆盖；Git 源码默认隔离数据与引擎目录至 `.dev-runtime/`，设 `CLOUDCLI_DEV_SHARED_HOME=1` 可复用宿主机 `~/.cloudcli/` 与引擎目录 | — |
 | `CLAUDE_CLI_PATH` / `CODEX_CLI_PATH` | 指定引擎 CLI 路径 | 自动查找 / 内置 |
 
 ### 备份哪些数据
@@ -134,9 +135,9 @@ Bot 会在会话空闲、上下文压缩等时机自动整理记忆，你也可�
 
 | 工作区文件 | 内容 |
 | --- | --- |
-| `AGENTS.md` | Bot 的角色设定和项目规范 |
-| `MEMORY.md` | 可手动编辑的长期记忆 |
-| `.bot/` | 工作台状态、记忆账本、阶段记录、归档与可重建索引（已加入本地 Git 排除规则） |
+| `.bot/AGENTS.md` | Bot 的角色设定和运行守则（与项目根 `AGENTS.md` 分离，不改写项目根文件） |
+| `.bot/MEMORY.md` | 可手动编辑的长期记忆 |
+| `.bot/`（其余文件） | 工作台导出快照（`STATE.md`）、专题笔记与冷归档（`knowledge/`）、记忆账本与候选池、阶段记录、梦境备份与可重建索引（`.bot/` 已自动加入本地 Git 排除规则） |
 
 ## 开发与桌面端
 
@@ -148,13 +149,13 @@ npm run typecheck
 npm run lint
 ```
 
-开发与生产实例同时运行时，请使用不同的端口和 `DATABASE_PATH`。已安装 `cloudcli` 命令时可用 `cloudcli status` 查看配置和数据位置。
+Git 源码检出默认将数据与各引擎目录隔离在 `<仓库根>/.dev-runtime/`，与生产实例同时运行时只需区分端口；若设置了 `CLOUDCLI_DEV_SHARED_HOME=1`，请另行指定独立的 `DATABASE_PATH`。已安装 `cloudcli` 命令时可用 `cloudcli status` 查看配置和数据位置。
 
 Electron 桌面端先启动 Vite，再运行 `npm run desktop:dev`。macOS 和 Windows 打包命令分别为 `npm run desktop:dist:mac` 和 `npm run desktop:dist:win`。
 
 ### 在 IM 对话里接收 Bot 生成的文件
 
-在微信或 Slack 里直接告诉 Bot 要发送什么。支持会话 MCP 的引擎可以从当前项目发送图片、文件、音频和视频。Slack 支持 PNG、JPEG、GIF 图片块，微信支持 PNG、JPEG、WebP 图片和 MP4 视频。两个渠道都以音频附件发送语音，Slack 以附件发送本地视频。微信单件最多 8 MiB，Slack 单件最多 20 MiB，每轮最多 8 件、合计 32 MiB。Slack 应用需要 `files:write`，可让 Bot 查询当前授权。缺少权限时会收到文字提示。网页续聊不能通过这些工具向 IM 发消息。
+在微信或 Slack 里直接告诉 Bot 要发送什么。支持会话 MCP 的引擎可以从当前项目发送图片、文件、音频和视频。Slack 支持 PNG、JPEG、GIF 图片块，微信支持 PNG、JPEG、WebP 图片和 MP4 视频。两个渠道都以音频附件发送语音，Slack 以附件发送本地视频。微信单件最多 8 MiB，Slack 单件最多 20 MiB，每轮最多 8 件、合计 32 MiB。Slack 应用发送附件需要 `files:write`，可让 Bot 查询当前授权；缺少权限时会收到文字提示。Slack 私聊也支持直接向 Bot 发送图片或文件（需 Slack App 授予 `files:read`，单件上限 20 MiB、单批上限 32 MiB、单条消息最多 20 个附件；仅发文件未附说明时会暂存等待后续指令）。网页续聊不能通过这些工具向 IM 发消息。
 
 ### 可选：用微信私聊工作区 Bot（开发预览）
 

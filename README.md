@@ -43,12 +43,14 @@ $env:HOST = "127.0.0.1"
 npm run server
 ```
 
+> Running from a Git checkout isolates CloudCLI data and engine roots under `.dev-runtime/` by default (instead of reading `~/.cloudcli/` or host engine directories). Set `CLOUDCLI_DEV_SHARED_HOME=1` if you want a source checkout to share your host home and engine directories.
+
 </details>
 
 ## Highlights
 
 - **Multi-Agent Orchestration**: Split a task across multiple engines in isolated Git worktrees, monitor progress in one bar, and review diffs before merging. ([Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#multi-agent-orchestration))
-- **Workspace Bots & Long-Term Memory**: Bind a maintainer bot per project (`AGENTS.md`, `MEMORY.md`, `.bot/`), schedule autonomous follow-ups, and search past decisions via local FTS or OpenAI-compatible embeddings. ([Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#workspace-bots--long-term-memory))
+- **Workspace Bots & Long-Term Memory**: Bind a maintainer bot per project (`.bot/`, including `.bot/AGENTS.md` and `.bot/MEMORY.md`), schedule autonomous follow-ups, and search past decisions via local FTS or OpenAI-compatible embeddings. ([Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#workspace-bots--long-term-memory))
 - **Slack & WeChat DM Integration**: Chat with your workspace bot over Slack Socket Mode or WeChat DMs (development preview) using the same workspace and memory, with file/media delivery, per-channel models, user allowlists, and `/` or `!` commands (`help` / `skills` / `status` / `stop` / `new` / `clear` / `compact` / `btw`). ([Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#slack-dm-integration))
 - **Local Streaming Voice Input**: Optional on-host Sherpa-ONNX recognition (default X-ASR 480ms, ZH/EN and Cantonese trilingual models plus optional punctuation) that merges existing drafts and attachments on release. ([Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#local-streaming-voice-input))
 - **Scheduled Tasks**: Run one-shot or Cron jobs with session reuse or clean-context runs and full execution history. ([Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#scheduled-tasks))

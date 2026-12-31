@@ -43,12 +43,14 @@ $env:HOST = "127.0.0.1"
 npm run server
 ```
 
+> 从 Git 仓库源码启动时，CloudCLI 默认将数据与各引擎目录隔离在仓库下的 `.dev-runtime/`（不会读写 `~/.cloudcli/` 或宿主机引擎目录）。如需在源码运行中复用宿主机数据与引擎目录，请设置 `CLOUDCLI_DEV_SHARED_HOME=1`。
+
 </details>
 
 ## 核心能力
 
 - **多代理编排**：一个总控会话把任务拆给多个引擎在独立 Git 工作树并行开发，统一汇总进度与改动，确认后再合并。（[详情](https://github.com/iazrael/cloudcli/blob/main/docs/guide.zh-CN.md#多代理编排)）
-- **工作区 Bot 与长期记忆**：按项目绑定维护助手（`AGENTS.md`、`MEMORY.md`、`.bot/`），支持自主复查，以及本地全文检索或兼容 OpenAI 的向量混合检索。（[详情](https://github.com/iazrael/cloudcli/blob/main/docs/guide.zh-CN.md#工作区-bot-与长期记忆)）
+- **工作区 Bot 与长期记忆**：按项目绑定维护助手（`.bot/AGENTS.md`、`.bot/MEMORY.md` 等，统一存放在 `.bot/`），支持自主复查，以及本地全文检索或兼容 OpenAI 的向量混合检索。（[详情](https://github.com/iazrael/cloudcli/blob/main/docs/guide.zh-CN.md#工作区-bot-与长期记忆)）
 - **Slack 与微信私聊协作**：Slack Socket Mode 与微信私聊（开发预览）共用同一工作区和记忆，支持双向文件/媒体收发、渠道独立模型、用户白名单及 `/` / `!` 控制与技能指令（`help` / `skills` / `status` / `stop` / `new` / `clear` / `compact` / `btw`）。（[详情](https://github.com/iazrael/cloudcli/blob/main/docs/guide.zh-CN.md#在-slack-里和-bot-私聊)）
 - **本机流式语音输入**：内置可选本地 Sherpa-ONNX 识别（默认 X-ASR 480ms，支持中英与粤语三语及可选标点恢复），离线主机本地处理，松手合并草稿与附件发出。（[详情](https://github.com/iazrael/cloudcli/blob/main/docs/guide.zh-CN.md#本机语音输入流式-asr)）
 - **定时任务**：支持单次与 Cron 循环任务，可选复用会话或每次新建，完整记录运行历史。（[详情](https://github.com/iazrael/cloudcli/blob/main/docs/guide.zh-CN.md#定时任务)）
