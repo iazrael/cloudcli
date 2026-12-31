@@ -171,12 +171,17 @@ export function createExecutionModule(overrides: {
         let identityMismatch = false;
         let error: string | undefined;
 
+        // A freshly created worker session has zero persisted rows, so passing
+        // `baseRowId: null` lets mid-run subscribers anchor replayed `local_exec_*`
+        // prompts at turn start even after the transcript exceeds one page.
+        const isFreshSession = !input.strictResume && !row.provider_session_id;
         const run = chatRunRegistry.startRun({
           appSessionId: input.workerSessionId,
           provider: input.provider,
           providerSessionId: row.provider_session_id,
           userId,
           connection: null,
+          ...(isFreshSession ? { baseRowId: null } : {}),
         });
         if (!run) {
           throw new Error('该会话正在运行');

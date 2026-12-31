@@ -2998,3 +2998,188 @@ test('a long turn keeps its own rows when subagent steps and task events overflo
   }
   assert.ok(ids.includes('agent_result_833'), 'row 500 from the end of the streamed turn must stay; only 499 follow it');
 });
+
+test('replayed local_exec prompt with activeRunBaseRowId null stays at the start across paginated history (replay first)', async () => {
+  const persistedTool = msg(106, {
+    id: 'srv_tool_106',
+    provider: 'zcode',
+    kind: 'tool_use',
+    toolId: 'call_106',
+    toolName: 'Bash',
+    toolInput: { command: 'node --test' },
+  });
+  let resolvePage!: (page: SessionHistoryPage) => void;
+  const pagePromise = new Promise<SessionHistoryPage>((resolve) => { resolvePage = resolve; });
+  const store = new SessionTimelineStore({
+    fetchPage: async () => pagePromise,
+  });
+
+  // Matches the real app: fetch starts first (`status: 'loading'`), then ack + replay arrive.
+  const fetchPromise = store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+
+  const frame = (seq: number, body: Record<string, unknown>) => store.applyServerEvent({
+    sessionId: SESSION_ID,
+    provider: 'zcode',
+    seq,
+    streamEpoch: 'epoch-1',
+    ...body,
+  } as never);
+
+  store.applyServerEvent({
+    kind: 'chat_subscribed',
+    sessionId: SESSION_ID,
+    isProcessing: true,
+    lastSeq: 2,
+    streamEpoch: 'epoch-1',
+    replayFromSeq: 1,
+    replayAfterSeq: 0,
+    activeRunId: 'run-exec-1',
+    activeRunBaseRowId: null,
+    replayCompleteForCurrentRun: true,
+    stale: false,
+    pendingPermissions: [],
+    timestamp: new Date(BASE_TIME).toISOString(),
+  } as never);
+  frame(1, {
+    id: 'local_exec_run-exec-1',
+    kind: 'text',
+    role: 'user',
+    content: 'initial task prompt',
+    timestamp: new Date(BASE_TIME).toISOString(),
+  });
+  frame(2, {
+    id: 'call_106',
+    kind: 'tool_use',
+    toolId: 'call_106',
+    toolName: 'Bash',
+    toolInput: { command: 'node --test' },
+    timestamp: new Date(BASE_TIME + 1000).toISOString(),
+  });
+
+  resolvePage({ messages: [persistedTool], total: 107, hasMore: true });
+  await fetchPromise;
+
+  const rows = store.getMessages(SESSION_ID);
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay?.ownership, 'full_turn');
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay?.baseServerRowId, null);
+  assert.deepEqual(rows.map((row) => row.id), ['local_exec_run-exec-1', 'call_106']);
+});
+
+test('replayed local_exec prompt with activeRunBaseRowId null stays at the start across paginated history (fetch first)', async () => {
+  const persistedTool = msg(106, {
+    id: 'srv_tool_106',
+    provider: 'zcode',
+    kind: 'tool_use',
+    toolId: 'call_106',
+    toolName: 'Bash',
+    toolInput: { command: 'node --test' },
+  });
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: { messages: [persistedTool], total: 107, hasMore: true } },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+
+  store.applyServerEvent({
+    kind: 'chat_subscribed',
+    sessionId: SESSION_ID,
+    isProcessing: true,
+    lastSeq: 2,
+    streamEpoch: 'epoch-1',
+    replayFromSeq: 1,
+    replayAfterSeq: 0,
+    activeRunId: 'run-exec-2',
+    activeRunBaseRowId: null,
+    replayCompleteForCurrentRun: true,
+    stale: false,
+    pendingPermissions: [],
+    timestamp: new Date(BASE_TIME).toISOString(),
+  } as never);
+  store.applyServerEvent({
+    id: 'local_exec_run-exec-2',
+    sessionId: SESSION_ID,
+    provider: 'zcode',
+    kind: 'text',
+    role: 'user',
+    content: 'initial task prompt',
+    seq: 1,
+    streamEpoch: 'epoch-1',
+    timestamp: new Date(BASE_TIME).toISOString(),
+  } as never);
+  store.applyServerEvent({
+    id: 'call_106',
+    sessionId: SESSION_ID,
+    provider: 'zcode',
+    kind: 'tool_use',
+    toolId: 'call_106',
+    toolName: 'Bash',
+    toolInput: { command: 'node --test' },
+    seq: 2,
+    streamEpoch: 'epoch-1',
+    timestamp: new Date(BASE_TIME + 1000).toISOString(),
+  } as never);
+
+  const rows = store.getMessages(SESSION_ID);
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay?.ownership, 'full_turn');
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay?.baseServerRowId, null);
+  assert.deepEqual(rows.map((row) => row.id), ['local_exec_run-exec-2', 'call_106']);
+});
+
+test('stale reconnect downgraded to tail_append does not splice an empty-session opening prompt after a paged tail', async () => {
+  const persistedTool = msg(106, {
+    id: 'srv_tool_106',
+    provider: 'zcode',
+    kind: 'tool_use',
+    toolId: 'call_106',
+    toolName: 'Bash',
+    toolInput: { command: 'node --test' },
+  });
+  const laterText = msg(108, {
+    id: 'live_after_106',
+    provider: 'zcode',
+    role: 'assistant',
+    content: 'next step',
+  });
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: { messages: [persistedTool], total: 107, hasMore: true } },
+    ]),
+  });
+
+  store.markEmptySession(SESSION_ID);
+  store.beginOptimisticTurn(SESSION_ID, msg(1, {
+    id: 'local_exec_run-exec-3',
+    provider: 'zcode',
+    role: 'user',
+    content: 'initial task prompt',
+  }));
+  store.appendRealtime(SESSION_ID, msg(2, {
+    id: 'call_106',
+    provider: 'zcode',
+    kind: 'tool_use',
+    toolId: 'call_106',
+    toolName: 'Bash',
+    toolInput: { command: 'node --test' },
+  }));
+  // Stale reconnect downgrades the overlay to `tail_append`.
+  store.applyServerEvent({
+    kind: 'chat_subscribed',
+    sessionId: SESSION_ID,
+    isProcessing: true,
+    lastSeq: 10,
+    streamEpoch: 'epoch-2',
+    replayFromSeq: 5,
+    stale: true,
+    pendingPermissions: [],
+    timestamp: new Date(BASE_TIME + 2000).toISOString(),
+  } as never);
+  store.appendRealtime(SESSION_ID, laterText);
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+
+  const rows = store.getMessages(SESSION_ID);
+  assert.equal(rows.some((row) => row.id === 'local_exec_run-exec-3'), false);
+  assert.deepEqual(rows.map((row) => row.id), ['srv_tool_106', 'live_after_106']);
+});

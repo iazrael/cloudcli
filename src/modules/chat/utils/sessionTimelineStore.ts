@@ -811,6 +811,7 @@ function reconcileTailAppendUnkeyedStream(
 function mergeTailAppend(
   server: NormalizedMessage[],
   overlay: LiveTurnOverlay,
+  hasMore = false,
 ): NormalizedMessage[] {
   const liveRows = overlay.rows;
   if (liveRows.length === 0) {
@@ -876,8 +877,19 @@ function mergeTailAppend(
     persistedPromptCopies = baseIdx >= 0 ? server.slice(baseIdx + 1) : EMPTY;
   }
 
-  const extra = liveRows.filter((row) => {
+  const extra = liveRows.filter((row, index) => {
     if (serverIds.has(row.id)) {
+      return false;
+    }
+    // An empty-session opening prompt (`baseServerRowId === null`) belongs
+    // before every persisted row; once older pages scroll past index 0,
+    // never splice it onto the tail of the latest page after a stale reconnect.
+    if (
+      index === 0
+      && overlay.baseServerRowId === null
+      && hasMore
+      && isOptimisticPromptRow(row)
+    ) {
       return false;
     }
     if (
@@ -1028,7 +1040,7 @@ function computeMerged(slot: SessionSlot): NormalizedMessage[] {
         core = [...prefix, ...overlayTail];
       }
     } else {
-      core = mergeTailAppend(serverMessages, liveOverlay);
+      core = mergeTailAppend(serverMessages, liveOverlay, hasMore);
     }
   }
 
@@ -1448,7 +1460,7 @@ export class SessionTimelineStore {
   beginOptimisticTurn(
     sessionId: string,
     msg: NormalizedMessage,
-    options: { anchorUnknown?: boolean } = {},
+    options: { anchorUnknown?: boolean; useActiveRunContext?: boolean } = {},
   ): void {
     if (typeof msg.id !== 'string' || msg.id.length === 0) {
       return;
@@ -1472,16 +1484,32 @@ export class SessionTimelineStore {
     }
 
     if (!slot.liveOverlay) {
-      const historyLoading = slot.status === 'loading' && slot.fetchedAt === 0 && !slot.confirmedEmpty;
-      const baseServerRowId = slot.serverMessages.length > 0
-        ? slot.serverMessages[slot.serverMessages.length - 1].id
-        : (options.anchorUnknown || historyLoading ? undefined : null);
-      slot.liveOverlay = this.createLiveOverlay(slot, {
-        ownership: baseServerRowId === undefined ? 'tail_append' : 'full_turn',
-        baseServerRowId,
-        isBackgroundReport: false,
-        rows: [message],
-      });
+      // Server-replayed `local_*` prompts (e.g. `local_exec_*`, `local_voice_*`)
+      // belong to `activeRunContext` when complete replay metadata is available,
+      // matching `ensureLiveOverlayForEngineFrame` regardless of whether history
+      // or replay lands first.
+      const ctx = options.useActiveRunContext ? slot.activeRunContext : null;
+      if (ctx && ctx.replayCompleteForCurrentRun && ctx.baseRowId !== undefined) {
+        slot.liveOverlay = this.createLiveOverlay(slot, {
+          ownership: 'full_turn',
+          baseServerRowId: ctx.baseRowId,
+          isBackgroundReport: false,
+          runId: ctx.runId,
+          anchorPersistedAtStart: typeof ctx.baseRowId === 'string',
+          rows: [message],
+        });
+      } else {
+        const historyLoading = slot.status === 'loading' && slot.fetchedAt === 0 && !slot.confirmedEmpty;
+        const baseServerRowId = slot.serverMessages.length > 0
+          ? slot.serverMessages[slot.serverMessages.length - 1].id
+          : (options.anchorUnknown || historyLoading ? undefined : null);
+        slot.liveOverlay = this.createLiveOverlay(slot, {
+          ownership: baseServerRowId === undefined ? 'tail_append' : 'full_turn',
+          baseServerRowId,
+          isBackgroundReport: false,
+          rows: [message],
+        });
+      }
     } else if (slot.liveOverlay.phase === 'settling') {
       // Back-to-back send while the prior turn has not landed on disk yet:
       // keep the same baseServerRowId and extend the overlay continuously so
@@ -2502,7 +2530,7 @@ export class SessionTimelineStore {
       return;
     }
     if (isOptimisticPromptRow(msg)) {
-      this.beginOptimisticTurn(sessionId, msg);
+      this.beginOptimisticTurn(sessionId, msg, { useActiveRunContext: true });
       return;
     }
 
