@@ -59,6 +59,6 @@ jobs:
       - name: Desktop logic and dependency isolation
         run: |
           npm run test:desktop
-          node --test scripts/dev/sync-worktree-deps.test.mjs scripts/guards/pack-provenance.test.mjs scripts/guards/business-size.test.mjs
+          node --test scripts/hooks/guard-prod-cmd.test.mjs scripts/guards/pack-provenance.test.mjs scripts/guards/business-size.test.mjs
       - name: Guard comparator (including regression and inconclusive cases)
         run: python3 scripts/guards/test-compare-guards.py

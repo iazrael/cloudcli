@@ -73,6 +73,8 @@
     "worktree:rm": "nexus-devflow worktree rm",
     "worktree:ls": "nexus-devflow worktree ls",
     "worktree:isolate": "nexus-devflow worktree isolate",
+    "release:lock": "nexus-devflow release --lock",
+    "release:unlock": "nexus-devflow release --unlock",
     "prepublishOnly": "npm run build",
     "postinstall": "node scripts/fix-node-pty.js",
     "prepare": "git config core.hooksPath .githooks 2>/dev/null || true"
@@ -263,7 +265,7 @@
     "eslint-plugin-tailwindcss": "^3.18.2",
     "jsdom": "^26.1.0",
     "lint-staged": "^16.3.2",
-    "nexus-kit": "github:iazrael/nexus-kit#v0.17.0",
+    "nexus-kit": "github:iazrael/nexus-kit#v0.17.1",
     "node-gyp": "^12.4.0",
     "oxlint": "^1.79.0",
     "oxlint-tsgolint": "^7.0.2001",

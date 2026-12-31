@@ -163,7 +163,7 @@ npm run typecheck    # 前后端双 tsconfig --noEmit
 ```
 
 - 本仓库生产实例用 **PM2** 托管，应用名为 `cloudcli`（npm 包名为 `@azrael/cloudcli`），服务入口固定为 `~/.cloudcli/runtime/node_modules/@azrael/cloudcli/dist-server/server/index.js`。CLI 部署入口 `pnpm run deploy`（`scripts/deploy.mjs [--bump]`）与 Web 一键部署共用同一个 `scripts/self-update.mjs` 执行器与 `fixed-runtime` 策略：CLI 启动时先预检 `deploy.lock`，再拉起后台 detached 执行器写日志到 `~/.cloudcli/deploy.log`，前台终端只 `tail -f` 跟读日志，终端断开或宿主服务重启均不中断部署。`@anthropic-ai/claude-agent-sdk` 在 `package.json` 精确钉版以避免每次暂存安装重下大二进制包。PM2 配置在宿主机，不在仓库内；重启会切断在线 WebSocket（详见根目录 `AGENTS.md`）。推送 `v*` tag 后由 `.github/workflows/publish-npm.yml` 自动发布 `@azrael/cloudcli` 到 npm。
-- 提交钩子：`.githooks/`（`nexus-devflow` 主仓守卫 + lint-staged/oxlint + commitlint + 核心文档同步守卫 `scripts/hooks/check-doc-sync.mjs`）。
+- 提交钩子：`.githooks/`（`nexus-devflow` 主仓守卫 + lint-staged/oxlint + commitlint + 核心文档同步守卫 `scripts/hooks/check-doc-sync.mjs` + `reference-transaction` 发版锁，经 `npm run release:lock`/`release:unlock` 在发版窗口冻结 `main`）。
 
 ## 开发检查
 
