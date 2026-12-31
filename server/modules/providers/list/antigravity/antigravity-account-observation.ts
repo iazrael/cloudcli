@@ -26,6 +26,7 @@ let attemptRevision = 0;
 /**
  * Match handshakes to observable file or macOS keychain generations.
  * Without modification metadata no account-specific evidence is retained.
+ * Consumers: `antigravity-auth.provider.ts` and `antigravity-account-observation.ts`.
  */
 export function accountScope(enginePath: string): string | null {
   const tokenPath = getAntigravityOauthTokenPath();

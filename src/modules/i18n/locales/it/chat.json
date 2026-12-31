@@ -84,7 +84,9 @@
     "needsInput": "{{agent}} ha bisogno di una tua risposta",
     "dismiss": "Rifiuta",
     "alwaysAllow": "Consenti sempre",
-    "alwaysAllowCovers": "\"Consenti sempre\" copre"
+    "alwaysAllowCovers": "\"Consenti sempre\" copre",
+    "collapse": "Comprimi",
+    "expand": "Espandi"
   },
   "permissions": {
     "grant": "Concedi permesso per {{tool}}",
@@ -145,8 +147,7 @@
     "queue": {
       "append": "Aggiungi al messaggio in coda",
       "notCombinable": "Impossibile mettere in coda il messaggio: un comando con / viene eseguito da solo, quindi non può essere unito al messaggio in coda. Invialo dopo che il messaggio in coda è stato inviato."
-    },
-    "routeSessionUnresolved": "Questa conversazione è ancora in caricamento. Attendi un momento o riaprila dalla barra laterale, poi invia di nuovo."
+    }
   },
   "providerSelection": {
     "title": "Scegli il tuo assistente AI",
@@ -256,7 +257,8 @@
     "forked": "Diramato correttamente",
     "forkFailed": "Fork non riuscito: {{message}}",
     "forkInProgress": "Un fork è già in corso",
-    "answeredBy": "Risposto da {{model}}"
+    "answeredBy": "Risposto da {{model}}",
+    "fork": "Dirama"
   },
   "quote": {
     "reply": "Cita nella risposta",
@@ -275,14 +277,6 @@
       "filesNotReverted": "i file già modificati non vengono ripristinati",
       "cancel": "Annulla"
     }
-  },
-  "quote": {
-    "reply": "Cita nella risposta",
-    "replyInNewSession": "Cita in una nuova sessione",
-    "copy": "Copia",
-    "menuLabel": "Azioni per il testo selezionato",
-    "goToSource": "Vai al messaggio citato",
-    "untitledSource": "sessione precedente"
   },
   "export": {
     "trigger": "Esporta conversazione",
@@ -317,7 +311,8 @@
     "cancel": "Annulla messaggio programmato",
     "dismiss": "Ignora l'avviso di errore",
     "recall": "Ripristina per modificare",
-    "recallFailed": "Impossibile ripristinare il messaggio programmato. Riprova."
+    "recallFailed": "Impossibile ripristinare il messaggio programmato. Riprova.",
+    "createFailed": "Impossibile pianificare questo messaggio. Riprova."
   },
   "modelLibrary": {
     "effortLevels": "Livelli di ragionamento",
@@ -327,5 +322,27 @@
     "customModelsOnlyHint": "Nasconde i modelli integrati di {{provider}} in tutti i selettori di modello e rende predefinito il tuo primo modello. I modelli integrati restano visibili finché non aggiungi un modello.",
     "builtInModelsHidden": "Nascosti nei selettori di modello finché «Usa solo i miei modelli» è attivo.",
     "customModelsOnlyFailed": "Impossibile modificare questa impostazione."
+  },
+  "retired": {
+    "historyUnavailable": "Impossibile leggere questa trascrizione di Cursor. Verifica che il file della cronologia originale sia disponibile.",
+    "history": "Cursor Agent è stato ritirato. Questa conversazione è di sola lettura.",
+    "selection": "Cursor Agent è stato ritirato. Scegli un altro modello per avviare una nuova chat.",
+    "task": "Cursor Agent ritirato · Non eseguibile"
+  },
+  "voice": {
+    "errors": {
+      "draft_invalid": "Impossibile inviare la bozza insieme al messaggio vocale. Il contenuto è stato conservato; controllalo e riprova.",
+      "draft_too_long": "La bozza è troppo lunga per essere inviata con il messaggio vocale. Il contenuto è rimasto nella casella di testo."
+    },
+    "retryPermission": "Riprova",
+    "reloadPage": "Aggiorna pagina"
+  },
+  "managedMcp": {
+    "tools": {
+      "task_ack": {
+        "title": "Conferma risultati attività",
+        "description": "Interrompi le notifiche in sospeso per i risultati già gestiti."
+      }
+    }
   }
 }

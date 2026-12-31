@@ -392,7 +392,26 @@
       "disconnected": "Disconnesso",
       "checkingAuth": "Verifica stato autenticazione...",
       "loggedInAs": "Connesso come {{email}}",
-      "authenticatedUser": "utente autenticato"
+      "authenticatedUser": "utente autenticato",
+      "currentPlan": "Piano attuale",
+      "antigravity": {
+        "stored": {
+          "badge": "Accesso salvato",
+          "description": "Accesso locale trovato; ACP non ancora verificato."
+        },
+        "verified": {
+          "badge": "ACP verificato",
+          "description": "Una sessione ACP recente è stata aperta correttamente."
+        },
+        "auth_required": {
+          "badge": "Accesso richiesto",
+          "description": "ACP ha richiesto l’accesso."
+        },
+        "unknown": {
+          "badge": "Non verificato",
+          "description": "Lo stato di accesso ACP attuale è sconosciuto."
+        }
+      }
     },
     "account": {
       "claude": {
@@ -618,5 +637,109 @@
       "successCount": "Successfully archived {{count}} historical session(s)!",
       "noneFound": "No older sessions found needing archival."
     }
+  },
+  "voiceSettings": {
+    "asrDownloadAndSwitch": "Scarica e cambia"
+  },
+  "botConsolidation": {
+    "overridesTitle": "Sostituzioni per comportamento",
+    "overridesDescription": "Assegna facoltativamente un altro motore o modello a specifici processi in background; le voci non impostate ereditano il valore predefinito sopra.",
+    "overridesCustomizedBadge": "{{count}} personalizzati",
+    "overridesAllDefaultBadge": "Tutti seguono il predefinito",
+    "overrideModeFollowDefault": "Segui predefinito",
+    "overrideModeBotDefault": "Segui ogni Bot",
+    "overrideModeCustom": "Dedicato",
+    "tasks": {
+      "consolidation": {
+        "title": "Consolidamento incrementale",
+        "desc": "Estrae episodi e fatti durevoli quando le sessioni vanno in inattività o ruotano"
+      },
+      "dream": {
+        "title": "Memory Dreaming",
+        "desc": "Unisce la memoria a lungo termine, separa note tematiche e ripulisce passaggi obsoleti"
+      },
+      "agenda_check": {
+        "title": "Controlli autonomi",
+        "desc": "Ispeziona periodicamente l’agenda in sola lettura e avvisa se necessario"
+      },
+      "title_generation": {
+        "title": "Generazione titoli sessione",
+        "desc": "Genera automaticamente titoli brevi per le nuove sessioni Bot"
+      }
+    }
+  },
+  "scheduledJobsSettings": {
+    "mcpSectionTitle": "Integrazione MCP",
+    "noInstalledProviders": "Nessun motore installato rilevato.",
+    "synced": "Sincronizzato"
+  },
+  "imOpsMetrics": {
+    "title": "Operazioni canali IM",
+    "description": "Stato locale della connessione in tempo reale, code inbox/outbox e metriche di latenza.",
+    "window1h": "1h",
+    "window24h": "24h",
+    "refresh": "Aggiorna",
+    "loading": "Caricamento metriche IM…",
+    "unavailable": "Metriche IM non disponibili (database IM inattivo).",
+    "loadError": "Impossibile caricare le metriche operative IM.",
+    "loadErrorDetail": "Impossibile caricare le metriche IM: {{error}}",
+    "emptyConnections": "Nessuna connessione IM configurata.",
+    "backlogAlert": "Attenzione richiesta",
+    "inboxQueued": "Inbox in coda / in attesa",
+    "needsReconciliation": "Richiede riconciliazione",
+    "outboxUncertain": "Outbox incerto",
+    "outboxFailedPermanent": "Errore permanente outbox",
+    "queueWaitLatency": "Attesa in coda (p50/p95/max)",
+    "turnDurationLatency": "Durata turno (p50/p95/max)",
+    "coalesceRate": "Tasso di fusione",
+    "supersededRequeued": "Sostituiti: rimessi in coda / term.",
+    "outboxRates": "Limiti outbox",
+    "retryShort": "tentativo",
+    "fairnessSkipped": "Saltati per equità",
+    "lastDisconnected": "Ultima disconnessione: {{time}}",
+    "healthStatus": {
+      "ready": "Pronto",
+      "disabled_by_env": "Disabilitato da env",
+      "disabled_error": "Disabilitato (errore DB)"
+    }
+  },
+  "botTelemetry": {
+    "title": "Telemetria funzioni Bot",
+    "description": "Conteggi giornalieri aggregati, tassi di hit recall e metriche di degradazione.",
+    "localOnlyBadge": "Salvato solo in SQLite locale — mai caricato",
+    "windowDays": "{{days}}g",
+    "refresh": "Aggiorna",
+    "loading": "Caricamento telemetria locale…",
+    "loadError": "Impossibile caricare la telemetria del Bot.",
+    "loadErrorDetail": "Impossibile caricare la telemetria: {{error}}",
+    "dreamSection": "Consolidamento Dream",
+    "dreamAdoption": "Bot abilitati",
+    "dreamTriggers": "Auto / Manuale",
+    "dreamOutcomes": "OK / Saltato / Fallito",
+    "dreamProposals": "Applicate / Create",
+    "dismissedShort": "{{count}} scartate",
+    "dreamSafetyBlocked": "Bloccato per sicurezza",
+    "agendaSection": "Agenda e controlli autonomi",
+    "agendaAdoption": "Bot abilitati",
+    "agendaItems": "Creati / Completati / Scartati",
+    "agendaCheckRuns": "Esecuzioni controllo",
+    "agendaEffectiveRate": "Tasso risultati utili",
+    "agendaSilentDeferRate": "Tasso rinvio silenzioso",
+    "memorySection": "Memoria e annullamento",
+    "recallWarm": "Tasso hit recall caldo",
+    "recallAuto": "Tasso hit recall auto",
+    "recallTimeout": "Timeout recall",
+    "memoryWrites": "Scritture Auto / MCP / Dream",
+    "undoRate": "Tasso annullamento consolidatore",
+    "retrievalSection": "Recupero",
+    "embeddingStatus": "Embedding",
+    "embeddingDegraded": "Degradato / Media",
+    "externalMemoryStatus": "Knowledge base esterna",
+    "externalMemoryDegraded": "Degradato / Latenza media",
+    "manualInvalidates": "Invalidazioni manuali",
+    "enabled": "Abilitato",
+    "disabled": "Disabilitato",
+    "configured": "Configurato",
+    "notConfigured": "Non configurato"
   }
 }

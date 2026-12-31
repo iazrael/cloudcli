@@ -182,3 +182,31 @@ test('a resolved engine failure marks the scheduled message failed with its reas
     assert.equal(row.failure_reason, 'no rollout found');
   });
 });
+
+test('a Claude-style complete(exitCode: 1) engine failure without terminalStatus marks the scheduled message failed', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const sessionId = 'scheduled-claude-failed';
+    sessionsDb.createAppSession(sessionId, 'claude', process.cwd(), 'Scheduled Claude');
+    scheduledMessagesService.schedule({
+      userId, sessionId, content: 'test claude failure', scheduledFor: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const runtime = {
+      hasRuntime: () => true,
+      hasBackgroundWork: () => false,
+      run: async (_provider: string, _command: string, _options: unknown, writer: { send: (message: unknown) => void }) => {
+        writer.send({
+          kind: 'error', provider: 'claude', sessionId, content: 'Claude CLI exited with code 1', timestamp: new Date().toISOString(),
+        });
+        writer.send({
+          kind: 'complete', provider: 'claude', sessionId, exitCode: 1, timestamp: new Date().toISOString(),
+        });
+        return undefined;
+      },
+    } as never;
+    await dispatchDueScheduledMessages(runtime);
+    await settle();
+    const [row] = scheduledMessagesDb.listForSession(userId, sessionId);
+    assert.equal(row.status, 'failed');
+    assert.equal(row.failure_reason, 'Claude CLI exited with code 1');
+  });
+});

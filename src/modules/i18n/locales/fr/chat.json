@@ -86,7 +86,9 @@
     "needsInput": "{{agent}} a besoin de votre réponse",
     "dismiss": "Refuser",
     "alwaysAllow": "Toujours autoriser",
-    "alwaysAllowCovers": "« Toujours autoriser » couvre"
+    "alwaysAllowCovers": "« Toujours autoriser » couvre",
+    "collapse": "Réduire",
+    "expand": "Développer"
   },
   "permissions": {
     "grant": "Autoriser {{tool}}",
@@ -147,8 +149,7 @@
     "queue": {
       "append": "Ajouter au message en file d'attente",
       "notCombinable": "Impossible de mettre le message en file d'attente : une commande slash s'exécute à part et ne peut donc pas être combinée avec le message en file d'attente. Envoyez-la une fois le message en file d'attente envoyé."
-    },
-    "routeSessionUnresolved": "Cette conversation est encore en cours de chargement. Patientez un instant ou rouvrez-la depuis la barre latérale, puis renvoyez."
+    }
   },
   "providerSelection": {
     "title": "Choisissez votre assistant IA",
@@ -252,7 +253,8 @@
     "forked": "Duplication réussie",
     "forkFailed": "Échec de la duplication : {{message}}",
     "forkInProgress": "Une duplication est déjà en cours",
-    "answeredBy": "Répondu par {{model}}"
+    "answeredBy": "Répondu par {{model}}",
+    "fork": "Dupliquer"
   },
   "quote": {
     "reply": "Citer dans la réponse",
@@ -271,14 +273,6 @@
     "permissionHeading": "Comment approuver les actions de {{provider}} ?",
     "permissionCycleHint": "Appuyez sur Tab dans la zone de saisie pour changer de mode",
     "permissionTriggerLabel": "{{mode}} : {{heading}}"
-  },
-  "quote": {
-    "reply": "Citer dans la réponse",
-    "replyInNewSession": "Citer dans une nouvelle session",
-    "copy": "Copier",
-    "menuLabel": "Actions sur le texte sélectionné",
-    "goToSource": "Aller au message cité",
-    "untitledSource": "session précédente"
   },
   "export": {
     "trigger": "Exporter la conversation",
@@ -313,7 +307,8 @@
     "cancel": "Annuler le message programmé",
     "dismiss": "Masquer l'avis d'échec",
     "recall": "Rappeler pour modification",
-    "recallFailed": "Impossible de rappeler le message programmé. Veuillez réessayer."
+    "recallFailed": "Impossible de rappeler le message programmé. Veuillez réessayer.",
+    "createFailed": "Impossible de planifier ce message. Veuillez réessayer."
   },
   "cost": {
     "totalTokensUsed": "Jetons totaux utilisés",
@@ -393,5 +388,27 @@
     "customModelsOnlyHint": "Masque les modèles intégrés de {{provider}} dans tous les sélecteurs de modèle et fait de votre premier modèle le modèle par défaut. Les modèles intégrés restent affichés tant que vous n'avez ajouté aucun modèle.",
     "builtInModelsHidden": "Masqués dans les sélecteurs de modèle tant que « Utiliser uniquement mes modèles » est activé.",
     "customModelsOnlyFailed": "Impossible de modifier ce paramètre."
+  },
+  "retired": {
+    "historyUnavailable": "Impossible de lire cette transcription Cursor. Vérifiez que son fichier d’historique d’origine est disponible.",
+    "history": "Cursor Agent est retiré. Cette conversation est en lecture seule.",
+    "selection": "Cursor Agent est retiré. Choisissez un autre modèle pour démarrer une nouvelle discussion.",
+    "task": "Cursor Agent retiré · Exécution impossible"
+  },
+  "voice": {
+    "errors": {
+      "draft_invalid": "Le brouillon n’a pas pu être envoyé avec votre message vocal. Son contenu a été conservé ; vérifiez-le et réessayez.",
+      "draft_too_long": "Le brouillon est trop long pour être envoyé avec votre message vocal. Son contenu a été conservé dans le champ."
+    },
+    "retryPermission": "Réessayer",
+    "reloadPage": "Actualiser la page"
+  },
+  "managedMcp": {
+    "tools": {
+      "task_ack": {
+        "title": "Accuser réception des résultats",
+        "description": "Arrêter les notifications en attente pour les résultats déjà traités."
+      }
+    }
   }
 }

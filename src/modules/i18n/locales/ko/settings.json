@@ -83,7 +83,8 @@
     "ttsModel": "텍스트-음성 변환 모델",
     "voice": "음성",
     "format": "오디오 형식",
-    "note": "사용자 지정 기본 URL은 브라우저에서 직접 호출되므로 브라우저 CORS 요청을 허용해야 합니다. 비워두면 서버에 설정된 백엔드를 사용합니다."
+    "note": "사용자 지정 기본 URL은 브라우저에서 직접 호출되므로 브라우저 CORS 요청을 허용해야 합니다. 비워두면 서버에 설정된 백엔드를 사용합니다.",
+    "asrDownloadAndSwitch": "다운로드 후 전환"
   },
   "quickSettings": {
     "title": "빠른 설정",
@@ -459,7 +460,26 @@
       "disconnected": "연결 끊김",
       "checkingAuth": "인증 상태 확인 중...",
       "loggedInAs": "{{email}}(으)로 로그인됨",
-      "authenticatedUser": "인증된 사용자"
+      "authenticatedUser": "인증된 사용자",
+      "currentPlan": "현재 요금제",
+      "antigravity": {
+        "stored": {
+          "badge": "저장된 로그인",
+          "description": "로컬 로그인을 찾았지만 ACP는 아직 확인되지 않았습니다."
+        },
+        "verified": {
+          "badge": "ACP 확인됨",
+          "description": "최근 ACP 세션이 성공적으로 열렸습니다."
+        },
+        "auth_required": {
+          "badge": "로그인 필요",
+          "description": "ACP가 로그인을 요청했습니다."
+        },
+        "unknown": {
+          "badge": "미확인",
+          "description": "현재 ACP 로그인 상태를 알 수 없습니다."
+        }
+      }
     },
     "account": {
       "claude": {
@@ -966,5 +986,106 @@
     "teamManagementDescription": "여러 사용자, 역할별 접근 권한, 팀 프로젝트 공유를 지원합니다.",
     "licensed": "AGPL-3.0 라이선스 적용",
     "proCta": "CloudCLI Pro에서 이용 가능"
+  },
+  "botConsolidation": {
+    "overridesTitle": "동작별 재정의",
+    "overridesDescription": "특정 백그라운드 동작에 다른 엔진이나 모델을 지정할 수 있습니다. 미설정 항목은 위 기본값을 따릅니다.",
+    "overridesCustomizedBadge": "{{count}}개 사용자 지정",
+    "overridesAllDefaultBadge": "모두 기본값 따름",
+    "overrideModeFollowDefault": "기본값 따름",
+    "overrideModeBotDefault": "각 Bot 따름",
+    "overrideModeCustom": "전용",
+    "tasks": {
+      "consolidation": {
+        "title": "증분 정리",
+        "desc": "세션이 유휴 상태이거나 순환될 때 에피소드와 영구 사실을 추출"
+      },
+      "dream": {
+        "title": "메모리 Dreaming",
+        "desc": "장기 기억을 병합하고 주제 노트를 분리하며 오래된 인계를 정리"
+      },
+      "agenda_check": {
+        "title": "자율 워크벤치 점검",
+        "desc": "만기 안건을 읽기 전용으로 주기적으로 점검하고 필요 시 알림"
+      },
+      "title_generation": {
+        "title": "세션 제목 생성",
+        "desc": "새 Bot 세션의 간결한 제목을 자동 생성"
+      }
+    }
+  },
+  "scheduledJobsSettings": {
+    "mcpSectionTitle": "MCP 연동",
+    "noInstalledProviders": "설치된 엔진이 감지되지 않았습니다.",
+    "synced": "동기화됨"
+  },
+  "imOpsMetrics": {
+    "title": "IM 채널 운영",
+    "description": "로컬 실시간 연결 상태, 수신/발신 큐 적체 및 지연 시간 지표.",
+    "window1h": "1시간",
+    "window24h": "24시간",
+    "refresh": "새로고침",
+    "loading": "IM 지표 불러오는 중…",
+    "unavailable": "IM 지표를 사용할 수 없습니다(IM DB 비활성).",
+    "loadError": "IM 운영 지표를 불러오지 못했습니다.",
+    "loadErrorDetail": "IM 지표를 불러오지 못했습니다: {{error}}",
+    "emptyConnections": "구성된 IM 연결이 없습니다.",
+    "backlogAlert": "주의 필요",
+    "inboxQueued": "수신 대기 / 보류",
+    "needsReconciliation": "대조 필요",
+    "outboxUncertain": "발신 불확실",
+    "outboxFailedPermanent": "발신 영구 실패",
+    "queueWaitLatency": "큐 대기 (p50/p95/최대)",
+    "turnDurationLatency": "턴 소요 시간 (p50/p95/최대)",
+    "coalesceRate": "병합률",
+    "supersededRequeued": "대체됨: 재큐 / 종료",
+    "outboxRates": "발신 제한",
+    "retryShort": "재시도",
+    "fairnessSkipped": "공정성 건너뜀",
+    "lastDisconnected": "마지막 연결 끊김: {{time}}",
+    "healthStatus": {
+      "ready": "준비됨",
+      "disabled_by_env": "환경 설정으로 비활성",
+      "disabled_error": "비활성(DB 오류)"
+    }
+  },
+  "botTelemetry": {
+    "title": "Bot 기능 텔레메트리",
+    "description": "일별 사용 집계, 리콜 적중률 및 검색 저하 지표.",
+    "localOnlyBadge": "로컬 SQLite에만 저장 — 외부 전송 없음",
+    "windowDays": "{{days}}일",
+    "refresh": "새로고침",
+    "loading": "로컬 텔레메트리 불러오는 중…",
+    "loadError": "Bot 텔레메트리를 불러오지 못했습니다.",
+    "loadErrorDetail": "텔레메트리를 불러오지 못했습니다: {{error}}",
+    "dreamSection": "Dream 정리",
+    "dreamAdoption": "활성화된 Bot",
+    "dreamTriggers": "자동 / 수동",
+    "dreamOutcomes": "성공 / 건너뜀 / 실패",
+    "dreamProposals": "적용 / 생성",
+    "dismissedShort": "{{count}}건 거부됨",
+    "dreamSafetyBlocked": "안전 차단",
+    "agendaSection": "안건 및 자율 점검",
+    "agendaAdoption": "활성화된 Bot",
+    "agendaItems": "생성 / 완료 / 취소",
+    "agendaCheckRuns": "점검 실행",
+    "agendaEffectiveRate": "유효 발견율",
+    "agendaSilentDeferRate": "무음 연기율",
+    "memorySection": "기억 및 실행 취소",
+    "recallWarm": "웜 리콜 적중률",
+    "recallAuto": "자동 리콜 적중률",
+    "recallTimeout": "리콜 시간 초과",
+    "memoryWrites": "자동 / MCP / Dream 쓰기",
+    "undoRate": "정리 취소율",
+    "retrievalSection": "검색",
+    "embeddingStatus": "Embedding",
+    "embeddingDegraded": "저하 / 평균",
+    "externalMemoryStatus": "외부 지식 베이스",
+    "externalMemoryDegraded": "저하 / 평균 지연",
+    "manualInvalidates": "수동 무효화",
+    "enabled": "사용",
+    "disabled": "사용 안 함",
+    "configured": "구성됨",
+    "notConfigured": "미구성"
   }
 }

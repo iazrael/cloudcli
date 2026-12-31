@@ -255,7 +255,8 @@
     "serverHint": "Perbarui CloudCLI di server tempat aplikasi berjalan.",
     "buttons": {
       "close": "Tutup",
-      "later": "Nanti"
+      "later": "Nanti",
+      "reloadNow": "Muat ulang"
     },
     "ariaLabels": {
       "closeModal": "Tutup",
@@ -263,7 +264,8 @@
       "settings": "Pengaturan",
       "updateAvailable": "Pembaruan tersedia",
       "closeSidebar": "Tutup sidebar"
-    }
+    },
+    "reloadBanner": "Versi baru siap"
   },
   "commandPalette": {
     "title": "Palet perintah",

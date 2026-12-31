@@ -681,9 +681,15 @@ export async function executeScheduledJobRun(
       delete turnOptions.effort;
     }
 
+    let engineError: string | undefined;
     const result = await runDetachedChatTurn(
       {
         sessionId,
+        onOutboundEvent: (message) => {
+          if (message.kind === 'error' && typeof message.content === 'string') {
+            engineError = message.content;
+          }
+        },
         userId: runJob.user_id,
         content: runJob.prompt,
         options: turnOptions,
@@ -716,16 +722,22 @@ export async function executeScheduledJobRun(
     }
 
     // `run()` can resolve without throwing while the turn itself ended badly:
-    // the runtime reports that through `terminalStatus`. Input-acceptance
-    // engines may still resolve before a terminal state exists (`unknown`); in
-    // that case the start is what this run can record.
-    const terminalFailure = result.terminalStatus === 'failed' || result.terminalStatus === 'interrupted';
-    const status = result.error || terminalFailure ? 'failed' : 'succeeded';
+    // Codex reports that through `terminalStatus`, whereas Claude/other engines
+    // emit `error` + `complete(exitCode: 1)` (`endReason: 'engine_failed'`) and
+    // return `undefined`. Input-acceptance engines may still resolve before a
+    // terminal state exists (`unknown`); in that case the start is what this
+    // run can record.
+    const engineFailed = result.terminalStatus === 'failed'
+      || result.endReason === 'engine_failed';
+    const turnInterrupted = result.terminalStatus === 'interrupted'
+      || result.endReason === 'client_abort'
+      || result.endReason === 'superseded';
+    const status = result.error || engineFailed || turnInterrupted ? 'failed' : 'succeeded';
     const detail = result.error
-      ?? (result.terminalStatus === 'failed'
-        ? 'The turn failed.'
-        : result.terminalStatus === 'interrupted'
-          ? 'The turn was interrupted.'
+      ?? (engineFailed
+        ? (engineError || 'The turn failed.')
+        : turnInterrupted
+          ? (engineError || 'The turn was interrupted.')
           : null);
     scheduledJobsDb.finishRunIfRunning(runId, job.id, status, detail);
   } catch (error) {

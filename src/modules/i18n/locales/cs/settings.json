@@ -60,7 +60,8 @@
     "ttsModel": "Model pro převod textu na řeč",
     "voice": "Hlas",
     "format": "Formát zvuku",
-    "note": "Vlastní základní URL volá přímo váš prohlížeč, proto musí povolovat CORS požadavky z prohlížeče. Ponechte pole prázdné, chcete-li použít backend nakonfigurovaný na serveru."
+    "note": "Vlastní základní URL volá přímo váš prohlížeč, proto musí povolovat CORS požadavky z prohlížeče. Ponechte pole prázdné, chcete-li použít backend nakonfigurovaný na serveru.",
+    "asrDownloadAndSwitch": "Stáhnout a přepnout"
   },
   "quickSettings": {
     "title": "Rychlé nastavení",
@@ -404,7 +405,26 @@
       "disconnected": "Odpojeno",
       "checkingAuth": "Ověřování stavu přihlášení...",
       "loggedInAs": "Přihlášeno jako {{email}}",
-      "authenticatedUser": "ověřený uživatel"
+      "authenticatedUser": "ověřený uživatel",
+      "currentPlan": "Aktuální plán",
+      "antigravity": {
+        "stored": {
+          "badge": "Uložené přihlášení",
+          "description": "Místní přihlášení nalezeno; ACP zatím neověřeno."
+        },
+        "verified": {
+          "badge": "ACP ověřeno",
+          "description": "Nedávná relace ACP byla úspěšně otevřena."
+        },
+        "auth_required": {
+          "badge": "Vyžadováno přihlášení",
+          "description": "ACP vyžádalo přihlášení."
+        },
+        "unknown": {
+          "badge": "Neověřeno",
+          "description": "Aktuální stav přihlášení ACP není znám."
+        }
+      }
     },
     "account": {
       "claude": {
@@ -870,5 +890,106 @@
     "teamManagementDescription": "Více uživatelů, přístup podle rolí a sdílené projekty pro váš tým.",
     "licensed": "Šířeno pod licencí AGPL-3.0",
     "proCta": "K dispozici v CloudCLI Pro"
+  },
+  "botConsolidation": {
+    "overridesTitle": "Přepsání podle chování",
+    "overridesDescription": "Volitelně přiřaďte jiný engine nebo model pro konkrétní úlohy na pozadí; nenastavené položky dědí výchozí hodnotu výše.",
+    "overridesCustomizedBadge": "{{count}} upraveno",
+    "overridesAllDefaultBadge": "Vše podle výchozího",
+    "overrideModeFollowDefault": "Podle výchozího",
+    "overrideModeBotDefault": "Podle každého Bota",
+    "overrideModeCustom": "Vyhrazený",
+    "tasks": {
+      "consolidation": {
+        "title": "Průběžná konsolidace",
+        "desc": "Extrahuje epizody a trvalá fakta při nečinnosti nebo rotaci relací"
+      },
+      "dream": {
+        "title": "Konsolidace paměti (Dreaming)",
+        "desc": "Hloubkově slučuje dlouhodobou paměť, dělí tematické poznámky a čistí zastaralá předání"
+      },
+      "agenda_check": {
+        "title": "Autonomní kontroly agendy",
+        "desc": "Pravidelně kontroluje splatné položky agendy v režimu jen pro čtení a v případě potřeby upozorní"
+      },
+      "title_generation": {
+        "title": "Generování názvů relací",
+        "desc": "Automaticky generuje stručné názvy pro nové relace Bota"
+      }
+    }
+  },
+  "scheduledJobsSettings": {
+    "mcpSectionTitle": "Integrace MCP",
+    "noInstalledProviders": "Nebyly zjištěny žádné nainstalované enginy.",
+    "synced": "Synchronizováno"
+  },
+  "imOpsMetrics": {
+    "title": "Provoz IM kanálů",
+    "description": "Místní stav připojení v reálném čase, fronty inbox/outbox a klouzavé metriky latence.",
+    "window1h": "1 h",
+    "window24h": "24 h",
+    "refresh": "Obnovit",
+    "loading": "Načítání metrik IM…",
+    "unavailable": "Metriky IM nejsou dostupné (databáze IM je neaktivní).",
+    "loadError": "Nepodařilo se načíst provozní metriky IM.",
+    "loadErrorDetail": "Nepodařilo se načíst metriky IM: {{error}}",
+    "emptyConnections": "Nejsou nakonfigurována žádná IM připojení.",
+    "backlogAlert": "Vyžaduje pozornost",
+    "inboxQueued": "Fronta / čekající inbox",
+    "needsReconciliation": "Vyžaduje vyrovnání",
+    "outboxUncertain": "Nejistý outbox",
+    "outboxFailedPermanent": "Trvalá chyba outboxu",
+    "queueWaitLatency": "Čekání ve frontě (p50/p95/max)",
+    "turnDurationLatency": "Doba tahu (p50/p95/max)",
+    "coalesceRate": "Míra slučování",
+    "supersededRequeued": "Nahrazeno: zpět / ukončeno",
+    "outboxRates": "Limity outboxu",
+    "retryShort": "opakování",
+    "fairnessSkipped": "Přeskočeno kvůli férovosti",
+    "lastDisconnected": "Naposledy odpojeno: {{time}}",
+    "healthStatus": {
+      "ready": "Připraveno",
+      "disabled_by_env": "Zakázáno prostředím",
+      "disabled_error": "Zakázáno (chyba DB)"
+    }
+  },
+  "botTelemetry": {
+    "title": "Telemetrie funkcí Bota",
+    "description": "Agregované denní počty použití, míry úspěšnosti vyhledávání a metriky degradace.",
+    "localOnlyBadge": "Uloženo pouze v místním SQLite — nikdy se neodesílá",
+    "windowDays": "{{days}} d",
+    "refresh": "Obnovit",
+    "loading": "Načítání místní telemetrie…",
+    "loadError": "Nepodařilo se načíst telemetrii Bota.",
+    "loadErrorDetail": "Nepodařilo se načíst telemetrii: {{error}}",
+    "dreamSection": "Konsolidace Dream",
+    "dreamAdoption": "Povolení Boti",
+    "dreamTriggers": "Automaticky / Ručně",
+    "dreamOutcomes": "OK / Přeskočeno / Chyba",
+    "dreamProposals": "Použito / Vytvořeno",
+    "dismissedShort": "{{count}} zamítnuto",
+    "dreamSafetyBlocked": "Blokováno bezpečností",
+    "agendaSection": "Agenda a autonomní kontroly",
+    "agendaAdoption": "Povolení Boti",
+    "agendaItems": "Vytvořeno / Hotovo / Zrušeno",
+    "agendaCheckRuns": "Spuštění kontrol",
+    "agendaEffectiveRate": "Míra efektivních nálezů",
+    "agendaSilentDeferRate": "Míra tichého odložení",
+    "memorySection": "Paměť a vrácení zpět",
+    "recallWarm": "Úspěšnost teplého vyhledání",
+    "recallAuto": "Úspěšnost automatického vyhledání",
+    "recallTimeout": "Časové limity vyhledání",
+    "memoryWrites": "Zápisy Auto / MCP / Dream",
+    "undoRate": "Míra vrácení konsolidátoru",
+    "retrievalSection": "Vyhledávání",
+    "embeddingStatus": "Embedding",
+    "embeddingDegraded": "Degradováno / Průměr",
+    "externalMemoryStatus": "Externí znalostní báze",
+    "externalMemoryDegraded": "Degradováno / Prům. latence",
+    "manualInvalidates": "Ruční zneplatnění",
+    "enabled": "Povoleno",
+    "disabled": "Zakázáno",
+    "configured": "Nakonfigurováno",
+    "notConfigured": "Nenakonfigurováno"
   }
 }

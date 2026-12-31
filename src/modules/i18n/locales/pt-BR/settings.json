@@ -60,7 +60,8 @@
     "ttsModel": "Modelo de texto-para-fala",
     "voice": "Voz",
     "format": "Formato de áudio",
-    "note": "Uma URL base personalizada é chamada diretamente pelo seu navegador e deve permitir requisições CORS do navegador. Deixe em branco para usar o backend configurado no servidor."
+    "note": "Uma URL base personalizada é chamada diretamente pelo seu navegador e deve permitir requisições CORS do navegador. Deixe em branco para usar o backend configurado no servidor.",
+    "asrDownloadAndSwitch": "Baixar e alternar"
   },
   "quickSettings": {
     "title": "Configurações rápidas",
@@ -431,7 +432,26 @@
       "disconnected": "Desconectado",
       "checkingAuth": "Verificando status de autenticação...",
       "loggedInAs": "Conectado como {{email}}",
-      "authenticatedUser": "usuário autenticado"
+      "authenticatedUser": "usuário autenticado",
+      "currentPlan": "Plano atual",
+      "antigravity": {
+        "stored": {
+          "badge": "Login salvo",
+          "description": "Login local encontrado; ACP ainda não verificado."
+        },
+        "verified": {
+          "badge": "ACP verificado",
+          "description": "Uma sessão ACP recente foi aberta com sucesso."
+        },
+        "auth_required": {
+          "badge": "Login necessário",
+          "description": "ACP solicitou login."
+        },
+        "unknown": {
+          "badge": "Não verificado",
+          "description": "O status atual de login ACP é desconhecido."
+        }
+      }
     },
     "account": {
       "claude": {
@@ -907,5 +927,106 @@
     "teamManagementDescription": "Múltiplos usuários, acesso baseado em funções e projetos compartilhados para sua equipe.",
     "licensed": "Licenciado sob AGPL-3.0",
     "proCta": "Disponível com CloudCLI Pro"
+  },
+  "botConsolidation": {
+    "overridesTitle": "Substituições por comportamento",
+    "overridesDescription": "Opcionalmente atribua outro motor ou modelo a tarefas em segundo plano específicas; itens não definidos herdam o padrão acima.",
+    "overridesCustomizedBadge": "{{count}} personalizado(s)",
+    "overridesAllDefaultBadge": "Tudo segue o padrão",
+    "overrideModeFollowDefault": "Seguir padrão",
+    "overrideModeBotDefault": "Seguir cada Bot",
+    "overrideModeCustom": "Dedicado",
+    "tasks": {
+      "consolidation": {
+        "title": "Consolidação incremental",
+        "desc": "Extrai episódios e fatos duráveis quando sessões ficam ociosas ou rotacionam"
+      },
+      "dream": {
+        "title": "Memory Dreaming",
+        "desc": "Funde memória de longo prazo, divide notas de tópico e limpa repasses antigos"
+      },
+      "agenda_check": {
+        "title": "Verificações autônomas",
+        "desc": "Inspeciona periodicamente itens vencidos da agenda em modo somente leitura e alerta quando necessário"
+      },
+      "title_generation": {
+        "title": "Geração de títulos de sessão",
+        "desc": "Gera automaticamente títulos concisos para novas sessões de Bot"
+      }
+    }
+  },
+  "scheduledJobsSettings": {
+    "mcpSectionTitle": "Integração MCP",
+    "noInstalledProviders": "Nenhum motor instalado detectado.",
+    "synced": "Sincronizado"
+  },
+  "imOpsMetrics": {
+    "title": "Operações de canais IM",
+    "description": "Status local de conexão em tempo real, filas inbox/outbox e métricas de latência.",
+    "window1h": "1h",
+    "window24h": "24h",
+    "refresh": "Atualizar",
+    "loading": "Carregando métricas de IM…",
+    "unavailable": "Métricas de IM indisponíveis (banco IM inativo).",
+    "loadError": "Falha ao carregar métricas operacionais de IM.",
+    "loadErrorDetail": "Falha ao carregar métricas de IM: {{error}}",
+    "emptyConnections": "Nenhuma conexão IM configurada.",
+    "backlogAlert": "Atenção necessária",
+    "inboxQueued": "Inbox na fila / aguardando",
+    "needsReconciliation": "Requer reconciliação",
+    "outboxUncertain": "Outbox incerto",
+    "outboxFailedPermanent": "Falha permanente de outbox",
+    "queueWaitLatency": "Espera na fila (p50/p95/máx)",
+    "turnDurationLatency": "Duração do turno (p50/p95/máx)",
+    "coalesceRate": "Taxa de fusão",
+    "supersededRequeued": "Substituídos: reenfileirados / term.",
+    "outboxRates": "Limites de outbox",
+    "retryShort": "tentativa",
+    "fairnessSkipped": "Pulados por justiça",
+    "lastDisconnected": "Última desconexão: {{time}}",
+    "healthStatus": {
+      "ready": "Pronto",
+      "disabled_by_env": "Desativado por env",
+      "disabled_error": "Desativado (erro de BD)"
+    }
+  },
+  "botTelemetry": {
+    "title": "Telemetria de recursos do Bot",
+    "description": "Contagens diárias agregadas, taxas de acerto e métricas de degradação.",
+    "localOnlyBadge": "Armazenado apenas no SQLite local — nunca enviado",
+    "windowDays": "{{days}}d",
+    "refresh": "Atualizar",
+    "loading": "Carregando telemetria local…",
+    "loadError": "Falha ao carregar telemetria do Bot.",
+    "loadErrorDetail": "Falha ao carregar telemetria: {{error}}",
+    "dreamSection": "Consolidação Dream",
+    "dreamAdoption": "Bots habilitados",
+    "dreamTriggers": "Auto / Manual",
+    "dreamOutcomes": "OK / Pulado / Falha",
+    "dreamProposals": "Aplicadas / Criadas",
+    "dismissedShort": "{{count}} descartadas",
+    "dreamSafetyBlocked": "Bloqueado por segurança",
+    "agendaSection": "Agenda e verificações autônomas",
+    "agendaAdoption": "Bots habilitados",
+    "agendaItems": "Criados / Concluídos / Descartados",
+    "agendaCheckRuns": "Execuções de verificação",
+    "agendaEffectiveRate": "Taxa de achados efetivos",
+    "agendaSilentDeferRate": "Taxa de adiamento silencioso",
+    "memorySection": "Memória e desfazer",
+    "recallWarm": "Taxa de acerto de recall quente",
+    "recallAuto": "Taxa de acerto de recall auto",
+    "recallTimeout": "Timeouts de recall",
+    "memoryWrites": "Gravações Auto / MCP / Dream",
+    "undoRate": "Taxa de desfazer do consolidador",
+    "retrievalSection": "Recuperação",
+    "embeddingStatus": "Embedding",
+    "embeddingDegraded": "Degradado / Média",
+    "externalMemoryStatus": "Base de conhecimento externa",
+    "externalMemoryDegraded": "Degradado / Latência média",
+    "manualInvalidates": "Invalidações manuais",
+    "enabled": "Habilitado",
+    "disabled": "Desabilitado",
+    "configured": "Configurado",
+    "notConfigured": "Não configurado"
   }
 }

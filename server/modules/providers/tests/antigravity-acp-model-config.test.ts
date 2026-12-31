@@ -51,3 +51,11 @@ test('a model receipt cannot confirm a target removed from its options', async (
     },
   }, 's', 'b'), /confirm/);
 });
+
+test('passing default model without advertised configOptions is treated the same as undefined', async () => {
+  const config = new AntigravityAcpModelConfig({});
+  const client = { request: async () => assert.fail('must not write') };
+  const result = await config.select(client, 's', 'default', 'default');
+  assert.equal(result.changed, false);
+  await assert.rejects(config.select(client, 's', 'explicit-model'), /did not advertise/);
+});

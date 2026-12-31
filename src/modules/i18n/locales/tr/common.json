@@ -257,7 +257,8 @@
     "serverHint": "CloudCLI’yi çalıştığı sunucuda güncelleyin.",
     "buttons": {
       "close": "Kapat",
-      "later": "Daha Sonra"
+      "later": "Daha Sonra",
+      "reloadNow": "Yenile"
     },
     "ariaLabels": {
       "closeModal": "Kapat",
@@ -266,7 +267,8 @@
       "updateAvailable": "Güncelleme mevcut",
       "closeSidebar": "Kenar çubuğunu kapat",
       "resizeSidebar": "Kenar çubuğunu yeniden boyutlandır"
-    }
+    },
+    "reloadBanner": "Yeni sürüm hazır"
   },
   "commandPalette": {
     "title": "Komut paleti",

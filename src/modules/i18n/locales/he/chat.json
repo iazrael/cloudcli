@@ -76,7 +76,9 @@
     "needsInput": "{{agent}} צריך את התשובה שלך",
     "dismiss": "דחייה",
     "alwaysAllow": "לאפשר תמיד",
-    "alwaysAllowCovers": "\"לאפשר תמיד\" חל על"
+    "alwaysAllowCovers": "\"לאפשר תמיד\" חל על",
+    "collapse": "כווץ",
+    "expand": "הרחב"
   },
   "permissions": {
     "grant": "מתן הרשאה ל-{{tool}}",
@@ -121,7 +123,13 @@
     "transcribing": "מתמלל…",
     "speak": "הקראה",
     "stopSpeaking": "עצירה",
-    "loading": "טוען…"
+    "loading": "טוען…",
+    "errors": {
+      "draft_invalid": "לא ניתן היה לשלוח את הטיוטה עם ההודעה הקולית. התוכן נשמר; בדוק ונסה שוב.",
+      "draft_too_long": "הטיוטה ארוכה מדי לשליחה עם ההודעה הקולית. התוכן נשמר בתיבת הקלט."
+    },
+    "retryPermission": "נסה שוב",
+    "reloadPage": "רענן דף"
   },
   "input": {
     "routeSessionUnresolved": "השיחה הזו עדיין נטענת. המתינו רגע או פתחו אותה מחדש מסרגל הצד ואז שלחו שוב.",
@@ -300,7 +308,8 @@
     "forked": "הפיצול הצליח",
     "forkFailed": "הפיצול נכשל: {{message}}",
     "forkInProgress": "פיצול כבר מתבצע",
-    "answeredBy": "נענה על ידי {{model}}"
+    "answeredBy": "נענה על ידי {{model}}",
+    "fork": "פיצול"
   },
   "quote": {
     "reply": "ציטוט בתשובה",
@@ -343,7 +352,8 @@
     "cancel": "ביטול ההודעה המתוזמנת",
     "dismiss": "סגירת הודעת הכישלון",
     "recall": "שחזר לעריכה",
-    "recallFailed": "לא ניתן היה לשחזר את ההודעה המתוזמנת. נסה שוב."
+    "recallFailed": "לא ניתן היה לשחזר את ההודעה המתוזמנת. נסה שוב.",
+    "createFailed": "לא ניתן לתזמן הודעה זו. נסה שוב."
   },
   "misc": {
     "copyToClipboard": "העתקה ללוח",
@@ -410,5 +420,19 @@
     "customModelsOnlyHint": "מסתיר את המודלים המובנים של {{provider}} מכל בוחרי המודלים, והמודל הראשון שלך הופך לברירת המחדל. המודלים המובנים ממשיכים להופיע עד להוספת מודל.",
     "builtInModelsHidden": "מוסתרים מבוחרי המודלים כל עוד „שימוש רק במודלים שלי” פעיל.",
     "customModelsOnlyFailed": "לא ניתן לשנות את ההגדרה הזו."
+  },
+  "retired": {
+    "historyUnavailable": "לא ניתן לקרוא תמליל Cursor זה. בדוק שקובץ ההיסטוריה המקורי זמין.",
+    "history": "Cursor Agent הוצא משימוש. שיחה זו היא לקריאה בלבד.",
+    "selection": "Cursor Agent הוצא משימוש. בחר מודל אחר כדי להתחיל שיחה חדשה.",
+    "task": "Cursor Agent הוצא משימוש · לא ניתן להריץ"
+  },
+  "managedMcp": {
+    "tools": {
+      "task_ack": {
+        "title": "אשר תוצאות משימה",
+        "description": "עצור התראות ממתינות עבור תוצאות שכבר טופלו."
+      }
+    }
   }
 }

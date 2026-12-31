@@ -17,6 +17,7 @@ import {
 
 import { AntigravityAcpClient } from './antigravity-acp-client.js';
 import { AntigravityAcpModelConfig } from './antigravity-acp-model-config.js';
+import { getAntigravityOauthTokenPath } from './antigravity-data-root.js';
 import { tryResolveEnginePath } from './antigravity-engine-path.js';
 import { buildAntigravitySubprocessEnv } from './antigravity-subprocess-env.js';
 // A failed probe cannot tell us which models are installed. Keep only the engine default.
@@ -33,6 +34,19 @@ async function fetchModelsFromAcp(): Promise<ProviderModelsDefinition | null> {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudcli-agy-models-'));
   let client: AntigravityAcpClient | undefined;
   try {
+    // Stage a read-only copy of any file-backed OAuth token into the isolated probe
+    // directory so headless/Linux or custom CLOUDCLI_ANTIGRAVITY_DATA_DIR setups can
+    // authenticate without writing to the user's live data directory.
+    const probeDataDir = path.join(cwd, 'data');
+    await fs.mkdir(probeDataDir, { recursive: true, mode: 0o700 });
+    await fs.copyFile(
+      getAntigravityOauthTokenPath(),
+      path.join(probeDataDir, 'antigravity-oauth-token'),
+    ).catch((err: NodeJS.ErrnoException) => {
+      if (err?.code !== 'ENOENT') {
+        console.warn('[Antigravity] Could not stage OAuth token for catalog probe:', err?.code ?? err?.message);
+      }
+    });
     client = new AntigravityAcpClient({
       enginePath, cwd, env: buildAntigravitySubprocessEnv(),
       args: ['acp', '--gemini-dir', cwd, '--app-data-dir', 'data', '--cli_dir_name', 'catalog',

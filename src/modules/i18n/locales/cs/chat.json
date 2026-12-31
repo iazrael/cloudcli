@@ -112,7 +112,9 @@
     "needsInput": "{{agent}} potřebuje vaši odpověď",
     "dismiss": "Odmítnout",
     "alwaysAllow": "Vždy povolit",
-    "alwaysAllowCovers": "Vždy povolit se vztahuje na"
+    "alwaysAllowCovers": "Vždy povolit se vztahuje na",
+    "collapse": "Sbalit",
+    "expand": "Rozbalit"
   },
   "permissions": {
     "grant": "Udělit oprávnění pro nástroj {{tool}}",
@@ -157,7 +159,13 @@
     "transcribing": "Přepisování…",
     "speak": "Přečíst nahlas",
     "stopSpeaking": "Zastavit",
-    "loading": "Načítání…"
+    "loading": "Načítání…",
+    "errors": {
+      "draft_invalid": "Koncept v poli nebylo možné odeslat s hlasovou zprávou. Obsah byl zachován; zkontrolujte jej a zkuste to znovu.",
+      "draft_too_long": "Koncept v poli je příliš dlouhý pro odeslání s hlasovou zprávou. Obsah zůstal v poli."
+    },
+    "retryPermission": "Zkusit znovu",
+    "reloadPage": "Obnovit stránku"
   },
   "input": {
     "routeSessionUnresolved": "Tato konverzace se ještě načítá. Chvíli počkejte, nebo ji znovu otevřete v postranním panelu a odešlete znovu.",
@@ -338,7 +346,8 @@
     "forking": "Rozvětvuje se…",
     "forked": "Úspěšně rozvětveno",
     "forkFailed": "Rozvětvění selhalo: {{message}}",
-    "forkInProgress": "Rozvětvování už probíhá"
+    "forkInProgress": "Rozvětvování už probíhá",
+    "fork": "Rozvětvit"
   },
   "quote": {
     "reply": "Citovat v odpovědi",
@@ -381,7 +390,8 @@
     "cancel": "Zrušit naplánovanou zprávu",
     "dismiss": "Zavřít oznámení o chybě",
     "recall": "Vzít zpět k úpravě",
-    "recallFailed": "Naplánovanou zprávu se nepodařilo vzít zpět. Zkuste to prosím znovu."
+    "recallFailed": "Naplánovanou zprávu se nepodařilo vzít zpět. Zkuste to prosím znovu.",
+    "createFailed": "Zprávu se nepodařilo naplánovat. Zkuste to znovu."
   },
   "misc": {
     "copyToClipboard": "Kopírovat do schránky",
@@ -450,5 +460,19 @@
     "customModelsOnlyHint": "Skryje vestavěné modely {{provider}} ve všech výběrech modelu a nastaví váš první model jako výchozí. Vestavěné modely zůstanou v seznamu, dokud nepřidáte model.",
     "builtInModelsHidden": "Skryto ve výběrech modelu, dokud je zapnuto „Používat jen mé modely“.",
     "customModelsOnlyFailed": "Toto nastavení se nepodařilo změnit."
+  },
+  "retired": {
+    "historyUnavailable": "Nepodařilo se načíst záznam Cursor. Zkontrolujte, zda je původní soubor historie dostupný.",
+    "history": "Cursor Agent byl ukončen. Tato konverzace je pouze pro čtení.",
+    "selection": "Cursor Agent byl ukončen. Pro nový chat vyberte jiný model.",
+    "task": "Cursor Agent ukončen · Nelze spustit"
+  },
+  "managedMcp": {
+    "tools": {
+      "task_ack": {
+        "title": "Potvrdit výsledky úlohy",
+        "description": "Zastavit čekající oznámení pro již vyřízené výsledky."
+      }
+    }
   }
 }

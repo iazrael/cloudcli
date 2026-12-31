@@ -224,7 +224,8 @@
     "serverHint": "Обновите CloudCLI на сервере, где он запущен.",
     "buttons": {
       "close": "Закрыть",
-      "later": "Позже"
+      "later": "Позже",
+      "reloadNow": "Обновить"
     },
     "ariaLabels": {
       "closeModal": "Закрыть",
@@ -233,6 +234,7 @@
       "updateAvailable": "Доступно обновление",
       "closeSidebar": "Закрыть боковую панель",
       "resizeSidebar": "Изменить ширину боковой панели"
-    }
+    },
+    "reloadBanner": "Новая версия готова"
   }
 }

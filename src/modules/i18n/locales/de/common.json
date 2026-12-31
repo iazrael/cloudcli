@@ -224,7 +224,8 @@
     "serverHint": "Aktualisiere CloudCLI auf dem Server, auf dem es läuft.",
     "buttons": {
       "close": "Schließen",
-      "later": "Später"
+      "later": "Später",
+      "reloadNow": "Neu laden"
     },
     "ariaLabels": {
       "closeModal": "Schließen",
@@ -233,6 +234,7 @@
       "updateAvailable": "Update verfügbar",
       "closeSidebar": "Seitenleiste schließen",
       "resizeSidebar": "Seitenleistenbreite ändern"
-    }
+    },
+    "reloadBanner": "Neue Version bereit"
   }
 }

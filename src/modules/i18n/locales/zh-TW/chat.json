@@ -470,7 +470,8 @@
     "forked": "已分支到新會話",
     "forkFailed": "分支失敗：{{message}}",
     "forkInProgress": "已有一個分支在進行中",
-    "answeredBy": "由 {{model}} 回答"
+    "answeredBy": "由 {{model}} 回答",
+    "fork": "分支"
   },
   "composer": {
     "editing": {

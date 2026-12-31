@@ -129,7 +129,11 @@ export default function ScheduledJobsSettingsTab({
       await readApiJson(response);
       await Promise.all([
         loadStatus(),
-        onRefreshProviders ? onRefreshProviders().catch(() => {}) : Promise.resolve(),
+        onRefreshProviders
+          ? onRefreshProviders().catch((err) => {
+              console.warn('[ScheduledJobsSettingsTab] Failed to refresh provider status:', err);
+            })
+          : Promise.resolve(),
       ]);
       setJustSynced(true);
       syncFeedbackTimerRef.current = window.setTimeout(() => {
@@ -144,12 +148,13 @@ export default function ScheduledJobsSettingsTab({
   };
 
   const enabled = settings?.enabled === true;
+  const hasLoadedProviderAuth = Boolean(providerAuthStatus && Object.keys(providerAuthStatus).length > 0);
   const visibleProviders = (status?.providers ?? []).filter((registration) => {
-    if (!providerAuthStatus) {
+    if (!hasLoadedProviderAuth || !providerAuthStatus) {
       return true;
     }
     const auth = providerAuthStatus[registration.provider as ActiveLLMProvider];
-    return auth ? auth.installed : true;
+    return auth ? auth.installed : false;
   });
   const hasFailedProvider = visibleProviders.some((registration) => !registration.created);
 

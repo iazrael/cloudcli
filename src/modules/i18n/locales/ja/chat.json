@@ -94,7 +94,9 @@
     "needsInput": "{{agent}} が入力を求めています",
     "dismiss": "却下",
     "alwaysAllow": "常に許可",
-    "alwaysAllowCovers": "「常に許可」の対象"
+    "alwaysAllowCovers": "「常に許可」の対象",
+    "collapse": "折りたたむ",
+    "expand": "展開"
   },
   "mcpElicitation": {
     "asks": "{{server}} から入力のお願いがあります",
@@ -162,7 +164,13 @@
     "transcribing": "文字起こし中…",
     "speak": "読み上げ",
     "stopSpeaking": "停止",
-    "loading": "読み込み中…"
+    "loading": "読み込み中…",
+    "errors": {
+      "draft_invalid": "入力下書きを音声メッセージと一緒に送信できませんでした。内容は保持されています。確認して再試行してください。",
+      "draft_too_long": "入力下書きが長すぎるため音声メッセージと一緒に送信できません。内容は入力欄に残っています。"
+    },
+    "retryPermission": "再試行",
+    "reloadPage": "ページを更新"
   },
   "input": {
     "routeSessionUnresolved": "この会話はまだ読み込み中です。少し待つか、サイドバーから開き直してから送信してください。",
@@ -206,8 +214,7 @@
       "willRead": "{{provider}} が次のツール呼び出しで読み取ります",
       "attachments_one": "{{count}} 個のファイルを添付",
       "attachments_other": "{{count}} 個のファイルを添付"
-    },
-    "routeSessionUnresolved": "この会話はまだ読み込み中です。少し待つか、サイドバーから開き直してから送信してください。"
+    }
   },
   "providerSelection": {
     "title": "AIアシスタントを選択",
@@ -374,7 +381,8 @@
     "forked": "分岐しました",
     "forkFailed": "分岐に失敗しました: {{message}}",
     "forkInProgress": "分岐が既に進行中です",
-    "answeredBy": "{{model}} が回答"
+    "answeredBy": "{{model}} が回答",
+    "fork": "分岐"
   },
   "quote": {
     "reply": "返信で引用",
@@ -407,14 +415,6 @@
       "config": "設定を開く",
       "status": "システムの状態とバージョン情報を表示"
     }
-  },
-  "quote": {
-    "reply": "返信で引用",
-    "replyInNewSession": "新しいセッションで引用",
-    "copy": "コピー",
-    "menuLabel": "選択テキストの操作",
-    "goToSource": "引用元のメッセージへ移動",
-    "untitledSource": "以前のセッション"
   },
   "export": {
     "trigger": "会話をエクスポート",
@@ -450,7 +450,8 @@
     "cancel": "予約を取り消す",
     "dismiss": "失敗の通知を閉じる",
     "recall": "取り消して編集",
-    "recallFailed": "予約メッセージを取り消せませんでした。もう一度お試しください。"
+    "recallFailed": "予約メッセージを取り消せませんでした。もう一度お試しください。",
+    "createFailed": "このメッセージを予約できませんでした。もう一度お試しください。"
   },
   "misc": {
     "copyToClipboard": "クリップボードにコピー",
@@ -525,5 +526,19 @@
     "customModelsOnlyHint": "{{provider}} の組み込みモデルをすべてのモデル選択から非表示にし、最初の自分のモデルをデフォルトにします。モデルを追加するまでは組み込みモデルが表示されます。",
     "builtInModelsHidden": "「自分のモデルのみを使用」がオンの間、モデル選択には表示されません。",
     "customModelsOnlyFailed": "この設定を変更できませんでした。"
+  },
+  "retired": {
+    "historyUnavailable": "この Cursor トランスクリプトを読み取れませんでした。元の履歴ファイルが存在するか確認してください。",
+    "history": "Cursor Agent は廃止されました。この会話は読み取り専用です。",
+    "selection": "Cursor Agent は廃止されました。新しいチャットを開始するには別のモデルを選択してください。",
+    "task": "Cursor Agent 廃止済み · 実行不可"
+  },
+  "managedMcp": {
+    "tools": {
+      "task_ack": {
+        "title": "タスク結果を確認",
+        "description": "処理済み結果に対する保留中の通知を停止します。"
+      }
+    }
   }
 }

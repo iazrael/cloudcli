@@ -254,7 +254,8 @@
     "serverHint": "Aggiorna CloudCLI sul server su cui è in esecuzione.",
     "buttons": {
       "close": "Chiudi",
-      "later": "Più tardi"
+      "later": "Più tardi",
+      "reloadNow": "Ricarica"
     },
     "ariaLabels": {
       "closeModal": "Chiudi",
@@ -263,6 +264,7 @@
       "updateAvailable": "Aggiornamento disponibile",
       "closeSidebar": "Chiudi barra laterale",
       "resizeSidebar": "Ridimensiona barra laterale"
-    }
+    },
+    "reloadBanner": "Nuova versione pronta"
   }
 }

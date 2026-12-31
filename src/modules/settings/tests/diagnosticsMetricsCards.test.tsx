@@ -280,4 +280,48 @@ describe('DiagnosticsSettingsTab metrics cards', () => {
 
     expect(await screen.findByText('custom_unknown_state')).toBeTruthy();
   });
+
+  it('ignores stale Bot telemetry responses when switching 30d/7d windows rapidly', async () => {
+    vi.spyOn(api.imChannels, 'health').mockResolvedValue(jsonResponse(makeImHealth(true)));
+    let resolveSlow30!: (res: Response) => void;
+    const base = makeBotMetrics();
+    vi.spyOn(api.bots, 'getMetrics').mockImplementation(async (params) => {
+      if (params?.days === 30) {
+        return new Promise<Response>((resolve) => { resolveSlow30 = resolve; });
+      }
+      return jsonResponse({
+        success: true,
+        data: {
+          metrics: makeBotMetrics({
+            windowDays: 7,
+            retrieval: {
+              ...base.retrieval,
+              embedding: { ...base.retrieval.embedding, model: 'fast-7d-model' },
+            },
+          }),
+        },
+      });
+    });
+
+    render(<DiagnosticsSettingsTab />);
+    fireEvent.click(screen.getAllByRole('button', { name: /botTelemetry\.windowDays/i })[0]!);
+    expect(await screen.findByText('fast-7d-model')).toBeTruthy();
+
+    resolveSlow30(jsonResponse({
+      success: true,
+      data: {
+        metrics: makeBotMetrics({
+          windowDays: 30,
+          retrieval: {
+            ...base.retrieval,
+            embedding: { ...base.retrieval.embedding, model: 'stale-30d-model' },
+          },
+        }),
+      },
+    }));
+    await waitFor(() => {
+      expect(screen.queryByText('stale-30d-model')).toBeNull();
+    });
+    expect(screen.getByText('fast-7d-model')).toBeTruthy();
+  });
 });

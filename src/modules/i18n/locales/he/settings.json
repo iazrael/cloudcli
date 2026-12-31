@@ -60,7 +60,8 @@
     "ttsModel": "מודל טקסט לדיבור",
     "voice": "קול",
     "format": "פורמט אודיו",
-    "note": "כתובת בסיס מותאמת אישית נקראת ישירות מהדפדפן וחייבת לאפשר בקשות CORS מהדפדפן. אפשר להשאיר ריק כדי להשתמש בשרת שהוגדר בצד השרת."
+    "note": "כתובת בסיס מותאמת אישית נקראת ישירות מהדפדפן וחייבת לאפשר בקשות CORS מהדפדפן. אפשר להשאיר ריק כדי להשתמש בשרת שהוגדר בצד השרת.",
+    "asrDownloadAndSwitch": "הורד והחלף"
   },
   "quickSettings": {
     "title": "הגדרות מהירות",
@@ -432,7 +433,26 @@
       "disconnected": "מנותק",
       "checkingAuth": "בודק את סטטוס האימות…",
       "loggedInAs": "מחובר בתור {{email}}",
-      "authenticatedUser": "משתמש מאומת"
+      "authenticatedUser": "משתמש מאומת",
+      "currentPlan": "תוכנית נוכחית",
+      "antigravity": {
+        "stored": {
+          "badge": "התחברות שמורה",
+          "description": "נמצאה התחברות מקומית; ACP טרם אומת."
+        },
+        "verified": {
+          "badge": "ACP מאומת",
+          "description": "שיחת ACP אחרונה נפתחה בהצלחה."
+        },
+        "auth_required": {
+          "badge": "נדרשת התחברות",
+          "description": "ACP ביקש התחברות."
+        },
+        "unknown": {
+          "badge": "לא מאומת",
+          "description": "מצב ההתחברות הנוכחי של ACP אינו ידוע."
+        }
+      }
     },
     "account": {
       "claude": {
@@ -887,5 +907,106 @@
     "teamManagementDescription": "משתמשים מרובים, גישה מבוססת תפקידים ופרויקטים משותפים לצוות.",
     "licensed": "ברישיון AGPL-3.0",
     "proCta": "זמין ב-CloudCLI Pro"
+  },
+  "botConsolidation": {
+    "overridesTitle": "עקיפות לפי פעולה",
+    "overridesDescription": "הקצה אופציונלית מנוע או מודל אחר לפעולות רקע מסוימות; פריטים שלא הוגדרו יורשים את ברירת המחדל למעלה.",
+    "overridesCustomizedBadge": "{{count}} מותאמים",
+    "overridesAllDefaultBadge": "הכל לפי ברירת מחדל",
+    "overrideModeFollowDefault": "עקוב אחר ברירת המחדל",
+    "overrideModeBotDefault": "עקוב אחר כל Bot",
+    "overrideModeCustom": "ייעודי",
+    "tasks": {
+      "consolidation": {
+        "title": "איחוד הדרגתי",
+        "desc": "מזקק פרקים ועובדות מתמשכות כשהשיחות לא פעילות או מתחלפות"
+      },
+      "dream": {
+        "title": "איחוד זיכרון (Dreaming)",
+        "desc": "ממזג זיכרון ארוך טווח, מפצל הערות נושא ומנקה העברות ישנות"
+      },
+      "agenda_check": {
+        "title": "בדיקות אוטונומיות",
+        "desc": "בודק תקופתית פריטי סדר יום בקריאה בלבד ומתריע בעת הצורך"
+      },
+      "title_generation": {
+        "title": "יצירת כותרות שיחה",
+        "desc": "יוצר אוטומטית כותרות תמציתיות לשיחות Bot חדשות"
+      }
+    }
+  },
+  "scheduledJobsSettings": {
+    "mcpSectionTitle": "אינטגרציית MCP",
+    "noInstalledProviders": "לא זוהו מנועים מותקנים.",
+    "synced": "סונכרן"
+  },
+  "imOpsMetrics": {
+    "title": "תפעול ערוצי IM",
+    "description": "מצב חיבור מקומי בזמן אמת, תורי inbox/outbox ומדדי השהיה.",
+    "window1h": "שעה",
+    "window24h": "24 ש׳",
+    "refresh": "רענן",
+    "loading": "טוען מדדי IM…",
+    "unavailable": "מדדי IM לא זמינים (מסד IM לא פעיל).",
+    "loadError": "טעינת מדדי IM נכשלה.",
+    "loadErrorDetail": "טעינת מדדי IM נכשלה: {{error}}",
+    "emptyConnections": "לא הוגדרו חיבורי IM.",
+    "backlogAlert": "דורש תשומת לב",
+    "inboxQueued": "תיבת נכנסות בתור / ממתין",
+    "needsReconciliation": "דורש התאמה",
+    "outboxUncertain": "תיבת יוצאות לא ודאית",
+    "outboxFailedPermanent": "כשל קבוע ביוצאות",
+    "queueWaitLatency": "המתנה בתור (p50/p95/max)",
+    "turnDurationLatency": "משך תור (p50/p95/max)",
+    "coalesceRate": "שיעור מיזוג",
+    "supersededRequeued": "הוחלפו: חזרו לתור / הסתיימו",
+    "outboxRates": "מגבלות יוצאות",
+    "retryShort": "ניסיון חוזר",
+    "fairnessSkipped": "דולגו מטעמי הוגנות",
+    "lastDisconnected": "ניתוק אחרון: {{time}}",
+    "healthStatus": {
+      "ready": "מוכן",
+      "disabled_by_env": "מושבת ע״י סביבה",
+      "disabled_error": "מושבת (שגיאת DB)"
+    }
+  },
+  "botTelemetry": {
+    "title": "טלמטריית תכונות Bot",
+    "description": "ספירות שימוש יומיות מצטברות, שיעורי פגיעה באחזור ומדדי ירידה.",
+    "localOnlyBadge": "נשמר ב-SQLite מקומי בלבד — לא מועלה לעולם",
+    "windowDays": "{{days}} ימים",
+    "refresh": "רענן",
+    "loading": "טוען טלמטריה מקומית…",
+    "loadError": "טעינת טלמטריית Bot נכשלה.",
+    "loadErrorDetail": "טעינת טלמטריה נכשלה: {{error}}",
+    "dreamSection": "איחוד Dream",
+    "dreamAdoption": "Bots מופעלים",
+    "dreamTriggers": "אוטומטי / ידני",
+    "dreamOutcomes": "תקין / דולג / נכשל",
+    "dreamProposals": "הוחלו / נוצרו",
+    "dismissedShort": "{{count}} נדחו",
+    "dreamSafetyBlocked": "נחסם מטעמי בטיחות",
+    "agendaSection": "סדר יום ובדיקות אוטונומיות",
+    "agendaAdoption": "Bots מופעלים",
+    "agendaItems": "נוצרו / הושלמו / בוטלו",
+    "agendaCheckRuns": "הרצות בדיקה",
+    "agendaEffectiveRate": "שיעור ממצאים אפקטיביים",
+    "agendaSilentDeferRate": "שיעור דחייה שקטה",
+    "memorySection": "זיכרון וביטול",
+    "recallWarm": "שיעור פגיעה באחזור חם",
+    "recallAuto": "שיעור פגיעה באחזור אוטומטי",
+    "recallTimeout": "פסקי זמן באחזור",
+    "memoryWrites": "כתיבות Auto / MCP / Dream",
+    "undoRate": "שיעור ביטול מאחד",
+    "retrievalSection": "אחזור",
+    "embeddingStatus": "Embedding",
+    "embeddingDegraded": "מופחת / ממוצע",
+    "externalMemoryStatus": "מאגר ידע חיצוני",
+    "externalMemoryDegraded": "מופחת / השהיה ממוצעת",
+    "manualInvalidates": "פסילות ידניות",
+    "enabled": "מופעל",
+    "disabled": "מושבת",
+    "configured": "מוגדר",
+    "notConfigured": "לא מוגדר"
   }
 }

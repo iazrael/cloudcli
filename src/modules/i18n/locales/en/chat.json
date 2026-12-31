@@ -534,7 +534,8 @@
     "forked": "Forked to a new session",
     "forkFailed": "Fork failed: {{message}}",
     "forkInProgress": "A fork is already in progress",
-    "answeredBy": "Answered by {{model}}"
+    "answeredBy": "Answered by {{model}}",
+    "fork": "Fork"
   },
   "quote": {
     "reply": "Quote in reply",

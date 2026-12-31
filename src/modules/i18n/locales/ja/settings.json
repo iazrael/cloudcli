@@ -447,7 +447,26 @@
       "disconnected": "切断",
       "checkingAuth": "認証状態を確認しています...",
       "loggedInAs": "{{email}}でログイン中",
-      "authenticatedUser": "認証済みユーザー"
+      "authenticatedUser": "認証済みユーザー",
+      "currentPlan": "現在のプラン",
+      "antigravity": {
+        "stored": {
+          "badge": "ログイン保存済み",
+          "description": "ローカルログインを検出しましたが、ACP は未検証です。"
+        },
+        "verified": {
+          "badge": "ACP 検証済み",
+          "description": "最近の ACP セッションが正常に開かれました。"
+        },
+        "auth_required": {
+          "badge": "ログインが必要",
+          "description": "ACP がサインインを要求しました。"
+        },
+        "unknown": {
+          "badge": "未検証",
+          "description": "現在の ACP ログイン状態は不明です。"
+        }
+      }
     },
     "account": {
       "claude": {
@@ -774,7 +793,8 @@
     "ttsModel": "音声合成モデル",
     "voice": "音声",
     "format": "音声フォーマット",
-    "note": "カスタムのベース URL はブラウザから直接呼び出されるため、ブラウザの CORS リクエストを許可する必要があります。空欄にすると、サーバーで設定されたバックエンドを使います。"
+    "note": "カスタムのベース URL はブラウザから直接呼び出されるため、ブラウザの CORS リクエストを許可する必要があります。空欄にすると、サーバーで設定されたバックエンドを使います。",
+    "asrDownloadAndSwitch": "ダウンロードして切替"
   },
   "keepAwake": {
     "title": "エージェントの作業中は CloudCLI のコンピューターをスリープさせない",
@@ -973,5 +993,106 @@
     "teamManagementDescription": "複数のユーザー、ロールベースのアクセス、チームで共有するプロジェクトを利用できます。",
     "licensed": "AGPL-3.0 ライセンスで提供",
     "proCta": "CloudCLI Pro で利用できます"
+  },
+  "botConsolidation": {
+    "overridesTitle": "動作別の上書き設定",
+    "overridesDescription": "特定のバックグラウンド処理に別のエンジンやモデルを割り当てられます。未設定項目は上のデフォルトを継承します。",
+    "overridesCustomizedBadge": "{{count}} 件カスタム",
+    "overridesAllDefaultBadge": "すべてデフォルトに従う",
+    "overrideModeFollowDefault": "デフォルトに従う",
+    "overrideModeBotDefault": "各 Bot に従う",
+    "overrideModeCustom": "専用指定",
+    "tasks": {
+      "consolidation": {
+        "title": "増分整理",
+        "desc": "セッションのアイドル時やローテーション時にエピソードと永続事実を抽出"
+      },
+      "dream": {
+        "title": "メモリ Dreaming",
+        "desc": "長期記憶を深く統合し、トピックノートを分割して古い引き継ぎを整理"
+      },
+      "agenda_check": {
+        "title": "自律ワークベンチ点検",
+        "desc": "期限到来のアジェンダを読み取り専用で定期確認し必要時に通知"
+      },
+      "title_generation": {
+        "title": "セッションタイトル生成",
+        "desc": "新しい Bot セッションの簡潔なタイトルを自動生成"
+      }
+    }
+  },
+  "scheduledJobsSettings": {
+    "mcpSectionTitle": "MCP 連携",
+    "noInstalledProviders": "インストール済みのエンジンが検出されませんでした。",
+    "synced": "同期済み"
+  },
+  "imOpsMetrics": {
+    "title": "IM チャネル運用",
+    "description": "ローカルのリアルタイム接続状態、送受信キュー滞留、レイテンシ指標。",
+    "window1h": "1時間",
+    "window24h": "24時間",
+    "refresh": "更新",
+    "loading": "IM メトリクスを読み込み中…",
+    "unavailable": "IM メトリクスは利用できません（IM データベース非アクティブ）。",
+    "loadError": "IM 運用メトリクスの読み込みに失敗しました。",
+    "loadErrorDetail": "IM メトリクスの読み込みに失敗しました: {{error}}",
+    "emptyConnections": "IM 接続は設定されていません。",
+    "backlogAlert": "要注意",
+    "inboxQueued": "受信キュー / 待機中",
+    "needsReconciliation": "要照合",
+    "outboxUncertain": "送信状態不明",
+    "outboxFailedPermanent": "送信恒久失敗",
+    "queueWaitLatency": "キュー待機 (p50/p95/最大)",
+    "turnDurationLatency": "ターン所要時間 (p50/p95/最大)",
+    "coalesceRate": "統合率",
+    "supersededRequeued": "置換: 再キュー / 終了",
+    "outboxRates": "送信制限",
+    "retryShort": "再試行",
+    "fairnessSkipped": "公平性スキップ",
+    "lastDisconnected": "最終切断: {{time}}",
+    "healthStatus": {
+      "ready": "準備完了",
+      "disabled_by_env": "環境変数により無効",
+      "disabled_error": "無効（DB エラー）"
+    }
+  },
+  "botTelemetry": {
+    "title": "Bot 機能テレメトリ",
+    "description": "日次の利用集計、リコールヒット率、検索劣化メトリクス。",
+    "localOnlyBadge": "ローカル SQLite のみに保存 — 外部送信なし",
+    "windowDays": "{{days}}日",
+    "refresh": "更新",
+    "loading": "ローカルテレメトリを読み込み中…",
+    "loadError": "Bot テレメトリの読み込みに失敗しました。",
+    "loadErrorDetail": "テレメトリの読み込みに失敗しました: {{error}}",
+    "dreamSection": "Dream 整理",
+    "dreamAdoption": "有効な Bot",
+    "dreamTriggers": "自動 / 手動",
+    "dreamOutcomes": "成功 / スキップ / 失敗",
+    "dreamProposals": "適用 / 作成",
+    "dismissedShort": "{{count}} 件却下",
+    "dreamSafetyBlocked": "安全ブロック",
+    "agendaSection": "アジェンダと自律点検",
+    "agendaAdoption": "有効な Bot",
+    "agendaItems": "作成 / 完了 / 破棄",
+    "agendaCheckRuns": "点検回数",
+    "agendaEffectiveRate": "有効検出率",
+    "agendaSilentDeferRate": "サイレント延期率",
+    "memorySection": "記憶と取り消し",
+    "recallWarm": "ウォームリコール率",
+    "recallAuto": "自動リコール率",
+    "recallTimeout": "リコールタイムアウト",
+    "memoryWrites": "自動 / MCP / Dream 書き込み",
+    "undoRate": "整理取り消し率",
+    "retrievalSection": "検索",
+    "embeddingStatus": "Embedding",
+    "embeddingDegraded": "劣化 / 平均",
+    "externalMemoryStatus": "外部ナレッジベース",
+    "externalMemoryDegraded": "劣化 / 平均遅延",
+    "manualInvalidates": "手動無効化",
+    "enabled": "有効",
+    "disabled": "無効",
+    "configured": "設定済み",
+    "notConfigured": "未設定"
   }
 }

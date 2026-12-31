@@ -304,7 +304,8 @@
     "serverHint": "יש לעדכן את CloudCLI בשרת שבו הוא פועל.",
     "buttons": {
       "close": "סגירה",
-      "later": "אחר כך"
+      "later": "אחר כך",
+      "reloadNow": "טען מחדש"
     },
     "ariaLabels": {
       "closeModal": "סגירה",
@@ -313,7 +314,8 @@
       "updateAvailable": "יש עדכון זמין",
       "closeSidebar": "סגירת סרגל הצד",
       "resizeSidebar": "שינוי גודל סרגל הצד"
-    }
+    },
+    "reloadBanner": "גרסה חדשה מוכנה"
   },
   "commandPalette": {
     "title": "לוח הפקודות",

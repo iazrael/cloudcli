@@ -501,6 +501,9 @@ export function useGitPanelController({
     } catch (error) {
       if (request.signal.aborted) return;
       console.error('Error fetching commits:', error);
+      if (offset === 0) {
+        setNextOffset(null);
+      }
       setCommitLoadFailed(true);
     } finally {
       if (commitRequest.current === request) {
@@ -729,6 +732,7 @@ export function useGitPanelController({
     return () => {
       commitRequest.current?.abort();
       commitRequest.current = null;
+      setIsLoadingCommits(false);
     };
   }, [activeView, fetchRecentCommits, selectedProject]);
 

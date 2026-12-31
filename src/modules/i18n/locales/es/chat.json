@@ -103,7 +103,9 @@
     "needsInput": "{{agent}} necesita tu respuesta",
     "dismiss": "Descartar",
     "alwaysAllow": "Permitir siempre",
-    "alwaysAllowCovers": "«Permitir siempre» cubre"
+    "alwaysAllowCovers": "«Permitir siempre» cubre",
+    "collapse": "Contraer",
+    "expand": "Expandir"
   },
   "permissions": {
     "grant": "Conceder permiso para {{tool}}",
@@ -148,7 +150,13 @@
     "transcribing": "Transcribiendo…",
     "speak": "Leer en voz alta",
     "stopSpeaking": "Detener",
-    "loading": "Cargando…"
+    "loading": "Cargando…",
+    "errors": {
+      "draft_invalid": "No se pudo enviar el borrador junto con tu mensaje de voz. Se conservó el contenido; revísalo e inténtalo de nuevo.",
+      "draft_too_long": "El borrador es demasiado largo para enviarlo con tu mensaje de voz. El contenido se mantuvo en el cuadro de entrada."
+    },
+    "retryPermission": "Reintentar",
+    "reloadPage": "Actualizar página"
   },
   "input": {
     "routeSessionUnresolved": "Esta conversación todavía se está cargando. Espera un momento o vuelve a abrirla desde la barra lateral y envía de nuevo.",
@@ -335,7 +343,8 @@
     "forked": "Bifurcado correctamente",
     "forkFailed": "Error al bifurcar: {{message}}",
     "forkInProgress": "Ya hay una bifurcación en curso",
-    "answeredBy": "Respondido por {{model}}"
+    "answeredBy": "Respondido por {{model}}",
+    "fork": "Bifurcar"
   },
   "quote": {
     "reply": "Citar en la respuesta",
@@ -378,7 +387,8 @@
     "cancel": "Cancelar mensaje programado",
     "dismiss": "Descartar el aviso de fallo",
     "recall": "Recuperar para editar",
-    "recallFailed": "No se pudo recuperar el mensaje programado. Inténtalo de nuevo."
+    "recallFailed": "No se pudo recuperar el mensaje programado. Inténtalo de nuevo.",
+    "createFailed": "No se pudo programar este mensaje. Inténtalo de nuevo."
   },
   "misc": {
     "copyToClipboard": "Copiar al portapapeles",
@@ -448,5 +458,19 @@
     "customModelsOnlyHint": "Oculta los modelos integrados de {{provider}} en todos los selectores de modelos y convierte tu primer modelo en el predeterminado. Los integrados siguen visibles hasta que añadas un modelo.",
     "builtInModelsHidden": "Ocultos en los selectores de modelos mientras «Usar solo mis modelos» esté activado.",
     "customModelsOnlyFailed": "No se pudo cambiar este ajuste."
+  },
+  "retired": {
+    "historyUnavailable": "No se pudo leer esta transcripción de Cursor. Comprueba que su archivo de historial original esté disponible.",
+    "history": "Cursor Agent ha sido retirado. Esta conversación es de solo lectura.",
+    "selection": "Cursor Agent ha sido retirado. Elige otro modelo para iniciar un nuevo chat.",
+    "task": "Cursor Agent retirado · No se puede ejecutar"
+  },
+  "managedMcp": {
+    "tools": {
+      "task_ack": {
+        "title": "Confirmar resultados de tarea",
+        "description": "Detener notificaciones pendientes de resultados ya atendidos."
+      }
+    }
   }
 }

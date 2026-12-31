@@ -86,7 +86,9 @@
     "needsInput": "{{agent}} membutuhkan masukan Anda",
     "dismiss": "Tolak",
     "alwaysAllow": "Selalu izinkan",
-    "alwaysAllowCovers": "\"Selalu izinkan\" mencakup"
+    "alwaysAllowCovers": "\"Selalu izinkan\" mencakup",
+    "collapse": "Ciutkan",
+    "expand": "Perluas"
   },
   "permissions": {
     "grant": "Berikan izin untuk {{tool}}",
@@ -131,7 +133,13 @@
     "transcribing": "Mentranskripsikan…",
     "speak": "Bacakan",
     "stopSpeaking": "Hentikan",
-    "loading": "Memuat…"
+    "loading": "Memuat…",
+    "errors": {
+      "draft_invalid": "Draf input tidak dapat dikirim bersama pesan suara Anda. Isinya tetap disimpan; silakan periksa dan coba lagi.",
+      "draft_too_long": "Draf input terlalu panjang untuk dikirim bersama pesan suara Anda. Isinya tetap ada di kotak input."
+    },
+    "retryPermission": "Coba lagi",
+    "reloadPage": "Muat ulang halaman"
   },
   "input": {
     "routeSessionUnresolved": "Percakapan ini masih dimuat. Tunggu sebentar atau buka lagi dari bilah samping, lalu kirim ulang.",
@@ -298,7 +306,8 @@
     "forked": "Berhasil mem-fork",
     "forkFailed": "Gagal mem-fork: {{message}}",
     "forkInProgress": "Fork sedang berlangsung",
-    "answeredBy": "Dijawab oleh {{model}}"
+    "answeredBy": "Dijawab oleh {{model}}",
+    "fork": "Fork"
   },
   "quote": {
     "reply": "Kutip dalam balasan",
@@ -341,7 +350,8 @@
     "cancel": "Batalkan pesan terjadwal",
     "dismiss": "Tutup pemberitahuan kegagalan",
     "recall": "Tarik untuk diedit",
-    "recallFailed": "Tidak dapat menarik kembali pesan terjadwal. Coba lagi."
+    "recallFailed": "Tidak dapat menarik kembali pesan terjadwal. Coba lagi.",
+    "createFailed": "Tidak dapat menjadwalkan pesan ini. Silakan coba lagi."
   },
   "misc": {
     "copyToClipboard": "Salin ke clipboard",
@@ -407,5 +417,19 @@
     "customModelsOnlyHint": "Sembunyikan model bawaan {{provider}} dari semua pemilih model dan jadikan model pertama Anda sebagai default. Model bawaan tetap ditampilkan sampai Anda menambahkan model.",
     "builtInModelsHidden": "Disembunyikan dari pemilih model selama “Gunakan hanya model saya” aktif.",
     "customModelsOnlyFailed": "Pengaturan ini tidak dapat diubah."
+  },
+  "retired": {
+    "historyUnavailable": "Tidak dapat membaca transkrip Cursor ini. Periksa apakah file riwayat aslinya tersedia.",
+    "history": "Cursor Agent telah dipensiunkan. Percakapan ini hanya-baca.",
+    "selection": "Cursor Agent telah dipensiunkan. Pilih model lain untuk memulai chat baru.",
+    "task": "Cursor Agent dipensiunkan · Tidak dapat dijalankan"
+  },
+  "managedMcp": {
+    "tools": {
+      "task_ack": {
+        "title": "Konfirmasi Hasil Tugas",
+        "description": "Hentikan notifikasi tertunda untuk hasil yang sudah ditangani."
+      }
+    }
   }
 }

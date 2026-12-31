@@ -84,7 +84,9 @@
     "needsInput": "{{agent}} braucht Ihre Eingabe",
     "dismiss": "Ablehnen",
     "alwaysAllow": "Immer erlauben",
-    "alwaysAllowCovers": "„Immer erlauben“ gilt für"
+    "alwaysAllowCovers": "„Immer erlauben“ gilt für",
+    "collapse": "Einklappen",
+    "expand": "Ausklappen"
   },
   "permissions": {
     "grant": "Berechtigung für {{tool}} erteilen",
@@ -273,7 +275,8 @@
     "forked": "Erfolgreich verzweigt",
     "forkFailed": "Verzweigung fehlgeschlagen: {{message}}",
     "forkInProgress": "Es läuft bereits eine Verzweigung",
-    "answeredBy": "Beantwortet von {{model}}"
+    "answeredBy": "Beantwortet von {{model}}",
+    "fork": "Verzweigen"
   },
   "composer": {
     "permissionHeading": "Wie sollen Aktionen von {{provider}} genehmigt werden?",
@@ -327,7 +330,8 @@
     "cancel": "Geplante Nachricht abbrechen",
     "dismiss": "Fehlerhinweis ausblenden",
     "recall": "Zum Bearbeiten zurückholen",
-    "recallFailed": "Die geplante Nachricht konnte nicht zurückgeholt werden. Bitte erneut versuchen."
+    "recallFailed": "Die geplante Nachricht konnte nicht zurückgeholt werden. Bitte erneut versuchen.",
+    "createFailed": "Nachricht konnte nicht geplant werden. Bitte erneut versuchen."
   },
   "sideQuestion": {
     "label": "Nebenfrage · gehört nicht zur Sitzung",
@@ -373,5 +377,27 @@
     "customModelsOnlyHint": "Blendet die integrierten {{provider}}-Modelle in allen Modellauswahlen aus und macht dein erstes Modell zum Standard. Die integrierten Modelle bleiben sichtbar, bis du ein Modell hinzufügst.",
     "builtInModelsHidden": "In den Modellauswahlen ausgeblendet, solange „Nur meine Modelle verwenden“ aktiv ist.",
     "customModelsOnlyFailed": "Diese Einstellung konnte nicht geändert werden."
+  },
+  "retired": {
+    "historyUnavailable": "Dieses Cursor-Transkript konnte nicht gelesen werden. Prüfen Sie, ob die ursprüngliche Verlaufsdatei verfügbar ist.",
+    "history": "Cursor Agent wurde eingestellt. Diese Unterhaltung ist schreibgeschützt.",
+    "selection": "Cursor Agent wurde eingestellt. Wählen Sie ein anderes Modell für einen neuen Chat.",
+    "task": "Cursor Agent eingestellt · Nicht ausführbar"
+  },
+  "voice": {
+    "errors": {
+      "draft_invalid": "Der Eingabeentwurf konnte nicht mit Ihrer Sprachnachricht gesendet werden. Der Inhalt wurde behalten; bitte prüfen und erneut versuchen.",
+      "draft_too_long": "Der Eingabeentwurf ist zu lang für Ihre Sprachnachricht. Der Inhalt blieb im Eingabefeld."
+    },
+    "retryPermission": "Erneut versuchen",
+    "reloadPage": "Seite aktualisieren"
+  },
+  "managedMcp": {
+    "tools": {
+      "task_ack": {
+        "title": "Aufgabenergebnisse bestätigen",
+        "description": "Ausstehende Benachrichtigungen für bereits bearbeitete Ergebnisse stoppen."
+      }
+    }
   }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -39,7 +39,18 @@ export default function BotUsageTelemetryCard() {
   // Holds error copy if fetching local Bot metrics fails.
   const [error, setError] = useState<string | null>(null);
 
+  const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const load = useCallback(async (selectedDays: BotMetricsWindowDays) => {
+    const seq = ++requestSeqRef.current;
     setIsLoading(true);
     setError(null);
     try {
@@ -48,11 +59,19 @@ export default function BotUsageTelemetryCard() {
         response,
         t('botTelemetry.loadError'),
       );
+      if (!mountedRef.current || seq !== requestSeqRef.current) {
+        return;
+      }
       setMetrics(data.metrics);
     } catch (err) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) {
+        return;
+      }
       setError(err instanceof Error ? err.message : t('botTelemetry.loadError'));
     } finally {
-      setIsLoading(false);
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [t]);
 

@@ -309,7 +309,8 @@
     "serverHint": "Aktualizujte CloudCLI na serveru, kde běží.",
     "buttons": {
       "close": "Zavřít",
-      "later": "Později"
+      "later": "Později",
+      "reloadNow": "Obnovit"
     },
     "ariaLabels": {
       "closeModal": "Zavřít",
@@ -318,7 +319,8 @@
       "updateAvailable": "Je dostupná aktualizace",
       "closeSidebar": "Zavřít postranní panel",
       "resizeSidebar": "Změnit šířku postranního panelu"
-    }
+    },
+    "reloadBanner": "Nová verze je připravena"
   },
   "commandPalette": {
     "title": "Paleta příkazů",

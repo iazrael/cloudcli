@@ -3,7 +3,10 @@ export const ACCOUNT_DETAILS_TTL_MS = 24 * 60 * 60_000;
 
 type Details = { email?: string; plan?: string; expiresAt?: number };
 
-/** One slot per provider instance. Never caches credentials, login decisions or failed lookups. */
+/**
+ * One slot per provider instance. Never caches credentials, login decisions or failed lookups.
+ * Consumers: `codex-auth.provider.ts`, `antigravity-auth.provider.ts`, and provider auth tests.
+ */
 export class AccountDetailsCache {
   private entry?: { scope: string; result: Promise<Details>; expiresAt?: number };
 

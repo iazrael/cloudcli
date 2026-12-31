@@ -79,7 +79,9 @@
     "needsInput": "{{agent}}에서 입력이 필요합니다",
     "dismiss": "거절",
     "alwaysAllow": "항상 허용",
-    "alwaysAllowCovers": "'항상 허용' 적용 대상"
+    "alwaysAllowCovers": "'항상 허용' 적용 대상",
+    "collapse": "접기",
+    "expand": "펼치기"
   },
   "permissions": {
     "grant": "{{tool}}에 대한 권한 부여",
@@ -124,7 +126,13 @@
     "transcribing": "받아쓰는 중…",
     "speak": "소리 내어 읽기",
     "stopSpeaking": "중지",
-    "loading": "로딩 중…"
+    "loading": "로딩 중…",
+    "errors": {
+      "draft_invalid": "입력 초안을 음성 메시지와 함께 보낼 수 없었습니다. 내용은 유지되었으니 확인 후 다시 시도하세요.",
+      "draft_too_long": "입력 초안이 너무 길어 음성 메시지와 함께 보낼 수 없습니다. 내용은 입력창에 유지되었습니다."
+    },
+    "retryPermission": "다시 시도",
+    "reloadPage": "페이지 새로고침"
   },
   "input": {
     "routeSessionUnresolved": "이 대화는 아직 불러오는 중입니다. 잠시 기다리거나 사이드바에서 다시 연 뒤 전송하세요.",
@@ -305,7 +313,8 @@
     "forked": "분기했습니다",
     "forkFailed": "분기 실패: {{message}}",
     "forkInProgress": "이미 분기가 진행 중입니다",
-    "answeredBy": "{{model}}이(가) 응답함"
+    "answeredBy": "{{model}}이(가) 응답함",
+    "fork": "분기"
   },
   "composer": {
     "permissionHeading": "{{provider}} 작업을 어떻게 승인할까요?",
@@ -373,7 +382,8 @@
     "cancel": "예약 취소",
     "dismiss": "실패 알림 닫기",
     "recall": "가져와서 편집",
-    "recallFailed": "예약 메시지를 가져오지 못했습니다. 다시 시도해 주세요."
+    "recallFailed": "예약 메시지를 가져오지 못했습니다. 다시 시도해 주세요.",
+    "createFailed": "이 메시지를 예약할 수 없습니다. 다시 시도하세요."
   },
   "modelLibrary": {
     "effortLevels": "추론 수준",
@@ -510,5 +520,19 @@
     "tokensLabel_other": "토큰",
     "escClosesModal": "Esc 키를 누르면 창이 닫힙니다.",
     "close": "닫기"
+  },
+  "retired": {
+    "historyUnavailable": "이 Cursor 기록을 읽을 수 없습니다. 원본 기록 파일이 있는지 확인하세요.",
+    "history": "Cursor Agent는 지원 종료되었습니다. 이 대화는 읽기 전용입니다.",
+    "selection": "Cursor Agent는 지원 종료되었습니다. 새 채팅을 시작하려면 다른 모델을 선택하세요.",
+    "task": "Cursor Agent 지원 종료 · 실행 불가"
+  },
+  "managedMcp": {
+    "tools": {
+      "task_ack": {
+        "title": "작업 결과 확인",
+        "description": "이미 처리된 결과에 대한 대기 알림을 중지합니다."
+      }
+    }
   }
 }

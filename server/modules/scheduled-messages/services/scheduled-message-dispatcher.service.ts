@@ -268,7 +268,12 @@ function startClaimedMessage(
       // (deleted session, unavailable provider) or started and then failed.
       // Silently dropping a message the user scheduled is worse than telling
       // them it did not go.
-      if (!result.started || result.error || result.terminalStatus === 'failed') {
+      if (
+        !result.started
+        || result.error
+        || result.terminalStatus === 'failed'
+        || result.endReason === 'engine_failed'
+      ) {
         const reason = result.error || engineError || (result.started
           ? 'The engine failed to run the scheduled message.'
           : 'The session was unavailable when this was due.');

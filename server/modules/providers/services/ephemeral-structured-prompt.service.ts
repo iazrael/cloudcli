@@ -833,7 +833,6 @@ async function runOpenCodeGeneratePrompt(
   deps: EphemeralAgentPromptDependencies,
 ): Promise<EphemeralAgentPromptResult> {
   const startedAtMs = Date.now();
-  let capturedUsage: BotActivityUsage | null = null;
   const { controller, remaining, dispose } = createDeadlineController(
     request.signal,
     request.timeoutMs ?? DEFAULT_EPHEMERAL_TIMEOUT_MS,

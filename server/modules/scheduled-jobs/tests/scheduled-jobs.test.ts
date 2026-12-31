@@ -1435,3 +1435,41 @@ test('retired provider jobs survive restart unchanged and cannot run, rebind or 
     assert.deepEqual(runs, []);
   });
 });
+
+test('a Claude-style complete(exitCode: 1) engine failure without terminalStatus marks the scheduled job run failed', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const job = createReuseJob(userId);
+    const runtime = {
+      hasRuntime: () => true,
+      run: async (
+        provider: string,
+        _command: string,
+        options: Record<string, unknown>,
+        writer: { send: (payload: unknown) => void },
+      ) => {
+        const sessionId = String(options.sessionId ?? SESSION_ID);
+        writer.send({
+          kind: 'error',
+          provider,
+          sessionId,
+          content: 'Claude CLI auth expired',
+          timestamp: new Date().toISOString(),
+        });
+        writer.send({
+          kind: 'complete',
+          provider,
+          sessionId,
+          exitCode: 1,
+          timestamp: new Date().toISOString(),
+        });
+        return undefined;
+      },
+      abort: async () => true,
+    } as never;
+
+    await dispatchDueScheduledJobs(runtime, new Date(Date.now() + 120_000));
+    const [run] = scheduledJobsService.listRuns(userId, job.id);
+    assert.equal(run?.status, 'failed');
+    assert.equal(run?.error, 'Claude CLI auth expired');
+  });
+});

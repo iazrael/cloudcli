@@ -38,7 +38,16 @@ export abstract class NestedJsonMcpProvider extends McpProvider {
   protected async readScopedServers(scope: McpScope, root: string): Promise<Record<string, unknown>> {
     if (scope !== 'project') return this.readUserRecords();
     const file = await this.projectFile(root);
-    return file ? this.records(await readJsonConfig(file).catch(() => ({}))) : {};
+    if (!file) return {};
+    try {
+      return this.records(await readJsonConfig(file));
+    } catch (error) {
+      console.warn('[NestedJsonMcpProvider] Could not parse project MCP config:', {
+        file,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return {};
+    }
   }
 
   protected async writeScopedServers(scope: McpScope, root: string, servers: Record<string, unknown>): Promise<void> {
@@ -46,7 +55,7 @@ export abstract class NestedJsonMcpProvider extends McpProvider {
       ? await this.projectFile(root) ?? path.join(root, this.projectFiles[0])
       : this.userFile();
     if (scope === 'project') this.assertPathSecurity(file, root);
-    const config = await readJsonConfig(file).catch(() => ({}));
+    const config = await readJsonConfig(file);
     this.replaceRecords(config, servers);
     await writeJsonConfig(file, config);
   }

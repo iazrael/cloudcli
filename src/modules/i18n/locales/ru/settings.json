@@ -392,7 +392,26 @@
       "disconnected": "Отключен",
       "checkingAuth": "Проверка статуса аутентификации...",
       "loggedInAs": "Вошли как {{email}}",
-      "authenticatedUser": "аутентифицированный пользователь"
+      "authenticatedUser": "аутентифицированный пользователь",
+      "currentPlan": "Текущий тариф",
+      "antigravity": {
+        "stored": {
+          "badge": "Сохранённый вход",
+          "description": "Найден локальный вход; ACP ещё не проверен."
+        },
+        "verified": {
+          "badge": "ACP проверен",
+          "description": "Недавняя сессия ACP успешно открыта."
+        },
+        "auth_required": {
+          "badge": "Требуется вход",
+          "description": "ACP запросил авторизацию."
+        },
+        "unknown": {
+          "badge": "Не проверено",
+          "description": "Текущий статус входа ACP неизвестен."
+        }
+      }
     },
     "account": {
       "claude": {
@@ -612,5 +631,109 @@
       "successCount": "Successfully archived {{count}} historical session(s)!",
       "noneFound": "No older sessions found needing archival."
     }
+  },
+  "voiceSettings": {
+    "asrDownloadAndSwitch": "Скачать и переключить"
+  },
+  "botConsolidation": {
+    "overridesTitle": "Переопределения по действиям",
+    "overridesDescription": "При желании назначьте другой движок или модель для отдельных фоновых задач; незаданные пункты наследуют значение по умолчанию выше.",
+    "overridesCustomizedBadge": "Настроено: {{count}}",
+    "overridesAllDefaultBadge": "Все по умолчанию",
+    "overrideModeFollowDefault": "По умолчанию",
+    "overrideModeBotDefault": "Как у каждого Бота",
+    "overrideModeCustom": "Выделенный",
+    "tasks": {
+      "consolidation": {
+        "title": "Инкрементальная консолидация",
+        "desc": "Извлекает эпизоды и устойчивые факты при простое или ротации сессий"
+      },
+      "dream": {
+        "title": "Memory Dreaming",
+        "desc": "Объединяет долговременную память, разделяет тематические заметки и очищает устаревшие передачи"
+      },
+      "agenda_check": {
+        "title": "Автономные проверки повестки",
+        "desc": "Периодически проверяет пункты повестки только для чтения и уведомляет при необходимости"
+      },
+      "title_generation": {
+        "title": "Генерация заголовков сессий",
+        "desc": "Автоматически создаёт краткие заголовки для новых сессий Бота"
+      }
+    }
+  },
+  "scheduledJobsSettings": {
+    "mcpSectionTitle": "Интеграция MCP",
+    "noInstalledProviders": "Установленные движки не обнаружены.",
+    "synced": "Синхронизировано"
+  },
+  "imOpsMetrics": {
+    "title": "Работа IM-каналов",
+    "description": "Локальный статус подключений в реальном времени, очереди inbox/outbox и метрики задержек.",
+    "window1h": "1ч",
+    "window24h": "24ч",
+    "refresh": "Обновить",
+    "loading": "Загрузка метрик IM…",
+    "unavailable": "Метрики IM недоступны (БД IM неактивна).",
+    "loadError": "Не удалось загрузить операционные метрики IM.",
+    "loadErrorDetail": "Не удалось загрузить метрики IM: {{error}}",
+    "emptyConnections": "IM-подключения не настроены.",
+    "backlogAlert": "Требует внимания",
+    "inboxQueued": "Входящие в очереди / ожидают",
+    "needsReconciliation": "Требуется сверка",
+    "outboxUncertain": "Исходящие неясны",
+    "outboxFailedPermanent": "Постоянный сбой исходящих",
+    "queueWaitLatency": "Ожидание в очереди (p50/p95/макс)",
+    "turnDurationLatency": "Длительность хода (p50/p95/макс)",
+    "coalesceRate": "Доля объединения",
+    "supersededRequeued": "Заменено: в очередь / заверш.",
+    "outboxRates": "Лимиты исходящих",
+    "retryShort": "повтор",
+    "fairnessSkipped": "Пропущено по справедливости",
+    "lastDisconnected": "Последнее отключение: {{time}}",
+    "healthStatus": {
+      "ready": "Готово",
+      "disabled_by_env": "Отключено переменной среды",
+      "disabled_error": "Отключено (ошибка БД)"
+    }
+  },
+  "botTelemetry": {
+    "title": "Телеметрия функций Бота",
+    "description": "Агрегированная дневная статистика, точность поиска и метрики деградации.",
+    "localOnlyBadge": "Хранится только в локальном SQLite — никуда не отправляется",
+    "windowDays": "{{days}}д",
+    "refresh": "Обновить",
+    "loading": "Загрузка локальной телеметрии…",
+    "loadError": "Не удалось загрузить телеметрию Бота.",
+    "loadErrorDetail": "Не удалось загрузить телеметрию: {{error}}",
+    "dreamSection": "Консолидация Dream",
+    "dreamAdoption": "Активные Боты",
+    "dreamTriggers": "Авто / Вручную",
+    "dreamOutcomes": "ОК / Пропуск / Ошибка",
+    "dreamProposals": "Применено / Создано",
+    "dismissedShort": "отклонено: {{count}}",
+    "dreamSafetyBlocked": "Заблокировано защитой",
+    "agendaSection": "Повестка и автономные проверки",
+    "agendaAdoption": "Активные Боты",
+    "agendaItems": "Создано / Готово / Снято",
+    "agendaCheckRuns": "Запуски проверок",
+    "agendaEffectiveRate": "Доля полезных находок",
+    "agendaSilentDeferRate": "Доля тихих отложений",
+    "memorySection": "Память и отмена",
+    "recallWarm": "Точность тёплого поиска",
+    "recallAuto": "Точность автопоиска",
+    "recallTimeout": "Таймауты поиска",
+    "memoryWrites": "Записи Авто / MCP / Dream",
+    "undoRate": "Доля отмен консолидатора",
+    "retrievalSection": "Поиск",
+    "embeddingStatus": "Embedding",
+    "embeddingDegraded": "Деградация / Средн.",
+    "externalMemoryStatus": "Внешняя база знаний",
+    "externalMemoryDegraded": "Деградация / Средн. задержка",
+    "manualInvalidates": "Ручные отмены",
+    "enabled": "Включено",
+    "disabled": "Отключено",
+    "configured": "Настроено",
+    "notConfigured": "Не настроено"
   }
 }

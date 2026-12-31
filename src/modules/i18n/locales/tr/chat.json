@@ -92,7 +92,9 @@
     "needsInput": "{{agent}} girdinizi bekliyor",
     "dismiss": "Reddet",
     "alwaysAllow": "Her zaman izin ver",
-    "alwaysAllowCovers": "\"Her zaman izin ver\" kapsamı"
+    "alwaysAllowCovers": "\"Her zaman izin ver\" kapsamı",
+    "collapse": "Daralt",
+    "expand": "Genişlet"
   },
   "mcpElicitation": {
     "asks": "{{server}} sizden bilgi istiyor",
@@ -160,7 +162,13 @@
     "transcribing": "Yazıya dökülüyor…",
     "speak": "Sesli oku",
     "stopSpeaking": "Durdur",
-    "loading": "Yükleniyor…"
+    "loading": "Yükleniyor…",
+    "errors": {
+      "draft_invalid": "Giriş taslağı sesli mesajınızla birlikte gönderilemedi. İçeriği korundu; kontrol edip tekrar deneyin.",
+      "draft_too_long": "Giriş taslağı sesli mesajınızla birlikte gönderilemeyecek kadar uzun. İçeriği giriş kutusunda korundu."
+    },
+    "retryPermission": "Tekrar dene",
+    "reloadPage": "Sayfayı yenile"
   },
   "input": {
     "routeSessionUnresolved": "Bu konuşma hâlâ yükleniyor. Kısa bir süre bekleyin veya kenar çubuğundan yeniden açıp tekrar gönderin.",
@@ -386,7 +394,8 @@
     "forked": "Çatallama başarılı",
     "forkFailed": "Çatallama başarısız: {{message}}",
     "forkInProgress": "Zaten bir çatallama sürüyor",
-    "answeredBy": "{{model}} tarafından yanıtlandı"
+    "answeredBy": "{{model}} tarafından yanıtlandı",
+    "fork": "Çatalla"
   },
   "quote": {
     "reply": "Yanıtta alıntıla",
@@ -430,7 +439,8 @@
     "cancel": "Zamanlanmış mesajı iptal et",
     "dismiss": "Hata bildirimini kapat",
     "recall": "Düzenlemek için geri al",
-    "recallFailed": "Zamanlanmış mesaj geri alınamadı. Lütfen tekrar deneyin."
+    "recallFailed": "Zamanlanmış mesaj geri alınamadı. Lütfen tekrar deneyin.",
+    "createFailed": "Bu mesaj zamanlanamadı. Lütfen tekrar deneyin."
   },
   "misc": {
     "copyToClipboard": "Panoya kopyala",
@@ -498,5 +508,19 @@
     "customModelsOnlyHint": "Yerleşik {{provider}} modellerini tüm model seçicilerde gizler ve ilk modelinizi varsayılan yapar. Bir model ekleyene kadar yerleşik modeller listede kalır.",
     "builtInModelsHidden": "“Yalnızca kendi modellerimi kullan” açıkken model seçicilerde gizlenir.",
     "customModelsOnlyFailed": "Bu ayar değiştirilemedi."
+  },
+  "retired": {
+    "historyUnavailable": "Bu Cursor dökümü okunamadı. Orijinal geçmiş dosyasının mevcut olduğunu kontrol edin.",
+    "history": "Cursor Agent kullanımdan kaldırıldı. Bu konuşma salt okunurdur.",
+    "selection": "Cursor Agent kullanımdan kaldırıldı. Yeni sohbet başlatmak için başka bir model seçin.",
+    "task": "Cursor Agent kaldırıldı · Çalıştırılamaz"
+  },
+  "managedMcp": {
+    "tools": {
+      "task_ack": {
+        "title": "Görev Sonuçlarını Onayla",
+        "description": "Zaten işlenmiş sonuçlar için bekleyen bildirimleri durdur."
+      }
+    }
   }
 }

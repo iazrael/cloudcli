@@ -529,7 +529,8 @@
     "forked": "已派生到新会话",
     "forkFailed": "派生失败：{{message}}",
     "forkInProgress": "已有一个派生在进行中",
-    "answeredBy": "由 {{model}} 回答"
+    "answeredBy": "由 {{model}} 回答",
+    "fork": "派生"
   },
   "composer": {
     "editing": {

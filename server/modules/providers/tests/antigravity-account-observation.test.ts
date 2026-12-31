@@ -16,6 +16,10 @@ const stub = `#!/usr/bin/env node
 const fs = require('node:fs');
 if (process.argv.includes('--version')) { process.stdout.write('fixture-version'); process.exit(0); }
 if (process.argv.includes('login') && process.argv.includes('--status')) {
+  if (process.env.SSH_CONNECTION || process.env.SSH_CLIENT || process.env.SSH_TTY) {
+    process.stdout.write('SSH env leaked into agy login --status');
+    process.exit(0);
+  }
   process.stdout.write(process.env.ACCOUNT_FIXTURE_OUTCOME === 'success'
     ? 'Signed in as live@example.test (Google OAuth).'
     : 'Unrelated output: other@example.test');
@@ -161,16 +165,23 @@ test('observations reject stale accounts, concurrent stale results, opaque plan 
 });
 
 test('account details accept only an explicit signed-in email from login --status', async () => {
-  await fixture(async ({ token }) => {
-    await fs.writeFile(token, JSON.stringify({refresh_token: 'synthetic'}));
-    const auth = new AntigravityProviderAuth();
-    assert.equal((await auth.getStatus()).email, null);
-    const result = await auth.getAccountDetails();
-    assert.equal(result.email, 'live@example.test');
-    assert.ok(result.expiresAt && result.expiresAt > Date.now());
-    process.env.ACCOUNT_FIXTURE_OUTCOME = 'transient';
-    assert.deepEqual(await auth.getAccountDetails(), result);
-    await fs.writeFile(token, JSON.stringify({refresh_token: 'different-synthetic'}));
-    assert.deepEqual(await auth.getAccountDetails(), {});
-  });
+  const prevSsh = process.env.SSH_CONNECTION;
+  process.env.SSH_CONNECTION = '10.0.0.1 54321 10.0.0.2 22';
+  try {
+    await fixture(async ({ token }) => {
+      await fs.writeFile(token, JSON.stringify({refresh_token: 'synthetic'}));
+      const auth = new AntigravityProviderAuth();
+      assert.equal((await auth.getStatus()).email, null);
+      const result = await auth.getAccountDetails();
+      assert.equal(result.email, 'live@example.test');
+      assert.ok(result.expiresAt && result.expiresAt > Date.now());
+      process.env.ACCOUNT_FIXTURE_OUTCOME = 'transient';
+      assert.deepEqual(await auth.getAccountDetails(), result);
+      await fs.writeFile(token, JSON.stringify({refresh_token: 'different-synthetic'}));
+      assert.deepEqual(await auth.getAccountDetails(), {});
+    });
+  } finally {
+    if (prevSsh === undefined) delete process.env.SSH_CONNECTION;
+    else process.env.SSH_CONNECTION = prevSsh;
+  }
 });

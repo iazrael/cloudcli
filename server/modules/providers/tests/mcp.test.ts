@@ -421,3 +421,27 @@ test('ZCode and Antigravity keep distinct JSON envelopes, precedence, and transp
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('NestedJsonMcpProvider refuses to overwrite corrupt JSON config so sibling keys are not wiped', { concurrency: false }, async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'provider-mcp-corrupt-'));
+  const restoreHome = patchHomeDir(dir);
+  try {
+    const zcode = path.join(dir, 'zcode.json');
+    const corrupt = '{ "hooks": { "pre": "keep-me" }, broken';
+    await fs.writeFile(zcode, corrupt, 'utf8');
+
+    await assert.rejects(
+      providerMcpService.upsertProviderMcpServer('zcode', {
+        name: 'bad-write',
+        scope: 'project',
+        transport: 'stdio',
+        command: 'node',
+        workspacePath: dir,
+      }),
+    );
+    assert.equal(await fs.readFile(zcode, 'utf8'), corrupt);
+  } finally {
+    restoreHome();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

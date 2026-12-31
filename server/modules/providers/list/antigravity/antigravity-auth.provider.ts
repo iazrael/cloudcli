@@ -22,6 +22,7 @@ import { hasStoredAntigravityCredential } from './antigravity-credential-store.j
 import { getAntigravityCliDataDirArgs, getAntigravityOauthTokenPath } from './antigravity-data-root.js';
 import { getEngineVersion, tryResolveEnginePath } from './antigravity-engine-path.js';
 import { fetchAntigravityQuota } from './antigravity-quota.provider.js';
+import { buildAntigravitySubprocessEnv } from './antigravity-subprocess-env.js';
 
 /**
  * One credential record as found in the agy OAuth token file. The exact
@@ -263,7 +264,7 @@ export class AntigravityProviderAuth implements IProviderAuth {
     return this.details.read(scope, async () => {
       const { stdout } = await promisify(execFile)(
         engine, ['login', '--status', ...getAntigravityCliDataDirArgs()],
-        { timeout: 5000, maxBuffer: 8192, windowsHide: true, encoding: 'utf8' },
+        { timeout: 5000, maxBuffer: 8192, windowsHide: true, encoding: 'utf8', env: buildAntigravitySubprocessEnv() },
       );
       const match = /^Signed in as ([^\s@()<>]+@[^\s@()<>]+\.[^\s@()<>]+)(?: \(Google OAuth\))?\.?$/u.exec(stdout.trim());
       return match && scope === accountScope(engine) ? { email: match[1] } : {};

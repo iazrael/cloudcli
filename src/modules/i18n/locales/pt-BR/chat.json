@@ -98,7 +98,9 @@
     "needsInput": "{{agent}} precisa da sua resposta",
     "dismiss": "Recusar",
     "alwaysAllow": "Sempre permitir",
-    "alwaysAllowCovers": "\"Sempre permitir\" cobre"
+    "alwaysAllowCovers": "\"Sempre permitir\" cobre",
+    "collapse": "Recolher",
+    "expand": "Expandir"
   },
   "permissions": {
     "grant": "Conceder permissão para {{tool}}",
@@ -143,7 +145,13 @@
     "transcribing": "Transcrevendo…",
     "speak": "Ler em voz alta",
     "stopSpeaking": "Parar",
-    "loading": "Carregando…"
+    "loading": "Carregando…",
+    "errors": {
+      "draft_invalid": "Não foi possível enviar o rascunho junto com sua mensagem de voz. O conteúdo foi mantido; revise e tente novamente.",
+      "draft_too_long": "O rascunho é longo demais para ser enviado com sua mensagem de voz. O conteúdo foi mantido na caixa de entrada."
+    },
+    "retryPermission": "Tentar novamente",
+    "reloadPage": "Atualizar página"
   },
   "input": {
     "routeSessionUnresolved": "Esta conversa ainda está carregando. Aguarde um momento ou reabra-a na barra lateral e envie novamente.",
@@ -317,7 +325,8 @@
     "forked": "Bifurcado com sucesso",
     "forkFailed": "Falha ao bifurcar: {{message}}",
     "forkInProgress": "Já existe uma bifurcação em andamento",
-    "answeredBy": "Respondido por {{model}}"
+    "answeredBy": "Respondido por {{model}}",
+    "fork": "Bifurcar"
   },
   "quote": {
     "reply": "Citar na resposta",
@@ -360,7 +369,8 @@
     "cancel": "Cancelar mensagem agendada",
     "dismiss": "Dispensar aviso de falha",
     "recall": "Recuperar para editar",
-    "recallFailed": "Não foi possível recuperar a mensagem agendada. Tente novamente."
+    "recallFailed": "Não foi possível recuperar a mensagem agendada. Tente novamente.",
+    "createFailed": "Não foi possível agendar esta mensagem. Tente novamente."
   },
   "misc": {
     "copyToClipboard": "Copiar para a área de transferência",
@@ -430,5 +440,19 @@
     "customModelsOnlyHint": "Oculta os modelos integrados do {{provider}} em todos os seletores de modelo e torna o seu primeiro modelo o padrão. Os integrados continuam visíveis até você adicionar um modelo.",
     "builtInModelsHidden": "Ocultos nos seletores de modelo enquanto “Usar apenas meus modelos” estiver ativado.",
     "customModelsOnlyFailed": "Não foi possível alterar esta configuração."
+  },
+  "retired": {
+    "historyUnavailable": "Não foi possível ler esta transcrição do Cursor. Verifique se o arquivo de histórico original está disponível.",
+    "history": "O Cursor Agent foi descontinuado. Esta conversa é somente leitura.",
+    "selection": "O Cursor Agent foi descontinuado. Escolha outro modelo para iniciar um novo chat.",
+    "task": "Cursor Agent descontinuado · Não pode ser executado"
+  },
+  "managedMcp": {
+    "tools": {
+      "task_ack": {
+        "title": "Confirmar resultados da tarefa",
+        "description": "Interromper notificações pendentes de resultados já tratados."
+      }
+    }
   }
 }

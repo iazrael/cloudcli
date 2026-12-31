@@ -60,7 +60,8 @@
     "ttsModel": "Model text-to-speech",
     "voice": "Suara",
     "format": "Format audio",
-    "note": "URL dasar kustom dipanggil langsung oleh browser dan harus mengizinkan permintaan CORS browser. Kosongkan untuk menggunakan backend yang dikonfigurasi di server."
+    "note": "URL dasar kustom dipanggil langsung oleh browser dan harus mengizinkan permintaan CORS browser. Kosongkan untuk menggunakan backend yang dikonfigurasi di server.",
+    "asrDownloadAndSwitch": "Unduh dan alihkan"
   },
   "quickSettings": {
     "title": "Pengaturan Cepat",
@@ -431,7 +432,26 @@
       "disconnected": "Terputus",
       "checkingAuth": "Memeriksa status autentikasi...",
       "loggedInAs": "Masuk sebagai {{email}}",
-      "authenticatedUser": "pengguna terautentikasi"
+      "authenticatedUser": "pengguna terautentikasi",
+      "currentPlan": "Paket saat ini",
+      "antigravity": {
+        "stored": {
+          "badge": "Login tersimpan",
+          "description": "Login lokal ditemukan; ACP belum diverifikasi."
+        },
+        "verified": {
+          "badge": "ACP terverifikasi",
+          "description": "Sesi ACP terbaru berhasil dibuka."
+        },
+        "auth_required": {
+          "badge": "Perlu login",
+          "description": "ACP meminta masuk."
+        },
+        "unknown": {
+          "badge": "Belum diverifikasi",
+          "description": "Status login ACP saat ini tidak diketahui."
+        }
+      }
     },
     "account": {
       "claude": {
@@ -879,5 +899,106 @@
     "teamManagementDescription": "Banyak pengguna, akses berbasis peran, dan proyek bersama untuk tim.",
     "licensed": "Dilisensikan di bawah AGPL-3.0",
     "proCta": "Tersedia dengan CloudCLI Pro"
+  },
+  "botConsolidation": {
+    "overridesTitle": "Penggantian per Perilaku",
+    "overridesDescription": "Opsional tetapkan mesin atau model lain untuk tugas latar belakang tertentu; yang tidak diatur mewarisi bawaan di atas.",
+    "overridesCustomizedBadge": "{{count}} disesuaikan",
+    "overridesAllDefaultBadge": "Semua ikut bawaan",
+    "overrideModeFollowDefault": "Ikuti bawaan",
+    "overrideModeBotDefault": "Ikuti tiap Bot",
+    "overrideModeCustom": "Khusus",
+    "tasks": {
+      "consolidation": {
+        "title": "Konsolidasi Inkremental",
+        "desc": "Saring episode dan fakta penting saat sesi menganggur atau berotasi"
+      },
+      "dream": {
+        "title": "Memory Dreaming",
+        "desc": "Gabungkan memori jangka panjang, pisahkan catatan topik, dan bersihkan serah terima lama"
+      },
+      "agenda_check": {
+        "title": "Pemeriksaan Agenda Otonom",
+        "desc": "Periksa item agenda jatuh tempo secara berkala dalam mode hanya-baca dan beri peringatan bila perlu"
+      },
+      "title_generation": {
+        "title": "Pembuatan Judul Sesi",
+        "desc": "Buat judul ringkas secara otomatis untuk sesi Bot baru"
+      }
+    }
+  },
+  "scheduledJobsSettings": {
+    "mcpSectionTitle": "Integrasi MCP",
+    "noInstalledProviders": "Tidak ada mesin terpasang yang terdeteksi.",
+    "synced": "Tersinkron"
+  },
+  "imOpsMetrics": {
+    "title": "Operasi Kanal IM",
+    "description": "Status koneksi lokal waktu nyata, antrean inbox/outbox, dan metrik latensi.",
+    "window1h": "1j",
+    "window24h": "24j",
+    "refresh": "Segarkan",
+    "loading": "Memuat metrik IM…",
+    "unavailable": "Metrik IM tidak tersedia (database IM tidak aktif).",
+    "loadError": "Gagal memuat metrik operasional IM.",
+    "loadErrorDetail": "Gagal memuat metrik IM: {{error}}",
+    "emptyConnections": "Belum ada koneksi IM yang dikonfigurasi.",
+    "backlogAlert": "Perlu perhatian",
+    "inboxQueued": "Inbox antre / menunggu",
+    "needsReconciliation": "Perlu rekonsiliasi",
+    "outboxUncertain": "Outbox tidak pasti",
+    "outboxFailedPermanent": "Outbox gagal permanen",
+    "queueWaitLatency": "Tunggu antrean (p50/p95/maks)",
+    "turnDurationLatency": "Durasi giliran (p50/p95/maks)",
+    "coalesceRate": "Rasio penggabungan",
+    "supersededRequeued": "Diganti: antre ulang / selesai",
+    "outboxRates": "Batas outbox",
+    "retryShort": "ulang",
+    "fairnessSkipped": "Dilewati demi keadilan",
+    "lastDisconnected": "Terakhir terputus: {{time}}",
+    "healthStatus": {
+      "ready": "Siap",
+      "disabled_by_env": "Dinonaktifkan oleh env",
+      "disabled_error": "Dinonaktifkan (galat DB)"
+    }
+  },
+  "botTelemetry": {
+    "title": "Telemetri Fitur Bot",
+    "description": "Hitungan penggunaan harian agregat, rasio temuan recall, dan metrik degradasi.",
+    "localOnlyBadge": "Disimpan hanya di SQLite lokal — tidak pernah diunggah",
+    "windowDays": "{{days}}h",
+    "refresh": "Segarkan",
+    "loading": "Memuat telemetri lokal…",
+    "loadError": "Gagal memuat telemetri Bot.",
+    "loadErrorDetail": "Gagal memuat telemetri: {{error}}",
+    "dreamSection": "Konsolidasi Dream",
+    "dreamAdoption": "Bot Aktif",
+    "dreamTriggers": "Otomatis / Manual",
+    "dreamOutcomes": "OK / Lewati / Gagal",
+    "dreamProposals": "Diterapkan / Dibuat",
+    "dismissedShort": "{{count}} ditolak",
+    "dreamSafetyBlocked": "Diblokir keamanan",
+    "agendaSection": "Agenda & Pemeriksaan Otonom",
+    "agendaAdoption": "Bot Aktif",
+    "agendaItems": "Dibuat / Selesai / Batal",
+    "agendaCheckRuns": "Pemeriksaan berjalan",
+    "agendaEffectiveRate": "Rasio temuan efektif",
+    "agendaSilentDeferRate": "Rasio tunda senyap",
+    "memorySection": "Memori & Urungkan",
+    "recallWarm": "Rasio temuan warm recall",
+    "recallAuto": "Rasio temuan auto recall",
+    "recallTimeout": "Timeout recall",
+    "memoryWrites": "Tulis Auto / MCP / Dream",
+    "undoRate": "Rasio urungkan konsolidator",
+    "retrievalSection": "Pengambilan",
+    "embeddingStatus": "Embedding",
+    "embeddingDegraded": "Menurun / Rata-rata",
+    "externalMemoryStatus": "Basis Pengetahuan Eksternal",
+    "externalMemoryDegraded": "Menurun / Latensi rata-rata",
+    "manualInvalidates": "Pembatalan manual",
+    "enabled": "Aktif",
+    "disabled": "Nonaktif",
+    "configured": "Terkonfigurasi",
+    "notConfigured": "Belum dikonfigurasi"
   }
 }

@@ -352,7 +352,8 @@
     "serverHint": "CloudCLI が稼働しているサーバーで更新してください。",
     "buttons": {
       "close": "閉じる",
-      "later": "後で"
+      "later": "後で",
+      "reloadNow": "再読み込み"
     },
     "ariaLabels": {
       "closeModal": "閉じる",
@@ -361,7 +362,8 @@
       "updateAvailable": "アップデートあり",
       "closeSidebar": "サイドバーを閉じる",
       "resizeSidebar": "サイドバーの幅を変更"
-    }
+    },
+    "reloadBanner": "新しいバージョンが準備できました"
   },
   "commandPalette": {
     "title": "コマンドパレット",

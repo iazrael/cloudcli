@@ -114,7 +114,7 @@ export class AntigravityAcpModelConfig {
       });
       verify(selector.id === 'thought_level' ? value : undefined);
     };
-    if (!this.model && (model || level)) throw new Error('Antigravity did not advertise model configuration. Update agy.');
+    if (!this.model && ((model && model !== 'default') || level)) throw new Error('Antigravity did not advertise model configuration. Update agy.');
     if (!target && this.model) throw new Error('Antigravity did not confirm its active model.');
     if (target) await write(this.model, target);
     verify();

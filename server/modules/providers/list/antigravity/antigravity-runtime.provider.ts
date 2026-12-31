@@ -319,7 +319,10 @@ export function classifyBufferedReplay(
  * lifetime (an engine reinstall takes effect on restart).
  */
 let acpManagerInstance: AntigravityAcpSessionManager | null = null;
-/** Read the live chat picker without creating or waking an engine. */
+/**
+ * Read the live chat picker without creating or waking an engine.
+ * Consumers: `antigravity.provider.ts` and `antigravity-acp-runtime.test.ts`.
+ */
 export const readAntigravitySessionCatalog = (appSessionId: string) =>
   acpManagerInstance?.getSessionCatalog(appSessionId) ?? null;
 
@@ -1532,8 +1535,9 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       await seedBoundSpawnIds();
       cancellation.signal.throwIfAborted();
       const targetNativeSessionId = handle.sessionId;
+      const needsPersistVerify = typeof options.onUserInputPersisted === 'function';
       let preTurnUserCount = 0;
-      if (handle.continuity === 'resumed' || providerSessionId) {
+      if (needsPersistVerify && (handle.continuity !== 'started' || Boolean(providerSessionId))) {
         try {
           const priorHistory = await historyReader.fetchHistory(targetNativeSessionId, {});
           preTurnUserCount = priorHistory.messages.filter((m) => m.kind === 'text' && m.role === 'user').length;
@@ -1545,15 +1549,17 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       notes.markTurnLoopActive(true);
       selection.verifyBeforePrompt();
       let promptPromise = sendPrompt(promptWithAttachments);
-      verifyAbortedInputPersisted = async () => {
-        try {
-          const currentHistory = await historyReader.fetchHistory(targetNativeSessionId, {});
-          const currentUserCount = currentHistory.messages.filter((m) => m.kind === 'text' && m.role === 'user').length;
-          return currentUserCount > preTurnUserCount;
-        } catch {
-          return false;
+      verifyAbortedInputPersisted = needsPersistVerify
+        ? async () => {
+          try {
+            const currentHistory = await historyReader.fetchHistory(targetNativeSessionId, {});
+            const currentUserCount = currentHistory.messages.filter((m) => m.kind === 'text' && m.role === 'user').length;
+            return currentUserCount > preTurnUserCount;
+          } catch {
+            return false;
+          }
         }
-      };
+        : undefined;
       // Start title generation only after the first prompt passed selection checks.
       enqueueSessionTitle();
 

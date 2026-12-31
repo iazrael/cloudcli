@@ -60,7 +60,8 @@
     "ttsModel": "Yazıdan konuşmaya modeli",
     "voice": "Ses",
     "format": "Ses biçimi",
-    "note": "Özel bir temel URL doğrudan tarayıcınız tarafından çağrılır ve tarayıcı CORS isteklerine izin vermelidir. Sunucuda ayarlı altyapıyı kullanmak için boş bırakın."
+    "note": "Özel bir temel URL doğrudan tarayıcınız tarafından çağrılır ve tarayıcı CORS isteklerine izin vermelidir. Sunucuda ayarlı altyapıyı kullanmak için boş bırakın.",
+    "asrDownloadAndSwitch": "İndir ve geç"
   },
   "quickSettings": {
     "title": "Hızlı Ayarlar",
@@ -457,7 +458,26 @@
       "disconnected": "Bağlantı kesildi",
       "checkingAuth": "Kimlik doğrulama durumu kontrol ediliyor...",
       "loggedInAs": "{{email}} olarak giriş yapıldı",
-      "authenticatedUser": "kimliği doğrulanmış kullanıcı"
+      "authenticatedUser": "kimliği doğrulanmış kullanıcı",
+      "currentPlan": "Mevcut plan",
+      "antigravity": {
+        "stored": {
+          "badge": "Kayıtlı oturum",
+          "description": "Yerel oturum bulundu; ACP henüz doğrulanmadı."
+        },
+        "verified": {
+          "badge": "ACP doğrulandı",
+          "description": "Yakın tarihli bir ACP oturumu başarıyla açıldı."
+        },
+        "auth_required": {
+          "badge": "Giriş gerekli",
+          "description": "ACP oturum açma istedi."
+        },
+        "unknown": {
+          "badge": "Doğrulanmadı",
+          "description": "Geçerli ACP oturum durumu bilinmiyor."
+        }
+      }
     },
     "account": {
       "claude": {
@@ -937,5 +957,106 @@
     "teamManagementDescription": "Ekibiniz için birden fazla kullanıcı, rol tabanlı erişim ve paylaşılan projeler.",
     "licensed": "AGPL-3.0 lisanslıdır",
     "proCta": "CloudCLI Pro ile kullanılabilir"
+  },
+  "botConsolidation": {
+    "overridesTitle": "Davranış Bazlı Geçersiz Kılmalar",
+    "overridesDescription": "Belirli arka plan davranışlarına isteğe bağlı olarak farklı bir motor veya model atayın; ayarlanmayanlar yukarıdaki varsayılanı devralır.",
+    "overridesCustomizedBadge": "{{count}} özelleştirildi",
+    "overridesAllDefaultBadge": "Tümü varsayılanı izler",
+    "overrideModeFollowDefault": "Varsayılanı izle",
+    "overrideModeBotDefault": "Her Botu izle",
+    "overrideModeCustom": "Özel",
+    "tasks": {
+      "consolidation": {
+        "title": "Artımlı Birleştirme",
+        "desc": "Oturumlar boşa çıktığında veya döndüğünde bölümleri ve kalıcı bilgileri çıkarır"
+      },
+      "dream": {
+        "title": "Memory Dreaming",
+        "desc": "Uzun süreli belleği derinlemesine birleştirir, konu notlarını ayırır ve eski devirleri temizler"
+      },
+      "agenda_check": {
+        "title": "Otonom Gündem Kontrolleri",
+        "desc": "Vadesi gelen gündem maddelerini salt okunur modda düzenli inceler ve gerekirse uyarır"
+      },
+      "title_generation": {
+        "title": "Oturum Başlığı Oluşturma",
+        "desc": "Yeni Bot oturumları için otomatik olarak kısa başlıklar oluşturur"
+      }
+    }
+  },
+  "scheduledJobsSettings": {
+    "mcpSectionTitle": "MCP entegrasyonu",
+    "noInstalledProviders": "Yüklü motor algılanmadı.",
+    "synced": "Eşitlendi"
+  },
+  "imOpsMetrics": {
+    "title": "IM Kanal İşlemleri",
+    "description": "Yerel gerçek zamanlı bağlantı durumu, gelen/giden kuyruk birikmeleri ve gecikme metrikleri.",
+    "window1h": "1s",
+    "window24h": "24s",
+    "refresh": "Yenile",
+    "loading": "IM metrikleri yükleniyor…",
+    "unavailable": "IM metrikleri kullanılamıyor (IM veritabanı etkin değil).",
+    "loadError": "IM operasyon metrikleri yüklenemedi.",
+    "loadErrorDetail": "IM metrikleri yüklenemedi: {{error}}",
+    "emptyConnections": "Yapılandırılmış IM bağlantısı yok.",
+    "backlogAlert": "Dikkat gerekli",
+    "inboxQueued": "Gelen kuyrukta / bekliyor",
+    "needsReconciliation": "Mutabakat gerekli",
+    "outboxUncertain": "Giden belirsiz",
+    "outboxFailedPermanent": "Giden kalıcı hata",
+    "queueWaitLatency": "Kuyruk bekleme (p50/p95/maks)",
+    "turnDurationLatency": "Tur süresi (p50/p95/maks)",
+    "coalesceRate": "Birleştirme oranı",
+    "supersededRequeued": "Değiştirilen: yeniden kuyruk / son",
+    "outboxRates": "Giden limitleri",
+    "retryShort": "tekrar",
+    "fairnessSkipped": "Adalet nedeniyle atlanan",
+    "lastDisconnected": "Son bağlantı kesilmesi: {{time}}",
+    "healthStatus": {
+      "ready": "Hazır",
+      "disabled_by_env": "Ortam tarafından devre dışı",
+      "disabled_error": "Devre dışı (DB hatası)"
+    }
+  },
+  "botTelemetry": {
+    "title": "Bot Özellik Telemetrisi",
+    "description": "Toplu günlük kullanım sayıları, geri çağırma isabet oranları ve erişim düşüş metrikleri.",
+    "localOnlyBadge": "Yalnızca yerel SQLite’ta saklanır — asla yüklenmez",
+    "windowDays": "{{days}}g",
+    "refresh": "Yenile",
+    "loading": "Yerel telemetri yükleniyor…",
+    "loadError": "Bot telemetrisi yüklenemedi.",
+    "loadErrorDetail": "Telemetri yüklenemedi: {{error}}",
+    "dreamSection": "Dream Birleştirme",
+    "dreamAdoption": "Etkin Botlar",
+    "dreamTriggers": "Otomatik / Manuel",
+    "dreamOutcomes": "OK / Atlandı / Hata",
+    "dreamProposals": "Uygulanan / Oluşturulan",
+    "dismissedShort": "{{count}} reddedildi",
+    "dreamSafetyBlocked": "Güvenlik engeli",
+    "agendaSection": "Gündem ve Otonom Kontroller",
+    "agendaAdoption": "Etkin Botlar",
+    "agendaItems": "Oluşturulan / Tamamlanan / İptal",
+    "agendaCheckRuns": "Kontrol çalıştırmaları",
+    "agendaEffectiveRate": "Etkili bulgu oranı",
+    "agendaSilentDeferRate": "Sessiz erteleme oranı",
+    "memorySection": "Bellek ve Geri Alma",
+    "recallWarm": "Sıcak geri çağırma oranı",
+    "recallAuto": "Otomatik geri çağırma oranı",
+    "recallTimeout": "Geri çağırma zaman aşımları",
+    "memoryWrites": "Otomatik / MCP / Dream yazımları",
+    "undoRate": "Birleştirici geri alma oranı",
+    "retrievalSection": "Erişim",
+    "embeddingStatus": "Embedding",
+    "embeddingDegraded": "Düşük / Ort.",
+    "externalMemoryStatus": "Harici Bilgi Tabanı",
+    "externalMemoryDegraded": "Düşük / Ort. gecikme",
+    "manualInvalidates": "Manuel geçersiz kılmalar",
+    "enabled": "Etkin",
+    "disabled": "Devre dışı",
+    "configured": "Yapılandırıldı",
+    "notConfigured": "Yapılandırılmadı"
   }
 }
