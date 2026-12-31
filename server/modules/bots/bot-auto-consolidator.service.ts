@@ -1507,6 +1507,7 @@ export function createBotAutoConsolidator(
       options.onConsolidated?.(failed);
       return failed;
     } finally {
+      lastExtractionMetaBySession.delete(sessionId);
       const currentActive = activeRunsByBotId.get(botId);
       if (currentActive?.generation === myGeneration) {
         activeRunsByBotId.delete(botId);

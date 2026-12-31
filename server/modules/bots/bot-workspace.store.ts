@@ -889,6 +889,15 @@ export const botWorkspaceStore = {
   },
 
   /**
+   * Idempotently migrates legacy root `MEMORY.md` and `AGENTS.md` persona block
+   * into `<projectPath>/.bot/` without overwriting existing `.bot/` files.
+   * Consumers: `bot-workspace.store.ts` and `bot-memory-manager.service.ts`.
+   */
+  migrateLegacyRootFiles(projectPath: string, botName: string): void {
+    migrateLegacyRootBotFiles(projectPath, botName);
+  },
+
+  /**
    * Ensures `.bot/AGENTS.md`, `.bot/MEMORY.md`, and `.bot/STATE.md` exist in a Bot's workspace
    * directory, migrating any legacy root files safely without overwriting user project rules.
    */

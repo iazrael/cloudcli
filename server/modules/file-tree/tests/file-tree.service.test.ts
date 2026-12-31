@@ -1294,6 +1294,7 @@ test('checkPathsExist applies read boundaries without reading contents', async (
     const dependencies = createDependencies(
       createFakeFileSystem({
         realpath: fsPromises.realpath,
+        lstat: fsPromises.lstat,
         stat: fsPromises.stat,
         readTextFile: (targetPath) => fsPromises.readFile(targetPath, 'utf8'),
       }),
@@ -1581,12 +1582,16 @@ test('dangling symlinks and symlinks outside configured roots reject writes and 
     await fsPromises.symlink(path.join(projectRoot, 'loop-b'), path.join(projectRoot, 'loop-a'));
     await fsPromises.symlink(path.join(projectRoot, 'loop-a'), path.join(projectRoot, 'loop-b'));
 
-    // Default install with no configured symlink roots must still reject symlink escapes on reads.
+    // Default install with no configured symlink roots must still reject symlink escapes on reads,
+    // including non-existent targets and ENOTDIR traversals (no existence/type oracle).
     const defaultService = createRealFileSystemService(projectRoot, projectRoot);
     for (const action of [
       () => defaultService.readTextFile('project-1', 'outside-link/secret.txt'),
+      () => defaultService.readTextFile('project-1', 'outside-link/missing.txt'),
       () => defaultService.statFile('project-1', 'outside-link/secret.txt'),
+      () => defaultService.statFile('project-1', 'outside-link/missing.txt'),
       () => defaultService.openFile('project-1', 'outside-link/secret.txt'),
+      () => defaultService.openFile('project-1', 'enotdir-link'),
       () => defaultService.resolveMediaPath({ projectId: 'project-1', path: 'outside-link/secret.txt', external: false }),
       () => defaultService.deleteEntry({ projectId: 'project-1', targetPath: 'outside-link/missing.txt' }),
       () => defaultService.renameEntry({ projectId: 'project-1', oldPath: 'outside-link/missing.txt', newName: 'x.txt' }),

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "baseSHA": "affd43c5a3b08f59d3dded27e35a0d2d70eabf9d",
-  "harnessSHA256": "da47e7dcf9499143fa14dc9c861f97d1b324e1b53641d93efdfcf054d008bfe9",
+  "harnessSHA256": "734583e6e063e5834db9b54c9939d2eff4f34da9e117963d7fd7f200f5720575",
   "fixtureManifestSHA256": "dded65614371a341cfc7ac69e159e0c8cf9c4ec58fdb3c552620b42c21c39572",
   "contracts": [
     "published-cli"

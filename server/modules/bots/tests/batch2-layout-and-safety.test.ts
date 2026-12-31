@@ -450,3 +450,43 @@ test('atomicWriteUtf8 calls fsyncSync before renameSync and cleans temp file on 
     rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test('syncFromCursor migrates legacy root MEMORY.md into .bot/ before restoring from ledger (preserves manual edits)', async () => {
+  await withIsolatedBatch2Env(async ({ projectPath }) => {
+    const bot = botsService.createBot({
+      projectPath,
+      name: 'LegacyMemBot',
+      defaultProvider: 'claude',
+    });
+    const memoryManager = createBotMemoryManager({ externalProviders: [] });
+    try {
+      await memoryManager.retain({
+        botId: bot.botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '账本里的旧事实。',
+        importance: 4,
+      });
+      await memoryManager.syncFromCursor(bot.botId);
+
+      // Simulate an upgraded workspace whose `.bot/MEMORY.md` does not yet exist,
+      // whose legacy root `MEMORY.md` has unsynced manual edits, and whose index needs rebuild.
+      const botMemPath = getBotMemoryFilePath(projectPath);
+      const legacyRootMemPath = path.join(projectPath, 'MEMORY.md');
+      const existingContent = readFileSync(botMemPath, 'utf8');
+      writeFileSync(legacyRootMemPath, `${existingContent}\n- 手工新增且尚未入账本的关键备注\n`, 'utf8');
+      rmSync(botMemPath, { force: true });
+      rmSync(path.join(projectPath, '.bot', 'index.db'), { force: true });
+
+      // Archive Bot so hydrateBotFromWorkspace would skip it, then trigger syncFromCursor directly.
+      botsService.archiveBot(bot.botId);
+      await memoryManager.syncFromCursor(bot.botId);
+
+      assert.equal(existsSync(botMemPath), true, '.bot/MEMORY.md should be migrated');
+      assert.equal(existsSync(legacyRootMemPath), false, 'legacy CloudCLI root MEMORY.md should be removed after migration');
+      assert.match(readFileSync(botMemPath, 'utf8'), /手工新增且尚未入账本的关键备注/);
+    } finally {
+      memoryManager.close();
+    }
+  });
+});

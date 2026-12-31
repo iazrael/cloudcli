@@ -84,7 +84,10 @@ export const createBindingSchema = z.object({
   scope: z.enum(['dm_only', 'dm_and_allowlisted_channels']).default('dm_only'),
 });
 
-/** Coordinates IM connection CRUD, credential lifecycle, and identity bindings through platform drivers. */
+/**
+ * Coordinates IM connection CRUD, credential lifecycle, and identity bindings through platform drivers.
+ * Consumers: `server/modules/im-channels/index.ts` and IM module tests.
+ */
 export function createImConnectionService(dependencies: {
   db: ImDatabaseService;
   credentials: ImCredentialsService;
@@ -352,23 +355,35 @@ export function createImConnectionService(dependencies: {
         || credPatch.credentialsUpdated,
       );
 
-      const updated = dependencies.db.updateConnection(connectionId, {
-        displayName: payload.displayName,
-        workspaceId: payload.workspaceId,
-        externalInstallationId: payload.externalInstallationId,
-        enabled: payload.enabled,
-        credentialRef: credPatch.credentialRef,
-        credentialMask: credPatch.credentialMask,
-        remotePermissionMode: payload.remotePermissionMode,
-        modelMode: payload.modelMode,
-        ...(payload.customProvider !== undefined ? { customProvider: payload.customProvider } : {}),
-        ...(payload.customModel !== undefined ? { customModel: payload.customModel?.trim() || null } : {}),
-        ...(payload.customEffort !== undefined ? { customEffort: payload.customEffort?.trim() || null } : {}),
-        approvalTimeoutMs: payload.approvalTimeoutMs,
-        maxQueueDepth: payload.maxQueueDepth,
-        inboxTtlMs: payload.inboxTtlMs,
-        bumpConfigVersion: shouldBumpVersion,
-      });
+      let updated;
+      try {
+        updated = dependencies.db.updateConnection(connectionId, {
+          displayName: payload.displayName,
+          workspaceId: payload.workspaceId,
+          externalInstallationId: payload.externalInstallationId,
+          enabled: payload.enabled,
+          credentialRef: credPatch.credentialRef,
+          credentialMask: credPatch.credentialMask,
+          remotePermissionMode: payload.remotePermissionMode,
+          modelMode: payload.modelMode,
+          ...(payload.customProvider !== undefined ? { customProvider: payload.customProvider } : {}),
+          ...(payload.customModel !== undefined ? { customModel: payload.customModel?.trim() || null } : {}),
+          ...(payload.customEffort !== undefined ? { customEffort: payload.customEffort?.trim() || null } : {}),
+          approvalTimeoutMs: payload.approvalTimeoutMs,
+          maxQueueDepth: payload.maxQueueDepth,
+          inboxTtlMs: payload.inboxTtlMs,
+          bumpConfigVersion: shouldBumpVersion,
+        });
+      } catch (error) {
+        if (credPatch.credentialsUpdated && credPatch.credentialRef !== existing.credential_ref) {
+          dependencies.credentials.deleteCredentials(credPatch.credentialRef);
+        }
+        throw error;
+      }
+
+      if (credPatch.credentialsUpdated && credPatch.credentialRef !== existing.credential_ref) {
+        dependencies.credentials.deleteCredentials(existing.credential_ref);
+      }
 
       if (!updated) {
         throw new AppError('IM connection not found.', {

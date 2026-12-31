@@ -116,6 +116,7 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
       'duplicate_event','ignored_event','connection_disabled','workspace_mismatch','group_disabled',
       'user_not_authorized','principal_user_inactive','bot_inactive','empty_prompt','PROVIDER_RETIRED',
     ].includes(result.reason ?? '')) throw new Error('IM inbox did not accept the event.');
+    return result;
   });
   connectionManager.setConnectionStartedListener((connectionId) => {
     dispatcher.onConnectionStarted(connectionId);

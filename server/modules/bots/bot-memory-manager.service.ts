@@ -1113,6 +1113,10 @@ export function createBotMemoryManager(options: {
   }> => {
     const { projectPath } = workspaceTarget;
     const rebuild = async () => {
+      // Ensure any legacy root MEMORY.md is migrated into `.bot/MEMORY.md` before
+      // checking whether the workspace memory file is missing, so schema upgrades or
+      // archived Bot reads never clobber unsynced manual edits from the old root file.
+      botWorkspaceStore.migrateLegacyRootFiles(projectPath, workspaceTarget.name);
       // Only a missing file permits restoration. Surface I/O failures to the caller.
       const restoreMissingMemory = fs.statSync(getBotMemoryFilePath(projectPath), { throwIfNoEntry: false }) === undefined;
       const rebuilt = await rebuildFromLedgerUnlocked(workspaceTarget, {

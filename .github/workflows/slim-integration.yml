@@ -69,10 +69,10 @@ jobs:
           python3 trusted/scripts/guards/compare-guards.py trusted/scripts/guards/policy.pack.json reports/base.json reports/candidate.json --candidate-sha "$CANDIDATE_SHA" | tee reports/comparison.json
       - name: Record lock inventory and built entry bytes
         if: always() && steps.compare.outcome != 'skipped'
-        run: node candidate/scripts/guards/integration-inventory.mjs base candidate reports/inventory.json
+        run: node trusted/scripts/guards/integration-inventory.mjs base candidate reports/inventory.json
       - name: Replay pinned B1–B3 fixtures with both installed locks
         if: always() && steps.compare.outcome != 'skipped'
-        run: python3 candidate/scripts/guards/integration-fixtures.py base candidate reports/backend-contracts.json
+        run: python3 trusted/scripts/guards/integration-fixtures.py base candidate reports/backend-contracts.json
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:

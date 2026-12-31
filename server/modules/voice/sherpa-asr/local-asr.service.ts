@@ -375,7 +375,12 @@ export class LocalAsrService {
       } else if (['cancel', 'disable', 'remove'].includes(action)) {
         if (action === 'remove' && (this.hasActiveTurns() || this.job || this.punctJob)) throw new Error('busy');
         if (action === 'remove' && spec !== this.current) {
-          await rm(path.join(this.root, cacheName(spec)), { force: true, recursive: true });
+          const cached = cacheName(spec);
+          await Promise.all([
+            rm(path.join(this.root, cached), { force: true, recursive: true }),
+            rm(path.join(this.root, `.partial-${cached}.tar.bz2`), { force: true, recursive: true }),
+            rm(path.join(this.root, `.partial-${cached}`), { force: true, recursive: true }),
+          ]);
           return this.status();
         }
         const switching = !!this.candidate || !!this.punctJob;
@@ -391,7 +396,14 @@ export class LocalAsrService {
         this.turnHosts.clear();
         this.host.stop();
         await rm(this.marker, { force: true });
-        if (action === 'remove') await rm(this.directory, { force: true, recursive: true });
+        if (action === 'remove') {
+          const cached = cacheName(this.current);
+          await Promise.all([
+            rm(this.directory, { force: true, recursive: true }),
+            rm(path.join(this.root, `.partial-${cached}.tar.bz2`), { force: true, recursive: true }),
+            rm(path.join(this.root, `.partial-${cached}`), { force: true, recursive: true }),
+          ]);
+        }
         this.stage = 'disabled';
         this.code = undefined;
         this.bytes = 0;

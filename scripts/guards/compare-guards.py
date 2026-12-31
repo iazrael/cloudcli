@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compare two contract/benchmark JSON files to a separately reviewed JSON policy.
-No network, third-party dependencies, or reads of repo/user config. See guardrails.md.
+No network, third-party dependencies, or reads of repo/user config. See docs/archive/平台运维-安全与开发工具_2026-12-25.md.
 Exit 0=meets gates, 1=regression, 2=invalid/inconclusive (do not merge)."""
 import argparse, json, math, random, re, statistics, sys
 

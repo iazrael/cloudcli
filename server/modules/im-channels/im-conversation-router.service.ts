@@ -255,20 +255,27 @@ export function createImConversationRouter(dependencies: {
       }
       const replyThreadTs = event.replyThreadTs;
       // Bind every control reply to the original caller, including retries after rate limits.
-      const sendDirectFeedback = async (markdown: string): Promise<void> => {
+      const sendDirectFeedback = async (
+        markdown: string,
+        options?: { forceOutbox?: boolean; nextRetryAt?: number },
+      ): Promise<{ queuedOutbox: boolean; nextRetryAt: number }> => {
         const connectionId = connection.connection_id;
         const principalUserId = binding.principal_user_id;
         const { workspaceId, externalUserId, channelId } = event;
         const authorized = () => isStillAuthorized(connectionId, workspaceId, externalUserId, principalUserId);
-        if (!authorized()) return;
+        if (!authorized()) return { queuedOutbox: false, nextRetryAt: 0 };
         const message = { channelId, threadTs: replyThreadTs, markdown };
-        const result = await dependencies.connectionManager.postMessage(connectionId, message);
-        if (result.ok || !authorized()) return;
+        let retryAt = options?.nextRetryAt ?? 0;
+        if (!options?.forceOutbox) {
+          const result = await dependencies.connectionManager.postMessage(connectionId, message);
+          if (result.ok || !authorized()) return { queuedOutbox: false, nextRetryAt: 0 };
+          retryAt = result.rateLimited ? Date.now() + (result.retryAfterMs ?? 5000) : 0;
+        }
         dependencies.db.enqueueOutboxIdempotent({
           inboxId: `ctrl_${randomUUID()}`,
           connectionId,
           segmentKey: 'control_reply',
-          nextRetryAt: result.rateLimited ? Date.now() + (result.retryAfterMs ?? 5000) : 0,
+          nextRetryAt: retryAt,
           channelId,
           threadTs: replyThreadTs,
           externalUserId,
@@ -276,6 +283,7 @@ export function createImConversationRouter(dependencies: {
           contentMarkdown: markdown,
         });
         dependencies.dispatcher.pokeOutbox();
+        return { queuedOutbox: true, nextRetryAt: retryAt };
       };
 
       const targetModel = resolveImConnectionModelTarget(bot, connection);
@@ -394,8 +402,14 @@ export function createImConversationRouter(dependencies: {
             }
             if (outcome.status === 'done' && outcome.answer.trim()) {
               const chunks = splitReadableMessage(outcome.answer.trim(), IM_DEFAULT_SEGMENT_LIMITS);
+              let forceOutbox = false;
+              let nextRetryAt = 0;
               for (const chunk of chunks) {
-                await sendDirectFeedback(chunk);
+                const sent = await sendDirectFeedback(chunk, forceOutbox ? { forceOutbox: true, nextRetryAt } : undefined);
+                if (sent.queuedOutbox) {
+                  forceOutbox = true;
+                  nextRetryAt = Math.max(nextRetryAt, sent.nextRetryAt);
+                }
               }
               await swapBtwReaction('thinking_face', 'ok_hand');
             } else {

@@ -45,7 +45,10 @@ import type {
 //----------------- IM CONNECTION MODEL SELECTION ------------
 const COORDINATOR_PROVIDER_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
 
-/** IM connection validation and persistence trim stored provider IDs and treat unknown engines as unset. */
+/**
+ * Trims stored provider IDs and treats unknown engines as unset.
+ * Consumers: `im-connection.service.ts`, `im-conversation-router.service.ts`, and `im-dispatcher.service.ts`.
+ */
 export function normalizeOptionalCoordinatorProvider(raw: unknown): BotCoordinatorProvider | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
@@ -786,10 +789,16 @@ export class AppError extends Error {
   }
 }
 
-/** Stable user-facing message shared by HTTP, websocket and terminal gateways. */
+/**
+ * Stable user-facing message shared by HTTP, websocket and terminal gateways.
+ * Consumers: `server/shared/index.ts`, `chat-websocket.service.ts`, `bots.routes.ts`, `scheduled-jobs`, and `im-channels`.
+ */
 export const PROVIDER_RETIRED_MESSAGE = 'Cursor Agent has been retired. Existing conversations are read-only.';
 
-/** Rejects execution/management of historical identities before any state change or engine lookup. */
+/**
+ * Rejects execution/management of historical identities before any state change or engine lookup.
+ * Consumers: `server/shared/index.ts`, `bots.routes.ts`, `im-connection.service.ts`, `scheduled-jobs`, and `providers`.
+ */
 export function assertProviderNotRetired<T>(value: T): asserts value is Exclude<T, 'cursor'> {
   if (isRetiredProvider(value)) {
     throw new AppError(PROVIDER_RETIRED_MESSAGE, {
@@ -1101,6 +1110,12 @@ export function isForbiddenSystemDirectory(candidatePath: string): { forbidden: 
 
   const isWindows = process.platform === 'win32';
   const targetCmp = isWindows ? normalized.toLowerCase() : normalized;
+  if (process.platform === 'darwin' && targetCmp === '/private') {
+    return {
+      forbidden: true,
+      reason: 'Cannot create workspace in system directory: /private',
+    };
+  }
   const targetsToCheck = process.platform === 'darwin' && targetCmp.startsWith('/private/')
     ? [targetCmp, targetCmp.slice('/private'.length)]
     : [targetCmp];

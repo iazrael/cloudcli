@@ -20,7 +20,7 @@ const clean = {
   PATH: process.env.PATH, HOME: home, USERPROFILE: home, CI: 'true', HUSKY: '0',
   TMPDIR: tmp, GIT_CONFIG_NOSYSTEM: '1', npm_config_userconfig: '/dev/null', ELECTRON_SKIP_BINARY_DOWNLOAD: '1', PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
 };
-const installEnv = { ...clean, npm_config_cache: process.env.npm_config_cache || path.join(homedir(), '.npm') };
+const installEnv = { ...clean, npm_config_cache: process.env.npm_config_cache || path.join(tmp, 'npm-cache') };
 const runtime = {
   ...clean, PATH: path.join(tmp, 'bin') + ':/usr/bin:/bin', HOST: '127.0.0.1', SERVER_PORT: '0', NODE_ENV: 'production',
   DATABASE_PATH: path.join(home, 'data', 'auth.db'), CLOUDCLI_DATA_DIR: path.join(home, 'data'),
@@ -72,7 +72,7 @@ async function socket(base, token) {
 }
 
 try {
-  await Promise.all([mkdir(home), mkdir(consumer), mkdir(path.join(tmp, 'bin'))]);
+  await Promise.all([mkdir(home), mkdir(consumer), mkdir(path.join(tmp, 'bin')), mkdir(path.join(tmp, 'npm-cache'))]);
   // The smoke instance must not discover the operator's installed provider CLIs or process manager.
   await symlink(process.execPath, path.join(tmp, 'bin/node'));
   const pkg = await json(path.join(root, 'package.json'));
@@ -80,6 +80,7 @@ try {
   const lock = await json(path.join(root, 'package-lock.json'));
   let sha;
   if (values.report) {
+    assert.ok(values.repo, 'pass --repo <checkout> with --report to avoid building over the main working tree');
     const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
     assert.equal(git('status', '--porcelain'), '', 'use a clean disposable checkout for evidence');
     sha = git('rev-parse', 'HEAD');

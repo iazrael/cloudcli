@@ -10,7 +10,15 @@ import path from 'node:path';
 import express from 'express';
 
 const dir = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-history-bench-'));
-Object.assign(process.env, { HOME: dir, CLOUDCLI_ANTIGRAVITY_DATA_DIR: dir, DATABASE_PATH: path.join(dir, 'auth.db') });
+Object.assign(process.env, {
+  HOME: dir,
+  CLOUDCLI_DATA_DIR: path.join(dir, 'data'),
+  CLOUDCLI_ANTIGRAVITY_DATA_DIR: dir,
+  DATABASE_PATH: path.join(dir, 'auth.db'),
+  XDG_DATA_HOME: path.join(dir, 'xdg-data'),
+  XDG_CONFIG_HOME: path.join(dir, 'xdg-config'),
+  XDG_CACHE_HOME: path.join(dir, 'xdg-cache'),
+});
 let server: ReturnType<express.Express['listen']> | undefined;
 let closeConnection: (() => void) | undefined;
 try {

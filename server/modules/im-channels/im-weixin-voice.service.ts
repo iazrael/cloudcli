@@ -29,7 +29,10 @@ async function decodeVoice(data: Buffer, mime: string): Promise<Buffer> {
   });
 }
 
-/** Weixin transport calls this only after checking the sender and finding no platform text. */
+/**
+ * Weixin transport calls this only after checking the sender and finding no platform text.
+ * Consumers: `im-weixin-media.service.ts` and `im-weixin-media.test.ts`.
+ */
 export async function transcribeWeixinVoice(attachments: Message['attachments']): Promise<string> {
   const audio = attachments.find(item => item.type === 'audio');
   if (!audio?.fetchData || !audio.mimeType || !['audio/silk', 'audio/mpeg', 'audio/amr'].includes(audio.mimeType)) return '';

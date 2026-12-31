@@ -115,7 +115,7 @@ function resolveLegacyWeixinOutboxAttachments(
  */
 export async function createWeixinTransport(input: {
   connection: ImConnectionRow; credentials: WeixinCredentials; db: ImDatabaseService;
-  onInbound(event: ImInboundEvent): Promise<void>;
+  onInbound(event: ImInboundEvent): Promise<{ accepted: boolean; reason?: string } | void>;
   onUnexpectedDisconnect?: () => void;
   load?: typeof loadWeixinPackage;
 }): Promise<ImPlatformTransport> {

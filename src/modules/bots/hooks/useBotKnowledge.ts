@@ -164,6 +164,9 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       }
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
+        if (seq !== noteSeqRef.current || activeBotIdRef.current !== targetBotId) {
+          return;
+        }
         setSnapshot((prev) => snapshotWithError(prev, targetBotId, message, true));
         return;
       }
@@ -200,6 +203,9 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       }
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
+        if (activeBotIdRef.current !== targetBotId) {
+          return null;
+        }
         setSnapshot((prev) => snapshotWithError(prev, targetBotId, message));
         return null;
       }
@@ -232,6 +238,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       if (activeBotIdRef.current !== targetBotId) return null;
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
+        if (activeBotIdRef.current !== targetBotId) return null;
         setSnapshot((prev) => snapshotWithError(prev, targetBotId, message));
         return null;
       }
@@ -258,6 +265,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       if (activeBotIdRef.current !== targetBotId) return false;
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
+        if (activeBotIdRef.current !== targetBotId) return false;
         setSnapshot((prev) => snapshotWithError(prev, targetBotId, message));
         return false;
       }

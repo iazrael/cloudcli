@@ -2,7 +2,7 @@
 
 **English** · [简体中文](https://github.com/iazrael/cloudcli/blob/main/README.zh-CN.md) · [User Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md) · [Releases](https://github.com/iazrael/cloudcli/releases) · [npm](https://www.npmjs.com/package/@azrael/cloudcli)
 
-Self-hosted AI coding workbench supporting six coding engines (five with multi-agent orchestration and workspace bots) across Web, mobile PWA, and Electron desktop — run parallel agents in isolated Git worktrees, maintain long-term project memory with workspace bots, continue tasks from Slack / WeChat DMs, and dictate turns with local streaming ASR.
+Self-hosted AI coding workbench supporting five coding engines (with multi-agent orchestration and workspace bots) across Web, mobile PWA, and Electron desktop — run parallel agents in isolated Git worktrees, maintain long-term project memory with workspace bots, continue tasks from Slack / WeChat DMs, and dictate turns with local streaming ASR.
 
 ![Multi-agent orchestration in CloudCLI](https://raw.githubusercontent.com/iazrael/cloudcli/main/docs/screenshots/orchestration.png)
 

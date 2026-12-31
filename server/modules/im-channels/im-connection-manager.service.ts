@@ -70,7 +70,7 @@ export function createImConnectionManager(dependencies: {
   let stopping = false;
   const activeTransports = new Map<string, ImPlatformTransport>();
   const lifecycleLocks = new Map<string, Promise<void>>();
-  let inboundListener: ((event: ImInboundEvent) => void | Promise<void>) | null = null;
+  let inboundListener: ((event: ImInboundEvent) => ({ accepted: boolean; reason?: string } | void) | Promise<{ accepted: boolean; reason?: string } | void>) | null = null;
   let connectionStartedListener: ((connectionId: string) => void) | null = null;
 
   const runSerialized = async (connectionId: string, task: () => Promise<void>): Promise<void> => {
@@ -123,9 +123,9 @@ export function createImConnectionManager(dependencies: {
         if (!driver) {
           throw new Error('Unsupported IM platform.');
         }
-        const onInbound = async (event: ImInboundEvent) => {
+        const onInbound = async (event: ImInboundEvent): Promise<{ accepted: boolean; reason?: string } | void> => {
           if (inboundListener) {
-            await inboundListener(event);
+            return await inboundListener(event);
           } else if (driver.capabilities.inboundBackpressure === 'throw_to_retry') {
             throw new Error('IM receiver is not ready.');
           }
@@ -186,7 +186,7 @@ export function createImConnectionManager(dependencies: {
   };
 
   return {
-    setInboundListener(listener: ((event: ImInboundEvent) => void | Promise<void>) | null): void {
+    setInboundListener(listener: ((event: ImInboundEvent) => ({ accepted: boolean; reason?: string } | void) | Promise<{ accepted: boolean; reason?: string } | void>) | null): void {
       inboundListener = listener;
     },
 

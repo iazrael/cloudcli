@@ -19,7 +19,7 @@ import { Chat } from 'chat';
 import { createSlackAdapter, type AttachmentTransport } from '@chat-adapter/slack';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 
-import { getGlobalImageAssetsDir, type ChatAttachmentDescriptor } from '@/shared/image-attachments.js';
+import { getGlobalImageAssetsDir, type ChatAttachmentDescriptor } from '@/shared/index.js';
 import type { ImConnectionRow, ImConnectionTestResult, ImInboundEvent } from '@/shared/types.js';
 import { AppError, sanitizeStorageFileName } from '@/shared/utils.js';
 
@@ -52,7 +52,7 @@ export type SlackInboundAttachment = {
 export type ImSlackTransportFactory = (input: {
   connection: ImConnectionRow;
   credentials: ResolvedSlackCredentials;
-  onInbound: (event: ImInboundEvent) => void | Promise<void>;
+  onInbound: (event: ImInboundEvent) => ({ accepted: boolean; reason?: string } | void) | Promise<{ accepted: boolean; reason?: string } | void>;
 }) => ImPlatformTransport;
 
 export type ImSlackAuthTester = (
@@ -65,6 +65,38 @@ export type SlackDriverOverrides = {
   createAdapter?: typeof createSlackAdapter;
   fileTransport?: AttachmentTransport;
 };
+
+function isBlockedIpv4(ipv4: string): boolean {
+  const parts = ipv4.split('.').map((p) => Number.parseInt(p, 10));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a = 0, b = 0] = parts;
+  return a === 0
+    || a === 10
+    || a === 127
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || a >= 224;
+}
+
+function extractIpv4FromMappedIpv6(cleanIpv6: string): string | null {
+  // Dotted form: `::ffff:127.0.0.1` or `0:0:0:0:0:ffff:127.0.0.1`
+  const dottedMatch = /^(?:::|(?:0+:){5})ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(cleanIpv6);
+  if (dottedMatch?.[1]) {
+    return dottedMatch[1];
+  }
+  // WHATWG URL normalized hex form: `::ffff:7f00:1` or `0:0:0:0:0:ffff:7f00:1`
+  const hexMatch = /^(?:::|(?:0+:){5})ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(cleanIpv6);
+  if (hexMatch?.[1] && hexMatch?.[2]) {
+    const hi = Number.parseInt(hexMatch[1], 16);
+    const lo = Number.parseInt(hexMatch[2], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return null;
+}
 
 function isBlockedDownloadHostname(hostname: string): boolean {
   const clean = hostname.replace(/^\[|\]$/g, '').trim().toLowerCase();
@@ -79,29 +111,36 @@ function isBlockedDownloadHostname(hostname: string): boolean {
   }
   const ipVersion = isIP(clean);
   if (ipVersion === 4) {
-    const parts = clean.split('.').map((p) => Number.parseInt(p, 10));
-    const [a = 0, b = 0] = parts;
-    return a === 0
-      || a === 10
-      || a === 127
-      || (a === 100 && b >= 64 && b <= 127)
-      || (a === 169 && b === 254)
-      || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168)
-      || a >= 224;
+    return isBlockedIpv4(clean);
   }
   if (ipVersion === 6) {
+    const mappedIpv4 = extractIpv4FromMappedIpv6(clean);
+    if (mappedIpv4) {
+      return isBlockedIpv4(mappedIpv4);
+    }
     return clean === '::'
       || clean === '::1'
-      || clean.startsWith('fe80:')
-      || clean.startsWith('fc')
-      || clean.startsWith('fd')
-      || clean.startsWith('::ffff:127.')
-      || clean.startsWith('::ffff:10.')
-      || clean.startsWith('::ffff:192.168.')
-      || /^::ffff:172\.(?:1[6-9]|2\d|3[01])\./.test(clean);
+      || /^fe[89ab][0-9a-f]:/.test(clean)
+      || /^f[cd][0-9a-f]{2}:/.test(clean)
+      || /^ff[0-9a-f]{2}:/.test(clean);
   }
   return false;
+}
+
+async function removeStagedAttachmentFiles(
+  attachments: ReadonlyArray<{ path: string }>,
+  reason: string,
+): Promise<void> {
+  await Promise.all(
+    attachments.map((att) =>
+      rm(att.path, { force: true }).catch((err) => {
+        console.warn(`[IM] Could not remove staged Slack attachment (${reason}):`, {
+          path: att.path,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }),
+    ),
+  );
 }
 
 function createProxySlackFileTransport(agent: HttpsProxyAgent<string>): AttachmentTransport {
@@ -276,7 +315,7 @@ export async function readSlackInboundAttachments(
       placeholderLines.push(`[${isVerifiedImage ? '图片' : '文件'} ${attachments.length}]`);
     }
   } catch (error) {
-    await Promise.all(attachments.map((att) => rm(att.path, { force: true }).catch(() => undefined)));
+    await removeStagedAttachmentFiles(attachments, 'download_failed');
     throw error;
   }
 
@@ -779,9 +818,7 @@ function createDefaultSlackTransport(
       if (cachedPayload) {
         db.deleteInboundMediaSnapshot(connection.connection_id, rawTs);
       } else {
-        await Promise.all(
-          payload.attachments.map((att) => rm(att.path, { force: true }).catch(() => undefined)),
-        );
+        await removeStagedAttachmentFiles(payload.attachments, 'ownership_changed');
       }
       return;
     }
@@ -804,23 +841,37 @@ function createDefaultSlackTransport(
       db.saveInboundMediaSnapshot(connection.connection_id, rawTs, JSON.stringify(payload));
     }
 
-    await onInbound({
-      connectionId: connection.connection_id,
-      platform: 'slack',
-      workspaceId: rawTeam,
-      channelId: decoded.channel,
-      messageTs: rawTs,
-      replyThreadTs,
-      eventId,
-      externalUserId: message.author.userId,
-      text: payload.text,
-      hasInstruction,
-      hasFileAttachment: payload.hasFileAttachment,
-      attachmentCount: payload.attachments.length,
-      isDM: thread.isDM,
-      isSelf,
-      isSystemChange,
-    });
+    let inboundResult: { accepted: boolean; reason?: string } | void;
+    try {
+      inboundResult = await onInbound({
+        connectionId: connection.connection_id,
+        platform: 'slack',
+        workspaceId: rawTeam,
+        channelId: decoded.channel,
+        messageTs: rawTs,
+        replyThreadTs,
+        eventId,
+        externalUserId: message.author.userId,
+        text: payload.text,
+        hasInstruction,
+        hasFileAttachment: payload.hasFileAttachment,
+        attachmentCount: payload.attachments.length,
+        isDM: thread.isDM,
+        isSelf,
+        isSystemChange,
+      });
+    } catch (error) {
+      if (!cachedPayload && payload.attachments.length > 0) {
+        db.deleteInboundMediaSnapshot(connection.connection_id, rawTs);
+        await removeStagedAttachmentFiles(payload.attachments, 'inbound_error');
+      }
+      throw error;
+    }
+
+    if (!cachedPayload && payload.attachments.length > 0 && inboundResult && !inboundResult.accepted) {
+      db.deleteInboundMediaSnapshot(connection.connection_id, rawTs);
+      await removeStagedAttachmentFiles(payload.attachments, `inbound_rejected:${inboundResult.reason ?? 'unknown'}`);
+    }
   };
 
   chat.onDirectMessage(async (thread, message) => {
@@ -1046,14 +1097,13 @@ export const slackPlatformDriver: ImPlatformDriver = {
         statusCode: 400,
       });
     }
-    const saved = credentials.saveSlackCredentials(
-      {
-        botToken: draft.botToken,
-        appToken: draft.appToken,
-        signingSecret: draft.signingSecret,
-      },
-      existing.credential_ref,
-    );
+    // Write under a fresh credentialRef so a subsequent DB error (e.g. UNIQUE conflict)
+    // never clobbers the live credential on disk; caller deletes the old ref after commit.
+    const saved = credentials.saveSlackCredentials({
+      botToken: draft.botToken,
+      appToken: draft.appToken,
+      signingSecret: draft.signingSecret,
+    });
     return {
       credentialRef: saved.credentialRef,
       credentialMask: saved.credentialMask,

@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import type { OrderedInputPart, WeixinBatchInbox, WeixinInboundBatch } from '@azrael/chat-adapter-weixin';
 
-import { getGlobalImageAssetsDir, type ChatAttachmentDescriptor } from '@/shared/image-attachments.js';
+import { getGlobalImageAssetsDir, type ChatAttachmentDescriptor } from '@/shared/index.js';
 import { sanitizeStorageFileName } from '@/shared/utils.js';
 
 import { splitReadableMessage } from './im-message-segments.js';
@@ -16,7 +16,10 @@ const fileLimit = 8 * 1024 * 1024;
 const limits = { min: 200, target: 600, max: 1000 };
 const longReplyThreshold = 4000;
 
-/** Convert authorized batch parts to the attachment descriptors used by the chat runtime. */
+/**
+ * Convert authorized batch parts to the attachment descriptors used by the chat runtime.
+ * Consumers: `im-weixin-transport.service.ts` and `im-weixin-media.test.ts`.
+ */
 export async function readWeixinBatch(batch: WeixinInboundBatch, inbox: WeixinBatchInbox) {
   const attachments: ChatAttachmentDescriptor[] = [];
   const lines: string[] = [];
@@ -70,7 +73,10 @@ export async function readWeixinBatch(batch: WeixinInboundBatch, inbox: WeixinBa
   return {text:lines.join('\n').trim(), attachments, source:localVoice ? 'local_asr' : 'weixin_text'};
 }
 
-/** Build the immutable ordered plan used by the Weixin transport, including any full Markdown reply. */
+/**
+ * Build the immutable ordered plan used by the Weixin transport, including any full Markdown reply.
+ * Consumers: `im-weixin-transport.service.ts` and `im-weixin-media.test.ts`.
+ */
 export function weixinReplyParts(
   markdown: string,
   render: (text: string) => string,

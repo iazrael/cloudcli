@@ -112,7 +112,10 @@ async function resolveAllowedArtifactAnchor(
   throw new ArtifactError('文件超出当前工作目录。仅允许额外读取当前会话产物目录内的文件。');
 }
 
-/** Snapshot a working-directory artifact or a file in the active session's artifact directory. */
+/**
+ * Snapshot a working-directory artifact or a file in the active session's artifact directory.
+ * Consumers: `im-mcp.service.ts` and `im-mcp.test.ts`.
+ */
 export async function readImArtifact(
   root: string, input: string, kind: typeof kinds[number], maxBytes = defaultMaxBytes, sessionArtifactDirs: string[] = [],
 ): Promise<Attachment> {
@@ -153,7 +156,10 @@ export async function readImArtifact(
   }
 }
 
-/** IM dispatcher binds one active turn. The HTTP descriptor stays stable across resident turns. */
+/**
+ * IM dispatcher binds one active turn. The HTTP descriptor stays stable across resident turns.
+ * Consumers: `im-dispatcher.service.ts` and `im-mcp.test.ts`.
+ */
 export function createImMcp() {
   const key = randomBytes(32);
   const active = new Map<string,Turn>();

@@ -549,3 +549,30 @@ test('/api/bots/settings/embedding/{test,models} reject invalid payloads with 40
     assert.equal(badModels.status, 400);
   });
 });
+
+test('retired provider returns 410 consistently for consolidation overrides and bot automation', async () => {
+  await withBotsRoutes(async ({ request, projectPath }) => {
+    const created = await request('POST', '/api/bots', {
+      projectPath,
+      name: 'RetiredCheckBot',
+      defaultProvider: 'claude',
+    });
+    assert.equal(created.status, 201);
+    const botId = String(readData(created.body).botId);
+
+    const retiredOverride = await request('PUT', '/api/bots/settings/consolidation', {
+      mode: 'bot_default',
+      overrides: {
+        dream: { mode: 'custom', provider: 'cursor', model: 'auto' },
+      },
+    });
+    assert.equal(retiredOverride.status, 410);
+    assert.equal(retiredOverride.body.error?.code, 'PROVIDER_RETIRED');
+
+    const retiredAutomation = await request('PUT', `/api/bots/${botId}/automation`, {
+      agendaCheckProvider: 'cursor',
+    });
+    assert.equal(retiredAutomation.status, 410);
+    assert.equal(retiredAutomation.body.error?.code, 'PROVIDER_RETIRED');
+  });
+});

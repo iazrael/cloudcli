@@ -2,7 +2,7 @@
 
 [English](https://github.com/iazrael/cloudcli/blob/main/README.md) · **简体中文** · [使用指南](https://github.com/iazrael/cloudcli/blob/main/docs/guide.zh-CN.md) · [版本](https://github.com/iazrael/cloudcli/releases) · [npm](https://www.npmjs.com/package/@azrael/cloudcli)
 
-自托管的私人 AI 开发工作台，支持六种编码引擎（其中五种支持多代理编排与工作区 Bot），覆盖 Web、手机 PWA 与 Electron 桌面端——多 Agent 在独立 Git 工作树并行开发，工作区 Bot 沉淀项目记忆，也能在 Slack / 微信私聊里接着做，并支持本机流式语音输入。
+自托管的私人 AI 开发工作台，支持五种编码引擎（均支持多代理编排与工作区 Bot），覆盖 Web、手机 PWA 与 Electron 桌面端——多 Agent 在独立 Git 工作树并行开发，工作区 Bot 沉淀项目记忆，也能在 Slack / 微信私聊里接着做，并支持本机流式语音输入。
 
 ![Claude 总控会话把任务分给三个 Agent 并行执行](https://raw.githubusercontent.com/iazrael/cloudcli/main/docs/screenshots/orchestration.png)
 

@@ -298,15 +298,7 @@ async function resolvePathInsideExternalRoots(
     );
   }
 
-  const realRoots = await Promise.all(externalReadOnlyRoots.map(async (rootPath) => {
-    try {
-      return await fileSystem.realpath(rootPath);
-    } catch {
-      // A root that does not exist (for example the legacy tree on a fresh
-      // install) simply allows nothing.
-      return null;
-    }
-  }));
+  const realRoots = await resolveRealRoots(fileSystem, externalReadOnlyRoots, { excludeSystemCritical: true });
 
   let realTargetPath: string;
   try {
@@ -318,10 +310,15 @@ async function resolvePathInsideExternalRoots(
     });
   }
 
+  if (isForbiddenSystemDirectory(realTargetPath).forbidden) {
+    throw createFileTreeError(
+      'Path is not in an allowed external read-only root',
+      403,
+      'PATH_NOT_ALLOWED',
+    );
+  }
+
   const isAllowed = realRoots.some((realRoot) => {
-    if (!realRoot) {
-      return false;
-    }
     const normalizedRoot = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
     return realTargetPath === realRoot || realTargetPath.startsWith(normalizedRoot);
   });
@@ -479,9 +476,15 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
 
   async function resolveWritablePath(projectRoot: string, targetPath: string): Promise<string> {
     const lexicalPath = resolvePathInsideProject(projectRoot, targetPath);
-    const allowedRoots = await resolveAllowedRoots(projectRoot, writableSymlinkRoots);
-    const realPath = await resolveRealPathWithAncestors(fileSystem, lexicalPath);
+    const [realProjectRoots, allowedRoots, realPath] = await Promise.all([
+      resolveRealRoots(fileSystem, [projectRoot]),
+      resolveAllowedRoots(projectRoot, writableSymlinkRoots),
+      resolveRealPathWithAncestors(fileSystem, lexicalPath),
+    ]);
     if (!isPathUnderRealRoots(realPath, allowedRoots)) {
+      throw createFileTreeError('Path must be under project root', 403, 'PATH_OUTSIDE_PROJECT');
+    }
+    if (!isPathUnderRealRoots(realPath, realProjectRoots) && isForbiddenSystemDirectory(realPath).forbidden) {
       throw createFileTreeError('Path must be under project root', 403, 'PATH_OUTSIDE_PROJECT');
     }
     return lexicalPath;
@@ -836,21 +839,12 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
     }
 
     const lexicalPath = resolvePathInsideProject(projectRoot, targetPath);
-    try {
-      const realPath = await fileSystem.realpath(lexicalPath);
-      const allowedRoots = await resolveAllowedRoots(projectRoot, readableSymlinkRoots);
-      if (!isPathUnderRealRoots(realPath, allowedRoots)) {
-        throw createFileTreeError('Path must be under project root', 403, 'PATH_OUTSIDE_PROJECT');
-      }
-    } catch (error) {
-      if (error instanceof AppError) throw error;
-      const code = readErrorCode(error);
-      if (code === 'ELOOP') {
-        throw createFileTreeError('Path is a cyclic symlink', 403, 'PATH_OUTSIDE_PROJECT');
-      }
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-        throw error;
-      }
+    const [allowedRoots, realPath] = await Promise.all([
+      resolveAllowedRoots(projectRoot, readableSymlinkRoots),
+      resolveRealPathWithAncestors(fileSystem, lexicalPath),
+    ]);
+    if (!isPathUnderRealRoots(realPath, allowedRoots)) {
+      throw createFileTreeError('Path must be under project root', 403, 'PATH_OUTSIDE_PROJECT');
     }
     return lexicalPath;
   }

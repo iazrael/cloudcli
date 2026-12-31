@@ -32,6 +32,7 @@ test('isForbiddenSystemDirectory blocks critical system directories', () => {
   assert.equal(isForbiddenSystemDirectory('/var/tmp/sub').forbidden, false);
   assert.equal(isForbiddenSystemDirectory('/var/tmpfoo').forbidden, true);
   if (process.platform === 'darwin') {
+    assert.equal(isForbiddenSystemDirectory('/private').forbidden, true);
     assert.equal(isForbiddenSystemDirectory('/private/etc').forbidden, true);
     assert.equal(isForbiddenSystemDirectory('/private/var/folders/ab/cd').forbidden, false);
   }

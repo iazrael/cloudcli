@@ -21,11 +21,11 @@ import {
   buildAgentConsolidationPrompts,
   createAgentConsolidationExtractor,
   parseAgentConsolidationOutput,
-  resolveConsolidationEffort,
 } from '../bot-agent-extractor.service.js';
 import {
   getBotConsolidationSettingsView,
   resetBotConsolidationSettings,
+  resolveBotBackgroundEngine,
   updateBotConsolidationSettings,
 } from '../bot-consolidation-settings.service.js';
 import type { BotConsolidationResult } from '../bot-auto-consolidator.service.js';
@@ -1937,19 +1937,39 @@ test('compact consolidation: filters /compact, compact notices, and isCompactSum
 });
 
 test('background consolidation caps high reasoning effort to low and defaults antigravity to low', async () => {
-  assert.equal(resolveConsolidationEffort('codex', 'max'), 'low');
-  assert.equal(resolveConsolidationEffort('codex', 'high'), 'low');
-  assert.equal(resolveConsolidationEffort('codex', 'medium'), 'low');
-  assert.equal(resolveConsolidationEffort('codex', 'xhigh'), 'low');
-  assert.equal(resolveConsolidationEffort('codex', 'minimal'), 'minimal');
-  assert.equal(resolveConsolidationEffort('codex', 'none'), 'none');
-  assert.equal(resolveConsolidationEffort('codex', null), null);
-  assert.equal(resolveConsolidationEffort('claude', 'default'), null);
-  assert.equal(resolveConsolidationEffort('zcode', 'enabled'), 'enabled');
-  assert.equal(resolveConsolidationEffort('zcode', 'disabled'), 'disabled');
-  assert.equal(resolveConsolidationEffort('zcode', null), null);
-  assert.equal(resolveConsolidationEffort('antigravity', null), 'low');
-  assert.equal(resolveConsolidationEffort('antigravity', 'high'), 'low');
+  const followDefault = { mode: 'follow_default' as const, provider: null, model: null, effort: null };
+  const resolveConsolidation = (
+    provider: 'codex' | 'claude' | 'zcode' | 'antigravity',
+    defaultEffort: string | null,
+  ) => resolveBotBackgroundEngine({
+    bot: { defaultProvider: provider, defaultModel: null, defaultEffort },
+    taskKind: 'consolidation',
+    globalSettings: {
+      mode: 'bot_default',
+      provider: null,
+      model: null,
+      effort: null,
+      overrides: {
+        dream: followDefault,
+        consolidation: followDefault,
+        agenda_check: followDefault,
+        title_generation: followDefault,
+      },
+    },
+  }).effort;
+  assert.equal(resolveConsolidation('codex', 'max'), 'low');
+  assert.equal(resolveConsolidation('codex', 'high'), 'low');
+  assert.equal(resolveConsolidation('codex', 'medium'), 'low');
+  assert.equal(resolveConsolidation('codex', 'xhigh'), 'low');
+  assert.equal(resolveConsolidation('codex', 'minimal'), 'minimal');
+  assert.equal(resolveConsolidation('codex', 'none'), 'none');
+  assert.equal(resolveConsolidation('codex', null), null);
+  assert.equal(resolveConsolidation('claude', 'default'), null);
+  assert.equal(resolveConsolidation('zcode', 'enabled'), 'enabled');
+  assert.equal(resolveConsolidation('zcode', 'disabled'), 'disabled');
+  assert.equal(resolveConsolidation('zcode', null), null);
+  assert.equal(resolveConsolidation('antigravity', null), 'low');
+  assert.equal(resolveConsolidation('antigravity', 'high'), 'low');
 
   await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
     const memoryManager = createBotMemoryManager({ externalProviders: [] });

@@ -337,6 +337,7 @@ export function createBotsRouter(options: {
       throw new AppError('需要登录', { code: 'UNAUTHORIZED', statusCode: 401 });
     }
     const botId = readRequiredParam(req.params.botId, 'botId');
+    assertProviderNotRetired(req.body?.agendaCheckProvider);
     const body = parseBody(botAutomationSettingsUpdateSchema, req.body);
     return { settings: updateBotAutomationSettings(botId, userId, body, Date.now(), { validated: true }) };
   }));
@@ -400,6 +401,12 @@ export function createBotsRouter(options: {
 
   router.put('/settings/consolidation', json(req => {
     assertProviderNotRetired(req.body?.provider);
+    if (req.body?.overrides && typeof req.body.overrides === 'object') {
+      const overrides = req.body.overrides as Record<string, { provider?: unknown } | null | undefined>;
+      assertProviderNotRetired(overrides.consolidation?.provider);
+      assertProviderNotRetired(overrides.dream?.provider);
+      assertProviderNotRetired(overrides.agenda?.provider);
+    }
     const body = parseBody(updateConsolidationSettingsBodySchema, req.body);
     return { settings: updateBotConsolidationSettings({
       mode: body.mode,

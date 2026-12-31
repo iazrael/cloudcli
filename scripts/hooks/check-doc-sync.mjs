@@ -13,11 +13,26 @@ const repoRoot = execSync('git rev-parse --show-toplevel', { encoding: 'utf8' })
 const RULES = [
   {
     doc: 'docs/core/providers.md',
-    code: ['server/modules/providers/', 'server/shared/types.ts', 'server/shared/interfaces.ts'],
+    code: [
+      'server/modules/providers/',
+      'server/shared/types.ts',
+      'server/shared/interfaces.ts',
+      'shared/protocol/capabilities.ts',
+      'shared/protocol/quota.ts',
+      'shared/protocol/subagent.ts',
+    ],
   },
   {
     doc: 'docs/core/chat.md',
-    code: ['server/modules/websocket/', 'src/modules/chat/'],
+    code: [
+      'server/modules/websocket/',
+      'src/modules/chat/',
+      'shared/protocol/chatEvents.ts',
+      'shared/protocol/frames.ts',
+      'shared/protocol/frameNarrowing.ts',
+      'shared/protocol/messageKinds.ts',
+      'shared/protocol/messageNarrowing.ts',
+    ],
   },
   {
     doc: 'docs/core/overview.md',
@@ -31,6 +46,10 @@ const RULES = [
       'server/modules/local-proxy/',
       'server/modules/file-tree/',
       'server/modules/user/',
+      'shared/protocol/pathExistence.ts',
+      'shared/protocol/signedMedia.ts',
+      'shared/protocol/system-update.ts',
+      'shared/protocol/voice.ts',
     ],
   },
   {
@@ -39,11 +58,11 @@ const RULES = [
   },
   {
     doc: 'docs/core/bots.md',
-    code: ['server/modules/bots/', 'src/modules/bots/'],
+    code: ['server/modules/bots/', 'src/modules/bots/', 'shared/protocol/bot-contracts.ts'],
   },
   {
     doc: 'docs/core/im-channels.md',
-    code: ['server/modules/im-channels/'],
+    code: ['server/modules/im-channels/', 'shared/protocol/im-contracts.ts'],
   },
   {
     doc: 'docs/core/scheduling.md',

@@ -9,7 +9,6 @@ import { useProviderAuthStatus } from '@/modules/provider-auth';
 import { api } from '@/shared/api';
 import { BOT_COORDINATOR_PROVIDERS, DEFAULT_EFFORT_VALUE } from '@/shared/constants';
 import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog';
-import { PROVIDER_FALLBACK_CATALOG } from '@/shared/providerCatalogFallback';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import type {
   BotCoordinatorProvider,
@@ -26,9 +25,7 @@ import type {
   LLMProvider,
 } from '@/shared/types';
 import { Button, formatAnyEffortLabel, HelpTip, ImPlatformIcon, Input, LLMProviderLogo, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
-import { cn, findCatalogModelOption } from '@/shared/utils';
-
-const COORDINATOR_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
+import { cn, coordinatorModelDisplay, resolveCoordinatorProvider, selectCoordinatorModel } from '@/shared/utils';
 
 type BotImChannelsTabProps = {
   /** Existing persisted Bot whose IM connections are being managed. */
@@ -117,14 +114,12 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
 
   const resolveModelPresentation = useCallback(
     (provider: BotCoordinatorProvider, rawModel: string | null | undefined) => {
-      const catalogEntry = modelCatalog[provider];
-      const effectiveModelId = rawModel?.trim()
-        || catalogEntry?.DEFAULT
-        || PROVIDER_FALLBACK_CATALOG[provider]?.defaultModel
-        || '';
-      const option = findCatalogModelOption(catalogEntry?.OPTIONS ?? [], effectiveModelId);
-      const displayLabel = option?.label || effectiveModelId || t('im.modelDefaultFallback');
-      return { effectiveModelId, option, displayLabel };
+      const display = coordinatorModelDisplay(modelCatalog, provider, rawModel ?? '', () => t('im.modelDefaultFallback'));
+      return {
+        effectiveModelId: display.effectiveId,
+        option: display.option,
+        displayLabel: display.label,
+      };
     },
     [modelCatalog, t],
   );
@@ -384,37 +379,31 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
     (nextProvider: LLMProvider, nextModel: string) => {
       if (!pickerTarget) return;
       if (pickerTarget === 'draft') {
-        const resolvedProvider = COORDINATOR_SET.has(nextProvider)
-          ? (nextProvider as BotCoordinatorProvider)
-          : draftCustomProvider;
-        setDraftCustomProvider(resolvedProvider);
-        setDraftCustomModel(nextModel);
-        const nextOption = findCatalogModelOption(modelCatalog[resolvedProvider]?.OPTIONS ?? [], nextModel);
-        const supportedEfforts = new Set((nextOption?.effort?.values ?? []).map((entry) => entry.value));
-        if (draftCustomEffort && !supportedEfforts.has(draftCustomEffort)) {
-          setDraftCustomEffort('');
-        }
+        const next = selectCoordinatorModel(modelCatalog, nextProvider, nextModel, draftCustomProvider, draftCustomEffort);
+        setDraftCustomProvider(next.provider);
+        setDraftCustomModel(next.model);
+        setDraftCustomEffort(next.effort);
         return;
       }
 
       const targetConn = connections.find((item) => item.connectionId === pickerTarget);
       if (!targetConn) return;
-      const fallbackProvider = targetConn.customProvider && COORDINATOR_SET.has(targetConn.customProvider)
-        ? targetConn.customProvider
+      const fallbackProvider = targetConn.customProvider
+        ? resolveCoordinatorProvider(targetConn.customProvider, bot.defaultProvider)
         : bot.defaultProvider;
-      const resolvedProvider = COORDINATOR_SET.has(nextProvider)
-        ? (nextProvider as BotCoordinatorProvider)
-        : fallbackProvider;
-      const nextOption = findCatalogModelOption(modelCatalog[resolvedProvider]?.OPTIONS ?? [], nextModel);
-      const supportedEfforts = new Set((nextOption?.effort?.values ?? []).map((entry) => entry.value));
-      const existingEffort = targetConn.customEffort?.trim() ?? '';
-      const preservedEffort = existingEffort && supportedEfforts.has(existingEffort) ? existingEffort : null;
+      const next = selectCoordinatorModel(
+        modelCatalog,
+        nextProvider,
+        nextModel,
+        fallbackProvider,
+        targetConn.customEffort?.trim() ?? '',
+      );
 
       void handleUpdateConnectionModel(targetConn.connectionId, {
         modelMode: 'custom',
-        customProvider: resolvedProvider,
-        customModel: nextModel.trim() || null,
-        customEffort: preservedEffort,
+        customProvider: next.provider,
+        customModel: next.model.trim() || null,
+        customEffort: next.effort || null,
       });
     },
     [
@@ -435,8 +424,8 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
     : null;
   const activePickerProvider: BotCoordinatorProvider = pickerTarget === 'draft'
     ? draftCustomProvider
-    : activePickerConn?.customProvider && COORDINATOR_SET.has(activePickerConn.customProvider)
-      ? activePickerConn.customProvider
+    : activePickerConn?.customProvider
+      ? resolveCoordinatorProvider(activePickerConn.customProvider, bot.defaultProvider)
       : bot.defaultProvider;
   const activePickerPresentation = resolveModelPresentation(
     activePickerProvider,
@@ -959,10 +948,9 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
             const testResult = testResultByKey[conn.connectionId];
             const weixin = conn.platform === 'weixin';
             const connModelMode: ImConnectionModelMode = conn.modelMode === 'custom' ? 'custom' : 'bot_default';
-            const connCustomProvider: BotCoordinatorProvider =
-              conn.customProvider && COORDINATOR_SET.has(conn.customProvider)
-                ? conn.customProvider
-                : bot.defaultProvider;
+            const connCustomProvider: BotCoordinatorProvider = conn.customProvider
+              ? resolveCoordinatorProvider(conn.customProvider, bot.defaultProvider)
+              : bot.defaultProvider;
             const connCustomPresentation = resolveModelPresentation(connCustomProvider, conn.customModel);
             const effectiveConnProvider: BotCoordinatorProvider =
               connModelMode === 'custom' ? connCustomProvider : bot.defaultProvider;
@@ -1159,10 +1147,9 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                               });
                               return;
                             }
-                            const initialProvider: BotCoordinatorProvider =
-                              conn.customProvider && COORDINATOR_SET.has(conn.customProvider)
-                                ? conn.customProvider
-                                : bot.defaultProvider;
+                            const initialProvider: BotCoordinatorProvider = conn.customProvider
+                              ? resolveCoordinatorProvider(conn.customProvider, bot.defaultProvider)
+                              : bot.defaultProvider;
                             const initialModel = conn.customProvider
                               ? (conn.customModel ?? null)
                               : (bot.defaultModel ?? null);

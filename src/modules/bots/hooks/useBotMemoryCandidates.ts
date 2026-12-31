@@ -138,6 +138,7 @@ export function useBotMemoryCandidates(
       if (activeBotIdRef.current !== targetBotId) return false;
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
+        if (activeBotIdRef.current !== targetBotId) return false;
         setSnapshot((prev) => ({
           botId: targetBotId,
           candidates: prev?.botId === targetBotId ? prev.candidates : [],

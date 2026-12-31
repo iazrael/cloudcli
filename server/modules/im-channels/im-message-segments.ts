@@ -12,6 +12,10 @@ const headingLine = /^(?: {0,3}#{1,6}[ \t]+\S.*| {0,3}\*\*[^*\n]+\*\*)[ \t]*$/;
 const fenceOpen = /^ {0,3}(`{3,}|~{3,})/;
 const fenceClose = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 
+/**
+ * Splits a Markdown or plain-text reply into mobile-readable chunks without breaking headings or fences.
+ * Consumers: `im-dispatcher.service.ts`, `im-conversation-router.service.ts`, `im-weixin-media.service.ts`, and IM tests.
+ */
 export function splitReadableMessage(
   text: string,
   { min, target, max }: { min: number; target: number; max: number },

@@ -9,7 +9,7 @@ import test from 'node:test';
 
 import { createSlackAdapter, type AttachmentTransport } from '@chat-adapter/slack';
 
-import { getGlobalImageAssetsDir } from '@/shared/image-attachments.js';
+import { getGlobalImageAssetsDir } from '@/shared/index.js';
 import type { ImInboundEvent } from '@/shared/types.js';
 
 import { createImCredentialsService } from '../im-credentials.service.js';
@@ -351,6 +351,174 @@ test('slackPlatformDriver enforces pre/post-download ownership, blocks unauthori
     db.close();
     if (prevDataDir === undefined) delete process.env.CLOUDCLI_DATA_DIR;
     else process.env.CLOUDCLI_DATA_DIR = prevDataDir;
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('Slack transport cleans staged files on rejected onInbound and blocks IPv4-mapped IPv6 SSRF via proxy', async (t) => {
+  const prevDataDir = process.env.CLOUDCLI_DATA_DIR;
+  const prevProxy = process.env.HTTPS_PROXY;
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-slack-reject-ssrf-'));
+  process.env.CLOUDCLI_DATA_DIR = tempDir;
+  const db = createImDatabaseService({ imDatabasePath: ':memory:', skipRuntimeLock: true });
+  assert.equal(db.initialize().ok, true);
+  const credentials = createImCredentialsService({ filePath: path.join(tempDir, 'creds.json') });
+  const savedCreds = credentials.saveSlackCredentials({
+    botToken: 'xoxb-rej',
+    appToken: 'xapp-rej',
+  });
+  try {
+    const conn = db.createConnection({
+      botId: 'bot-reject',
+      platform: 'slack',
+      displayName: 'RejectBot',
+      workspaceId: 'T_REJ',
+      externalInstallationId: 'T_REJ:cred-rej',
+      credentialRef: savedCreds.credentialRef,
+      credentialMask: savedCreds.credentialMask,
+      enabled: true,
+    });
+    db.createBinding({
+      connectionId: conn.connection_id,
+      workspaceId: 'T_REJ',
+      externalUserId: 'U_REJ',
+      principalUserId: 1,
+    });
+
+    const stagedAssetDir = getGlobalImageAssetsDir();
+    let capturedAdapter: ReturnType<typeof createSlackAdapter> | null = null;
+    const mockApiCall = async (method: string, options?: Record<string, unknown>) => {
+      if (method === 'auth.test') {
+        return { ok: true, user_id: 'U_BOT', bot_id: 'B_BOT', team_id: 'T_REJ', user: 'cloudcli' };
+      }
+      if (method === 'users.info') {
+        const uid = String(options?.user ?? 'U_REJ');
+        return { ok: true, user: { id: uid, name: uid.toLowerCase(), real_name: uid, is_bot: false } };
+      }
+      if (method === 'usergroups.list') {
+        return { ok: true, usergroups: [] };
+      }
+      return { ok: true };
+    };
+    const proto = Object.getPrototypeOf(
+      createSlackAdapter({ mode: 'socket', botToken: 'xoxb-seed', appToken: 'xapp-seed' }).webClient,
+    ) as { apiCall: typeof mockApiCall };
+    t.mock.method(proto, 'apiCall', mockApiCall);
+    const mockFileTransport: AttachmentTransport = async () => Object.assign(
+      Readable.from([Buffer.from('reject-me')]),
+      { statusCode: 200, headers: { 'content-type': 'text/plain' } },
+    ) as unknown as IncomingMessage;
+
+    const transport = await slackPlatformDriver.createTransport({
+      connection: conn,
+      credentials,
+      db,
+      onUnexpectedDisconnect: () => {},
+      onInbound: async () => ({ accepted: false, reason: 'queue_full' }),
+      overrides: {
+        fileTransport: mockFileTransport,
+        createAdapter: (cfg: Parameters<typeof createSlackAdapter>[0]) => {
+          const adapter = createSlackAdapter(cfg);
+          (adapter as unknown as { startSocketMode: () => Promise<void> }).startSocketMode = async () => {};
+          (adapter as unknown as { disconnect: () => Promise<void> }).disconnect = async () => {};
+          (adapter.webClient as unknown as { apiCall: typeof mockApiCall }).apiCall = mockApiCall;
+          capturedAdapter = adapter;
+          return adapter;
+        },
+      },
+    });
+    await transport.start();
+    let routeSocket = (capturedAdapter as unknown as {
+      routeSocketEvent: (body: Record<string, unknown>, type: string, ack: () => Promise<void>) => Promise<void>;
+    }).routeSocketEvent.bind(capturedAdapter);
+
+    await routeSocket({
+      event_id: 'Ev_rej_1',
+      team_id: 'T_REJ',
+      event: {
+        type: 'message',
+        subtype: 'file_share',
+        channel: 'D_REJ',
+        channel_type: 'im',
+        user: 'U_REJ',
+        ts: '1700.99',
+        text: 'hello',
+        files: [{
+          id: 'F_REJ',
+          name: 'orphan.txt',
+          mimetype: 'text/plain',
+          size: 9,
+          url_private_download: 'https://files.slack.com/files-pri/T_REJ-F_REJ/download/orphan.txt',
+        }],
+      },
+    }, 'events_api', async () => {});
+
+    assert.equal(db.getInboundMediaSnapshot(conn.connection_id, '1700.99'), null);
+    const leftoverFiles = fs.existsSync(stagedAssetDir) ? fs.readdirSync(stagedAssetDir) : [];
+    assert.deepEqual(leftoverFiles, [], 'rejected onInbound must remove staged attachment files');
+    await transport.stop();
+
+    // Proxy SSRF check: WHATWG URL normalizes `[::ffff:127.0.0.1]` to `[::ffff:7f00:1]`.
+    process.env.HTTPS_PROXY = 'http://127.0.0.1:9';
+    let proxyReply = '';
+    const ssrfTransport = await slackPlatformDriver.createTransport({
+      connection: conn,
+      credentials,
+      db,
+      onUnexpectedDisconnect: () => {},
+      onInbound: async () => ({ accepted: true }),
+      overrides: {
+        createAdapter: (cfg: Parameters<typeof createSlackAdapter>[0]) => {
+          const adapter = createSlackAdapter(cfg);
+          (adapter as unknown as { startSocketMode: () => Promise<void> }).startSocketMode = async () => {};
+          (adapter as unknown as { disconnect: () => Promise<void> }).disconnect = async () => {};
+          (adapter.webClient as unknown as { apiCall: typeof mockApiCall }).apiCall = mockApiCall;
+          (adapter as unknown as { postMessage: (_t: string, msg: { markdown?: string }) => Promise<{ id: string }> }).postMessage =
+            async (_t, msg) => { proxyReply = String(msg.markdown ?? ''); return { id: 'm1' }; };
+          capturedAdapter = adapter;
+          return adapter;
+        },
+      },
+    });
+    await ssrfTransport.start();
+    routeSocket = (capturedAdapter as unknown as {
+      routeSocketEvent: (body: Record<string, unknown>, type: string, ack: () => Promise<void>) => Promise<void>;
+    }).routeSocketEvent.bind(capturedAdapter);
+    for (const [idx, badUrl] of [
+      'https://[::ffff:127.0.0.1]/secret.txt',
+      'https://[::ffff:169.254.169.254]/latest/meta-data',
+      'https://[fe90::1]/internal.txt',
+    ].entries()) {
+      proxyReply = '';
+      await routeSocket({
+        event_id: `Ev_ssrf_${idx}`,
+        team_id: 'T_REJ',
+        event: {
+          type: 'message',
+          subtype: 'file_share',
+          channel: 'D_REJ',
+          channel_type: 'im',
+          user: 'U_REJ',
+          ts: `1701.0${idx}`,
+          text: '',
+          files: [{
+            id: `F_SSRF_${idx}`,
+            name: 'probe.txt',
+            mimetype: 'text/plain',
+            size: 4,
+            url_private_download: badUrl,
+          }],
+        },
+      }, 'events_api', async () => {});
+      assert.match(proxyReply, /无法读取|下载失败/, `expected SSRF URL ${badUrl} to be refused`);
+    }
+    await ssrfTransport.stop();
+  } finally {
+    db.close();
+    if (prevDataDir === undefined) delete process.env.CLOUDCLI_DATA_DIR;
+    else process.env.CLOUDCLI_DATA_DIR = prevDataDir;
+    if (prevProxy === undefined) delete process.env.HTTPS_PROXY;
+    else process.env.HTTPS_PROXY = prevProxy;
     await rm(tempDir, { recursive: true, force: true });
   }
 });

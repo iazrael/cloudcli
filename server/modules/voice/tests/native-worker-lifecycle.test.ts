@@ -383,6 +383,31 @@ test('punctuation hot-swap blocks concurrent commands, commits marker only after
   await assert.rejects(access(path.join(root, 'punctuation-enabled')));
 });
 
+test('removing a local ASR model also cleans up leftover .partial-* resume files', async (t) => {
+  const { catalog, cacheName } = await import('../sherpa-asr/model-manifest.js');
+  const [first, second] = catalog;
+  const root = await mkdtemp(path.join(os.tmpdir(), 'asr-remove-partial-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const firstPartArchive = path.join(root, `.partial-${cacheName(first)}.tar.bz2`);
+  const firstPartDir = path.join(root, `.partial-${cacheName(first)}`);
+  const secondPartArchive = path.join(root, `.partial-${cacheName(second)}.tar.bz2`);
+  await mkdir(path.join(root, cacheName(first)));
+  await writeFile(firstPartArchive, 'partial-bytes');
+  await mkdir(firstPartDir);
+  await writeFile(secondPartArchive, 'other-partial-bytes');
+
+  const asr = new LocalAsrService(root, { verify: async () => {}, commitMarker: rename }, () => undefined);
+  t.after(() => asr.shutdown());
+
+  await asr.command('remove', second.id);
+  await assert.rejects(access(secondPartArchive));
+
+  await asr.command('remove', first.id);
+  await assert.rejects(access(path.join(root, cacheName(first))));
+  await assert.rejects(access(firstPartArchive));
+  await assert.rejects(access(firstPartDir));
+});
+
 test('recognizer worker preserves technical dots and punctuates each segment once without full-transcript re-inference on finish', async () => {
   const { createWorkerCommandHandler, stripSparseAsrPunctuation } = await import('../sherpa-asr/recognizer-worker.js');
 

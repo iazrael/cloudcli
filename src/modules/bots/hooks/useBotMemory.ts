@@ -72,6 +72,8 @@ export function useBotMemory({
   // True while an atomic ledger-to-FTS5 rebuild is in progress.
   const [rebuilding, setRebuilding] = useState(false);
 
+  const activeBotIdRef = useRef(botId);
+  activeBotIdRef.current = botId;
   const requestSeqRef = useRef(0);
   const offsetRef = useRef(0);
   const filterKey = `${botId}|${query.trim()}|${tier}|${category}|${includeInvalidated ? '1' : '0'}`;
@@ -218,67 +220,105 @@ export function useBotMemory({
   useBotChangeRefresh(botId, enabled, reload);
 
   const invalidateRecord = useCallback(async (recordId: string): Promise<boolean> => {
+    const targetBotId = botId;
     setInvalidatingId(recordId);
     setError(null);
     try {
       const opId = `ui-invalidate-${recordId}-${Date.now()}`;
-      const response = await api.bots.invalidateMemory(botId, recordId, opId);
-      if (!response.ok) {
-        const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
-        setError(message);
+      const response = await api.bots.invalidateMemory(targetBotId, recordId, opId);
+      if (activeBotIdRef.current !== targetBotId) {
         return false;
       }
-      await reload();
+      if (!response.ok) {
+        const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
+        if (activeBotIdRef.current === targetBotId) {
+          setError(message);
+        }
+        return false;
+      }
+      if (activeBotIdRef.current === targetBotId) {
+        await reload();
+      }
       return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to invalidate memory.');
+      if (activeBotIdRef.current === targetBotId) {
+        setError(err instanceof Error ? err.message : 'Failed to invalidate memory.');
+      }
       return false;
     } finally {
-      setInvalidatingId(null);
+      if (activeBotIdRef.current === targetBotId) {
+        setInvalidatingId(null);
+      }
     }
   }, [botId, reload]);
 
   const undoOp = useCallback(async (opId: string): Promise<UndoBotMemoryOpResult | null> => {
+    const targetBotId = botId;
     setUndoingOpId(opId);
     setError(null);
     try {
-      const response = await api.bots.undoMemoryOp(botId, opId);
+      const response = await api.bots.undoMemoryOp(targetBotId, opId);
+      if (activeBotIdRef.current !== targetBotId) {
+        return null;
+      }
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
-        setError(message);
+        if (activeBotIdRef.current === targetBotId) {
+          setError(message);
+        }
         return null;
       }
       const payload = (await response.json()) as { data?: UndoBotMemoryOpResult };
+      if (activeBotIdRef.current !== targetBotId) {
+        return null;
+      }
       await reload();
       return payload.data ?? null;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to undo memory operation.');
+      if (activeBotIdRef.current === targetBotId) {
+        setError(err instanceof Error ? err.message : 'Failed to undo memory operation.');
+      }
       return null;
     } finally {
-      setUndoingOpId(null);
+      if (activeBotIdRef.current === targetBotId) {
+        setUndoingOpId(null);
+      }
     }
   }, [botId, reload]);
 
   const rebuildIndex = useCallback(async (): Promise<number | null> => {
+    const targetBotId = botId;
     setRebuilding(true);
     setError(null);
     try {
-      const response = await api.bots.rebuildMemory(botId);
+      const response = await api.bots.rebuildMemory(targetBotId);
+      if (activeBotIdRef.current !== targetBotId) {
+        return null;
+      }
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
-        setError(message);
+        if (activeBotIdRef.current === targetBotId) {
+          setError(message);
+        }
         return null;
       }
       const payload = (await response.json()) as {
         data?: { indexedCount?: number };
       };
+      if (activeBotIdRef.current !== targetBotId) {
+        return null;
+      }
       await reload();
       return Number(payload.data?.indexedCount ?? 0);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to rebuild memory index.');
+      if (activeBotIdRef.current === targetBotId) {
+        setError(err instanceof Error ? err.message : 'Failed to rebuild memory index.');
+      }
       return null;
     } finally {
-      setRebuilding(false);
+      if (activeBotIdRef.current === targetBotId) {
+        setRebuilding(false);
+      }
     }
   }, [botId, reload]);
 

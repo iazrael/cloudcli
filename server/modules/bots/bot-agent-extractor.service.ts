@@ -63,28 +63,6 @@ const MAX_FACT_CHARS = 240;
 const MIN_DURABLE_FACT_IMPORTANCE = 4;
 const EPISODE_REASONS = ['none', 'unfinished_task', 'blocker', 'pending_decision'] as const;
 
-const HIGH_CONSOLIDATION_EFFORT_TIERS = new Set(['medium', 'high', 'xhigh', 'max']);
-
-/**
- * Caps reasoning effort for background memory distillation so Bots configured with heavy
- * foreground reasoning (`high` / `max`) do not burn tokens or hit the 45s ephemeral timeout
- * during routine transcript summarization.
- */
-export function resolveConsolidationEffort(
-  provider: BotCoordinatorProvider,
-  defaultEffort: string | null | undefined,
-): string | null {
-  const trimmed = defaultEffort?.trim() ?? '';
-  const normalized = trimmed.toLowerCase();
-  if (!normalized || normalized === 'default') {
-    return provider === 'antigravity' ? 'low' : null;
-  }
-  if (HIGH_CONSOLIDATION_EFFORT_TIERS.has(normalized)) {
-    return 'low';
-  }
-  return trimmed;
-}
-
 const TOOL_INPUT_HINT_KEYS = [
   'title',
   'resolutionNote',

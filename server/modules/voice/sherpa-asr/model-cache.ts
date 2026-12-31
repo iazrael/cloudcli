@@ -369,7 +369,9 @@ async function downloadVerifiedWithResume(
         streamError = error;
       } finally {
         clearStallTimer();
-        await output.sync().catch(() => {});
+        await output.sync().catch((syncErr) => {
+          console.warn('[LocalASR] Failed to fsync partial model download:', syncErr instanceof Error ? syncErr.message : String(syncErr));
+        });
         await output.close();
       }
       offset = startOffset + written;
@@ -411,7 +413,11 @@ async function downloadVerifiedWithResume(
       return;
     } catch (error) {
       clearStallTimer();
-      if (stream) await cancelStream(stream).catch(() => {});
+      if (stream) {
+        await cancelStream(stream).catch((cancelErr) => {
+          console.warn('[LocalASR] Failed to cancel download stream:', cancelErr instanceof Error ? cancelErr.message : String(cancelErr));
+        });
+      }
       if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error('aborted');
       const unwrapped = attemptCtl.signal.aborted
         ? (attemptCtl.signal.reason ?? new RetryableDownloadError('download-stalled'))

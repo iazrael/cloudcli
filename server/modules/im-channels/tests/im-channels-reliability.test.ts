@@ -42,6 +42,7 @@ import type {
 import { createImDatabaseService } from '../im-database.service.js';
 import { SqliteImStateAdapter } from '../im-state-adapter.service.js';
 import { createImChannelsModule } from '../index.js';
+import { createImConnectionService } from '../im-connection.service.js';
 
 async function waitUntil(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -1154,6 +1155,190 @@ test('fair scheduling skips busy conversation without starving sibling or inflat
     assert.equal(imModule.db.listOutboxByInboxId(hangInbox.inbox_id)[0]?.status, 'sent');
   } finally {
     setBotSessionTurnHook(null);
+    await imModule.shutdown();
+    botsRuntime.shutdown();
+    closeConnection();
+    if (prevDb === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = prevDb;
+    await fsp.rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('outbox skips disconnected transports without burning retries, credential update rolls back on DB error, and null-session awaiting_instruction is absorbed', async () => {
+  const prevDb = process.env.DATABASE_PATH;
+  const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'cloudcli-im-review-fixes-'));
+  const projectPath = path.join(tempDir, 'ws');
+  await fsp.mkdir(projectPath, { recursive: true });
+  closeConnection();
+  process.env.DATABASE_PATH = path.join(tempDir, 'auth.db');
+  await initializeDatabase();
+  projectsDb.createProjectPath(projectPath, 'ws');
+  const userId = Number(userDb.createUser('im-fix-owner', 'unused').id);
+  const botsRuntime = createBotsRuntime({
+    isSessionBusy: () => false,
+    abortSessionRun: async () => true,
+  });
+  const bot = botsService.createBot({ projectPath, name: 'ImFixBot', defaultProvider: 'claude' });
+  const sent: string[] = [];
+  const imModule = createImChannelsModule({
+    imDatabasePath: path.join(tempDir, 'im.db'),
+    credentialsFilePath: path.join(tempDir, 'im-credentials.json'),
+    installMode: 'npm',
+    botsRuntime,
+    runtime: { hasRuntime: () => true, run: async () => ({ terminalStatus: 'completed' }), abort: async () => true } as never,
+    driverOverrides: {
+      slack: {
+        testAuth: async () => ({ ok: true, workspaceId: 'T_FIX', workspaceName: 'FixWS', botUserId: 'B_FIX' }),
+        transportFactory: () => ({
+          start: async () => {},
+          stop: async () => {},
+          postMessage: async (msg: { markdown: string }) => { sent.push(msg.markdown); return { ok: true, messageTs: `ts-${sent.length}` }; },
+          editMessage: async () => ({ ok: true }),
+          addReaction: async () => {},
+          removeReaction: async () => {},
+        }),
+      },
+    },
+  });
+
+  try {
+    await imModule.startup();
+    const connectionService = createImConnectionService({
+      db: imModule.db,
+      credentials: imModule.credentials,
+      connectionManager: imModule.connectionManager,
+      botsRuntime,
+      driverOverrides: {
+        slack: {
+          testAuth: async () => ({ ok: true, workspaceId: 'T_FIX', workspaceName: 'FixWS', botUserId: 'B_FIX' }),
+        },
+      },
+    });
+    const conn = await connectionService.create(bot.botId, {
+      platform: 'slack',
+      displayName: 'FixConn',
+      workspaceId: 'T_FIX',
+      botToken: 'xoxb-orig-token',
+      appToken: 'xapp-orig-token',
+      remotePermissionMode: 'acceptEdits',
+      modelMode: 'bot_default',
+      enabled: true,
+    }, userId);
+    imModule.db.createBinding({
+      connectionId: conn.connection_id,
+      workspaceId: 'T_FIX',
+      externalUserId: 'U_FIX',
+      principalUserId: userId,
+    });
+
+    // 1. Disconnected transport must NOT burn outbox attempt_count.
+    await imModule.connectionManager.stopConnection(conn.connection_id);
+    const inbox = imModule.db.insertInboxIdempotent({
+      connectionId: conn.connection_id,
+      botId: bot.botId,
+      workspaceId: 'T_FIX',
+      canonicalThreadKey: 'dm:T_FIX:D_FIX:U_FIX',
+      channelId: 'D_FIX',
+      replyThreadTs: null,
+      externalUserId: 'U_FIX',
+      principalUserId: userId,
+      idempotencyKey: 'ev-disconnected-1',
+      promptText: 'hi',
+      configVersionAtAccept: conn.config_version,
+      expiresAt: Date.now() + 60_000,
+    }).row;
+    imModule.db.completeInboxWithOutbox({
+      inboxId: inbox.inbox_id,
+      status: 'completed',
+      outboxItems: [{
+        connectionId: conn.connection_id,
+        segmentKey: 'final:0',
+        channelId: 'D_FIX',
+        threadTs: null,
+        externalUserId: 'U_FIX',
+        principalUserId: userId,
+        contentMarkdown: 'survive disconnect',
+      }],
+    });
+    await imModule.dispatcher.processOutboxOnce();
+    await imModule.dispatcher.processOutboxOnce();
+    const pendingWhileOffline = imModule.db.listOutboxByInboxId(inbox.inbox_id)[0];
+    assert.equal(pendingWhileOffline?.status, 'pending');
+    assert.equal(pendingWhileOffline?.attempt_count, 0);
+
+    // Once transport starts, outbox delivers immediately.
+    await imModule.connectionManager.startConnection(conn.connection_id);
+    await imModule.dispatcher.processOutboxOnce();
+    assert.equal(imModule.db.listOutboxByInboxId(inbox.inbox_id)[0]?.status, 'sent');
+    assert.deepEqual(sent, ['survive disconnect']);
+
+    // 2. Credential update failure rolls back new credential and preserves old credential on disk.
+    const conn2 = await connectionService.create(bot.botId, {
+      platform: 'slack',
+      displayName: 'FixConn2',
+      workspaceId: 'T_FIX',
+      externalInstallationId: 'T_FIX:taken-install',
+      botToken: 'xoxb-second-token',
+      appToken: 'xapp-second-token',
+      remotePermissionMode: 'acceptEdits',
+      modelMode: 'bot_default',
+      enabled: false,
+    }, userId);
+    assert.ok(conn2.connection_id);
+    await assert.rejects(
+      () => connectionService.update(conn.connection_id, {
+        externalInstallationId: 'T_FIX:taken-install',
+        botToken: 'xoxb-new-should-rollback',
+        appToken: 'xapp-new-should-rollback',
+      }),
+    );
+    const resolvedAfterFail = imModule.credentials.resolveSlackCredentials(conn.credential_ref);
+    assert.equal(resolvedAfterFail.botToken, 'xoxb-orig-token');
+
+    // 3. Awaiting instruction stored with session_id=NULL is absorbed once the session is created.
+    const awaiting = imModule.db.insertAwaitingInstructionIdempotent({
+      connectionId: conn.connection_id,
+      botId: bot.botId,
+      workspaceId: 'T_FIX',
+      canonicalThreadKey: 'dm:T_FIX:D_NEW:U_FIX',
+      boundSessionId: null,
+      channelId: 'D_NEW',
+      replyThreadTs: null,
+      externalUserId: 'U_FIX',
+      principalUserId: userId,
+      idempotencyKey: 'ev-file-before-session',
+      sourceMessageTs: '1700.1',
+      promptText: '[文件 1]',
+      attachmentCount: 1,
+      configVersionAtAccept: conn.config_version,
+      expiresAt: Date.now() + 60_000,
+    });
+    assert.equal(awaiting.inserted, true);
+    const absorbed = imModule.db.insertInboxIdempotent({
+      connectionId: conn.connection_id,
+      botId: bot.botId,
+      workspaceId: 'T_FIX',
+      canonicalThreadKey: 'dm:T_FIX:D_NEW:U_FIX',
+      sessionId: 'sess-created-later',
+      boundSessionId: 'sess-created-later',
+      channelId: 'D_NEW',
+      replyThreadTs: null,
+      externalUserId: 'U_FIX',
+      principalUserId: userId,
+      idempotencyKey: 'ev-text-after-session',
+      sourceMessageTs: '1700.2',
+      promptText: '请总结这个文件',
+      attachmentCount: 0,
+      configVersionAtAccept: conn.config_version,
+      expiresAt: Date.now() + 60_000,
+      debounceMs: 0,
+      maxWaitMs: 0,
+      absorbAwaitingInstructions: true,
+    });
+    assert.match(absorbed.row.prompt_text ?? '', /\[文件 1\]/);
+    assert.match(absorbed.row.prompt_text ?? '', /请总结这个文件/);
+    assert.equal(absorbed.row.attachment_count, 1);
+  } finally {
     await imModule.shutdown();
     botsRuntime.shutdown();
     closeConnection();

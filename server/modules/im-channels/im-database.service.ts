@@ -1645,7 +1645,10 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
               candidate.expires_at > now
               && candidate.principal_user_id === input.principalUserId
               && candidate.config_version_at_accept === input.configVersionAtAccept
-              && (candidate.session_id ?? null) === expectedBoundSession
+              && (
+                (candidate.session_id ?? null) === expectedBoundSession
+                || (candidate.session_id === null && expectedBoundSession !== null)
+              )
             ) {
               absorbedAwaiting.push(candidate);
             } else {

@@ -785,6 +785,12 @@ export function createImDispatcher(dependencies: {
     if (stopped || activeOutboxConnections.has(connectionId) || !dependencies.db.isHealthy()) {
       return;
     }
+    // Skip disconnected transports so transient disconnects or reauth pauses never
+    // burn through `OUTBOX_MAX_ATTEMPTS` and permanently drop replies; `onConnectionStarted`
+    // pokes the outbox as soon as the transport comes back online.
+    if (!dependencies.connectionManager.listActiveConnectionIds().includes(connectionId)) {
+      return;
+    }
     activeOutboxConnections.add(connectionId);
     try {
       // Loop up to 20 passes so multi-segment replies deliver back-to-back in strict order
@@ -951,7 +957,13 @@ export function createImDispatcher(dependencies: {
     if (stopped || !dependencies.db.isHealthy()) {
       return;
     }
-    const connectionIds = dependencies.db.listConnectionIdsWithDueOutbox(Date.now());
+    const activeConnectionIds = new Set(dependencies.connectionManager.listActiveConnectionIds());
+    if (activeConnectionIds.size === 0) {
+      return;
+    }
+    const connectionIds = dependencies.db
+      .listConnectionIdsWithDueOutbox(Date.now())
+      .filter((connId) => activeConnectionIds.has(connId));
     await Promise.all(connectionIds.map((connId) => processOutboxForConnection(connId)));
   };
 

@@ -19,8 +19,8 @@ import {
 import {
   createBotMemoryDreamService,
   parseAndGuardDreamPlan,
-  resolveDreamEffort,
 } from '../bot-memory-dream.service.js';
+import { resolveBotBackgroundEngine } from '../bot-consolidation-settings.service.js';
 import {
   checkLongTermMemoryHygiene,
   evaluateLongTermMemoryAdmission,
@@ -445,9 +445,39 @@ test('recall tracks per-record usage stats independently of index.db rebuilds an
 });
 
 test('dreaming injects metadata/candidates/negatives, blocks cosmetic 1-to-1 rewrites, actively retires noise + triages candidates, and honors custom high effort + 150s timeout', async () => {
-  assert.equal(resolveDreamEffort('antigravity', 'high', { respectExplicitHigh: false }), 'medium');
-  assert.equal(resolveDreamEffort('antigravity', 'high', { respectExplicitHigh: true }), 'high');
-  assert.equal(resolveDreamEffort('antigravity', 'xhigh', { respectExplicitHigh: true }), 'xhigh');
+  const followDefault = { mode: 'follow_default' as const, provider: null, model: null, effort: null };
+  const botDefault = { defaultProvider: 'antigravity' as const, defaultModel: null, defaultEffort: 'high' };
+  const botDefaultSettings = {
+    mode: 'bot_default' as const,
+    provider: null,
+    model: null,
+    effort: null,
+    overrides: {
+      dream: followDefault,
+      consolidation: followDefault,
+      agenda_check: followDefault,
+      title_generation: followDefault,
+    },
+  };
+  assert.equal(resolveBotBackgroundEngine({ bot: botDefault, taskKind: 'dream', globalSettings: botDefaultSettings }).effort, 'medium');
+  assert.equal(
+    resolveBotBackgroundEngine({
+      bot: botDefault,
+      taskKind: 'dream',
+      perBot: { mode: 'custom', provider: 'antigravity', model: null, effort: 'high' },
+      globalSettings: botDefaultSettings,
+    }).effort,
+    'high',
+  );
+  assert.equal(
+    resolveBotBackgroundEngine({
+      bot: botDefault,
+      taskKind: 'dream',
+      perBot: { mode: 'custom', provider: 'antigravity', model: null, effort: 'xhigh' },
+      globalSettings: botDefaultSettings,
+    }).effort,
+    'xhigh',
+  );
 
   // Cosmetic 1-to-1 rewrite (even with duplicate replacesRecordIds or overlapping retireRecordIds)
   // is filtered out safely and never retires the original record without replacement.

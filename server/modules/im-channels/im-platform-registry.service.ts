@@ -117,11 +117,13 @@ export type ImPlatformCapabilities = {
   uploadScopeName?: string;
 };
 
+type ImInboundAck = { accepted: boolean; reason?: string } | void;
+
 type ImPlatformTransportCreateContext = {
   connection: ImConnectionRow;
   credentials: ImCredentialsService;
   db: ImDatabaseService;
-  onInbound: (event: ImInboundEvent) => Promise<void>;
+  onInbound: (event: ImInboundEvent) => Promise<ImInboundAck>;
   onUnexpectedDisconnect: () => void;
   overrides?: unknown;
 };

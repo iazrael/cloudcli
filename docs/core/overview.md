@@ -51,7 +51,7 @@ server/
   load-env.ts              最早加载 .env；npm 生产默认 ~/.cloudcli/auth.db，git 开发模式默认隔离至 .dev-runtime 与独立引擎目录
   error-response.ts        全局错误中间件的响应翻译（AppError 保留自身；请求体不合法保留 4xx；其余通用 500）
   modules/
-    providers/             ★ 引擎接入层（registry + 6 家 provider + services），见 providers.md
+    providers/             ★ 引擎接入层（registry + 5 家在役 provider + Cursor 只读历史 + services），见 providers.md
     websocket/             ★ WS 网关（/ws 聊天、/shell 终端、通知、插件代理），见 chat.md
     task-continuations/    ★ 异步任务接续（任务登记、隔离 worker、事务型发件箱、状态机、非抢断派发器与崩溃恢复）
     auth/                  JWT 注册/登录/刷新 + authenticateToken 中间件

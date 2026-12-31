@@ -1661,3 +1661,109 @@ test('dream JSON accepts a trailing explanation and bounds the trimmed summary',
   assert.equal(parseAndGuardDreamPlan(raw + '\nDone', bundle).summary, '甲'.repeat(239) + '…');
   assert.throws(() => parseAndGuardDreamPlan('{invalid}', bundle), SyntaxError);
 });
+
+test('applyDreamProposal enforces concurrency lock, rolls back new notes on first retain failure, and persists pendingDeleteSlugs after partial ledger commit', async () => {
+  await withIsolatedDreamEnv(async ({ projectPath }) => {
+    const bot = botsService.createBot({
+      projectPath,
+      name: 'ProposalGuardBot',
+      defaultProvider: 'codex',
+    });
+    const memoryManager = createBotMemoryManager({ externalProviders: [] });
+    try {
+      const rec = await memoryManager.retain({
+        botId: bot.botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '提案测试已有规则。',
+        importance: 4,
+      });
+      await memoryManager.syncFromCursor(bot.botId);
+      botWorkspaceStore.writeKnowledgeNote(projectPath, 'old-topic', '# Old Topic\nTo delete');
+
+      const registry = createBotRunRegistry();
+      const dreamService = createBotMemoryDreamService({
+        memoryManager,
+        runRegistry: registry,
+        now: () => new Date(2026, 11, 27, 4, 0, 0),
+        runAgentPrompt: async ({ provider }) => ({
+          provider,
+          mode: 'codex-auxiliary-worker',
+          text: JSON.stringify({
+            skip: false,
+            summary: '高危提案测试：删除旧专题',
+            knowledgeNotes: {
+              upsert: [{ slug: 'new-topic', content: '# New Topic\nFresh content' }],
+              deleteSlugs: ['old-topic'],
+            },
+            coreMemory: {
+              upsertFacts: [{
+                category: 'decision',
+                content: '提案测试已有规则。',
+                importance: 4,
+                replacesRecordIds: [],
+              }],
+              retireRecordIds: [],
+            },
+          }),
+        }),
+      });
+
+      const pending = await dreamService.runDream(bot.botId, { trigger: 'manual' });
+      assert.equal(pending.status, 'pending_review');
+      const proposalId = pending.proposal!.proposalId;
+
+      // 1. Busy foreground run blocks applyDreamProposal with 409 BOT_BUSY.
+      const lease = registry.tryAcquire(bot.botId, { sessionId: 'fg-1', source: 'interactive' });
+      assert.ok(lease);
+      assert.ok(dreamService.applyDreamProposal);
+      await assert.rejects(
+        dreamService.applyDreamProposal(bot.botId, proposalId),
+        { code: 'BOT_BUSY', statusCode: 409 },
+      );
+      lease.release();
+
+      // 2. First retain throws BOT_MEMORY_DUPLICATE_FACT -> new-topic is rolled back and pendingDeleteSlugs stays empty.
+      await assert.rejects(
+        dreamService.applyDreamProposal(bot.botId, proposalId),
+        { code: 'BOT_MEMORY_DUPLICATE_FACT' },
+      );
+      assert.equal(botWorkspaceStore.readKnowledgeNote(projectPath, 'new-topic'), null);
+      assert.ok(botWorkspaceStore.readKnowledgeNote(projectPath, 'old-topic'));
+      assert.equal(botWorkspaceStore.readDreamState(projectPath).pendingDeleteSlugs, undefined);
+
+      // 3. When ledger commit succeeds but deletion fails (topic modified concurrently), pendingDeleteSlugs is persisted.
+      const proposal = botWorkspaceStore.readDreamProposal(projectPath)!;
+      proposal.plan.upsertFacts = [{
+        category: 'decision',
+        content: '提案测试全新不重复规则。',
+        importance: 4,
+        replacesRecordIds: [rec.record.recordId],
+      }];
+      botWorkspaceStore.writeDreamProposal(projectPath, proposal);
+      const originalRetain = memoryManager.retain.bind(memoryManager);
+      const mutateDuringCommitManager = {
+        ...memoryManager,
+        retain: async (input: Parameters<typeof memoryManager.retain>[0]) => {
+          const res = await originalRetain(input);
+          // Mutate old-topic mid-commit so deleteKnowledgeSlugs throws after ledger commit.
+          botWorkspaceStore.writeKnowledgeNote(projectPath, 'old-topic', '# Old Topic\nEdited concurrently');
+          return res;
+        },
+      };
+      const partialService = createBotMemoryDreamService({
+        memoryManager: mutateDuringCommitManager,
+        runRegistry: createBotRunRegistry(),
+        now: () => new Date(2026, 11, 27, 4, 5, 0),
+      });
+      assert.ok(partialService.applyDreamProposal);
+      await assert.rejects(
+        partialService.applyDreamProposal(bot.botId, proposalId),
+        /Topic changed during dreaming/,
+      );
+      assert.equal(botWorkspaceStore.readDreamState(projectPath).pendingDeleteSlugs?.[0]?.slug, 'old-topic');
+    } finally {
+      memoryManager.close();
+    }
+  });
+});
