@@ -21,11 +21,7 @@
       ["node", "scripts/fix-node-pty.js"]
     ],
     "postMerge": [
-      [
-        "sh",
-        "-c",
-        "if ./node_modules/.bin/nexus-devflow worktree --help 2>/dev/null | grep -q sync-deps; then exec ./node_modules/.bin/nexus-devflow worktree sync-deps post-merge; else exec npm ci --no-audit --no-fund --prefer-offline; fi"
-      ],
+      ["./node_modules/.bin/nexus-devflow", "worktree", "sync-deps", "post-merge"],
       ["npm", "run", "build"]
     ]
   },

@@ -1,5 +1,5 @@
 #!/bin/sh
-# 发版锁硬闸（@nexus-kit/devflow）：nexus-devflow release 链中或 release --lock 之后冻结主干，
+# 发版锁硬闸（@nexuskits/devflow）：nexus-devflow release 链中或 release --lock 之后冻结主干，
 # 发版执行人凭 NEXUS_RELEASE_TOKEN 放行。确认是残留锁可 nexus-devflow release --unlock。
 [ "$1" = "prepared" ] || exit 0
 common_dir=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0
