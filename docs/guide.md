@@ -75,7 +75,7 @@ Creating or editing a job opens a dedicated subview inside the panel (returning 
 
 ## Review, Edit & Mobile PWA
 
-Review diffs line by line, stage/commit/discard changes in **Source Control**, edit files in **Files**, run tests in **Terminal**, or inspect pages in the built-in browser panel. Markdown previews render YAML article headers (title, source, publish date, tags, and expandable raw YAML) and offer on-demand playback for standalone HTTPS MP4 links while keeping the original link.
+Review diffs line by line, stage/commit/discard changes in **Source Control**, edit files in **Files**, run tests in **Terminal** (initial entry requires clicking **Connect Terminal** to start the PTY; subsequent disconnects reconnect with **Continue in Shell**), or inspect pages in the built-in browser panel. Markdown previews render YAML article headers (title, source, publish date, tags, and expandable raw YAML) and offer on-demand playback for standalone HTTPS MP4 links while keeping the original link.
 
 ![Git diff view](screenshots/git-diff.png)
 
@@ -127,6 +127,8 @@ Reverse-proxy the main domain to the server port and the preview domain to loopb
 | `DATABASE_PATH` | SQLite database path (single instance per DB file) | npm install: `~/.cloudcli/auth.db`; Git checkout default: `<repo>/.dev-runtime/auth.db` |
 | `CLOUDCLI_DATA_DIR` / `CLOUDCLI_DEV_SHARED_HOME` | Override data directory; Git checkouts isolate data and engine roots under `.dev-runtime/` by default (`CLOUDCLI_DEV_SHARED_HOME=1` opts back into host `~/.cloudcli/` and engine dirs) | — |
 | `CLAUDE_CLI_PATH` / `CODEX_CLI_PATH` | Override engine CLI binary path | Auto / bundled |
+
+In **Settings → API & Tokens**, API keys and GitHub tokens use toggle switches to enable or disable each credential. Active credentials hide the delete button — toggle a credential off first to delete it. The list stays mounted while refreshing after a change.
 
 ### What to Back Up
 

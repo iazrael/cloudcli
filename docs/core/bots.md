@@ -1,5 +1,5 @@
 # 工作区 Bot 与记忆系统
-> 基准：8847b454 / 2026-12-31
+> 基准：1b556ce92 / 2027-01-01
 > **核心文档**：本文描述多实例 Bot 控制面、工作区记忆与检索、工作台议程与自主复查、后台整理与前端模块。改动 `server/modules/bots/**` 或 `src/modules/bots/**` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -109,7 +109,7 @@
 | REST 端点组（`/api/bots`，JWT + `parseAuthenticatedBody`） | 主要能力 |
 | --- | --- |
 | CRUD 与生命周期 | `GET/POST /`、`GET/PUT/DELETE /:botId`（仅删已归档 Bot，默认保留 `.bot/`，`cleanWorkspaceMeta=true` 才删）、`PATCH /:botId/working-state`、`POST /:botId/{resume,archive}`、`GET/POST /:botId/sessions` |
-| 记忆与知识库 | `GET /:botId/memory`（默认 `semantic`，附召回命中统计）、`GET /:botId/memory/candidates`、`POST /:botId/memory/candidates/:candidateId/{promote,dismiss}`、`POST /:botId/memory/rebuild`、`POST /:botId/memory/:recordId/invalidate`、`POST /:botId/memory/ops/:opId/undo`、`GET /:botId/knowledge[/:slug]` |
+| 记忆与知识库 | `GET /:botId/memory`（默认 `semantic`，默认过滤失效与已过期记录；支持 `includeInvalidated` 与 `includeExpired` 布尔查询参数，附召回命中统计）、`GET /:botId/memory/candidates`、`POST /:botId/memory/candidates/:candidateId/{promote,dismiss}`、`POST /:botId/memory/rebuild`、`POST /:botId/memory/:recordId/invalidate`、`POST /:botId/memory/ops/:opId/undo`、`GET /:botId/knowledge[/:slug]` |
 | 梦境、议程与动态 | `POST /:botId/memory/dream`、`POST /:botId/memory/dream/proposal/{apply,dismiss}`、`GET /:botId/agenda`、`PUT /:botId/agenda/settings`、`GET/PUT /:botId/automation`、`GET /:botId/activity` |
 | 全局设置与遥测 | `/settings/embedding*`、`/settings/consolidation`、`GET /settings/external-memory`、`POST /settings/external-memory/test`、`GET /metrics`（`days=7|30|90`，可选 `botId`；本地只读聚合，5s 内存微批刷盘 fail-open） |
 

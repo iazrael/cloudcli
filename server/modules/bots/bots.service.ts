@@ -737,6 +737,7 @@ export const botsService = {
     options: {
       query?: string;
       includeInvalidated?: boolean;
+      includeExpired?: boolean;
       tiers?: BotMemoryTier[];
       categories?: BotMemoryCategory[];
       limit?: number;
@@ -756,6 +757,7 @@ export const botsService = {
     const result = await memoryManager.listRecords(botId, {
       query: options.query,
       includeInvalidated: options.includeInvalidated,
+      includeExpired: options.includeExpired,
       tiers: options.tiers ?? ['semantic'],
       categories: options.categories,
       limit,

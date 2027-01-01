@@ -535,6 +535,50 @@ test('/api/bots/:botId/memory supports query/filter pagination, manual invalidat
   });
 });
 
+test('/api/bots/:botId/memory hides expired records by default and honors includeExpired', async () => {
+  await withBotsRoutes(async ({ projectPath, memoryManager, request }) => {
+    const created = await request('POST', '/api/bots', {
+      projectPath,
+      name: '过期过滤助手',
+      slug: 'expired-filter-bot',
+    });
+    const botId = readBot(created.body).botId as string;
+
+    const active = await memoryManager.retain({
+      botId,
+      tier: 'semantic',
+      category: 'decision',
+      content: '保留长期发布规范',
+    });
+    const expired = await memoryManager.retain({
+      botId,
+      tier: 'semantic',
+      category: 'decision',
+      content: '临时冻结窗口已结束',
+      nowMs: Date.now() - 120_000,
+      validUntilMs: Date.now() - 60_000,
+    });
+
+    const withoutExpired = await request('GET', `/api/bots/${botId}/memory`);
+    assert.equal(withoutExpired.status, 200);
+    assert.equal(readData(withoutExpired.body).total, 1);
+    assert.deepEqual(
+      (readData(withoutExpired.body).records as Array<Record<string, unknown>>).map((r) => r.recordId),
+      [active.record.recordId],
+    );
+
+    const withExpired = await request('GET', `/api/bots/${botId}/memory?includeExpired=true`);
+    assert.equal(withExpired.status, 200);
+    assert.equal(readData(withExpired.body).total, 2);
+    const ids = (readData(withExpired.body).records as Array<Record<string, unknown>>).map((r) => r.recordId);
+    assert.ok(ids.includes(active.record.recordId));
+    assert.ok(ids.includes(expired.record.recordId));
+
+    const badParam = await request('GET', `/api/bots/${botId}/memory?includeExpired=maybe`);
+    assert.equal(badParam.status, 400);
+  });
+});
+
 test('/api/bots/settings/embedding/{test,models} reject invalid payloads with 400', async () => {
   await withBotsRoutes(async ({ request }) => {
     const badTest = await request('POST', '/api/bots/settings/embedding/test', {

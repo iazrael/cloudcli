@@ -526,6 +526,7 @@ export function createBotsRouter(options: {
     const botId = readRequiredParam(req.params.botId, 'botId');
     const query = readQueryString(req.query.query).trim() || undefined;
     const includeInvalidated = parseBooleanQuery(req.query.includeInvalidated, 'includeInvalidated');
+    const includeExpired = parseBooleanQuery(req.query.includeExpired, 'includeExpired');
     const tiers = parseEnumListQuery(req.query.tier, req.query.tiers, VALID_TIERS, 'tier');
     const categories = parseEnumListQuery(
       req.query.category,
@@ -541,6 +542,7 @@ export function createBotsRouter(options: {
       {
         query,
         includeInvalidated,
+        includeExpired,
         tiers,
         categories,
         limit,

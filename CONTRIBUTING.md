@@ -1,142 +1,114 @@
 # Contributing to CloudCLI
 
-Thanks for your interest in contributing to CloudCLI! Before you start, please take a moment to read through this guide.
+Thanks for your interest in contributing to CloudCLI (`@azrael/cloudcli`)! Before you start, please read [`AGENTS.md`](AGENTS.md) and the module standards under `.agents/skills/`.
 
 ## Before You Start
 
-- **Search first.** Check [existing issues](https://github.com/siteboon/claudecodeui/issues) and [pull requests](https://github.com/siteboon/claudecodeui/pulls) to avoid duplicating work.
-- **Discuss first** for new features. Open an [issue](https://github.com/siteboon/claudecodeui/issues/new) to discuss your idea before investing time in implementation. We may already have plans or opinions on how it should work.
-- **Bug fixes are always welcome.** If you spot a bug, feel free to open a PR directly.
+- **Search first.** Check [existing issues](https://github.com/iazrael/cloudcli/issues) and [pull requests](https://github.com/iazrael/cloudcli/pulls) to avoid duplicating work.
+- **Discuss first** for large changes. Open an [issue](https://github.com/iazrael/cloudcli/issues/new) before starting major architectural or UX changes.
+- **Bug fixes are welcome.** Keep PRs focused on a single issue.
 
 ## Prerequisites
 
-- [Node.js](https://nodejs.org/) 22 or later
-- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) installed and configured
+- **Git** and **Node.js** 22 or later
+- At least one supported coding engine CLI/runtime installed and configured (Claude Code, Codex, ZCode, Antigravity, or OpenCode)
 
 ## Getting Started
 
-1. Fork the repository
-2. Clone your fork:
+1. Fork and clone the repository:
    ```bash
-   git clone https://github.com/<your-username>/claudecodeui.git
-   cd claudecodeui
+   git clone https://github.com/<your-username>/cloudcli.git
+   cd cloudcli
    ```
-3. Install dependencies:
+2. Install dependencies:
    ```bash
-   npm install
+   npm ci --include=dev
    ```
+3. Create an isolated development worktree (direct edits to `main` are blocked by `.githooks/`):
+   ```bash
+   npm run worktree:new feat/your-feature-name
+   cd .worktrees/feat-your-feature-name
+   ```
+   `worktree:new` writes `.env.worktree` with dedicated `SERVER_PORT` / `VITE_PORT` values and clones `node_modules`.
 4. Start the development server:
    ```bash
    npm run dev
    ```
-5. Create a branch for your changes:
-   ```bash
-   git checkout -b feat/your-feature-name
-   ```
+   Git checkouts isolate data and engine directories under `<repo>/.dev-runtime/` by default. Set `CLOUDCLI_DEV_SHARED_HOME=1` only if you intentionally want to share host directories.
 
 ## Project Structure
 
 ```
-claudecodeui/
-├── src/              # React frontend (Vite + Tailwind)
-│   ├── components/   # UI components
-│   ├── contexts/     # React context providers
-│   ├── hooks/        # Custom React hooks
-│   ├── i18n/         # Internationalization and translations
-│   ├── lib/          # Shared frontend libraries
-│   ├── types/        # TypeScript type definitions
-│   └── utils/        # Frontend utilities
-├── server/           # Express backend
-│   ├── routes/       # API route handlers
-│   ├── middleware/    # Express middleware
-│   ├── database/     # SQLite database layer
-│   └── tools/        # CLI tool integrations
-├── shared/           # Code shared between client and server
-└── public/           # Static assets, icons, PWA manifest
+cloudcli/
+├── src/                      # React 18 + TypeScript + Vite 7 frontend
+│   ├── modules/              # Feature modules (chat, project-workspace, sidebar,
+│   │                         #   settings, bots, executions, scheduled-jobs,
+│   │                         #   shell, standalone-shell, git-panel, file-tree,
+│   │                         #   code-editor, browser-use, plugins, auth,
+│   │                         #   provider-auth, mcp, skills, i18n, downloads,
+│   │                         #   command-palette, onboarding, project-creation-wizard,
+│   │                         #   quick-settings-panel, version-upgrade)
+│   └── shared/               # Shared API client, types, contexts, UI, hooks, utils
+├── server/                   # Express + TypeScript backend
+│   ├── index.ts              # Process entrypoint (REST, static dist/, WebSocket, shutdown)
+│   ├── load-env.ts           # Env loader (explicit env > .env.worktree > .env)
+│   ├── modules/              # Feature modules (providers, websocket, bots, im-channels,
+│   │                         #   execution, task-continuations, scheduled-jobs,
+│   │                         #   scheduled-messages, database, auth, agent, assets,
+│   │                         #   browser-use, cli, commands, diagnostics, file-tree,
+│   │                         #   git, local-proxy, media, notifications, plugins,
+│   │                         #   projects, settings, system, user, voice, worktrees)
+│   └── shared/               # Shared backend interfaces, types, and utilities
+├── shared/                   # Cross-end wire contracts (shared/protocol/) and helpers
+├── electron/                 # Electron desktop main process
+├── scripts/                  # Build, self-update, deploy, dev guards, and git hooks
+├── docs/                     # Core architecture docs (docs/core/), guides, archives
+└── public/                   # Static assets, icons, PWA manifest, API docs
 ```
 
-## Development Workflow
+See [`docs/core/overview.md`](docs/core/overview.md) and [`docs/README.md`](docs/README.md) for architecture details.
 
-- `npm run dev` — Start both the frontend and backend in development mode
-- `npm run build` — Create a production build
-- `npm run server` — Start only the backend server
-- `npm run client` — Start only the Vite dev server
+## Development Workflow & Scripts
 
-## Making Changes
+- `npm run dev` — Start both Vite and the backend server with HMR
+- `npm run build` — Build frontend (`dist/`) and backend (`dist-server/`)
+- `npm test` — Run backend tests (`tsx --test`)
+- `npm run test:client` — Run frontend tests (`vitest run`)
+- `npm run test:desktop` — Run Electron main-process tests
+- `npm run typecheck` — Run TypeScript checks for both frontend and backend
+- `npm run lint` — Run `oxlint` across `src/` and `server/`
+- `npm run smoke:dev` — Run isolated API smoke checks (`--client` also starts Vite)
 
-### Bug Fixes
+Follow `.agents/skills/backend-module-standards/SKILL.md` for `server/` changes and `.agents/skills/frontend-module-standards/SKILL.md` for `src/` changes.
 
-- Reference the issue number in your PR if one exists
-- Describe how to reproduce the bug in your PR description
-- Add a screenshot or recording for visual bugs
+## Documentation & Hooks
 
-### New Features
-
-- Keep the scope focused — one feature per PR
-- Include screenshots or recordings for UI changes
-
-### Documentation
-
-- Documentation improvements are always welcome
-- Keep language clear and concise
+- `.githooks/` runs `nexus-devflow` guards, `lint-staged` / `oxlint`, `commitlint`, and [`scripts/hooks/check-doc-sync.mjs`](scripts/hooks/check-doc-sync.mjs).
+- Update the matching document under `docs/core/` when changing public behavior, APIs, protocols, or architecture.
+- For ordinary bug fixes with no architectural impact that are only blocked by the doc-sync hook, run `lint-staged` and `commitlint` first, then commit with `git commit --no-verify`.
 
 ## Commit Convention
 
-We follow [Conventional Commits](https://conventionalcommits.org/) to generate release notes automatically. Every commit message should follow this format:
+We follow [Conventional Commits](https://conventionalcommits.org/):
 
 ```
 <type>(optional scope): <description>
 ```
 
-Use imperative, present tense: "add feature" not "added feature" or "adds feature".
+Common types: `feat`, `fix`, `perf`, `refactor`, `docs`, `style`, `chore`, `ci`, `test`, `build`.
 
-### Types
-
-| Type | Description |
-|------|-------------|
-| `feat` | A new feature |
-| `fix` | A bug fix |
-| `perf` | A performance improvement |
-| `refactor` | Code change that neither fixes a bug nor adds a feature |
-| `docs` | Documentation only |
-| `style` | CSS, formatting, visual changes |
-| `chore` | Maintenance, dependencies, config |
-| `ci` | CI/CD pipeline changes |
-| `test` | Adding or updating tests |
-| `build` | Build system changes |
-
-### Examples
-
-```bash
-feat: add conversation search
-feat(i18n): add Japanese language support
-fix: redirect unauthenticated users to login
-fix(editor): syntax highlighting for .env files
-perf: lazy load code editor component
-refactor(chat): extract message list component
-docs: update API configuration guide
-```
-
-### Breaking Changes
-
-Add `!` after the type or include `BREAKING CHANGE:` in the commit footer:
-
-```bash
-feat!: redesign settings page layout
-```
+Add `!` after the type or include `BREAKING CHANGE:` in the footer for breaking changes.
 
 ## Pull Requests
 
-- Give your PR a clear, descriptive title following the commit convention above
-- Fill in the PR description with what changed and why
-- Link any related issues
-- Include screenshots for UI changes
-- Make sure the build passes (`npm run build`)
-- Keep PRs focused — avoid unrelated changes
+- Keep PRs focused and use a Conventional Commits title.
+- Run relevant tests plus `npm run typecheck`, `npm run lint`, and `npm run build` before submitting.
+- Include screenshots or recordings for UI changes.
+- Rebase onto `main` before merging; in this repository merge via `npm run worktree:merge <branch>` and clean up with `npm run worktree:rm <name>`.
 
 ## Releases
 
-Releases follow this fork's manual pipeline, documented in [`AGENTS.md`](AGENTS.md#release-pipeline): a three-file version bump, an annotated tag, a clean-worktree `deploy.mjs` deployment, `git push --follow-tags`, and a `gh release` with notes written in Chinese. `CHANGELOG.md` carries upstream history only and is not updated for fork releases.
+Releases follow the workflow in `.agents/skills/release/SKILL.md` (lock `main`, review, doc archival check, version bump, annotated tag, clean-worktree build, npm publish via GitHub Actions, and post-release verification). `CHANGELOG.md` carries upstream history only.
 
 ## License
 

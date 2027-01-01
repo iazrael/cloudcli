@@ -1,7 +1,7 @@
 # Provider 架构与接入指南
 
 Bot/IM 的跨端数据类型沿用 shared types 公共入口；完全一致的协议声明由 [shared/protocol](../../shared/protocol/) 唯一维护，Provider 内部会话记录与前端展示模型保持独立。
-> 基准：7eb37544 / 2026-12-31
+> 基准：1b556ce92 / 2027-01-01
 > **核心文档**：改动 `server/modules/providers/**` 或 `server/shared/{types,interfaces}.ts` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 > 引用一律给"文件路径 + 符号名"，不用行号。
@@ -92,7 +92,7 @@ flowchart TD
   F --> G[metadataOnly 广播]
 ```
 
-需求与开关接口见 [引擎 · Codex（存档汇总）](../archive/引擎-Codex_2026-12-25.md)。验证使用 providers 模块的标题客户端、任务服务和 runtime 测试，以及 `scripts/probe/codex-title-service.probe.ts` 的隔离引擎探针；探针支持可控模型、真实账号与临时工作进程路径。
+开关接口为 `GET /api/providers/codex/session-titles/settings` 与 `PUT /api/providers/codex/session-titles/settings`（请求体仅含 `{"enabled": boolean}`，默认开启，持久保存于应用数据库；Antigravity 同构开关为 `/api/providers/antigravity/session-titles/settings`）。历史设计背景见 [引擎 · Codex（存档汇总）](../archive/引擎-Codex_2026-12-25.md)。验证使用 providers 模块的标题客户端、任务服务和 runtime 测试，以及 `scripts/probe/codex-title-service.probe.ts` 的隔离引擎探针；探针支持可控模型、真实账号与临时工作进程路径。
 
 ## 账户页按需查询
 
@@ -506,7 +506,7 @@ antigravity 已移除 `-p` print 运行时，统一经常驻 `agy acp` 会话透
 | 引擎 | 压缩行来源（实时 / 历史） | id | 摘要 |
 | --- | --- | --- | --- |
 | claude | `status: compacting`、`compact_boundary` | `${行}_compact` | `isCompactSummary` 记录 |
-| codex | `contextCompaction` 项开始 / 完成 | 项 id | 无 |
+| codex | `contextCompaction` 项开始 / 完成（实时经 `started -> tokenUsage/updated -> completed` 追踪，历史合并 `compacted`、`token_count` 与 `started_at_ms`/`completed_at_ms`，附带 `preTokens`、`postTokens`、`durationMs`） | 项 id | 无 |
 | opencode | `session.compaction.started/ended/failed` / `compaction` 消息 | `${压缩输入 id}_compaction` | 历史读消息的 `summary` |
 | zcode | `session.updated` 里 `operationId: cmp_…` 的进度（引擎把内部事件统一转成 `session.updated`，只能按载荷认）/ 时间线消息的 `compaction` part | `${part id}_compact` | 实时取 `querySource: compact` 的正文、历史取被引擎标成 hidden 的 `compact_summary` 消息，id `${摘要消息 id}_summary` |
 | antigravity | `step_update` 的 `checkpoint` / `CHECKPOINT` 步骤 | `msg_${会话}_${步}_compact` | 历史读步骤正文 |

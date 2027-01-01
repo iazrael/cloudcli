@@ -75,7 +75,7 @@ Bot 会在会话空闲、上下文压缩等时机自动整理记忆，你也可�
 
 ## 检查改动与手机接手
 
-在 **源代码管理** 逐行看 diff 并暂存/提交/放弃改动，在 **文件** 编辑代码、**终端** 跑测试，或用工作区内置浏览器核对页面。Markdown 预览支持渲染 YAML 文章头（标题、来源、发布时间、标签与可展开的原始 YAML），独立成段的 HTTPS MP4 链接提供按需播放并保留原链接。
+在 **源代码管理** 逐行看 diff 并暂存/提交/放弃改动，在 **文件** 编辑代码、**终端** 跑测试（初次打开需点击「连接终端」手动启动 PTY，断线后点「在 Shell 中继续」恢复），或用工作区内置浏览器核对页面。Markdown 预览支持渲染 YAML 文章头（标题、来源、发布时间、标签与可展开的原始 YAML），独立成段的 HTTPS MP4 链接提供按需播放并保留原链接。
 
 ![Git 差异视图](screenshots/git-diff.png)
 
@@ -127,6 +127,8 @@ Bot 会在会话空闲、上下文压缩等时机自动整理记忆，你也可�
 | `DATABASE_PATH` | SQLite 数据库路径（同一库仅允许单实例） | npm 安装：`~/.cloudcli/auth.db`；Git 源码默认隔离：`<仓库根>/.dev-runtime/auth.db` |
 | `CLOUDCLI_DATA_DIR` / `CLOUDCLI_DEV_SHARED_HOME` | 数据目录覆盖；Git 源码默认隔离数据与引擎目录至 `.dev-runtime/`，设 `CLOUDCLI_DEV_SHARED_HOME=1` 可复用宿主机 `~/.cloudcli/` 与引擎目录 | — |
 | `CLAUDE_CLI_PATH` / `CODEX_CLI_PATH` | 指定引擎 CLI 路径 | 自动查找 / 内置 |
+
+在 **设置 → API 和令牌** 中，API Key 与 GitHub Token 使用开关切换启用/停用状态。激活中的凭证会隐藏删除按钮，需先关闭开关停用后再删除；变更后的列表刷新期间会保持原列表挂载，避免界面闪烁。
 
 ### 备份哪些数据
 

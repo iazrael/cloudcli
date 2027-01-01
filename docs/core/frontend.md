@@ -1,5 +1,5 @@
 # 前端架构（Frontend）
-> 基准：7eb37544 / 2026-12-31
+> 基准：1b556ce92 / 2027-01-01
 > **核心文档**：改动 `src/shared/**` 或聊天渲染/性能相关代码时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -271,9 +271,9 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 ## 内置终端前端生命周期与移动端交互（`src/modules/shell/` · `standalone-shell`）
 
-- 工作区 `Shell` 标签页固定以 `mode="interactive"` 启动项目/工作树目录的普通交互式终端（组件入口经 `src/shared/utils.ts` 的 `resolveShellLaunchMode` 一次性完成旧参数归一化），与聊天 `selectedSession` 解耦；首次访问后在当前项目内以 `block / hidden` 容器保活 xterm 实例与 `/shell` 连接（隐藏态跳过 `FitAddon.fit()` 与 `resize` 上报，切回激活时同步尺寸，且仅在 `resize` 帧成功发出后更新已发送尺寸记录），同项目切换聊天会话不断连、不清屏，切换项目/工作树按路径 `key` 隔离；`ProviderLoginModal` 走 `mode="command"`。
-- 明确区分三类连接动作：断线遮罩上的普通**连接**以 `forceRestart: false` 重连恢复存活 PTY（保留运行中进程与当前工作目录）；顶栏**重启**与收到服务端 `exit` 帧后的**重开**以 `forceRestart: true` 重建进程，退出后保留终端缓冲区输出且不自动循环重连。
-- 移动端/窄屏交互与剪贴板安全：`ShellHeader` 采用浅色/深色自适应紧凑样式，移动端在 `Shell` 标签页弹起软键盘时自动折叠 `WorkspaceHeader` 与 `ShellHeader` 以释放可视行数；底部常驻紧凑扁平无色块 `ShellTouchBar`（软键盘收起时为 8 列双排 + 可展开第三排，软键盘弹起时自动收为 10 列单排核心键，支持 `Ctrl`/`Alt` 黏滞修饰键、中文 IME `compositionstart/end` 挂起保护、`applicationCursorKeysMode` 方向键动态切换、按需唤起软键盘与 iOS 700ms 防闪退护栏，触屏能力统一由 `src/shared/utils.ts` 的 `isTouchCapableEnvironment` 判定）；独立 `utils/shellTouchScrollController.ts` 完整接管画布捕获阶段触摸事件序列（阻止 `< 4px` 死区 `touchmove` 泄漏至 xterm）、仲裁单指惯性滚动、`alternate` 备用屏幕滚轮合成、0ms 同步锁定离底回看状态并统一未读状态更新（仅对悬浮回底按钮 UI 节流，持续输出不强拉跳底、回底无残留未读提示）、双指捏合字号缩放（尾帧保真并持久化至 `userSettings.ts` 的 `terminalFontSize`）、静止长按呼出 200 行分页且隔离外部选区的原生选择 `ShellCopyOverlay`，并集中收口 xterm `_core._renderService` 私有单元格尺寸访问；粘贴与主动用户操作统一收口至绑定 `(projectKey, mode, socket, generation)` 与 `isActive` 可见态的纯文本网关（终端切入后台立即失焦、作废异步粘贴并关闭待确认弹窗，同时放行 xterm 自动终端协议应答避免后台 CLI 查询超时；拒绝隐式图片上传；多行或含 `Tab`/控制字符文本——含手动粘贴降级框——均经 `ShellPasteModal` 展示转义预览与非括号粘贴执行风险提示，迭代剥离嵌套 7-bit/8-bit bracketed paste 闭合序列且不追加回车），`oscClipboardProvider.readText` 恒返回空串阻断 OSC 52 读取剪贴板，OSC 52 写入仅限 `command` 模式（64 KiB 上限 + 授权条转义预览）。
+- 工作区 `Shell` 标签页固定以 `mode="interactive"` 和 `autoConnect={false}` 启动项目/工作树目录的普通交互式终端（组件入口经 `src/shared/utils.ts` 的 `resolveShellLaunchMode` 一次性完成旧参数归一化），与聊天 `selectedSession` 解耦；初次进入默认不自动建连，需在遮罩上点击「连接终端」手动启动；建连后在当前项目内以 `block / hidden` 容器保活 xterm 实例与 `/shell` 连接（隐藏态跳过 `FitAddon.fit()` 与 `resize` 上报，切回激活时同步尺寸，且仅在 `resize` 帧成功发出后更新已发送尺寸记录），同项目切换聊天会话不断连、不清屏，切换项目/工作树按路径 `key` 隔离；`ProviderLoginModal` 走 `mode="command"`。
+- 明确区分四类连接动作：初次进入遮罩上的**连接终端**（`hasConnectedOnce === false`，终端图标）手动建立初始连接；断线遮罩上的普通**在 Shell 中继续**（`hasConnectedOnce === true`，重试图标）以 `forceRestart: false` 重连恢复存活 PTY（保留运行中进程与当前工作目录）；顶栏**重启**与收到服务端 `exit` 帧后的**重开**以 `forceRestart: true` 重建进程，退出后保留终端缓冲区输出且不自动循环重连。
+- 移动端/窄屏交互与剪贴板安全：`ShellHeader` 采用浅色/深色自适应紧凑样式，移动端在 `Shell` 标签页弹起软键盘时自动折叠 `WorkspaceHeader` 与 `ShellHeader` 以释放可视行数；底部常驻按语义角色区分样式（功能/危险/导航/剪贴板/主确认）的紧凑 `ShellTouchBar`（软键盘收起时为 8 列双排 + 可展开第三排，软键盘弹起时自动收为 10 列单排核心键，支持 `Ctrl`/`Alt` 黏滞修饰键、中文 IME `compositionstart/end` 挂起保护、`applicationCursorKeysMode` 方向键动态切换、按需唤起软键盘与 iOS 700ms 防闪退护栏，触屏能力统一由 `src/shared/utils.ts` 的 `isTouchCapableEnvironment` 判定）；独立 `utils/shellTouchScrollController.ts` 完整接管画布捕获阶段触摸事件序列（阻止 `< 4px` 死区 `touchmove` 泄漏至 xterm）、仲裁单指惯性滚动、`alternate` 备用屏幕滚轮合成、0ms 同步锁定离底回看状态并统一未读状态更新（仅对悬浮回底按钮 UI 节流，持续输出不强拉跳底、回底无残留未读提示）、双指捏合字号缩放（尾帧保真并持久化至 `userSettings.ts` 的 `terminalFontSize`）、静止长按呼出 200 行分页且隔离外部选区的原生选择 `ShellCopyOverlay`，并集中收口 xterm `_core._renderService` 私有单元格尺寸访问；粘贴与主动用户操作统一收口至绑定 `(projectKey, mode, socket, generation)` 与 `isActive` 可见态的纯文本网关（终端切入后台立即失焦、作废异步粘贴并关闭待确认弹窗，同时放行 xterm 自动终端协议应答避免后台 CLI 查询超时；拒绝隐式图片上传；多行或含 `Tab`/控制字符文本——含手动粘贴降级框——均经 `ShellPasteModal` 展示转义预览与非括号粘贴执行风险提示，迭代剥离嵌套 7-bit/8-bit bracketed paste 闭合序列且不追加回车），`oscClipboardProvider.readText` 恒返回空串阻断 OSC 52 读取剪贴板，OSC 52 写入仅限 `command` 模式（64 KiB 上限 + 授权条转义预览）。
 - xterm.js 为补丁 fork 的 npm 发布版：`@xterm/xterm` 通过 npm 别名解析自 registry 包 `npm:@azrael/xterm@^5.5.1`（fork `iazrael/xterm.js` 分支 `5.5.0-ios-ime`，手工移植上游 PR #5836 的发布产物；别名保证 `@xterm/xterm` 导入路径、addon peer 依赖与 `vendor-xterm` chunk 不变）。iOS 中文 IME 提交空格/中文标点时走 `keyCode=229` 哨兵 keydown + 延迟 `composed insertText`（无 composition/keypress 事件，WebKit Bug 169209），补丁后由 `CompositionHelper` 的 keyup/`setTimeout(0)` 兜底按基线 diff 补发（缩短→DEL、等长替换→DEL+insert、追加→仅 insert，双空格转句号不再整串重发）；`_inputEvent` 原闸门保留兼作防双发去重。回归测试 `src/modules/shell/tests/shellIosImeInput.test.ts` 按 iOS 实机事件序驱动真实 Terminal；来源、发布与重建记录、sha256 与出网原语核查见 `vendor/xterm/README.md`。
 
 ## 语音回合与草稿
@@ -299,6 +299,8 @@ Git 面板按操作语义刷新：fetch 同步本地状态、远程状态和分�
 ## 设置页加载与保存
 
 `useProviderAuthStatus` 按 Provider 缓存最近一次成功探测结果。设置页重新挂载时沿用缓存，刷新失败不清空原结果。`useSettingsController` 分开处理加载回填与用户修改，只有用户修改才触发自动保存。单纯打开设置页不会提交通知偏好。
+
+凭证设置（API Key 与 GitHub Token）使用 `SettingsToggle` 开关切换启用/停用状态，激活态隐藏删除按钮（须先停用开关后才显示删除按钮）；变更后刷新列表期间保持现有列表挂载，避免界面闪烁丢失上下文。
 
 ## 跨会话延时消息
 

@@ -1,6 +1,6 @@
 # 统一任务执行、多代理编排与异步任务接续
 
-> 基准：f6b5a525a / 2026-12-29
+> 基准：1b556ce92 / 2027-01-01
 > **核心文档**：本文描述 `/mcp/execution` 多代理编排内核、Worker 工作树与回调发件箱、以及 `task-continuations` 异步任务接续机制。改动 `server/modules/execution/**`、`server/modules/task-continuations/**` 或 `src/modules/executions/**` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -36,6 +36,7 @@
 ### MCP 工具与 REST 路由
 
 - **10 个标准 MCP 工具**（无凭据参数）：`task_capabilities`、`task_dispatch`、`task_batch_seal`、`task_continue`、`task_get`、`task_ack`、`task_list`、`task_cancel`、`task_merge`、`task_cleanup`。
+- **异步回投契约（`instructions` 与 `notifyMode`）**：`McpServer` 通过 `instructions` 告知调用方编排派发在后台运行、常规编排派发或续跑后直接结束当前回合等待自动回投即可。`task_dispatch` 的 `notifyMode` 支持 `each`（每项完成立即回投）、`batch`（整批全部终态后合并回投一次）与 `none`（关闭自动回投）；聊天总控省略时单发默认 `each`、批量 `tasks[]`（1–20 项，须带顶层 `batchId`）自动封存并默认 `batch`；`task_continue` 排队成功后自动确认上一轮并在新一轮终态自动回投结果。
 - **REST 端点**（`authenticateToken` + `parseAuthenticatedBody`）：
   - `/api/executions`：`GET /`、`POST /`、`GET /capabilities`、`GET /callbacks`（`status` 查询筛选支持 `acknowledged`）、`POST /callbacks/:callbackId/{retry,dismiss}`、`POST /records/cleanup`、`GET /:taskId`、`GET /:taskId/runs/:runId/events`、`POST /:taskId/{continue,approval,cancel,merge,cleanup}`、`DELETE /:taskId`
   - `/api/settings/execution`：`GET /`、`PUT /`（仅保留总开关、初始化脚本开关、全局并发、无活动超时）

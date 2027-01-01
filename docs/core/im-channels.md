@@ -1,5 +1,5 @@
 # IM 通道（Slack 与微信私聊）
-> 基准：1608dba0 / 2026-12-29
+> 基准：1b556ce92 / 2027-01-01
 > **核心文档**：本文描述 `server/modules/im-channels/` 的隔离存储、双平台驱动、队列合批与阶段感知打断、安全边界、IM 会话工具与微信私聊适配。改动 `server/modules/im-channels/**` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -53,7 +53,7 @@
 - **入口防抖**：微信由 `WeixinBatchInbox`、Slack 等非微信平台在 `im_inbox.dispatch_after` 上执行相同的 `debounceMs: 3000` / `maxWaitMs: 8000` 合批；未来到期行由定时器唤醒，忙 Bot 到期行由 `runRegistry.onReleased` 唤醒。
 - **命令屏障与队列合批**：`coalesce_barrier` 与 `allow_slash_passthrough` 解耦：`/compact` 与 Skill 透传（`barrier=1, passthrough=1`）、自定义命令展开（`barrier=1, passthrough=0`）独立成批；`/status`、`/btw` 等同步命令封口队尾（`barrier=2`）并冲刷前文。
 - **批次上限与附件重排**：单批最多 10 条 / 16000 字符，超限拆批；子行置 `status='merged'` 并扁平化指向主行，按 `attachment_count` 重排占位序号，`in-media` 附件按时间合并（单轮上限 20 件），主行终态前保留子行附件快照。
-- **文件等说明（`awaiting_instruction`）**：Slack（`im-slack-transport.service.ts` 经 `files:read` 拉取入站附件，单件上限 20 MiB、单批上限 32 MiB，支持 `HTTPS_PROXY` 代理与 `sharp` 图片格式核验，下载前后校验绑定、`config_version`、活跃会话与 `in-epoch` 归属并写入 `in-media`）与微信（`im-weixin-transport.service.ts`）收到含文件但无文字/语音指令的批次统一进入 `awaiting_instruction`（7 天有效，单会话最多 20 批，不占可执行队列额度）；末批到达 5 分钟后提醒一次。下条同归属普通指令同事务吸收并重排 `[图片/文件 N]`，命令不吸收；单独发图片且无前置挂起文件时仍直接执行；`/stop`、`/new`、`/clear`、重置、解绑或归档经 `resetConversationInboundState` 取消并递增 `in-epoch`。
+- **文件等说明（`awaiting_instruction`）**：Slack（`im-slack-transport.service.ts` 经 `files:read` 拉取入站附件，单件上限 20 MiB、单批上限 32 MiB，支持 `HTTPS_PROXY` 代理与 `sharp` 图片格式核验，校验并拦截私网/环回/链路本地 IPv4、IPv6 及 `::ffff:` 映射 IPv4 的十六进制/点分 SSRF 地址；下载前后校验绑定、`config_version`、活跃会话与 `in-epoch` 归属并写入 `in-media`，`onInbound` 返回拒绝时立即清理已暂存附件文件）与微信（`im-weixin-transport.service.ts`）收到含文件但无文字/语音指令的批次统一进入 `awaiting_instruction`（7 天有效，单会话最多 20 批，不占可执行队列额度）；末批到达 5 分钟后提醒一次。下条同归属普通指令同事务吸收并重排 `[图片/文件 N]`，命令不吸收；单独发图片且无前置挂起文件时仍直接执行；`/stop`、`/new`、`/clear`、重置、解绑或归档经 `resetConversationInboundState` 取消并递增 `in-epoch`。
 - **阶段感知打断**：未启动引擎时（`engine_launched=0`）若新消息可并批则回退重排；已启动但尚未出现工具/审批/进度且非命令屏障时，`abortDetachedChatTurn({ expectedRunId, reason: 'superseded' })` 静默打断旧回合（1s 冷却、连续最多 3 次）。
 - **落盘确认与零丢消息**：Provider 经 `onUserInputPersisted` 上报（硬校验 `sessions.provider_session_id` 已绑定）：已落盘则旧行标 `superseded` 仅发新补充；未落盘则 `requeueSupersededInbox` 退回 `queued` 合并并回滚记忆去重键。进入工具/审批/进度/出件阶段或命令屏障后不再打断，每回合最多提示一次「已收到补充，当前操作完成后一起处理。」。
 
