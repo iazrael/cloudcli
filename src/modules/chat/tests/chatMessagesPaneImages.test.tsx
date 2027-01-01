@@ -58,7 +58,7 @@ it('switching the transcript project reloads the reference under the new project
   await waitFor(() => expect(requestSignedUrls).toHaveBeenCalledWith([expect.objectContaining({ kind: 'external', path: imagePath, projectId: 'another-project' })]));
 });
 
-it('shows an assistant image with no text as a fixed thumbnail', async () => {
+it('loads an assistant image even when the message has no text', async () => {
   const images = [{ path: `/api/assets/images/inline-${'a'.repeat(64)}.png`, name: 'A menu concept' }];
   const message: ChatMessage = { id: 'generated', type: 'assistant', content: '', images, timestamp: '2026-10-26T07:24:16Z' };
   render(<ThemeProvider><UiPreferencesProvider>
@@ -69,5 +69,5 @@ it('shows an assistant image with no text as a fixed thumbnail', async () => {
   </UiPreferencesProvider></ThemeProvider>);
   const image = await screen.findByRole('img', { name: 'A menu concept' });
   expect(image.getAttribute('src')).toBe('/api/media/signed?ticket=transcript');
-  expect(image.className).toContain('h-28 w-28 object-contain');
+  expect(requestSignedUrls).toHaveBeenCalledWith([expect.objectContaining({ kind: 'asset', filename: images[0].path.split('/').pop() })]);
 });

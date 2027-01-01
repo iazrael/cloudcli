@@ -38,13 +38,14 @@ it('keeps the same fixed box while a generated image waits for its ticket', () =
   const { container } = render(<ChatMessageImage image={{ path: '/api/assets/images/waiting.png', name: 'generated' }} variant="assistant" />);
   expect(container.querySelector('.animate-pulse')?.className).toContain('h-28 w-28');
 });
-it('shows a generated image at reading size in exports, which have no viewer to open', () => {
+it('embeds generated image bytes in exports without requesting a signed URL', () => {
   render(
     <TranscriptRenderContext.Provider value={{ isExporting: true, assetData: { '/api/assets/images/exported.png': 'data:image/png;base64,QUJD' } }}>
       <ChatMessageImage image={{ path: '/api/assets/images/exported.png', name: 'generated' }} variant="assistant" />
     </TranscriptRenderContext.Provider>,
   );
-  expect(screen.getByRole('img').className).toContain('max-h-[32rem]');
+  expect(screen.getByRole('img').getAttribute('src')).toBe('data:image/png;base64,QUJD');
+  expect(requestSignedUrls).not.toHaveBeenCalled();
 });
 it('keeps user attachments cropped to their square', async () => {
   render(<ChatMessageImage image={{ path: '/api/assets/images/thumb.png', name: 'thumb' }} />);
