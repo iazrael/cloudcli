@@ -714,7 +714,7 @@ describe('VoiceInputSurface dock & 90s last-15s amber cue', () => {
       expect(submitRail?.getAttribute('aria-hidden')).toBe('true');
       expect(screen.queryByRole('button', { name: 'Send options' })).toBeNull();
 
-      // Typing switches the SAME persistent button node to secondary linear mode while expanding the SAME submit rail node smoothly.
+      // Typing reveals send options and keeps the same voice button available.
       rerender(<ChatComposer {...props} input="hello" hasInput={true} />);
       const secondaryMic = screen.getByRole('button', { name: /voice\.startHint/ });
       expect(secondaryMic).toBe(heroMic);
@@ -758,12 +758,25 @@ describe('VoiceInputSurface dock & 90s last-15s amber cue', () => {
       expect(readyAttachmentMic.disabled).toBe(false);
       expect(submitRail?.getAttribute('data-collapsed')).toBeNull();
 
-      // While AI is replying (isLoading), the secondary mic stays mounted (disabled) without unmounting/jumping.
       rerender(<ChatComposer {...props} input="" hasInput={false} isLoading={true} canAbortSession={true} />);
-      const runningMic = screen.getByRole('button', { name: /voice\.startHint/ }) as HTMLButtonElement;
-      expect(runningMic).toBe(heroMic);
-      expect(runningMic.getAttribute('data-voice-mode')).toBe('secondary');
-      expect(runningMic.disabled).toBe(true);
+      expect(screen.queryByRole('button', { name: /voice\.startHint/ })).toBeNull();
+      expect((screen.getByRole('button', { name: 'input.stop' }) as HTMLButtonElement).disabled).toBe(false);
+
+      rerender(<ChatComposer {...props} input="" hasInput={false} isReplyInFlight={true} />);
+      expect(screen.queryByRole('button', { name: /voice\.startHint/ })).toBeNull();
+
+      rerender(<ChatComposer {...props} input="follow up" hasInput={true} isReplyInFlight={true} />);
+      expect(screen.queryByRole('button', { name: /voice\.startHint/ })).toBeNull();
+      rerender(<ChatComposer {...props} input="follow up" hasInput={true} />);
+      expect(screen.getByRole('button', { name: 'Send options' })).toBeTruthy();
+
+      rerender(<ChatComposer {...props} input="" hasInput={false} />);
+      expect(screen.getByRole('button', { name: /voice\.startHint/ })).toBe(heroMic);
+
+      // A click from a press begun before the mic appeared must not start recording.
+      const toggleCalls = voiceFixture.toggle.mock.calls.length;
+      fireEvent.click(heroMic, { detail: 1 });
+      expect(voiceFixture.toggle).toHaveBeenCalledTimes(toggleCalls);
 
       // Entering recording from an empty draft keeps the exact same DOM button node (preserving pointer capture) in dock mode with settled/partial mirror contrast & breathing cursor.
       let liveInput = '';

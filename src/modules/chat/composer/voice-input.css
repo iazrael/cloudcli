@@ -549,18 +549,9 @@
   }
 }
 
-/* Bidirectional slide-rail for the Send/Stop split button:
-   smoothly pushes the persistent mic button left on first character typed and glides it
-   back to the bottom-right corner when draft is sent or cleared. */
+/* Keep the action cluster right-aligned as the split controls give way to the mic. */
 .composer-submit-rail {
-  display: grid;
-  grid-template-columns: 1fr;
   margin-left: 6px;
-  opacity: 1;
-  transition:
-    grid-template-columns 230ms cubic-bezier(0.22, 1, 0.36, 1),
-    margin-left 230ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 180ms ease;
 }
 @media (min-width: 640px) {
   .composer-submit-rail {
@@ -571,24 +562,21 @@
   margin-left: 0;
 }
 .composer-submit-rail[data-collapsed="true"] {
-  grid-template-columns: 0fr;
-  margin-left: 0;
-  opacity: 0;
-  pointer-events: none;
+  display: none;
 }
 .composer-submit-rail-inner {
-  min-width: 0;
-  overflow: hidden;
   display: flex;
   align-items: center;
-  padding-block: 2px;
-  margin-block: -2px;
-  transform: translateX(0) scale(1);
-  transform-origin: right center;
-  transition: transform 230ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.composer-submit-rail[data-collapsed="true"] .composer-submit-rail-inner {
-  transform: translateX(14px) scale(0.86);
+
+@media (prefers-reduced-motion: no-preference) {
+  .voice-action[data-voice-mode="primary"] .voice-mic-glyph {
+    animation: composer-mic-enter 150ms ease-out;
+  }
+}
+@keyframes composer-mic-enter {
+  from { opacity: 0; transform: scale(0.94); }
+  to { opacity: 1; transform: scale(1); }
 }
 
 /* ─── Bottom 3-Part Recording Dock (Left ✕ · Center Timer + Waveform · Right ↑) ─── */
@@ -989,8 +977,6 @@
   .voice-stream-cursor-dot,
   .voice-timer-warning,
   .voice-empty-pill,
-  .composer-submit-rail,
-  .composer-submit-rail-inner,
   .voice-exit-send,
   .voice-exit-cancel {
     transition: none !important;

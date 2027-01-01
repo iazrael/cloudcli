@@ -863,6 +863,9 @@ function ChatComposer({
   const showClearInput = !voiceBusy && hasInput;
   const reserveEditorActionSpace = showExpandTrigger || showClearInput;
   const hasRunningTurnControls = Boolean(offersStop || isSubmitting || isReplyInFlight || isLoading || hasActiveBackgroundTasks);
+  // Keep the voice node mounted for recording gestures and recovery, but remove
+  // the unavailable mic from the footer while the turn owns the send controls.
+  const hideVoiceAction = !voiceActive && (isReplyInFlight || (hasRunningTurnControls && voiceActionDisabled));
   const showSubmitCluster = !voiceBusy && (!showVoiceAction || hasDraftContent || hasRunningTurnControls);
   const voiceButtonMode: VoiceButtonMode = voiceBusy ? 'dock' : showSubmitCluster ? 'secondary' : 'primary';
   const showVoiceStatusBanner = !voiceBusy && (voiceActive || (Boolean(voice.error) && !isSoftEmptyVoiceError));
@@ -1452,7 +1455,7 @@ function ChatComposer({
             className="flex shrink-0 items-center"
           >
             {showVoiceAction && (
-              <div className="relative flex shrink-0 items-center">
+              <div hidden={hideVoiceAction} className={cn("relative shrink-0 items-center", !hideVoiceAction && "flex")}>
                 {isSoftEmptyVoiceError && (
                   <span
                     role="status"
@@ -1467,7 +1470,7 @@ function ChatComposer({
                 <VoiceInputButton
                   state={voice.state}
                   mode={voiceButtonMode}
-                  disabled={voiceActionDisabled}
+                  disabled={voiceActionDisabled || hideVoiceAction}
                   shake={isSoftEmptyVoiceError}
                   meterRef={voice.meterRef}
                   error={voice.error}
@@ -1485,7 +1488,7 @@ function ChatComposer({
               <div
                 data-submit-rail="true"
                 data-collapsed={!showSubmitCluster ? 'true' : undefined}
-                data-standalone={!showVoiceAction ? 'true' : undefined}
+                data-standalone={!showVoiceAction || hideVoiceAction ? 'true' : undefined}
                 aria-hidden={!showSubmitCluster || undefined}
                 className="composer-submit-rail"
               >
