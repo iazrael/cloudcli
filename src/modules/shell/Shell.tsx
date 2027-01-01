@@ -214,10 +214,13 @@ export default function Shell({
   });
 
   const contextResetKey = `${projectTargetKey}::${resolvedMode}::${isConnected ? '1' : '0'}::${isActive ? '1' : '0'}`;
+  // Tracks whether this shell target has connected at least once so the pre-connect
+  // overlay distinguishes initial manual launch from reconnecting after a disconnect.
+  const [hasConnectedOnce, setHasConnectedOnce] = useState(isConnected);
   // Tracks target/connection/visibility transitions so transient modifiers and overlays clear synchronously.
   const [trackedContextKey, setTrackedContextKey] = useState(contextResetKey);
   if (trackedContextKey !== contextResetKey) {
-    const prevProjectKey = trackedContextKey.split('::')[0];
+    const [prevProjectKey, prevMode] = trackedContextKey.split('::');
     setTrackedContextKey(contextResetKey);
     if (modifiers.ctrl || modifiers.alt || modifiers.shift) {
       setModifiers(EMPTY_SHELL_MODIFIERS);
@@ -229,6 +232,13 @@ export default function Shell({
       if (oscClipboardCandidate !== null) {
         setOscClipboardCandidate(null);
       }
+    }
+    if (prevProjectKey !== projectTargetKey || prevMode !== resolvedMode) {
+      if (hasConnectedOnce !== isConnected) {
+        setHasConnectedOnce(isConnected);
+      }
+    } else if (isConnected && !hasConnectedOnce) {
+      setHasConnectedOnce(true);
     }
     if (copyOverlaySnapshot !== null && prevProjectKey !== projectTargetKey) {
       setCopyOverlaySnapshot(null);
@@ -716,6 +726,15 @@ export default function Shell({
         : null;
   const overlayDescription =
     overlayMode === 'connecting' ? connectingDescription : readyDescription;
+  const isReconnect = hasConnectedOnce;
+  const connectLabel =
+    isInteractiveMode && !isReconnect
+      ? t('shell.actions.openTerminal', { defaultValue: 'Connect Terminal' })
+      : t('shell.actions.connect');
+  const connectTitle =
+    isInteractiveMode && !isReconnect
+      ? t('shell.actions.openTerminalTitle', { defaultValue: 'Connect to terminal' })
+      : t('shell.actions.connectTitle');
   const headerStatusText = isInteractiveMode
     ? selectedProject.displayName
     : t('shell.status.newSession');
@@ -767,10 +786,11 @@ export default function Shell({
         {overlayMode && (
           <ShellConnectionOverlay
             mode={overlayMode}
+            isReconnect={isReconnect}
             description={overlayDescription}
             loadingLabel={t('shell.loading')}
-            connectLabel={t('shell.actions.connect')}
-            connectTitle={t('shell.actions.connectTitle')}
+            connectLabel={connectLabel}
+            connectTitle={connectTitle}
             connectingLabel={t('shell.connecting')}
             onConnect={handleConnectShell}
           />

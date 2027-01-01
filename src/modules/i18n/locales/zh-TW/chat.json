@@ -347,6 +347,8 @@
       "restart": "重新啟動",
       "restartTitle": "重新啟動 Shell（請先中斷連線）",
       "reopen": "重新開啟終端機",
+      "openTerminal": "連線終端機",
+      "openTerminalTitle": "連線到終端機",
       "connect": "在 Shell 中繼續",
       "connectTitle": "連線到 Shell",
       "bypass": "繞過",

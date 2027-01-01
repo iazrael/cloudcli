@@ -408,4 +408,76 @@ describe('Stage A interactive shell launch and lifecycle', () => {
     ).toBe(true);
     warnSpy.mockRestore();
   });
+
+  it('requires explicit confirmation before connecting when autoConnect is false, and switches to reconnect state only after a successful connection', () => {
+    render(
+      <ThemeProvider>
+        <StandaloneShell
+          project={projectA}
+          mode="interactive"
+          showHeader={false}
+          autoConnect={false}
+        />
+      </ThemeProvider>,
+    );
+
+    // Must not spawn a WebSocket on initial entry
+    expect(FakeSocket.instances.length).toBe(0);
+
+    // Shows the initial terminal-connect confirmation state rather than reconnect copy
+    const initialButton = screen.getByRole('button', { name: /connect terminal/i });
+    expect(initialButton.querySelector('svg.lucide-terminal')).not.toBeNull();
+    expect(initialButton.querySelector('svg.lucide-rotate-ccw')).toBeNull();
+
+    // Clicking starts connecting; if the first attempt fails before opening, it returns to the initial state
+    act(() => {
+      fireEvent.click(initialButton);
+    });
+    expect(FakeSocket.instances.length).toBe(1);
+    const failedSocket = FakeSocket.instances[0]!;
+    act(() => {
+      failedSocket.onerror?.();
+      failedSocket.close();
+    });
+
+    const retryInitialButton = screen.getByRole('button', { name: /connect terminal/i });
+    expect(retryInitialButton.querySelector('svg.lucide-terminal')).not.toBeNull();
+
+    // Clicking again and succeeding establishes the interactive shell
+    act(() => {
+      fireEvent.click(retryInitialButton);
+    });
+    expect(FakeSocket.instances.length).toBe(2);
+    const liveSocket = FakeSocket.instances[1]!;
+    act(() => {
+      liveSocket.onopen?.();
+      vi.advanceTimersByTime(TERMINAL_INIT_DELAY_MS);
+    });
+    expect(screen.queryByRole('button', { name: /connect terminal/i })).toBeNull();
+
+    // After disconnecting a live session, the overlay switches to the reconnect state (Continue in Shell + RotateCcw)
+    const disconnectButton = screen.getByRole('button', { name: /disconnect/i });
+    act(() => {
+      fireEvent.click(disconnectButton);
+    });
+
+    const reconnectButton = screen.getByRole('button', { name: /shell\.actions\.connect|continue in shell/i });
+    expect(reconnectButton.querySelector('svg.lucide-rotate-ccw')).not.toBeNull();
+    expect(reconnectButton.querySelector('svg.lucide-terminal')).toBeNull();
+
+    // Clicking reconnect reuses the existing PTY (forceRestart=false)
+    act(() => {
+      fireEvent.click(reconnectButton);
+    });
+    expect(FakeSocket.instances.length).toBe(3);
+    const reconnectSocket = FakeSocket.instances[2]!;
+    act(() => {
+      reconnectSocket.onopen?.();
+      vi.advanceTimersByTime(TERMINAL_INIT_DELAY_MS);
+    });
+    const reconnectInit = reconnectSocket.sent
+      .map((raw) => JSON.parse(raw) as Record<string, unknown>)
+      .find((frame) => frame.type === 'init');
+    expect(reconnectInit?.forceRestart).toBe(false);
+  });
 });

@@ -307,6 +307,7 @@ function WorkspaceMain({
                   project={selectedProject}
                   mode="interactive"
                   showHeader={false}
+                  autoConnect={false}
                   isActive={activeTab === 'shell'}
                 />
               </div>

@@ -404,6 +404,8 @@
       "restart": "重启",
       "restartTitle": "重启 Shell（请先断开连接）",
       "reopen": "重新打开终端",
+      "openTerminal": "连接终端",
+      "openTerminalTitle": "连接到终端",
       "connect": "在 Shell 中继续",
       "connectTitle": "连接到 Shell",
       "bypass": "绕过",

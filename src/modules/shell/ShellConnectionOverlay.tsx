@@ -1,7 +1,8 @@
-import { Loader2, RotateCcw } from 'lucide-react';
+import { Loader2, RotateCcw, Terminal } from 'lucide-react';
 
 type ShellConnectionOverlayProps = {
   mode: 'loading' | 'connect' | 'connecting';
+  isReconnect?: boolean;
   description: string;
   loadingLabel: string;
   connectLabel: string;
@@ -13,6 +14,7 @@ type ShellConnectionOverlayProps = {
 /** Rendered by Shell on top of the terminal to show connect/loading state until the shell session is live. */
 export default function ShellConnectionOverlay({
   mode,
+  isReconnect = false,
   description,
   loadingLabel,
   connectLabel,
@@ -41,7 +43,11 @@ export default function ShellConnectionOverlay({
             className="pointer-events-auto inline-flex min-h-12 w-full max-w-xs cursor-pointer items-center justify-center gap-2 rounded-md bg-emerald-600 px-5 py-3 text-base font-semibold text-white shadow-lg shadow-emerald-950/30 transition-colors hover:bg-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-300 focus:ring-offset-2 focus:ring-offset-card active:bg-emerald-700"
             title={connectTitle}
           >
-            <RotateCcw className="h-4 w-4" aria-hidden="true" />
+            {isReconnect ? (
+              <RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <Terminal className="h-4 w-4 shrink-0" aria-hidden="true" />
+            )}
             <span className="min-w-0 truncate">{connectLabel}</span>
           </button>
           <p className="max-w-md break-words px-2 text-sm leading-6 text-muted-foreground">{description}</p>

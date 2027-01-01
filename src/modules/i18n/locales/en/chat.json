@@ -410,6 +410,8 @@
       "restart": "Restart",
       "restartTitle": "Restart Shell",
       "reopen": "Reopen Shell",
+      "openTerminal": "Connect Terminal",
+      "openTerminalTitle": "Connect to terminal",
       "connect": "Continue in Shell",
       "connectTitle": "Connect to shell",
       "bypass": "Bypass",
