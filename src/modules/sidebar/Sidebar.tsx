@@ -106,6 +106,7 @@ function SidebarInner({
     pendingDeletion,
     showVersionModal,
     filteredProjects,
+    sortedProjects,
     archivedProjects,
     archivedSessions,
     archivedSessionsCount,
@@ -116,6 +117,7 @@ function SidebarInner({
     isRecentConversationsLoading,
     isLoadingMoreRecentConversations,
     recentConversationsError,
+    hasRecentConversationsSettled,
     reloadRecentConversations,
     loadMoreRecentConversations,
     botsListState,
@@ -336,6 +338,7 @@ function SidebarInner({
             isMobile={isMobile}
             isLoading={isLoading}
             projects={projects}
+            sortedProjects={sortedProjects}
             runningSessionsCount={runningSessionsCount}
             archivedProjects={archivedProjects}
             archivedSessions={archivedSessions}
@@ -347,6 +350,7 @@ function SidebarInner({
             isRecentConversationsLoading={isRecentConversationsLoading}
             isLoadingMoreRecentConversations={isLoadingMoreRecentConversations}
             recentConversationsError={recentConversationsError}
+            hasRecentConversationsSettled={hasRecentConversationsSettled}
             botsListState={botsListState}
             searchFilter={searchFilter}
             onSearchFilterChange={setSearchFilter}

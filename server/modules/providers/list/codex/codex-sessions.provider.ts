@@ -121,6 +121,10 @@ function createCodexTurnTracker() {
     getCurrentTurnId(): string | undefined {
       return currentTurnId;
     },
+    /** Clears the active turn once closed so later out-of-turn rows cannot inherit it. */
+    clearCurrentTurnId(): void {
+      currentTurnId = undefined;
+    },
     getLiveTurnIds(): string[] {
       return liveTurnIds;
     },
@@ -1120,14 +1124,16 @@ async function getCodexSessionMessages(sessionId: string, options: FetchHistoryO
       continue;
     }
 
-    if (payload.type === 'task_complete') {
-      // A turn that failed records its cause here and nowhere else: the engine
-      // writes no item for it, so nothing in the item stream carries it. Read
-      // it, or the transcript keeps a prompt with no answer and no reason and
-      // the failure the live stream reported is gone after the next read.
-      const message = readCodexFailureMessage({ error: payload.error });
+    if (payload.type === 'error' || payload.type === 'task_complete') {
+      // A turn that failed records its cause here and nowhere else: current
+      // CLIs write it on `task_complete`, older ones emit an `error` event
+      // just before it. Read both and deduplicate by turn id so a reload
+      // keeps one error row matching the live failure.
+      const message = readCodexFailureMessage(
+        payload.type === 'error' ? { message: payload.message } : { error: payload.error },
+      );
       if (message) {
-        const turnId = readNonEmptyString(payload.turn_id);
+        const turnId = readNonEmptyString(payload.turn_id) ?? turns.getCurrentTurnId();
         // The turn id is the engine's own name for the turn, and the live
         // error row carries the same one: the persisted copy replaces the
         // live copy instead of the transcript showing the failure twice. A
@@ -1145,6 +1151,9 @@ async function getCodexSessionMessages(sessionId: string, options: FetchHistoryO
             content: message,
           });
         }
+      }
+      if (payload.type === 'task_complete') {
+        turns.clearCurrentTurnId();
       }
       continue;
     }

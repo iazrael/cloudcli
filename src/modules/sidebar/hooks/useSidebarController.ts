@@ -302,6 +302,9 @@ export function useSidebarController({
   const [isRecentConversationsLoading, setIsRecentConversationsLoading] = useState(false);
   const [isLoadingMoreRecentConversations, setIsLoadingMoreRecentConversations] = useState(false);
   const [recentConversationsError, setRecentConversationsError] = useState(false);
+  // Tracks whether the initial recent-conversations fetch settled (data or error) so the
+  // Conversations tab's New Session button waits before guessing a fallback project.
+  const [hasRecentConversationsSettled, setHasRecentConversationsSettled] = useState(false);
   // Persists whether archived Bots are shown across sidebar tab switches.
   const [botsIncludeArchived, setBotsIncludeArchived] = useState(false);
   // Persists which Bot session groups are expanded across sidebar tab switches.
@@ -525,6 +528,7 @@ export function useSidebarController({
       if (requestSequence === recentConversationsSeqRef.current) {
         setIsRecentConversationsLoading(false);
         setIsLoadingMoreRecentConversations(false);
+        setHasRecentConversationsSettled(true);
       }
     }
   }, []);
@@ -1678,6 +1682,7 @@ export function useSidebarController({
     pendingDeletion,
     showVersionModal,
     filteredProjects,
+    sortedProjects,
     runningSessionsCount,
     archivedProjects: filteredArchivedProjects,
     archivedSessions: filteredArchivedSessions,
@@ -1689,6 +1694,7 @@ export function useSidebarController({
     isRecentConversationsLoading,
     isLoadingMoreRecentConversations,
     recentConversationsError,
+    hasRecentConversationsSettled,
     reloadRecentConversations,
     loadMoreRecentConversations,
     botsListState,

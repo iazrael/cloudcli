@@ -627,12 +627,14 @@ id 必须字节相同。** 这条有两道闸门守着：
 
 **失败回合的原因只写在关回合的那条记录上。** codex 为一次失败的回合写
 `task_complete`（带 `error`），不为它写任何 item——只读 item 流的读取器会留下
-"一句提问、没有回答、也没有原因"。实时流报的是同一件事（`error` 通知加
+"一句提问、没有回答、也没有原因"。旧版 CLI 在它之前另写 `error` 事件（文本可能是 API JSON 错误体）；`readCodexFailureMessage` 会解包 `{ error: { message } }` / `{ message }` JSON 字符串，非 JSON 原样保留，历史读取同时消费 `error` 与 `task_complete` 并按 `turn_id` 去重（缺失 `turn_id` 时仅在当前活跃回合内退回 Tracker 回合 ID）。实时流报的是同一件事（`error` 通知加
 `turn/completed` 的 `failed`），两路的回合 id 同值，于是错误行的 id 取 `turn_id`
 加后缀 `_error`（规则在 `codex-turn-error.ts`）：刷新时持久化的那一份顶替实时的那一份，
 而不是变成两条。引擎没记原因的回合没有这一行：被中断的回合落盘是 `turn_aborted`
 （历史侧读成一行 "Turn interrupted" 提示），实时侧那行是本次运行自己的，不冒充回合身份——
 两路之间没有可对认的行，就不假装有。
+
+新建应用会话的初始标题（`buildCloudCliSessionName`）保留首句截取，并按等宽终端列数截断（上限 40 列，宽字符/表情按 2 列，基于 `Intl.Segmenter` 字形切分，超出时附加 `…` 且只扫描前 2,000 个代码单元以防超长粘贴阻塞创建）。
 
 **引擎同时提供「原始记录」和「组装好的记录」时，两路都读组装的那一份。** codex 的 rollout 里
 既有 Responses API 的原始条目（`response_item`：`custom_tool_call` 及其输出、`function_call`、

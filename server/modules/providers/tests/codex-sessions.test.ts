@@ -708,6 +708,44 @@ test('Codex history keeps the reason a turn failed', { concurrency: false }, asy
         type: 'event_msg',
         payload: { type: 'task_complete', turn_id: turnId, error: { message: failure } },
       }),
+      // Older CLI: JSON error body on `error` event followed by empty `task_complete`.
+      JSON.stringify({ type: 'event_msg', payload: { type: 'task_started', turn_id: 'turn-legacy' } }),
+      JSON.stringify({
+        type: 'event_msg',
+        payload: {
+          type: 'error',
+          message: JSON.stringify({ type: 'error', status: 400, error: { message: 'Older reason' } }),
+        },
+      }),
+      JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'task_complete', turn_id: 'turn-legacy', last_agent_message: null },
+      }),
+      // Both `error` and `task_complete` for one turn must still produce a single row.
+      JSON.stringify({ type: 'event_msg', payload: { type: 'task_started', turn_id: 'turn-dup' } }),
+      JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'error', message: 'Usage limit reached' },
+      }),
+      JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'task_complete', turn_id: 'turn-dup', error: { message: 'Usage limit reached' } },
+      }),
+      // Non-JSON text starting with `{` is preserved verbatim.
+      JSON.stringify({ type: 'event_msg', payload: { type: 'task_started', turn_id: 'turn-brace' } }),
+      JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'error', message: '{not json' },
+      }),
+      JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'task_complete', turn_id: 'turn-brace' },
+      }),
+      // Post-turn error without turn_id must not inherit the closed turn or be dropped.
+      JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'error', message: 'Post-turn transport error' },
+      }),
     ].join('\n')}\n`, 'utf8');
 
     await withIsolatedDatabase(async () => {
@@ -718,13 +756,17 @@ test('Codex history keeps the reason a turn failed', { concurrency: false }, asy
       const history = await new CodexSessionsProvider().fetchHistory('app-failed-turn-1');
       const errorRows = history.messages.filter((message) => message.kind === 'error');
 
-      assert.equal(errorRows.length, 1, 'the failure is one row of the transcript');
-      assert.equal(errorRows[0]?.content, failure, 'the engine\'s own words are the row');
-      assert.equal(
-        errorRows[0]?.id,
-        `${turnId}_error`,
-        'the row is named after the turn, so the live row of the same turn is replaced by this one',
+      assert.deepEqual(
+        errorRows.map((row) => [row.id, row.content]),
+        [
+          [`${turnId}_error`, failure],
+          ['turn-legacy_error', 'Older reason'],
+          ['turn-dup_error', 'Usage limit reached'],
+          ['turn-brace_error', '{not json'],
+          [errorRows[4]?.id, 'Post-turn transport error'],
+        ],
       );
+      assert.notEqual(errorRows[4]?.id, 'turn-brace_error', 'out-of-turn error must not reuse closed turn id');
       assert.ok(
         history.messages.some((message) => message.kind === 'text' && message.role === 'user'),
         'the prompt the failed turn answered stays in the transcript',

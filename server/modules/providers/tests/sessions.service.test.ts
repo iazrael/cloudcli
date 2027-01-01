@@ -106,12 +106,41 @@ test('app session names take the first sentence of the initial message', { concu
   });
 });
 
-test('app session names fall back to the first line capped at 40 characters', { concurrency: false }, async () => {
+test('app session names fall back to the first line capped at 40 display columns', { concurrency: false }, async () => {
   await withIsolatedDatabase(() => {
     const longLine = '这个消息没有任何句读就是一长串文字'.repeat(4);
     const result = sessionsService.createAppSession('codex', '/tmp/session-name-project', longLine);
 
-    assert.equal(result.sessionName, longLine.slice(0, 40));
+    // 19 wide chars (38 columns) + ellipsis (1 column) <= 40 columns.
+    assert.equal(result.sessionName, `${longLine.slice(0, 19)}…`);
+    assert.equal(sessionsService.createAppSession('claude', '/tmp/session-name-project', '错'.repeat(20)).sessionName, '错'.repeat(20));
+    assert.equal(sessionsService.createAppSession('claude', '/tmp/session-name-project', '错'.repeat(21)).sessionName, `${'错'.repeat(19)}…`);
+    assert.equal(sessionsService.createAppSession('claude', '/tmp/session-name-project', 'x'.repeat(40)).sessionName, 'x'.repeat(40));
+    assert.equal(sessionsService.createAppSession('claude', '/tmp/session-name-project', 'x'.repeat(41)).sessionName, `${'x'.repeat(39)}…`);
+  });
+});
+
+test('app session names keep wide graphemes whole and bound multi-megabyte inputs', { concurrency: false }, async () => {
+  await withIsolatedDatabase(() => {
+    const nameFor = (initialMessage: string) =>
+      sessionsService.createAppSession('claude', '/tmp/session-name-project', initialMessage).sessionName;
+
+    assert.equal(nameFor(`${'x'.repeat(39)}🇺🇸`), `${'x'.repeat(39)}…`);
+    assert.equal(nameFor(`${'x'.repeat(38)}🇺🇸`), `${'x'.repeat(38)}🇺🇸`);
+    assert.equal(nameFor(`${'x'.repeat(39)}1️⃣`), `${'x'.repeat(39)}…`);
+    assert.equal(nameFor('🇺🇸'.repeat(30)), `${'🇺🇸'.repeat(19)}…`);
+    assert.equal(nameFor('👨‍👩‍👧'.repeat(30)), `${'👨‍👩‍👧'.repeat(19)}…`);
+    assert.equal(nameFor('𛀀'.repeat(21)), `${'𛀀'.repeat(19)}…`);
+
+    const huge = 'a'.repeat(4 * 1024 * 1024);
+    const startedAt = performance.now();
+    assert.equal(nameFor(huge), `${'a'.repeat(39)}…`);
+    assert.ok(performance.now() - startedAt < 1_000, 'naming must not scan the full multi-megabyte message');
+
+    // Very long combining-mark grapheme: the 2,000-unit slice ends inside the 14th character.
+    const stacked = `e${'\u0301'.repeat(150)}`;
+    const stackedName = nameFor(stacked.repeat(30));
+    assert.equal(stackedName, `${stacked.repeat(13)}…`);
   });
 });
 

@@ -9,6 +9,7 @@ import { formatCompactAge, getAllSessions } from '@/modules/sidebar/utils/sideba
 import { useOptionalSessionPins } from '@/modules/sidebar/context/SessionPinsContext';
 import SidebarFooter from '@/modules/sidebar/SidebarFooter';
 import SidebarHeader from '@/modules/sidebar/SidebarHeader';
+import SidebarNewConversation from '@/modules/sidebar/SidebarNewConversation';
 import SidebarPinnedSessions from '@/modules/sidebar/SidebarPinnedSessions';
 import SidebarProjectList from '@/modules/sidebar/SidebarProjectList';
 import SidebarRecentConversations from '@/modules/sidebar/SidebarRecentConversations';
@@ -122,6 +123,8 @@ type SidebarContentProps = {
   isMobile: boolean;
   isLoading: boolean;
   projects: Project[];
+  /** Same projects ordered like the Projects tab: starred first, then the chosen sort. */
+  sortedProjects: Project[];
   runningSessionsCount: number;
   archivedProjects: ArchivedProjectListItem[];
   archivedSessions: ArchivedSessionListItem[];
@@ -133,6 +136,8 @@ type SidebarContentProps = {
   isRecentConversationsLoading: boolean;
   isLoadingMoreRecentConversations: boolean;
   recentConversationsError: boolean;
+  /** Whether recent conversations have settled at least once (data or error). */
+  hasRecentConversationsSettled: boolean;
   botsListState?: SidebarBotsListState;
   searchFilter: string;
   onSearchFilterChange: (value: string) => void;
@@ -180,6 +185,7 @@ export default function SidebarContent({
   isMobile,
   isLoading,
   projects,
+  sortedProjects,
   runningSessionsCount,
   archivedProjects,
   archivedSessions,
@@ -191,6 +197,7 @@ export default function SidebarContent({
   isRecentConversationsLoading,
   isLoadingMoreRecentConversations,
   recentConversationsError,
+  hasRecentConversationsSettled,
   botsListState,
   searchFilter,
   onSearchFilterChange,
@@ -631,6 +638,17 @@ export default function SidebarContent({
           />
         ) : searchMode === 'conversations' ? (
           <>
+            {!searchFilter.trim() && (
+              <SidebarNewConversation
+                projects={sortedProjects}
+                selectedProject={projectListProps.selectedProject}
+                recentConversations={recentConversations}
+                hasLoadedRecentConversations={hasRecentConversationsSettled}
+                onNewSession={projectListProps.onNewSession}
+                onShowAllProjects={() => onSearchModeChange('projects')}
+                t={t}
+              />
+            )}
             <SidebarPinnedSessions
               showSessions
               selectedSession={projectListProps.selectedSession}

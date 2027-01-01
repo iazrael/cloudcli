@@ -30,7 +30,9 @@
     "clearContextEmpty": "還沒有可清空的內容：這個會話尚未發送過訊息。",
     "clearContextUnsupported": "該引擎不支援清空會話上下文。",
     "clearContextFailed": "清空上下文失敗：{{message}}",
-    "contextCleared": "上下文已清空"
+    "contextCleared": "上下文已清空",
+    "userDeniedTool": "使用者拒絕了工具呼叫",
+    "userDeniedToolAndSaid": "使用者拒絕了工具呼叫，並說：{{reason}}"
   },
   "codeBlock": {
     "copy": "複製",
@@ -713,6 +715,8 @@
     "dismiss": "拒絕",
     "alwaysAllow": "一律允許",
     "alwaysAllowCovers": "「一律允許」適用於",
+    "denyReason": "告訴{{agent}}應該改做什麼（選填）",
+    "theAgent": "智慧體",
     "collapse": "收起",
     "expand": "展開"
   },

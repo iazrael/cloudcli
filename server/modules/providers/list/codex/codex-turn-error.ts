@@ -58,10 +58,8 @@ export function readCodexReportedTurnId(params: AnyRecord): string | undefined {
 /**
  * Reads the engine's own words for a failure.
  *
- * Two shapes reach this reader: the error object the engines send
- * (`{ message }`) and the flat message the live notification puts beside it
- * when it sends no error object. Either one carries the cause; the reader
- * returns whichever is there.
+ * Current CLIs send `{ message }` or a flat message string; older CLIs wrote
+ * the API's JSON error body as a single string, which is unwrapped when valid.
  *
  * Consumers: `codex-runtime.provider.ts` and `codex-sessions.provider.ts`.
  */
@@ -72,5 +70,20 @@ export function readCodexFailureMessage(input: {
   message?: unknown;
 }): string | undefined {
   const error = readObjectRecord(input.error);
-  return readOptionalString(error?.message) ?? readOptionalString(input.message);
+  const text = readOptionalString(error?.message) ?? readOptionalString(input.message);
+  if (!text || !text.startsWith('{')) {
+    return text;
+  }
+  try {
+    const body = readObjectRecord(JSON.parse(text));
+    return readOptionalString(readObjectRecord(body?.error)?.message)
+      ?? readOptionalString(body?.message)
+      ?? text;
+  } catch (error) {
+    // Non-JSON text that merely starts with `{` is returned verbatim.
+    if (error instanceof SyntaxError) {
+      return text;
+    }
+    throw error;
+  }
 }

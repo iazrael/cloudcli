@@ -198,7 +198,47 @@ type SessionDetails = {
   } | null;
 };
 
-const MAX_CLOUDCLI_SESSION_NAME_CHARS = 40;
+// Room a name may take, counted in the columns of a fixed-width font. A
+// Chinese, Japanese or Korean character takes two, so the limit is twenty of
+// those or forty Latin letters: about the same room on screen either way.
+const MAX_CLOUDCLI_SESSION_NAME_COLUMNS = 40;
+// What takes two columns: the East Asian wide and fullwidth ranges (with the
+// kana, Tangut and Nushu blocks beyond the basic plane), pictographs, flags
+// (a pair of regional indicators) and keycaps (a digit with U+20E3).
+const WIDE_CHARACTER_PATTERN =
+  /[\u1100-\u115F\u2E80-\uA4CF\uA960-\uA97F\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{16FE0}-\u{18CFF}\u{1AFF0}-\u{1B2FF}\u{1F200}-\u{1F2FF}\u{20000}-\u{3FFFD}]|\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u;
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+// No name needs more text than this. Forty columns are at most forty
+// characters, and even a family emoji is under thirty code units.
+const MAX_MEASURED_WORD_LENGTH = 2_000;
+
+/**
+ * The start of `text` that fits in `maxColumns`, cut between graphemes so an
+ * emoji or a flag is never split. Stops early so multi-megabyte pastes do not
+ * stall session creation.
+ */
+function fitTextToColumns(text: string, maxColumns: number): { fitted: string; isWhole: boolean } {
+  const isShortened = text.length > MAX_MEASURED_WORD_LENGTH;
+  const measured = isShortened ? text.slice(0, MAX_MEASURED_WORD_LENGTH) : text;
+
+  let columns = 0;
+  let lastCharacterStart = 0;
+  for (const { segment, index } of graphemeSegmenter.segment(measured)) {
+    const characterColumns = WIDE_CHARACTER_PATTERN.test(segment) ? 2 : 1;
+    if (columns + characterColumns > maxColumns) {
+      return { fitted: measured.slice(0, index), isWhole: false };
+    }
+    columns += characterColumns;
+    lastCharacterStart = index;
+  }
+
+  if (!isShortened) {
+    return { fitted: text, isWhole: true };
+  }
+  // Everything measured fits, so the last grapheme may have been cut inside
+  // the slice boundary; drop it rather than emitting a broken sequence.
+  return { fitted: measured.slice(0, lastCharacterStart), isWhole: false };
+}
 
 /**
  * How long a `clientRequestId` keeps pointing at the session it allocated.
@@ -270,8 +310,15 @@ function buildCloudCliSessionName(initialMessage: string): string {
   // left out on purpose: "1." and "e.g." would otherwise gut the name.
   const stripped = firstLine.replace(/^[。？！；?!;\s]+/, '');
   const [firstSentence] = (stripped || firstLine).split(/[。？！；?!;]/);
-  return (firstSentence ?? '').trim().slice(0, MAX_CLOUDCLI_SESSION_NAME_CHARS)
-    || 'Untitled Session';
+  const sentence = (firstSentence ?? '').trim();
+  if (!sentence) {
+    return 'Untitled Session';
+  }
+  if (fitTextToColumns(sentence, MAX_CLOUDCLI_SESSION_NAME_COLUMNS).isWhole) {
+    return sentence;
+  }
+  // The ellipsis occupies one column itself.
+  return `${fitTextToColumns(sentence, MAX_CLOUDCLI_SESSION_NAME_COLUMNS - 1).fitted}…`;
 }
 
 /**
