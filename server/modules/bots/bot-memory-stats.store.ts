@@ -147,7 +147,8 @@ function flushWorkspacePending(workspaceKey: string): void {
 
 /**
  * Reads merged (disk + pending in-memory) recall usage stats for a Bot workspace.
- * Consumed by `bot-memory-manager.service.ts`, `bot-memory-dream.service.ts`, and tests.
+ * Consumed by `bot-memory-manager.service.ts`, `bot-memory-dream.service.ts`,
+ * `markdown-hybrid-index.service.ts`, and tests.
  */
 export function readMemoryUsageStats(projectPath: string): Record<string, BotMemoryUsageStat> {
   const merged = readDiskStats(projectPath);

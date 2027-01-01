@@ -2544,6 +2544,8 @@ export type BotMemoryInspectRecord = {
   sourceSessionId?: string;
   whenCondition?: string;
   evidenceNote?: string;
+  slotKey?: string;
+  validUntilMs?: number;
   lastOpId?: string;
   sourceType?: BotMemorySourceType;
   principal?: string;
@@ -2551,6 +2553,8 @@ export type BotMemoryInspectRecord = {
   supersedesRecordId?: string;
   recordedAtMs: number;
   invalidated: boolean;
+  /** True when `validUntilMs` is set and has elapsed at inspection time. */
+  expired?: boolean;
   /** Number of times this ledger record was returned by recall. */
   recallCount?: number;
   /** Timestamp (ms) when this ledger record was last returned by recall. */

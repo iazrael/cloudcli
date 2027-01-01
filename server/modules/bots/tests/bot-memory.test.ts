@@ -648,7 +648,7 @@ test('unified .bot/index.db detects legacy schema_version=1 and automatically re
     const verifiedDb = new Database(indexDbPath, { readonly: true });
     const meta = verifiedDb.prepare("SELECT value FROM index_meta WHERE key = 'schema_version'").get() as { value: string };
     verifiedDb.close();
-    assert.equal(meta.value, '4');
+    assert.equal(meta.value, '5');
   });
 });
 

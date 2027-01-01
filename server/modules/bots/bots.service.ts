@@ -30,7 +30,11 @@ import {
   observeMemoryCandidate,
   removeMemoryCandidates,
 } from './bot-memory-candidates.store.js';
-import { evaluateLongTermMemoryAdmission } from './bot-memory-gate.js';
+import {
+  evaluateLongTermMemoryAdmission,
+  normalizeBotMemorySlotKey,
+  parseBotMemoryValidUntilMs,
+} from './bot-memory-gate.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import {
   botMemoryManager,
@@ -847,6 +851,13 @@ export const botsService = {
         statusCode: 404,
       });
     }
+    if (candidate.validUntilMs !== undefined && candidate.validUntilMs <= Date.now()) {
+      removeMemoryCandidates(existing.project_path, [candidate.id]);
+      throw new AppError(`Memory candidate has expired: ${candidateId}`, {
+        code: 'MEMORY_CANDIDATE_EXPIRED',
+        statusCode: 410,
+      });
+    }
     const personaText = botsService.getMemoryPersona(botsService.getBotById(botId)!);
     try {
       const retained = await memoryManager.retain({
@@ -862,6 +873,8 @@ export const botsService = {
         principal: options.principal ?? 'user:promote',
         trustLevel: 'verified',
         evidenceNote: candidate.evidenceNote ?? '用户确认晋升自待观察候选',
+        ...(candidate.slotKey ? { slotKey: candidate.slotKey } : {}),
+        ...(candidate.validUntilMs !== undefined ? { validUntilMs: candidate.validUntilMs } : {}),
         rejectNearDuplicates: true,
         personaText,
       });
@@ -904,6 +917,8 @@ export const botsService = {
       importance?: number;
       tags?: string[];
       evidenceNote?: string;
+      slotKey?: string;
+      validUntilMs?: number | string;
       supersedesRecordId?: string;
     },
     memoryManager: BotMemoryManager = botMemoryManager,
@@ -918,6 +933,30 @@ export const botsService = {
     const cleanedContent = stripLeadingMemoryDiaryDate(input.content);
     if (!cleanedContent) {
       throw new AppError('Memory content must not be empty.', {
+        code: 'INVALID_BOT_MEMORY_INPUT',
+        statusCode: 400,
+      });
+    }
+
+    const normalizedSlotKey = normalizeBotMemorySlotKey(input.slotKey);
+    if (normalizedSlotKey === null) {
+      throw new AppError(
+        'slotKey must be 2..64 lowercase ASCII characters matching ^[a-z0-9][a-z0-9:._-]{1,63}$ (e.g. pref:language).',
+        {
+          code: 'INVALID_BOT_MEMORY_INPUT',
+          statusCode: 400,
+        },
+      );
+    }
+    const parsedValidUntilMs = parseBotMemoryValidUntilMs(input.validUntilMs);
+    if (parsedValidUntilMs === null) {
+      throw new AppError('validUntil must be a valid future timestamp or ISO-8601 date/datetime string.', {
+        code: 'INVALID_BOT_MEMORY_INPUT',
+        statusCode: 400,
+      });
+    }
+    if (parsedValidUntilMs !== undefined && parsedValidUntilMs <= Date.now()) {
+      throw new AppError('validUntil must be in the future.', {
         code: 'INVALID_BOT_MEMORY_INPUT',
         statusCode: 400,
       });
@@ -991,8 +1030,10 @@ export const botsService = {
         sourceType: 'mcp_agent',
         sourceSessionId: input.sessionId,
         evidenceNote: input.evidenceNote,
+        slotKey: normalizedSlotKey,
+        validUntilMs: parsedValidUntilMs,
       });
-      if (observed.shouldAutoPromote) {
+      if (observed.shouldAutoPromote && (observed.candidate.validUntilMs === undefined || observed.candidate.validUntilMs > Date.now())) {
         try {
           const retained = await memoryManager.retain({
             botId: input.botId,
@@ -1007,6 +1048,8 @@ export const botsService = {
             principal: `session:${input.sessionId}`,
             trustLevel: 'inferred',
             evidenceNote: observed.candidate.evidenceNote ?? '跨会话多次复现自动晋升',
+            ...(observed.candidate.slotKey ? { slotKey: observed.candidate.slotKey } : {}),
+            ...(observed.candidate.validUntilMs !== undefined ? { validUntilMs: observed.candidate.validUntilMs } : {}),
             rejectNearDuplicates: true,
             personaText,
           });
@@ -1050,6 +1093,8 @@ export const botsService = {
       principal: `session:${input.sessionId}`,
       trustLevel: 'inferred',
       evidenceNote: input.evidenceNote,
+      slotKey: normalizedSlotKey,
+      validUntilMs: parsedValidUntilMs,
       supersedesRecordId: verifiedSupersedesId,
       rejectNearDuplicates: true,
       personaText,

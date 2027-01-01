@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { BotMemoryLedgerRecord } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
+import { BOT_MEMORY_SLOT_KEY_PATTERN } from './bot-memory-gate.js';
 import { ensureGitExcludeForBotDir, getBotLedgerPath } from './bot-workspace.store.js';
 
 /**
@@ -65,6 +66,18 @@ function isValidLedgerRecord(value: unknown): value is BotMemoryLedgerRecord {
     return false;
   }
   if (candidate.trustLevel !== undefined && (typeof candidate.trustLevel !== 'string' || !VALID_TRUST_LEVELS.has(candidate.trustLevel))) {
+    return false;
+  }
+  if (
+    candidate.slotKey !== undefined
+    && (typeof candidate.slotKey !== 'string' || !BOT_MEMORY_SLOT_KEY_PATTERN.test(candidate.slotKey))
+  ) {
+    return false;
+  }
+  if (
+    candidate.validUntilMs !== undefined
+    && (typeof candidate.validUntilMs !== 'number' || !Number.isFinite(candidate.validUntilMs) || candidate.validUntilMs <= 0)
+  ) {
     return false;
   }
   return (

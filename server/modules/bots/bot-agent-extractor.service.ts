@@ -41,6 +41,10 @@ import {
   getBotConsolidationSettingsView,
   resolveBotBackgroundEngine,
 } from './bot-consolidation-settings.service.js';
+import {
+  normalizeBotMemorySlotKey,
+  parseBotMemoryValidUntilMs,
+} from './bot-memory-gate.js';
 import { stripLeadingMemoryDiaryDate } from './bot-memory-manager.service.js';
 import { botWorkspaceStore } from './bot-workspace.store.js';
 
@@ -131,6 +135,14 @@ export const BOT_CONSOLIDATION_OUTPUT_SCHEMA: Record<string, unknown> = {
             type: ['string', 'null'],
             maxLength: 200,
           },
+          slotKey: {
+            type: ['string', 'null'],
+            maxLength: 64,
+          },
+          validUntil: {
+            type: ['string', 'null'],
+            maxLength: 64,
+          },
         },
       },
     },
@@ -158,6 +170,8 @@ const consolidationResponseSchema = z.object({
       category: z.enum(['observation', 'experience', 'decision', 'preference']).optional(),
       importance: z.number().int().min(1).max(5).optional(),
       supersedesRecordId: z.string().nullable().optional(),
+      slotKey: z.string().nullable().optional(),
+      validUntil: z.union([z.string(), z.number()]).nullable().optional(),
     }),
   ).optional(),
   invalidatedRecordIds: z.array(z.string()).optional(),
@@ -198,7 +212,7 @@ const SYSTEM_PROMPT = [
   '   - NEVER copy scheduled-task times, cron expressions, permission modes, or job UUIDs managed in `Bound scheduled tasks` (at most extract an underlying behavioral boundary such as "patrols report only and wait for approval before modifying"), and NEVER duplicate facts the Bot already saved in `Memory operations already executed by Bot in this turn`.',
   '   - NEVER store one-off errors, transient auth/token hiccups, service restarts, single-turn troubleshooting logs, CLI version probes, research inventories, `/tmp/` temporary file paths, or stray-task / accidental-agenda cleanup notes.',
   '   - NEVER repeat patterns shown in `Recently rejected / undone memories by user` (the user explicitly marked those kinds of entries as noise).',
-  '   - NEVER write diary-style date prefixes (such as "2026-12-24 用户定了..." or "实测 (2026-12-24): ..."); write concise, timeless present-tense statements. Most routine conversations have NO new durable facts; prefer returning `"durableFacts": []`. When a new fact or rule updates/contradicts an existing `[id=<recordId>]` entry (from `.bot/MEMORY.md` or `Recalled archived / additional long-term memories`), set `supersedesRecordId` to `<recordId>` (otherwise `null`).',
+  '   - NEVER write diary-style date prefixes (such as "2026-12-24 用户定了..." or "实测 (2026-12-24): ..."); write concise, timeless present-tense statements. Most routine conversations have NO new durable facts; prefer returning `"durableFacts": []`. When a new fact or rule updates/contradicts an existing `[id=<recordId>]` entry (from `.bot/MEMORY.md` or `Recalled archived / additional long-term memories`), set `supersedesRecordId` to `<recordId>` (otherwise `null`). For single-value preferences or environment settings (e.g. `pref:language`, `env:primary_db`), you may set a concise lowercase `slotKey` so future updates replace it deterministically (leave `null` for multi-valued topics). For time-bounded constraints with an explicit end date (e.g. "freeze deploys until 2027-03-31"), set `validUntil` to an ISO date `YYYY-MM-DD` (otherwise `null`).',
   '7. In `invalidatedRecordIds`, list ONLY `[id=<recordId>]` values from `.bot/MEMORY.md` or `Recalled archived / additional long-term memories` that the user explicitly retired/revoked OR that became obsolete due to a decision in this transcript (including old memories that contradict updated `.bot/AGENTS.md` or root `AGENTS.md` rules). Otherwise return `[]`. Never invent recordIds.',
   '8. Default to episodeReason="none", episodeSummary="", episodeBullets=[]. Only record a handoff when the next session must resume an unfinished_task, resolve a blocker, or revisit a pending_decision. Name the specific next action and why it is needed. Do not invent follow-up, repeat unchanged workbench items, or duplicate durable facts.',
   '9. One-off lookups, repeated document checks, research comparisons and completed tasks without remaining work never justify an episode, workbench item, or durable fact. Open questions quoted from documents are not user tasks. Evaluate state changes, facts and retirements independently, even with an empty summary.',
@@ -566,12 +580,20 @@ export function parseAgentConsolidationOutput(
     if (supersedesRecordId) {
       supersededIds.add(supersedesRecordId);
     }
+    const parsedSlotKey = normalizeBotMemorySlotKey(item.slotKey);
+    const slotKey = typeof parsedSlotKey === 'string' ? parsedSlotKey : undefined;
+    const parsedValidUntilMs = parseBotMemoryValidUntilMs(item.validUntil);
+    const validUntilMs = typeof parsedValidUntilMs === 'number' && parsedValidUntilMs > Date.now()
+      ? parsedValidUntilMs
+      : undefined;
     durableFacts.push({
       content,
       category,
       importance,
       tags: ['auto-consolidated', 'agent-extracted', trigger],
       ...(supersedesRecordId ? { supersedesRecordId } : {}),
+      ...(slotKey ? { slotKey } : {}),
+      ...(validUntilMs !== undefined ? { validUntilMs } : {}),
     });
     if (durableFacts.length >= MAX_FACTS) {
       break;

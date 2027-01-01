@@ -993,10 +993,12 @@ export function createBotAutoConsolidator(
               sourceType: 'auto_consolidator',
               sourceSessionId: sessionId,
               evidenceNote: `后台增量整理 (${effectiveTrigger})`,
+              ...(fact.slotKey ? { slotKey: fact.slotKey } : {}),
+              ...(fact.validUntilMs !== undefined ? { validUntilMs: fact.validUntilMs } : {}),
             },
             batch.effectiveTimestamp.getTime(),
           );
-          if (observed.shouldAutoPromote) {
+          if (observed.shouldAutoPromote && (observed.candidate.validUntilMs === undefined || observed.candidate.validUntilMs > Date.now())) {
             try {
               await memoryManager.retain({
                 botId: freshBot.botId,
@@ -1011,6 +1013,8 @@ export function createBotAutoConsolidator(
                 principal: 'system:consolidator',
                 trustLevel: 'inferred',
                 evidenceNote: '跨会话多次复现自动晋升',
+                ...(observed.candidate.slotKey ? { slotKey: observed.candidate.slotKey } : {}),
+                ...(observed.candidate.validUntilMs !== undefined ? { validUntilMs: observed.candidate.validUntilMs } : {}),
                 rejectNearDuplicates: true,
                 personaText: freshPersonaText,
               });
@@ -1051,6 +1055,10 @@ export function createBotAutoConsolidator(
             sourceType: 'auto_consolidator',
             principal: 'system:consolidator',
             trustLevel: fact.trustLevel ?? 'inferred',
+            ...(fact.slotKey ? { slotKey: fact.slotKey } : {}),
+            ...(fact.validUntilMs !== undefined && fact.validUntilMs > Date.now()
+              ? { validUntilMs: fact.validUntilMs }
+              : {}),
             ...(fact.supersedesRecordId ? { supersedesRecordId: fact.supersedesRecordId } : {}),
             rejectNearDuplicates: true,
             personaText: freshPersonaText,

@@ -141,6 +141,9 @@ type DreamMemoryBulletInput = {
   sourceType?: BotMemorySourceType;
   importance?: number;
   recordedAtMs?: number;
+  slotKey?: string;
+  validUntilMs?: number;
+  expired?: boolean;
   recallCount?: number;
   lastRecalledAtMs?: number;
 };
@@ -419,10 +422,14 @@ async function collectDreamInputs(
     sourceType?: BotMemorySourceType;
     importance?: number;
     recordedAtMs?: number;
+    slotKey?: string;
+    validUntilMs?: number;
+    expired?: boolean;
   }>();
   try {
     const listed = await memoryManager.listRecords(bot.botId, {
       includeInvalidated: false,
+      includeExpired: true,
       tiers: ['semantic'],
       limit: 200,
     });
@@ -432,6 +439,9 @@ async function collectDreamInputs(
         sourceType: rec.sourceType,
         importance: rec.importance,
         recordedAtMs: rec.recordedAtMs,
+        slotKey: rec.slotKey,
+        validUntilMs: rec.validUntilMs,
+        expired: rec.expired,
       });
     }
   } catch (error) {
@@ -449,6 +459,9 @@ async function collectDreamInputs(
       ...(meta?.sourceType ? { sourceType: meta.sourceType } : {}),
       ...(meta?.importance !== undefined ? { importance: meta.importance } : {}),
       ...(meta?.recordedAtMs !== undefined ? { recordedAtMs: meta.recordedAtMs } : {}),
+      ...(meta?.slotKey ? { slotKey: meta.slotKey } : {}),
+      ...(meta?.validUntilMs !== undefined ? { validUntilMs: meta.validUntilMs } : {}),
+      ...(meta?.expired ? { expired: true } : {}),
       recallCount: stat?.recallCount ?? 0,
       ...(stat?.lastRecalledAtMs ? { lastRecalledAtMs: stat.lastRecalledAtMs } : {}),
     };
@@ -564,6 +577,11 @@ function buildDreamPrompts(bundle: DreamInputBundle): {
     }
     metaParts.push(`recalls=${bullet.recallCount ?? 0}`);
     if (bullet.importance !== undefined) metaParts.push(`imp=${bullet.importance}`);
+    if (bullet.slotKey) metaParts.push(`slot=${bullet.slotKey}`);
+    if (bullet.validUntilMs !== undefined) {
+      const dateStr = new Date(bullet.validUntilMs).toISOString().slice(0, 10);
+      metaParts.push(bullet.expired ? `EXPIRED=${dateStr}` : `until=${dateStr}`);
+    }
     const metaTag = metaParts.length > 0 ? `[${metaParts.join(' | ')}] ` : '';
     return `- (${bullet.category}) ${metaTag}${bullet.body}`;
   });
@@ -1213,7 +1231,7 @@ export function createBotMemoryDreamService(
         const cand = candidateById.get(candId);
         if (!cand) continue;
         const hygiene = checkLongTermMemoryHygiene(cand.content);
-        if (!hygiene.ok) {
+        if (!hygiene.ok || (cand.validUntilMs !== undefined && cand.validUntilMs <= Date.now())) {
           removeMemoryCandidates(bot.projectPath, [candId]);
           stats.candidatesDismissed = (stats.candidatesDismissed ?? 0) + 1;
           continue;
@@ -1234,6 +1252,8 @@ export function createBotMemoryDreamService(
             principal,
             trustLevel,
             evidenceNote: promoteEvidenceNote,
+            ...(cand.slotKey ? { slotKey: cand.slotKey } : {}),
+            ...(cand.validUntilMs !== undefined ? { validUntilMs: cand.validUntilMs } : {}),
             rejectNearDuplicates: true,
             personaText: bundle.personaText,
           });

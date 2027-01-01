@@ -2527,6 +2527,10 @@ export type BotMemoryLedgerRecord = {
   whenCondition?: string;
   /** Optional objective reference (command/test/commit note) for human review. */
   evidenceNote?: string;
+  /** Optional normalized single-value slot key (e.g. `pref:language`) enabling deterministic superseding. */
+  slotKey?: string;
+  /** Optional epoch ms after which this memory automatically expires from active recall and listings. */
+  validUntilMs?: number;
   /** Origin channel that wrote this event. Absent on legacy records. */
   sourceType?: BotMemorySourceType;
   /** Actor identifier (e.g. `user:1`, `system:consolidator`, `workspace:md`). */
@@ -2555,6 +2559,8 @@ export type BotMemoryRecallHit = {
   sourceSessionId?: string;
   whenCondition?: string;
   evidenceNote?: string;
+  slotKey?: string;
+  validUntilMs?: number;
   recordedAtMs: number;
 };
 
@@ -2572,6 +2578,8 @@ export type BotMemoryInspectRecord = {
   sourceSessionId?: string;
   whenCondition?: string;
   evidenceNote?: string;
+  slotKey?: string;
+  validUntilMs?: number;
   lastOpId?: string;
   sourceType?: BotMemorySourceType;
   principal?: string;
@@ -2579,6 +2587,8 @@ export type BotMemoryInspectRecord = {
   supersedesRecordId?: string;
   invalidated: boolean;
   invalidatedAtMs?: number;
+  /** True when `validUntilMs` is set and has elapsed at inspection time. */
+  expired?: boolean;
   recordedAtMs: number;
   /** Number of times this ledger record was returned by recall (persisted in `.bot/memory-stats.json`). */
   recallCount?: number;
@@ -2707,6 +2717,8 @@ export type WorkspaceMarkdownRecallInput = {
 export type WorkspaceLedgerListOptions = {
   query?: string;
   includeInvalidated?: boolean;
+  /** When true, includes active records whose `validUntilMs` has elapsed without including invalidated records. */
+  includeExpired?: boolean;
   tiers?: BotMemoryTier[];
   categories?: BotMemoryCategory[];
   limit?: number;
@@ -2726,6 +2738,18 @@ export type BotWorkspaceMarkdownIndex = {
   getAppliedOp(projectPath: string, opId: string): Promise<BotMemoryLedgerRecord | null>;
   /** Looks up a single indexed memory record (active or invalidated) by `recordId` without taking the write queue. */
   getRecordById?(projectPath: string, recordId: string): Promise<BotMemoryInspectRecord | null>;
+  /** Looks up the latest active, unexpired semantic record occupying `slotKey`. */
+  findActiveRecordBySlotKey?(
+    projectPath: string,
+    slotKey: string,
+    nowMs?: number,
+  ): Promise<BotMemoryInspectRecord | null>;
+  /** Returns record IDs among `candidateIds` whose `validUntilMs` has elapsed at `nowMs`. */
+  getExpiredRecordIds?(
+    projectPath: string,
+    candidateIds: readonly string[],
+    nowMs?: number,
+  ): Promise<Set<string>>;
   getReconciledMemorySha256(projectPath: string): Promise<string | null>;
   setReconciledMemorySha256(projectPath: string, sha256: string): Promise<void>;
   getReconciledMemoryIds(projectPath: string): Promise<string[] | null>;
@@ -2822,6 +2846,10 @@ export type BotConsolidationFact = {
   trustLevel?: BotMemoryTrustLevel;
   /** Optional active `MEMORY.md` ledger `recordId` that this updated fact atomically replaces. */
   supersedesRecordId?: string;
+  /** Optional normalized single-value slot key (e.g. `pref:language`) for deterministic superseding. */
+  slotKey?: string;
+  /** Optional epoch ms after which this temporary constraint expires automatically. */
+  validUntilMs?: number;
 };
 
 /**

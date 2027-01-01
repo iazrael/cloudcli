@@ -57,6 +57,78 @@ const POLARITY_OR_SCOPE_TOKEN_PATTERN =
 const NUMBER_TOKEN_PATTERN = /\d+(?:\.\d+)*/g;
 const IDENTIFIER_OR_PATH_PATTERN = /[A-Za-z0-9_./:-]{3,}/g;
 
+/**
+ * Valid normalized format for single-value memory slot keys (e.g. `pref:language`, `env:primary_db`).
+ * Consumed by `bot-ledger.store.ts`, `bot-memory-gate.ts`, `bot-memory-manager.service.ts`, and tests.
+ */
+export const BOT_MEMORY_SLOT_KEY_PATTERN = /^[a-z0-9][a-z0-9:._-]{1,63}$/;
+
+const ISO_DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * Normalizes a candidate `slotKey` to lowercase trimmed format.
+ * Returns `undefined` when empty/omitted, or `null` when present but invalid.
+ * Consumed by `bot-memory-manager.service.ts`, `bot-memory-candidates.store.ts`,
+ * `bots.service.ts`, `bot-agent-extractor.service.ts`, and tests.
+ */
+export function normalizeBotMemorySlotKey(raw: unknown): string | null | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) {
+    return undefined;
+  }
+  return BOT_MEMORY_SLOT_KEY_PATTERN.test(normalized) ? normalized : null;
+}
+
+/**
+ * Parses an optional memory expiration timestamp (epoch ms or ISO-8601 date/datetime string).
+ * Date-only strings (`YYYY-MM-DD`) resolve to the end of that UTC day (`23:59:59.999Z`).
+ * Returns `undefined` when omitted/empty, or `null` when present but unparseable.
+ * Consumed by `bot-memory-manager.service.ts`, `bot-memory-candidates.store.ts`,
+ * `bots.service.ts`, `bot-agent-extractor.service.ts`, and tests.
+ */
+export function parseBotMemoryValidUntilMs(raw: unknown): number | null | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) {
+      return null;
+    }
+    return Math.floor(raw);
+  }
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const dateOnly = ISO_DATE_ONLY_PATTERN.exec(trimmed);
+  if (dateOnly) {
+    const year = Number(dateOnly[1]);
+    const month = Number(dateOnly[2]);
+    const day = Number(dateOnly[3]);
+    const utcMs = Date.UTC(year, month - 1, day, 23, 59, 59, 999);
+    const probe = new Date(utcMs);
+    if (
+      probe.getUTCFullYear() !== year
+      || probe.getUTCMonth() !== month - 1
+      || probe.getUTCDate() !== day
+    ) {
+      return null;
+    }
+    return utcMs;
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
+}
+
 function extractSortedSignatureTokens(text: string, pattern: RegExp): string {
   const matches = text.match(pattern) ?? [];
   return matches.map((item) => item.toLowerCase()).sort().join('|');

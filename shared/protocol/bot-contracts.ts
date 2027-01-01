@@ -71,6 +71,10 @@ export type BotMemoryCandidateRecord = {
   /** Distinct session IDs where this candidate was observed (cross-session rehearsal signal). */
   sessionIds: string[];
   evidenceNote?: string;
+  /** Optional normalized single-value slot key (e.g. `pref:language`, `env:primary_db`) for deterministic superseding. */
+  slotKey?: string;
+  /** Optional epoch ms when this memory expires automatically if promoted. */
+  validUntilMs?: number;
   seenCount: number;
   firstSeenAtMs: number;
   lastSeenAtMs: number;

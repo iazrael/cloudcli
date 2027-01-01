@@ -34,6 +34,10 @@ import {
 } from './bot-ledger.store.js';
 import type { LedgerAppendFileHandle } from './bot-ledger.store.js';
 import {
+  normalizeBotMemorySlotKey,
+  parseBotMemoryValidUntilMs,
+} from './bot-memory-gate.js';
+import {
   botWorkspaceStore,
   getBotMemoryFilePath,
 } from './bot-workspace.store.js';
@@ -238,6 +242,10 @@ export type RetainBotMemoryInput = {
   sourceSessionId?: string;
   whenCondition?: string;
   evidenceNote?: string;
+  /** Optional normalized single-value slot key (e.g. `pref:language`) for deterministic superseding. */
+  slotKey?: string;
+  /** Optional epoch ms or ISO-8601 date/datetime string after which this memory expires automatically. */
+  validUntilMs?: number | string;
   sourceType?: BotMemorySourceType;
   principal?: string;
   trustLevel?: BotMemoryTrustLevel;
@@ -356,12 +364,19 @@ export type BotMemoryManager = {
     options?: {
       query?: string;
       includeInvalidated?: boolean;
+      includeExpired?: boolean;
       tiers?: BotMemoryTier[];
       categories?: BotMemoryCategory[];
       limit?: number;
       offset?: number;
     },
   ): Promise<{ records: BotMemoryInspectRecord[]; total: number }>;
+  /** Returns record IDs among `candidateIds` whose `validUntilMs` has elapsed at `nowMs`. */
+  getExpiredRecordIds?(
+    botId: string,
+    candidateIds: readonly string[],
+    nowMs?: number,
+  ): Promise<Set<string>>;
   /** Lists recent memories manually invalidated or undone by the user for negative-example feedback. */
   listRecentUserNegativeExamples(botId: string, limit?: number): Promise<BotMemoryNegativeExample[]>;
   syncFromCursor(botId: string): Promise<{
@@ -407,6 +422,8 @@ function retainPayloadMatchesExisting(
     sourceSessionId?: string;
     whenCondition?: string;
     evidenceNote?: string;
+    slotKey?: string;
+    validUntilMs?: number;
     supersedesRecordId?: string;
     explicitRecordId?: string;
   },
@@ -426,6 +443,8 @@ function retainPayloadMatchesExisting(
     && (existing.sourceSessionId ?? undefined) === candidate.sourceSessionId
     && (existing.whenCondition ?? undefined) === candidate.whenCondition
     && (existing.evidenceNote ?? undefined) === candidate.evidenceNote
+    && (existing.slotKey ?? undefined) === candidate.slotKey
+    && (existing.validUntilMs ?? undefined) === candidate.validUntilMs
     && (existing.supersedesRecordId ?? undefined) === candidate.supersedesRecordId
   );
 }
@@ -1874,12 +1893,32 @@ export function createBotMemoryManager(options: {
 
         const opId = input.opId?.trim() || randomUUID();
         const explicitRecordId = input.recordId?.trim() || undefined;
-        const supersedesRecordId = input.supersedesRecordId?.trim() || undefined;
+        let supersedesRecordId = input.supersedesRecordId?.trim() || undefined;
         const importance = normalizeImportance(input.importance);
         const tags = normalizeTags(input.tags);
         const sourceSessionId = input.sourceSessionId?.trim() || undefined;
         const whenCondition = normalizeOptionalNote(input.whenCondition);
         const evidenceNote = normalizeOptionalNote(input.evidenceNote);
+        const nowMs = input.nowMs ?? Date.now();
+        const normalizedSlotKey = normalizeBotMemorySlotKey(input.slotKey);
+        if (normalizedSlotKey === null) {
+          throw new AppError(
+            'slotKey must be 2..64 lowercase ASCII characters matching ^[a-z0-9][a-z0-9:._-]{1,63}$ (e.g. pref:language).',
+            {
+              code: 'INVALID_BOT_MEMORY_INPUT',
+              statusCode: 400,
+            },
+          );
+        }
+        const slotKey = normalizedSlotKey;
+        const parsedValidUntilMs = parseBotMemoryValidUntilMs(input.validUntilMs);
+        if (parsedValidUntilMs === null) {
+          throw new AppError('validUntilMs must be a valid future timestamp or ISO-8601 date/datetime string.', {
+            code: 'INVALID_BOT_MEMORY_INPUT',
+            statusCode: 400,
+          });
+        }
+        const validUntilMs = parsedValidUntilMs;
 
         // Catch up any previously appended-but-unindexed ledger events first so
         // idempotent retries return the original committed record (including its real recordId)
@@ -1897,7 +1936,9 @@ export function createBotMemoryManager(options: {
             sourceSessionId,
             whenCondition,
             evidenceNote,
-            supersedesRecordId,
+            slotKey,
+            validUntilMs,
+            supersedesRecordId: supersedesRecordId ?? existingOp.supersedesRecordId,
             explicitRecordId,
           });
           if (!matches) {
@@ -1933,6 +1974,48 @@ export function createBotMemoryManager(options: {
             );
           }
           return { record: existingOp, deduplicated: true };
+        }
+
+        if (validUntilMs !== undefined && validUntilMs <= nowMs) {
+          throw new AppError('validUntilMs must be in the future.', {
+            code: 'INVALID_BOT_MEMORY_INPUT',
+            statusCode: 400,
+          });
+        }
+
+        // Deterministic single-value slot replacement: when writing a semantic memory with `slotKey`
+        // and no explicit `supersedesRecordId`, check if an active record already occupies that slot.
+        if (
+          effectiveTier === 'semantic'
+          && slotKey
+          && !supersedesRecordId
+          && workspaceIndex.findActiveRecordBySlotKey
+        ) {
+          const existingSlot = await workspaceIndex.findActiveRecordBySlotKey(
+            workspaceTarget.projectPath,
+            slotKey,
+            nowMs,
+          );
+          if (existingSlot) {
+            const sameContent =
+              normalizeCompactDedupeText(stripLeadingMemoryDiaryDate(existingSlot.content))
+              === normalizeCompactDedupeText(stripLeadingMemoryDiaryDate(content));
+            if (
+              sameContent
+              && existingSlot.category === input.category
+              && (existingSlot.validUntilMs ?? undefined) === validUntilMs
+              && existingSlot.lastOpId
+            ) {
+              const existingSlotOp = await workspaceIndex.getAppliedOp(
+                workspaceTarget.projectPath,
+                existingSlot.lastOpId,
+              );
+              if (existingSlotOp) {
+                return { record: existingSlotOp, deduplicated: true };
+              }
+            }
+            supersedesRecordId = existingSlot.recordId;
+          }
         }
 
         if (input.rejectNearDuplicates && effectiveTier === 'semantic') {
@@ -2003,11 +2086,13 @@ export function createBotMemoryManager(options: {
           ...(sourceSessionId ? { sourceSessionId } : {}),
           ...(whenCondition ? { whenCondition } : {}),
           ...(evidenceNote ? { evidenceNote } : {}),
+          ...(slotKey ? { slotKey } : {}),
+          ...(validUntilMs !== undefined ? { validUntilMs } : {}),
           ...(input.sourceType ? { sourceType: input.sourceType } : {}),
           ...(input.principal ? { principal: input.principal } : {}),
           ...(input.trustLevel ? { trustLevel: input.trustLevel } : {}),
           ...(supersedesRecordId ? { supersedesRecordId } : {}),
-          recordedAtMs: input.nowMs ?? Date.now(),
+          recordedAtMs: nowMs,
         };
 
         await appendLedgerRecord(workspaceTarget.projectPath, record, {
@@ -2246,6 +2331,10 @@ export function createBotMemoryManager(options: {
           tags: [...prevRecord.tags],
           ...(prevRecord.sourceSessionId ? { sourceSessionId: prevRecord.sourceSessionId } : {}),
           ...(prevRecord.whenCondition ? { whenCondition: prevRecord.whenCondition } : {}),
+          ...(prevRecord.slotKey ? { slotKey: prevRecord.slotKey } : {}),
+          ...(prevRecord.validUntilMs !== undefined && prevRecord.validUntilMs > nowMs
+            ? { validUntilMs: prevRecord.validUntilMs }
+            : {}),
           evidenceNote: `撤销操作 ${targetOpId}`,
           sourceType: 'undo',
           principal,
@@ -2703,6 +2792,32 @@ export function createBotMemoryManager(options: {
           }),
         };
       });
+    },
+
+    async getExpiredRecordIds(
+      botId: string,
+      candidateIds: readonly string[],
+      nowMs: number = Date.now(),
+    ): Promise<Set<string>> {
+      const safeId = assertNonEmptyBotId(botId);
+      const target = resolveTarget(safeId);
+      if (
+        !target
+        || !workspaceIndex.getExpiredRecordIds
+        || candidateIds.length === 0
+        || !isExistingDirectory(target.projectPath)
+      ) {
+        return new Set<string>();
+      }
+      try {
+        return await workspaceIndex.getExpiredRecordIds(target.projectPath, candidateIds, nowMs);
+      } catch (error) {
+        console.warn('[BotMemoryManager] Failed to inspect expired memory IDs (fail-open):', {
+          botId: safeId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return new Set<string>();
+      }
     },
 
     async listRecentUserNegativeExamples(botId: string, limit = 8) {

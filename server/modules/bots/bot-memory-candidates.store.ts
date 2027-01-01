@@ -22,6 +22,7 @@ import type {
 } from '@/shared/types.js';
 import { getErrorCode } from '@/shared/utils.js';
 
+import { normalizeBotMemorySlotKey, parseBotMemoryValidUntilMs } from './bot-memory-gate.js';
 import { ensureGitExcludeForBotDir } from './bot-workspace.store.js';
 
 const BOT_DIR_NAME = '.bot';
@@ -151,6 +152,10 @@ function sanitizeCandidate(raw: unknown): BotMemoryCandidateRecord | null {
   const evidenceNote = typeof obj.evidenceNote === 'string' && obj.evidenceNote.trim()
     ? obj.evidenceNote.trim().slice(0, 512)
     : undefined;
+  const parsedSlotKey = normalizeBotMemorySlotKey(obj.slotKey);
+  const slotKey = typeof parsedSlotKey === 'string' ? parsedSlotKey : undefined;
+  const parsedValidUntilMs = parseBotMemoryValidUntilMs(obj.validUntilMs);
+  const validUntilMs = typeof parsedValidUntilMs === 'number' ? parsedValidUntilMs : undefined;
   const firstSeenAtMs = typeof obj.firstSeenAtMs === 'number' && Number.isFinite(obj.firstSeenAtMs)
     ? obj.firstSeenAtMs
     : Date.now();
@@ -174,6 +179,8 @@ function sanitizeCandidate(raw: unknown): BotMemoryCandidateRecord | null {
     ...(sourceSessionId ? { sourceSessionId } : {}),
     sessionIds,
     ...(evidenceNote ? { evidenceNote } : {}),
+    ...(slotKey ? { slotKey } : {}),
+    ...(validUntilMs !== undefined ? { validUntilMs } : {}),
     seenCount,
     firstSeenAtMs,
     lastSeenAtMs,
@@ -220,7 +227,7 @@ function readRawCandidates(projectPath: string, nowMs: number): {
       prunedExpired = true;
       continue;
     }
-    if (clean.expiresAtMs <= nowMs) {
+    if (clean.expiresAtMs <= nowMs || (clean.validUntilMs !== undefined && clean.validUntilMs <= nowMs)) {
       prunedExpired = true;
       continue;
     }
@@ -302,6 +309,8 @@ export function observeMemoryCandidate(
     sourceType: BotMemorySourceType;
     sourceSessionId?: string;
     evidenceNote?: string;
+    slotKey?: string;
+    validUntilMs?: number;
     ttlMs?: number;
   },
   nowMs: number = Date.now(),
@@ -322,11 +331,58 @@ export function observeMemoryCandidate(
     ),
   ).slice(0, MAX_CANDIDATE_TAGS);
 
+  const normalizedSlotKey = normalizeBotMemorySlotKey(input.slotKey);
+  const slotKey = typeof normalizedSlotKey === 'string' ? normalizedSlotKey : undefined;
+  const parsedValidUntilMs = parseBotMemoryValidUntilMs(input.validUntilMs);
+  const validUntilMs = typeof parsedValidUntilMs === 'number' && parsedValidUntilMs > nowMs
+    ? parsedValidUntilMs
+    : undefined;
+
+  const effectiveExpiresAtMs = validUntilMs !== undefined
+    ? Math.min(nowMs + ttlMs, validUntilMs)
+    : nowMs + ttlMs;
+
   const { active } = readRawCandidates(projectPath, nowMs);
-  const matchIdx = active.findIndex((entry) => isNearDuplicateCandidate(entry.content, content));
+  const matchIdx = active.findIndex(
+    (entry) => (slotKey && entry.slotKey === slotKey) || isNearDuplicateCandidate(entry.content, content),
+  );
 
   if (matchIdx !== -1) {
     const existing = active[matchIdx]!;
+    const isSlotValueChange = Boolean(
+      slotKey
+      && existing.slotKey === slotKey
+      && !isNearDuplicateCandidate(existing.content, content),
+    );
+    if (isSlotValueChange) {
+      const replaced: BotMemoryCandidateRecord = {
+        id: existing.id,
+        content,
+        category: input.category,
+        importance,
+        tags: incomingTags,
+        sourceType: input.sourceType,
+        ...(sessionId ? { sourceSessionId: sessionId } : {}),
+        sessionIds: sessionId ? [sessionId] : [],
+        ...(input.evidenceNote?.trim()
+          ? { evidenceNote: input.evidenceNote.trim().slice(0, 512) }
+          : {}),
+        slotKey,
+        ...(validUntilMs !== undefined ? { validUntilMs } : {}),
+        seenCount: 1,
+        firstSeenAtMs: nowMs,
+        lastSeenAtMs: nowMs,
+        expiresAtMs: effectiveExpiresAtMs,
+      };
+      active[matchIdx] = replaced;
+      writeCandidates(projectPath, active);
+      return {
+        candidate: replaced,
+        merged: true,
+        shouldAutoPromote: false,
+      };
+    }
+
     const nextSessionIds = [...existing.sessionIds];
     let addedDistinctSession = false;
     if (sessionId && !nextSessionIds.includes(sessionId)) {
@@ -334,6 +390,10 @@ export function observeMemoryCandidate(
       addedDistinctSession = true;
     }
     const mergedTags = Array.from(new Set([...existing.tags, ...incomingTags])).slice(0, MAX_CANDIDATE_TAGS);
+    const mergedValidUntilMs = validUntilMs ?? existing.validUntilMs;
+    const mergedExpiresAtMs = mergedValidUntilMs !== undefined
+      ? Math.min(nowMs + ttlMs, mergedValidUntilMs)
+      : nowMs + ttlMs;
     const updated: BotMemoryCandidateRecord = {
       ...existing,
       // Prefer the richer/newer phrasing when lengths are comparable or longer.
@@ -345,9 +405,11 @@ export function observeMemoryCandidate(
       ...(input.evidenceNote?.trim()
         ? { evidenceNote: input.evidenceNote.trim().slice(0, 512) }
         : {}),
+      ...(slotKey ? { slotKey } : {}),
+      ...(mergedValidUntilMs !== undefined ? { validUntilMs: mergedValidUntilMs } : {}),
       seenCount: addedDistinctSession ? existing.seenCount + 1 : existing.seenCount,
       lastSeenAtMs: nowMs,
-      expiresAtMs: nowMs + ttlMs,
+      expiresAtMs: mergedExpiresAtMs,
     };
     active[matchIdx] = updated;
     writeCandidates(projectPath, active);
@@ -369,10 +431,12 @@ export function observeMemoryCandidate(
     ...(sessionId ? { sourceSessionId: sessionId } : {}),
     sessionIds: sessionId ? [sessionId] : [],
     ...(input.evidenceNote?.trim() ? { evidenceNote: input.evidenceNote.trim().slice(0, 512) } : {}),
+    ...(slotKey ? { slotKey } : {}),
+    ...(validUntilMs !== undefined ? { validUntilMs } : {}),
     seenCount: 1,
     firstSeenAtMs: nowMs,
     lastSeenAtMs: nowMs,
-    expiresAtMs: nowMs + ttlMs,
+    expiresAtMs: effectiveExpiresAtMs,
   };
 
   active.push(created);

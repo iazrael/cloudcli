@@ -266,9 +266,17 @@ async function buildWarmMemorySnapshotSections(
     dataSections.push(truncateText(workbenchSection, WARM_WORKBENCH_MAX_CHARS));
   }
 
+  const parsedCoreDoc = botWorkspaceStore.parseMemoryDocument(bot.projectPath);
+  const candidateCoreIds = parsedCoreDoc
+    ? parsedCoreDoc.bullets.map((bullet) => bullet.recordId).filter((id): id is string => Boolean(id))
+    : [];
+  const expiredCoreIds = memoryManager.getExpiredRecordIds && candidateCoreIds.length > 0
+    ? await memoryManager.getExpiredRecordIds(bot.botId, candidateCoreIds)
+    : undefined;
   const warmCoreMemory = botWorkspaceStore.readMemoryForWarmContext(
     bot.projectPath,
     WARM_CORE_MEMORY_FULL_MAX_CHARS,
+    expiredCoreIds,
   );
   const coreMemoryKeys = new Set<string>();
   if (warmCoreMemory.mode === 'full') {

@@ -69,6 +69,20 @@ function formatMemoryTimestamp(recordedAtMs: number): string {
   }
 }
 
+function formatMemoryDate(epochMs: number): string {
+  if (!Number.isFinite(epochMs)) {
+    return '';
+  }
+  const date = new Date(epochMs);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 function formatAgendaTime(epochMs: number, timezone: string): string {
   try {
     return new Date(epochMs).toLocaleString(undefined, {
@@ -955,6 +969,22 @@ export function BotMemoryPanel({
                               <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
                                 {t('drawer.candidateSeenBadge', { count: cand.seenCount })}
                               </span>
+                              {cand.slotKey && (
+                                <span
+                                  className="rounded bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-700 dark:text-sky-300"
+                                  title={t('drawer.slotKeyTitle', { key: cand.slotKey })}
+                                >
+                                  {t('drawer.slotKeyBadge', { key: cand.slotKey })}
+                                </span>
+                              )}
+                              {cand.validUntilMs !== undefined && (
+                                <span
+                                  className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] tabular-nums text-amber-700 dark:text-amber-300"
+                                  title={formatMemoryTimestamp(cand.validUntilMs)}
+                                >
+                                  {t('drawer.validUntilBadge', { date: formatMemoryDate(cand.validUntilMs) })}
+                                </span>
+                              )}
                             </div>
                             <span className="text-[10px] tabular-nums text-muted-foreground">
                               {formatMemoryTimestamp(cand.lastSeenAtMs)}
@@ -1161,7 +1191,7 @@ export function BotMemoryPanel({
                       key={record.recordId}
                       className={cn(
                         'space-y-2 rounded-lg border p-3 text-xs transition-colors',
-                        record.invalidated
+                        record.invalidated || record.expired
                           ? 'border-border/50 bg-muted/35 opacity-70'
                           : 'border-border/80 bg-card',
                       )}
@@ -1176,10 +1206,18 @@ export function BotMemoryPanel({
                               {t(`drawer.source_${record.sourceType}`)}
                             </span>
                           )}
+                          {record.slotKey && (
+                            <span
+                              className="rounded bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-700 dark:text-sky-300"
+                              title={t('drawer.slotKeyTitle', { key: record.slotKey })}
+                            >
+                              {t('drawer.slotKeyBadge', { key: record.slotKey })}
+                            </span>
+                          )}
                           <span className="text-[10px] text-muted-foreground">
                             {t('drawer.importance', { value: record.importance })}
                           </span>
-                          {!record.invalidated && (
+                          {!record.invalidated && !record.expired && (
                             <span
                               className={cn(
                                 'rounded px-1.5 py-0.5 text-[10px] tabular-nums',
@@ -1192,6 +1230,24 @@ export function BotMemoryPanel({
                               {(record.recallCount ?? 0) > 0
                                 ? t('drawer.recallCountBadge', { count: record.recallCount })
                                 : t('drawer.recallZeroBadge')}
+                            </span>
+                          )}
+                          {record.validUntilMs !== undefined && !record.expired && (
+                            <span
+                              className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] tabular-nums text-amber-700 dark:text-amber-300"
+                              title={formatMemoryTimestamp(record.validUntilMs)}
+                            >
+                              {t('drawer.validUntilBadge', { date: formatMemoryDate(record.validUntilMs) })}
+                            </span>
+                          )}
+                          {record.expired && (
+                            <span
+                              className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-red-700 dark:bg-red-900/40 dark:text-red-300"
+                              title={record.validUntilMs ? formatMemoryTimestamp(record.validUntilMs) : undefined}
+                            >
+                              {record.validUntilMs
+                                ? t('drawer.expiredAtBadge', { date: formatMemoryDate(record.validUntilMs) })
+                                : t('drawer.expiredBadge')}
                             </span>
                           )}
                           {record.invalidated && (

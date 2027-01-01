@@ -36,15 +36,15 @@
 | `.bot/AGENTS.md` | Bot 人设与运行守则（受控标记块，与项目根 `AGENTS.md` 分离；支持双向同步） |
 | `.bot/MEMORY.md` | 可人工编辑的长期记忆（带 `<!-- mem:<recordId> -->` 锚点，与账本双向对账） |
 | `.bot/STATE.md` | 自 `auth.db` 单向导出的只读快照，首行带 `AUTO-GENERATED` 声明，写入失败仅告警不阻断 DB |
-| `.bot/episodes/YYYY-MM-DD.md` | 近 3 天未完会话交接摘要 |
+| `.bot/episodes/YYYY-MM-DD.md` | 近 3 天未完会话交接摘要；运行时定时自动清理超过 30 天的历史交接文件（即使关闭梦境也生效） |
 | `.bot/knowledge/<slug>.md` | 梦境整理按主题拆分的长期专题笔记（最多 12 篇，slug 正则校验，按 H1/H2/H3 切片召回） |
 | `.bot/knowledge/memory-archive.md` | 超出高水位（28 条或 3200 字）滞回归档至 20 条 / 2200 字以内的冷记忆 |
 | `.bot/dream-state.json` / `.bot/dream-proposal.json` / `.bot/dream-backups/` | 梦境运行指纹与脏度门控、待确认高危变更提案、落盘前滚动保留 5 份的回滚备份 |
 | `.bot/activity.jsonl` | 滚动保留最近 200 条的后台动态（梦境、增量整理、自主复查、自动标题、冷归档，附 `usage` 明细），查询时归并绑定 `scheduled_job_runs` |
-| `.bot/ledger.jsonl` | 追加式事件原件（幂等 `opId`、`supersedesRecordId` 替换、来源分级、`fsync` 落盘与尾行恢复；按 `opId` 纯追加撤销；删 Bot 保留 `.bot/` 后新建可继承） |
-| `.bot/memory-candidates.json` | 长期记忆候选观察池（上限 50 条、14 天 TTL；常规推断先入池观察，跨会话复现 2 次自动晋升，或经梦境提炼/人工确认晋升） |
-| `.bot/memory-stats.json` | 独立于派生索引的召回活跃度统计（每条账本 `recordId` 的命中次数与最后命中时间，微批落盘，重建 `index.db` 不丢失） |
-| `.bot/index.db` | schema v4 唯一派生 SQLite 索引（账本视图 + Markdown 切片，CJK 2/3-gram FTS5 与可选向量余弦 RRF 重排） |
+| `.bot/ledger.jsonl` | 追加式事件原件（幂等 `opId`、`supersedesRecordId` 替换、单值 `slotKey` 自动覆盖、`validUntilMs` 显式有效期、来源分级、`fsync` 落盘与尾行恢复；按 `opId` 纯追加撤销；删 Bot 保留 `.bot/` 后新建可继承） |
+| `.bot/memory-candidates.json` | 长期记忆候选观察池（上限 50 条、14 天 TTL，支持透传 `slotKey`/`validUntilMs`；常规推断先入池观察，跨会话复现 2 次自动晋升，或经梦境提炼/人工确认晋升） |
+| `.bot/memory-stats.json` | 独立于派生索引的召回活跃度统计（每条账本 `recordId` 的命中次数与最后命中时间，微批落盘，重建 `index.db` 不丢失，并反哺在线召回打分与梦境评估） |
+| `.bot/index.db` | schema v5 唯一派生 SQLite 索引（账本视图含 `slot_key`/`valid_until_ms` + Markdown 切片，CJK 2/3-gram FTS5 与可选向量余弦 RRF 重排，召回与默认列表自动过滤已过期记录） |
 | `.bot/consolidation-cursors.json` | 按 `sessionId` 持久化的后台整理增量游标与重试检查点 |
 
 - `.bot/`（子目录工作区写入 `/<rel>/.bot/`）自动加入真实 Git 仓的 `.git/info/exclude`（兼容 linked worktree）。
@@ -64,7 +64,7 @@
 
 ### 来源分级与一键撤销
 
-- `BotMemoryLedgerRecord` 与 `.bot/index.db`（schema v4）记录 `sourceType`、`principal`、`trustLevel` 与 `lastOpId`。
+- `BotMemoryLedgerRecord` 与 `.bot/index.db`（schema v5）记录 `sourceType`、`principal`、`trustLevel`、`slotKey`、`validUntilMs` 与 `lastOpId`。
 - `POST /api/bots/:botId/memory/ops/:opId/undo` 执行纯追加补偿事件：撤销 `upsert` → `invalidate`；撤销替换 → 单事件作废新值并恢复旧值；撤销 `invalidate` → 分配新 `recordId` 恢复。
 
 ### 混合索引与向量检索（默认关闭）
@@ -102,7 +102,7 @@
 | `bot_state_get` / `bot_state_patch` | 读写 `auth.db` 工作台摘要（`2048B` 上限，支持 CAS；单向导出 `.bot/STATE.md`） |
 | `bot_memory_recall` | 按需检索 `semantic` 记忆与外部知识库 |
 | `bot_memory_read` | 只读分段读取 `.bot/MEMORY.md`、`.bot/knowledge/<slug>.md`、`memory-archive` 及外部知识库文档（如 `qmd://` 或自定义 URI） |
-| `bot_memory_retain` | 仅写 `semantic`（`importance` 4/5），剥离日记日期，硬规则拦截 `/tmp/`、串任务清理、报错日志与一次性提醒；`importance=5` 直通 `.bot/MEMORY.md`，`importance=4` 先入候选观察池并在跨会话复现 2 次时自动晋升 |
+| `bot_memory_retain` | 仅写 `semantic`（`importance` 4/5），剥离日记日期，硬规则拦截 `/tmp/`、串任务清理、报错日志与一次性提醒；支持可选 `slotKey`（同槽位自动替换旧记录）与 `validUntil`（到期自动失效）；`importance=5` 直通 `.bot/MEMORY.md`，`importance=4` 先入候选观察池并在跨会话复现 2 次时自动晋升 |
 | `bot_memory_invalidate` | 标记记忆失效（含本地 tombstone 屏蔽外部命中） |
 | `bot_profile_propose` | 生成人设变更提案供前端确认 |
 
@@ -158,5 +158,5 @@
 各 Bot 面板用 `useBotChangeRefresh` 订阅当前 Bot 的变更；无 Bot ID 的变更广播给所有已启用的面板。议程读取产生的 `agenda_read` 不触发议程自刷新。全局设置与 Bot 自动化使用 `src/shared/utils.ts` 中同一份后台模型选择规则；切换模型只保留新模型显式支持的推理档位。
 
 - **共享契约与缓存**：类型与常量收口于 `src/shared/types.ts` 与 `src/shared/constants.ts`，API 收口于 `src/shared/api.ts`（`api.bots.*`、`api.imChannels.*`）；`useBotsList` 提供按 `projectPath + includeArchived` 键控的 SWR 缓存，账号变更/失效时清空。
-- **侧栏与聊天工作台**：`SidebarBotsList` 展示工作区卡片与 `agendaUnread` 徽章；`BotSessionBar` 提供身份、权限上限、归档/恢复/删除与配置入口；`BotMemoryPanel` 为三标签停靠面板（窄屏抽屉）：「工作台」（只读议程与自主复查开关）、「长期记忆」（梦境卡与含待淘汰/晋升明细的提案审阅、专题与冷归档查阅、待观察候选晋升/忽略区、搜索筛选、来源与召回命中徽章、按 `opId` 撤销与重建索引）、「动态」（7 天 token/费用汇总与筛选时间线）。`MessageComponent` 与 `BotReplyAvatarHeader` 展示 `botContextBadge` 与回合级查阅徽章。
+- **侧栏与聊天工作台**：`SidebarBotsList` 展示工作区卡片与 `agendaUnread` 徽章；`BotSessionBar` 提供身份、权限上限、归档/恢复/删除与配置入口；`BotMemoryPanel` 为三标签停靠面板（窄屏抽屉）：「工作台」（只读议程与自主复查开关）、「长期记忆」（梦境卡与含待淘汰/晋升明细的提案审阅、专题与冷归档查阅、待观察候选晋升/忽略区、搜索筛选、来源/槽位/有效期/已过期/召回命中徽章、按 `opId` 撤销与重建索引）、「动态」（7 天 token/费用汇总与筛选时间线）。`MessageComponent` 与 `BotReplyAvatarHeader` 展示 `botContextBadge` 与回合级查阅徽章。
 - **配置弹窗与全局设置**：`BotFormModal` 编辑态含「基本与人设 / 自动化与记忆 / IM 连接」三标签（`BotAutomationTab` 配梦境与自主复查，`BotImChannelsTab` 与 `WeixinLoginCard` 配 Slack/微信，见 [im-channels.md](./im-channels.md)）；`BotDeleteConfirmDialog` 区分默认保留 `.bot/` 与勾选删除；全局「Bots」设置页（`BotMemorySettingsTab`）拆为「后台模型」与「检索与知识库」双子 Tab，后者含 Embedding 与 QMD 状态探测卡（`BotExternalMemorySection`）。

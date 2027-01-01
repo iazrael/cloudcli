@@ -35,6 +35,7 @@ import type {
 } from '@/shared/types.js';
 import { getErrorCode, isExistingDirectory } from '@/shared/utils.js';
 
+import { readMemoryUsageStats } from './bot-memory-stats.store.js';
 import {
   ensureGitExcludeForBotDir,
   getBotEpisodesDirPath,
@@ -43,7 +44,8 @@ import {
 import { recordBotMetric } from './bot-telemetry.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const WORKSPACE_INDEX_SCHEMA_VERSION = '4';
+const WORKSPACE_INDEX_SCHEMA_VERSION = '5';
+const RECALL_USAGE_BOOST_MAX = 0.06;
 const MAX_CHUNK_CHARS = 1200;
 const RRF_K = 60;
 const DEFAULT_MIN_VECTOR_ONLY_COSINE = 0.3;
@@ -120,6 +122,8 @@ CREATE TABLE IF NOT EXISTS memory_records (
   source_session_id TEXT,
   when_condition TEXT,
   evidence_note TEXT,
+  slot_key TEXT,
+  valid_until_ms INTEGER,
   last_op_id TEXT,
   source_type TEXT,
   principal TEXT,
@@ -137,6 +141,9 @@ CREATE INDEX IF NOT EXISTS idx_memory_records_active_recent
   ON memory_records(invalidated, recorded_at_ms DESC);
 CREATE INDEX IF NOT EXISTS idx_memory_records_tier_category
   ON memory_records(invalidated, tier, category, recorded_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_memory_records_active_slot
+  ON memory_records(slot_key, recorded_at_ms DESC)
+  WHERE invalidated = 0 AND slot_key IS NOT NULL;
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
   record_id UNINDEXED,
@@ -174,6 +181,8 @@ type StoredLedgerRecordRow = {
   source_session_id: string | null;
   when_condition: string | null;
   evidence_note: string | null;
+  slot_key: string | null;
+  valid_until_ms: number | null;
   last_op_id: string | null;
   source_type: string | null;
   principal: string | null;
@@ -287,9 +296,17 @@ function memoryFilters(
   input: Pick<WorkspaceMarkdownRecallInput, 'tiers' | 'categories'>,
   alias: 'c' | 'r',
   activeOnly = false,
+  nowMs?: number,
 ) {
-  const conditions = activeOnly ? ['r.invalidated = 0'] : [];
-  const values: string[] = [];
+  const conditions: string[] = [];
+  const values: Array<string | number> = [];
+  if (activeOnly) {
+    conditions.push('r.invalidated = 0');
+    if (alias === 'r' && nowMs !== undefined) {
+      conditions.push('(r.valid_until_ms IS NULL OR r.valid_until_ms > ?)');
+      values.push(nowMs);
+    }
+  }
   for (const [field, items] of [['tier', input.tiers], ['category', input.categories]] as const) {
     if (!items?.length) continue;
     conditions.push(`${alias}.${field} IN (${items.map(() => '?').join(', ')})`);
@@ -302,7 +319,7 @@ function ledgerFtsMatches(
   db: Database.Database,
   tokens: readonly string[],
   conditions: string[],
-  values: string[],
+  values: Array<string | number>,
   cap?: number,
 ): FtsLedgerMatchRow[] {
   return searchTokenMatches(tokens, (matchQuery) => db.prepare(
@@ -324,6 +341,8 @@ function ledgerHit(row: StoredLedgerRecordRow, score: number): BotMemoryRecallHi
     ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
     ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
     ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
+    ...(row.slot_key ? { slotKey: row.slot_key } : {}),
+    ...(row.valid_until_ms !== null ? { validUntilMs: row.valid_until_ms } : {}),
     recordedAtMs: row.recorded_at_ms,
   };
 }
@@ -341,6 +360,22 @@ function chunkHit(row: StoredChunkRow, score: number): BotMemoryRecallHit {
   };
 }
 
+type RecallUsageHint = {
+  recallCount: number;
+  lastRecalledAtMs: number;
+};
+
+function computeEffectiveRecencyMs(recordedAtMs: number, usage?: RecallUsageHint): number {
+  return usage && usage.lastRecalledAtMs > recordedAtMs ? usage.lastRecalledAtMs : recordedAtMs;
+}
+
+function computeRecallUsageBoost(usage?: RecallUsageHint): number {
+  if (!usage || usage.recallCount <= 0) {
+    return 0;
+  }
+  return Math.min(RECALL_USAGE_BOOST_MAX, Math.log1p(usage.recallCount) * 0.02);
+}
+
 function computeRecencyScore(recordedAtMs: number, nowMs: number, tier: BotMemoryTier): number {
   const ageDays = Math.max(0, (nowMs - recordedAtMs) / DAY_MS);
   const halfLifeDays = tier === 'semantic' ? 120 : 14;
@@ -353,12 +388,15 @@ function computeTierWeightedFallbackScore(
   recordedAtMs: number,
   nowMs: number,
   tier: BotMemoryTier,
+  usage?: RecallUsageHint,
 ): number {
   const importanceScore = importance / 5;
-  const recencyScore = computeRecencyScore(recordedAtMs, nowMs, tier);
-  return tier === 'semantic'
-    ? Number((importanceScore * 0.68 + recencyScore * 0.32).toFixed(4))
-    : Number((importanceScore * 0.45 + recencyScore * 0.55).toFixed(4));
+  const recencyScore = computeRecencyScore(computeEffectiveRecencyMs(recordedAtMs, usage), nowMs, tier);
+  const usageBoost = computeRecallUsageBoost(usage);
+  const base = tier === 'semantic'
+    ? importanceScore * 0.68 + recencyScore * 0.32
+    : importanceScore * 0.45 + recencyScore * 0.55;
+  return Number(Math.min(1, base + usageBoost).toFixed(4));
 }
 
 /** Shared BM25 + token-coverage + importance + recency ranker for ledger FTS5 rows. */
@@ -366,16 +404,19 @@ function scoreLedgerFtsRow(
   row: FtsLedgerMatchRow,
   queryTokens: readonly string[],
   nowMs: number,
+  usage?: RecallUsageHint,
 ): number {
   const rawRelevance = Math.max(0, -row.bm25_rank);
   const bm25Score = rawRelevance > 0 ? rawRelevance / (1 + rawRelevance) : 0.35;
   const coverageScore = computeLedgerTokenCoverage(queryTokens, row);
   const textScore = bm25Score * 0.55 + coverageScore * 0.45;
   const importanceScore = row.importance / 5;
-  const recencyScore = computeRecencyScore(row.recorded_at_ms, nowMs, row.tier);
-  return row.tier === 'semantic'
-    ? Number((textScore * 0.60 + importanceScore * 0.28 + recencyScore * 0.12).toFixed(4))
-    : Number((textScore * 0.58 + importanceScore * 0.18 + recencyScore * 0.24).toFixed(4));
+  const recencyScore = computeRecencyScore(computeEffectiveRecencyMs(row.recorded_at_ms, usage), nowMs, row.tier);
+  const usageBoost = computeRecallUsageBoost(usage);
+  const base = row.tier === 'semantic'
+    ? textScore * 0.60 + importanceScore * 0.28 + recencyScore * 0.12
+    : textScore * 0.58 + importanceScore * 0.18 + recencyScore * 0.24;
+  return Number(Math.min(1, base + usageBoost).toFixed(4));
 }
 
 function computeTokenCoverage(queryTokens: readonly string[], headingPath: string, content: string): number {
@@ -410,6 +451,7 @@ function buildLedgerSearchTokens(record: BotMemoryLedgerRecord): string {
     record.tags.join(' '),
     record.whenCondition ?? '',
     record.evidenceNote ?? '',
+    record.slotKey ?? '',
   ].join(' ');
   return extractSearchTokens(combined).join(' ');
 }
@@ -443,6 +485,7 @@ function computeLedgerTokenCoverage(
     parseTagsJson(row.tags_json).join(' '),
     row.when_condition ?? '',
     row.evidence_note ?? '',
+    row.slot_key ?? '',
   ].join(' ');
   const docTokens = new Set(extractSearchTokens(combined));
   let matched = 0;
@@ -454,7 +497,8 @@ function computeLedgerTokenCoverage(
   return matched / queryTokens.length;
 }
 
-function mapInspectRow(row: StoredLedgerRecordRow): BotMemoryInspectRecord {
+function mapInspectRow(row: StoredLedgerRecordRow, nowMs: number = Date.now()): BotMemoryInspectRecord {
+  const expired = row.valid_until_ms !== null && row.valid_until_ms <= nowMs;
   return {
     recordId: row.record_id,
     botId: row.bot_id,
@@ -466,6 +510,8 @@ function mapInspectRow(row: StoredLedgerRecordRow): BotMemoryInspectRecord {
     ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
     ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
     ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
+    ...(row.slot_key ? { slotKey: row.slot_key } : {}),
+    ...(row.valid_until_ms !== null ? { validUntilMs: row.valid_until_ms } : {}),
     ...(row.last_op_id ? { lastOpId: row.last_op_id } : {}),
     ...(row.source_type ? { sourceType: row.source_type as BotMemoryLedgerRecord['sourceType'] } : {}),
     ...(row.principal ? { principal: row.principal } : {}),
@@ -473,6 +519,7 @@ function mapInspectRow(row: StoredLedgerRecordRow): BotMemoryInspectRecord {
     ...(row.supersedes_record_id ? { supersedesRecordId: row.supersedes_record_id } : {}),
     invalidated: row.invalidated === 1,
     ...(row.invalidated_at_ms !== null ? { invalidatedAtMs: row.invalidated_at_ms } : {}),
+    ...(expired ? { expired: true } : {}),
     recordedAtMs: row.recorded_at_ms,
   };
 }
@@ -914,12 +961,12 @@ function applyLedgerRecordInsideTx(
   db.prepare(
     `INSERT INTO memory_records (
        record_id, bot_id, tier, category, content, importance, tags_json,
-       source_session_id, when_condition, evidence_note,
+       source_session_id, when_condition, evidence_note, slot_key, valid_until_ms,
        last_op_id, source_type, principal, trust_level, supersedes_record_id,
        invalidated, invalidated_at_ms, recorded_at_ms,
        embedding_json, embedding_dim, embedding_model
      )
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(record_id) DO UPDATE SET
        tier = excluded.tier,
        category = excluded.category,
@@ -929,6 +976,8 @@ function applyLedgerRecordInsideTx(
        source_session_id = excluded.source_session_id,
        when_condition = excluded.when_condition,
        evidence_note = excluded.evidence_note,
+       slot_key = excluded.slot_key,
+       valid_until_ms = excluded.valid_until_ms,
        last_op_id = excluded.last_op_id,
        source_type = excluded.source_type,
        principal = excluded.principal,
@@ -951,6 +1000,8 @@ function applyLedgerRecordInsideTx(
     record.sourceSessionId ?? null,
     record.whenCondition ?? null,
     record.evidenceNote ?? null,
+    record.slotKey ?? null,
+    record.validUntilMs ?? null,
     record.opId,
     record.sourceType ?? null,
     record.principal ?? null,
@@ -1812,6 +1863,8 @@ export function createWorkspaceMarkdownIndex(options: {
         ...(stored.source_session_id ? { sourceSessionId: stored.source_session_id } : {}),
         ...(stored.when_condition ? { whenCondition: stored.when_condition } : {}),
         ...(stored.evidence_note ? { evidenceNote: stored.evidence_note } : {}),
+        ...(stored.slot_key ? { slotKey: stored.slot_key } : {}),
+        ...(stored.valid_until_ms !== null ? { validUntilMs: stored.valid_until_ms } : {}),
         ...(stored.source_type ? { sourceType: stored.source_type as BotMemoryLedgerRecord['sourceType'] } : {}),
         ...(stored.principal ? { principal: stored.principal } : {}),
         ...(stored.trust_level ? { trustLevel: stored.trust_level as BotMemoryLedgerRecord['trustLevel'] } : {}),
@@ -1885,7 +1938,8 @@ export function createWorkspaceMarkdownIndex(options: {
     const { db } = getDb(input.projectPath);
     const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 8)));
     const nowMs = input.nowMs ?? Date.now();
-    const { conditions: filters, values: filterValues } = memoryFilters(input, 'r', true);
+    const usageStats = readMemoryUsageStats(input.projectPath);
+    const { conditions: filters, values: filterValues } = memoryFilters(input, 'r', true, nowMs);
 
     const trimmedQuery = input.query.trim();
     if (!trimmedQuery) {
@@ -1900,7 +1954,18 @@ export function createWorkspaceMarkdownIndex(options: {
         .all(...filterValues, Math.max(limit * 4, 40)) as StoredLedgerRecordRow[];
 
       return rows
-        .map((row) => ledgerHit(row, computeTierWeightedFallbackScore(row.importance, row.recorded_at_ms, nowMs, row.tier)))
+        .map((row) =>
+          ledgerHit(
+            row,
+            computeTierWeightedFallbackScore(
+              row.importance,
+              row.recorded_at_ms,
+              nowMs,
+              row.tier,
+              usageStats[row.record_id],
+            ),
+          ),
+        )
         .sort((left, right) => right.score - left.score || right.recordedAtMs - left.recordedAtMs)
         .slice(0, limit);
     }
@@ -1918,7 +1983,7 @@ export function createWorkspaceMarkdownIndex(options: {
     const ftsRanked = matchedRows
       .map((row) => ({
         row,
-        ftsScore: scoreLedgerFtsRow(row, queryTokens, nowMs),
+        ftsScore: scoreLedgerFtsRow(row, queryTokens, nowMs, usageStats[row.record_id]),
       }))
       .sort((left, right) => right.ftsScore - left.ftsScore || right.row.recorded_at_ms - left.row.recorded_at_ms);
 
@@ -1953,7 +2018,7 @@ export function createWorkspaceMarkdownIndex(options: {
       return ftsRanked.slice(0, limit).map(({ row, ftsScore }) => ledgerHit(row, ftsScore));
     }
 
-    // 3. Hybrid Reciprocal Rank Fusion (RRF) preserving ledger importance + recency.
+    // 3. Hybrid Reciprocal Rank Fusion (RRF) preserving ledger importance + recency + recall activity.
     return fuseFtsAndVectorRrf({
       ftsRanked,
       vectorRanked,
@@ -1961,8 +2026,16 @@ export function createWorkspaceMarkdownIndex(options: {
       getRecordedAtMs: (row) => row.recorded_at_ms,
       rrfWeight: 0.55,
       cosineWeight: 0.25,
-      extraScore: (row) =>
-        (row.importance / 5) * 0.12 + computeRecencyScore(row.recorded_at_ms, nowMs, row.tier) * 0.08,
+      extraScore: (row) => {
+        const usage = usageStats[row.record_id];
+        const effectiveRecencyMs = computeEffectiveRecencyMs(row.recorded_at_ms, usage);
+        return Math.min(
+          0.26,
+          (row.importance / 5) * 0.12
+            + computeRecencyScore(effectiveRecencyMs, nowMs, row.tier) * 0.08
+            + computeRecallUsageBoost(usage),
+        );
+      },
       limit,
     }).map(({ row, score }) => ledgerHit(row, score));
   };
@@ -1978,29 +2051,38 @@ export function createWorkspaceMarkdownIndex(options: {
     const limit = Math.max(1, Math.min(200, Math.floor(listOptions.limit ?? 50)));
     const offset = Math.max(0, Math.floor(listOptions.offset ?? 0));
     const trimmedQuery = listOptions.query?.trim() ?? '';
+    const nowMs = Date.now();
 
-    const { conditions: baseConditions, values: baseValues } = memoryFilters(listOptions, 'r', !listOptions.includeInvalidated);
+    const excludeExpired = !listOptions.includeInvalidated && !listOptions.includeExpired;
+    const { conditions: baseConditions, values: baseValues } = memoryFilters(
+      listOptions,
+      'r',
+      !listOptions.includeInvalidated,
+      excludeExpired ? nowMs : undefined,
+    );
 
     if (trimmedQuery) {
       const queryTokens = extractSearchTokens(trimmedQuery);
       if (!listOptions.includeInvalidated && queryTokens.length > 0) {
         const matchedRows = ledgerFtsMatches(db, queryTokens, baseConditions, baseValues);
-
-        const nowMs = Date.now();
+        const usageStats = readMemoryUsageStats(projectPath);
         const ranked = matchedRows
-          .map((row) => ({ row, score: scoreLedgerFtsRow(row, queryTokens, nowMs) }))
+          .map((row) => ({
+            row,
+            score: scoreLedgerFtsRow(row, queryTokens, nowMs, usageStats[row.record_id]),
+          }))
           .sort((left, right) => right.score - left.score || right.row.recorded_at_ms - left.row.recorded_at_ms);
 
         return {
-          records: ranked.slice(offset, offset + limit).map((item) => mapInspectRow(item.row)),
+          records: ranked.slice(offset, offset + limit).map((item) => mapInspectRow(item.row, nowMs)),
           total: ranked.length,
         };
       }
 
       const escapedLike = trimmedQuery.replace(/[\\\\%_]/g, '\\$&').toLowerCase();
       const likePattern = `%${escapedLike}%`;
-      baseConditions.push(`(lower(r.content) LIKE ? ESCAPE '\\' OR lower(r.tags_json) LIKE ? ESCAPE '\\' OR lower(COALESCE(r.when_condition, '')) LIKE ? ESCAPE '\\' OR lower(COALESCE(r.evidence_note, '')) LIKE ? ESCAPE '\\')`);
-      baseValues.push(likePattern, likePattern, likePattern, likePattern);
+      baseConditions.push(`(lower(r.content) LIKE ? ESCAPE '\\' OR lower(r.tags_json) LIKE ? ESCAPE '\\' OR lower(COALESCE(r.when_condition, '')) LIKE ? ESCAPE '\\' OR lower(COALESCE(r.evidence_note, '')) LIKE ? ESCAPE '\\' OR lower(COALESCE(r.slot_key, '')) LIKE ? ESCAPE '\\')`);
+      baseValues.push(likePattern, likePattern, likePattern, likePattern, likePattern);
     }
 
     const whereClause = baseConditions.length > 0 ? `WHERE ${baseConditions.join(' AND ')}` : '';
@@ -2019,7 +2101,7 @@ export function createWorkspaceMarkdownIndex(options: {
       .all(...baseValues, limit, offset) as StoredLedgerRecordRow[];
 
     return {
-      records: rows.map(mapInspectRow),
+      records: rows.map((row) => mapInspectRow(row, nowMs)),
       total: totalRow.count,
     };
   };
@@ -2070,11 +2152,74 @@ export function createWorkspaceMarkdownIndex(options: {
     return row ? mapInspectRow(row) : null;
   };
 
+  const findActiveRecordBySlotKey = async (
+    projectPath: string,
+    slotKey: string,
+    nowMs: number = Date.now(),
+  ): Promise<BotMemoryInspectRecord | null> => {
+    const trimmed = slotKey.trim().toLowerCase();
+    if (!trimmed || !isExistingDirectory(projectPath)) {
+      return null;
+    }
+    const { db } = getDb(projectPath);
+    const row = db
+      .prepare(
+        `SELECT *
+         FROM memory_records
+         WHERE invalidated = 0
+           AND tier = 'semantic'
+           AND slot_key = ?
+           AND (valid_until_ms IS NULL OR valid_until_ms > ?)
+         ORDER BY recorded_at_ms DESC, rowid DESC
+         LIMIT 1`,
+      )
+      .get(trimmed, nowMs) as StoredLedgerRecordRow | undefined;
+    return row ? mapInspectRow(row, nowMs) : null;
+  };
+
+  const getExpiredRecordIds = async (
+    projectPath: string,
+    candidateIds: readonly string[],
+    nowMs: number = Date.now(),
+  ): Promise<Set<string>> => {
+    const out = new Set<string>();
+    if (!isExistingDirectory(projectPath) || candidateIds.length === 0) {
+      return out;
+    }
+    const cleaned = Array.from(
+      new Set(candidateIds.map((id) => id.trim()).filter(Boolean)),
+    );
+    if (cleaned.length === 0) {
+      return out;
+    }
+    const { db } = getDb(projectPath);
+    const chunkSize = 200;
+    for (let start = 0; start < cleaned.length; start += chunkSize) {
+      const slice = cleaned.slice(start, start + chunkSize);
+      const placeholders = slice.map(() => '?').join(', ');
+      const rows = db
+        .prepare(
+          `SELECT record_id
+           FROM memory_records
+           WHERE record_id IN (${placeholders})
+             AND valid_until_ms IS NOT NULL
+             AND valid_until_ms <= ?`,
+        )
+        .all(...slice, nowMs) as Array<{ record_id: string }>;
+      for (const row of rows) {
+        out.add(row.record_id);
+      }
+    }
+    return out;
+  };
+
   return {
     needsRebuild,
     getAppliedOffset,
     getAppliedOp,
     getRecordById,
+    findActiveRecordBySlotKey,
+    getExpiredRecordIds,
     getReconciledMemorySha256,
     setReconciledMemorySha256,
     getReconciledMemoryIds,

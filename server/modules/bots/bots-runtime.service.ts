@@ -49,6 +49,7 @@ import type {
 import { wrapWithBotContextEnvelope } from '@/shared/bot-context-envelope.js';
 import { AppError, isPlaceholderSessionTitle, readOptionalString } from '@/shared/utils.js';
 
+import { appendBotActivity } from './bot-activity.store.js';
 import { pollAgendaChecks, touchBotAgendaNotifyUser } from './bot-agenda.service.js';
 import type { BotAuthService } from './bot-auth.service.js';
 import { botAuthService } from './bot-auth.service.js';
@@ -71,12 +72,16 @@ import type { BotRunLease, BotRunRegistry } from './bot-run-registry.service.js'
 import { botRunRegistry } from './bot-run-registry.service.js';
 import { createBotTitleGenerator } from './bot-title-generator.service.js';
 import { shutdownBotTelemetry } from './bot-telemetry.service.js';
+import { botWorkspaceStore } from './bot-workspace.store.js';
 import { createBotWorkspaceWatcher } from './bot-workspace-watcher.service.js';
 import { buildBotSessionMcpServer } from './bots-mcp-forward.js';
 import { createBotMcpRouter } from './bots-mcp.routes.js';
 import { botsService, setBotActivationHook } from './bots.service.js';
 
 const IM_MAX_PERMISSION_CEILING = 'acceptEdits';
+const EPISODE_PRUNE_INITIAL_DELAY_MS = 30_000;
+const EPISODE_PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const EPISODE_RETENTION_DAYS = 30;
 
 const PERMISSION_MODE_RANK: Readonly<Record<string, number>> = {
     plan: -1,
@@ -1018,12 +1023,82 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         return runRegistry.isBotRunning(session.bot_id);
     };
 
+    let episodePruneInitialTimer: ReturnType<typeof setTimeout> | null = null;
+    let episodePruneInterval: ReturnType<typeof setInterval> | null = null;
+
+    const pruneExpiredEpisodesForActiveBots = async (): Promise<void> => {
+        if (disposed) {
+            return;
+        }
+        let activeBots: ReturnType<typeof botsDb.listAll>;
+        try {
+            activeBots = botsDb.listAll({ includeArchived: false });
+        } catch (error) {
+            console.warn('[BotsRuntime] Failed to list active bots for episode TTL prune:', {
+                error: error instanceof Error ? error.message : String(error),
+            });
+            return;
+        }
+        for (const bot of activeBots) {
+            if (disposed) {
+                return;
+            }
+            try {
+                const { deletedDateKeys } = botWorkspaceStore.pruneExpiredEpisodeFiles(
+                    bot.project_path,
+                    EPISODE_RETENTION_DAYS,
+                );
+                if (deletedDateKeys.length > 0) {
+                    await memoryManager.syncWorkspaceIndex(bot.bot_id).catch((error: unknown) => {
+                        console.warn('[BotsRuntime] Failed to sync index after episode TTL prune:', {
+                            botId: bot.bot_id,
+                            error: error instanceof Error ? error.message : String(error),
+                        });
+                    });
+                    appendBotActivity(bot.project_path, {
+                        botId: bot.bot_id,
+                        type: 'archive',
+                        status: 'completed',
+                        trigger: 'ttl',
+                        summary: `自动清理超过 ${EPISODE_RETENTION_DAYS} 天的历史交接（${deletedDateKeys.length} 份）`,
+                        details: { deletedDateKeys: deletedDateKeys.slice(0, 20) },
+                    });
+                }
+            } catch (error) {
+                console.warn('[BotsRuntime] Episode TTL prune failed for bot:', {
+                    botId: bot.bot_id,
+                    error: error instanceof Error ? error.message : String(error),
+                });
+            }
+        }
+    };
+
     const startup = async (): Promise<void> => {
         workspaceWatcher.syncAllActiveBots();
+        if (!episodePruneInitialTimer && !episodePruneInterval) {
+            episodePruneInitialTimer = setTimeout(() => {
+                episodePruneInitialTimer = null;
+                void pruneExpiredEpisodesForActiveBots();
+            }, EPISODE_PRUNE_INITIAL_DELAY_MS);
+            episodePruneInitialTimer.unref?.();
+
+            episodePruneInterval = setInterval(() => {
+                void pruneExpiredEpisodesForActiveBots();
+            }, EPISODE_PRUNE_INTERVAL_MS);
+            episodePruneInterval.unref?.();
+        }
     };
 
     const shutdown = (): void => {
         disposed = true;
+        if (episodePruneInitialTimer) {
+            clearTimeout(episodePruneInitialTimer);
+            episodePruneInitialTimer = null;
+        }
+        if (episodePruneInterval) {
+            clearInterval(episodePruneInterval);
+            episodePruneInterval = null;
+        }
         unsubscribeLeaseExpired();
         deferredWarmSnapshotSessions.clear();
         sessionInjectedMemoryKeys.clear();

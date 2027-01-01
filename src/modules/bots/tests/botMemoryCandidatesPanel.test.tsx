@@ -44,6 +44,8 @@ const SAMPLE_RECORDS: BotMemoryInspectRecord[] = [
     content: '发版脚本不加入个人标签，保持通用口径。',
     tags: ['cloudcli'],
     importance: 5,
+    slotKey: 'rule:release_tag',
+    validUntilMs: Date.UTC(2027, 5, 30, 23, 59, 59),
     sourceType: 'mcp_agent',
     recordedAtMs: Date.UTC(2026, 11, 29, 10, 0, 0),
     invalidated: false,
@@ -62,6 +64,20 @@ const SAMPLE_RECORDS: BotMemoryInspectRecord[] = [
     invalidated: false,
     recallCount: 0,
   },
+  {
+    recordId: 'mem-expired',
+    tier: 'semantic',
+    category: 'decision',
+    content: '封板窗口期临时冻结发布。',
+    tags: [],
+    importance: 5,
+    validUntilMs: Date.UTC(2026, 11, 25, 23, 59, 59),
+    sourceType: 'mcp_agent',
+    recordedAtMs: Date.UTC(2026, 11, 15, 10, 0, 0),
+    invalidated: false,
+    expired: true,
+    recallCount: 1,
+  },
 ];
 
 const SAMPLE_CANDIDATES: BotMemoryCandidateRecord[] = [
@@ -74,6 +90,7 @@ const SAMPLE_CANDIDATES: BotMemoryCandidateRecord[] = [
     sourceType: 'auto_consolidator',
     sourceSessionId: 'sess-1',
     sessionIds: ['sess-1'],
+    slotKey: 'pref:doc_sync',
     seenCount: 1,
     firstSeenAtMs: Date.UTC(2026, 11, 29, 11, 0, 0),
     lastSeenAtMs: Date.UTC(2026, 11, 29, 11, 0, 0),
@@ -174,6 +191,10 @@ describe('BotMemoryPanel recall stats, candidate staging, and dream retire previ
     await waitFor(() => {
       expect(screen.getByText('命中 4 次')).toBeTruthy();
       expect(screen.getByText('未命中')).toBeTruthy();
+      expect(screen.getByText('槽位 rule:release_tag')).toBeTruthy();
+      expect(screen.getByText('槽位 pref:doc_sync')).toBeTruthy();
+      expect(screen.getByText('有效至 2027-06-30')).toBeTruthy();
+      expect(screen.getByText('已过期 2026-12-25')).toBeTruthy();
       expect(screen.getByText('计划淘汰的旧记忆：')).toBeTruthy();
       expect(screen.getByText('不再跟进 /tmp/login-page/login.html 疑似串任务')).toBeTruthy();
       expect(screen.getByText('待观察候选')).toBeTruthy();

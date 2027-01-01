@@ -1659,6 +1659,7 @@ export const botWorkspaceStore = {
   readMemoryForWarmContext(
     projectPath: string,
     fullMaxChars = 1_200,
+    excludeRecordIds?: ReadonlySet<string>,
   ): {
     mode: 'empty' | 'full' | 'outline';
     text: string;
@@ -1668,7 +1669,12 @@ export const botWorkspaceStore = {
     includedBodies: string[];
   } {
     const doc = this.parseMemoryDocument(projectPath);
-    if (!doc || doc.bullets.length === 0) {
+    const activeBullets = doc
+      ? (excludeRecordIds && excludeRecordIds.size > 0
+        ? doc.bullets.filter((bullet) => !bullet.recordId || !excludeRecordIds.has(bullet.recordId))
+        : doc.bullets)
+      : [];
+    if (activeBullets.length === 0) {
       return {
         mode: 'empty',
         text: '',
@@ -1679,7 +1685,7 @@ export const botWorkspaceStore = {
       };
     }
 
-    const fullLines = doc.bullets.map((bullet) => `- ${bullet.body}`);
+    const fullLines = activeBullets.map((bullet) => `- ${bullet.body}`);
     const fullText = fullLines.join('\n');
     const totalChars = fullText.length;
 
@@ -1687,17 +1693,17 @@ export const botWorkspaceStore = {
       return {
         mode: 'full',
         text: fullText,
-        totalBullets: doc.bullets.length,
+        totalBullets: activeBullets.length,
         totalChars,
-        includedRecordIds: doc.bullets
+        includedRecordIds: activeBullets
           .map((bullet) => bullet.recordId)
           .filter((id): id is string => Boolean(id)),
-        includedBodies: doc.bullets.map((bullet) => bullet.body),
+        includedBodies: activeBullets.map((bullet) => bullet.body),
       };
     }
 
-    const prefBullets = doc.bullets.filter((bullet) => bullet.category === 'preference');
-    const decisionBullets = doc.bullets.filter((bullet) => bullet.category !== 'preference');
+    const prefBullets = activeBullets.filter((bullet) => bullet.category === 'preference');
+    const decisionBullets = activeBullets.filter((bullet) => bullet.category !== 'preference');
     const outlineBudget = Math.min(800, Math.max(400, Math.floor(fullMaxChars * 0.65)));
     const outlineLines: string[] = [];
     let usedChars = 0;
@@ -1733,7 +1739,7 @@ export const botWorkspaceStore = {
     return {
       mode: 'outline',
       text: outlineLines.join('\n'),
-      totalBullets: doc.bullets.length,
+      totalBullets: activeBullets.length,
       totalChars,
       includedRecordIds: [],
       includedBodies: [],
@@ -1988,6 +1994,64 @@ export const botWorkspaceStore = {
     }
     fs.unlinkSync(filePath);
     return true;
+  },
+
+  /**
+   * Deterministically prunes `.bot/episodes/YYYY-MM-DD.md` files strictly older than `retentionDays`
+   * (minimum 7 days, default 30 days) so episode logs stay bounded even when dreaming is disabled.
+   * Refuses symlinks and out-of-workspace paths via `deleteEpisodeFile`.
+   */
+  pruneExpiredEpisodeFiles(
+    projectPath: string,
+    retentionDays = 30,
+    nowMs: number = Date.now(),
+  ): { deletedDateKeys: string[] } {
+    if (!isExistingDirectory(projectPath)) {
+      return { deletedDateKeys: [] };
+    }
+    const episodesDir = checkedDreamPath(projectPath, BOT_DIR_NAME, EPISODES_DIR_NAME);
+    if (!fs.existsSync(episodesDir)) {
+      return { deletedDateKeys: [] };
+    }
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(episodesDir, { withFileTypes: true });
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Failed to list .bot/episodes for TTL prune:', {
+        projectPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { deletedDateKeys: [] };
+    }
+    const safeRetentionDays = Math.max(7, Math.floor(retentionDays));
+    const cutoff = new Date(nowMs - safeRetentionDays * 24 * 60 * 60 * 1000);
+    const cutoffDateKey = `${cutoff.getUTCFullYear()}-${String(cutoff.getUTCMonth() + 1).padStart(2, '0')}-${String(cutoff.getUTCDate()).padStart(2, '0')}`;
+    const candidateDateKeys: string[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith('.md')) {
+        continue;
+      }
+      const dateKey = entry.name.slice(0, -3);
+      if (isRealEpisodeDateKey(dateKey) && dateKey < cutoffDateKey) {
+        candidateDateKeys.push(dateKey);
+      }
+    }
+    candidateDateKeys.sort();
+    const deletedDateKeys: string[] = [];
+    for (const dateKey of candidateDateKeys) {
+      try {
+        if (this.deleteEpisodeFile(projectPath, dateKey)) {
+          deletedDateKeys.push(dateKey);
+        }
+      } catch (error) {
+        console.warn('[BotWorkspaceStore] Failed to prune expired episode file:', {
+          projectPath,
+          dateKey,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return { deletedDateKeys };
   },
 
   /**

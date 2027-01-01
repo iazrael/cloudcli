@@ -70,6 +70,8 @@ const memoryRetainSchema = z.object({
   importance: z.number().int().min(4).max(5).optional(),
   tags: z.array(z.string().max(64)).max(12).optional(),
   evidenceNote: z.string().max(512).optional(),
+  slotKey: z.string().min(2).max(64).optional(),
+  validUntil: z.union([z.string().min(4).max(64), z.number().positive()]).optional(),
   supersedesRecordId: z.string().min(1).max(200).optional(),
 }).strict();
 
@@ -307,7 +309,7 @@ function registerBotMcpTools(
     'bot_memory_retain',
     {
       title: '写入长期记忆',
-      description: '向当前 Bot 提交跨会话持续有效的长期记忆（importance 仅限 4 或 5）。【30天检验】动笔前先问：30天后开一个全新话题，不知道这条会让 Bot 犯错或违背用户偏好吗？如果不会，就不要调用。【分级机制】importance=5 仅用于用户明确要求记住的稳定事实、长期偏好或全局红线（直通 .bot/MEMORY.md）；importance=4 用于常规经验/决策推断（先进入待观察候选池，跨会话复现或经梦境整理提炼为知识点后晋升）。【硬性禁止】严禁写入 /tmp/ 临时路径、一次性串任务/误建待办清理、原始报错日志、带相对时间的待办提醒（请用 bot_agenda）、.bot/AGENTS.md 人设或根 AGENTS.md 规范副本、定时任务排程/UUID 及日记体日期前缀。旧事实变更时请先检索并传 supersedesRecordId 原地替换。' + authNote,
+      description: '向当前 Bot 提交跨会话持续有效的长期记忆（importance 仅限 4 或 5）。【30天检验】动笔前先问：30天后开一个全新话题，不知道这条会让 Bot 犯错或违背用户偏好吗？如果不会，就不要调用。【分级机制】importance=5 仅用于用户明确要求记住的稳定事实、长期偏好或全局红线（直通 .bot/MEMORY.md）；importance=4 用于常规经验/决策推断（先进入待观察候选池，跨会话复现或经梦境整理提炼为知识点后晋升）。【槽位与有效期】对明确单值偏好或环境事实可传规范化 slotKey（如 pref:language、env:primary_db），同槽位更新会自动替换旧记录；对带明确截止日期的临时约束可传 validUntil（ISO 日期如 2027-03-31 或时间戳），到期自动失效。【硬性禁止】严禁写入 /tmp/ 临时路径、一次性串任务/误建待办清理、原始报错日志、带相对时间的待办提醒（请用 bot_agenda）、.bot/AGENTS.md 人设或根 AGENTS.md 规范副本、定时任务排程/UUID 及日记体日期前缀。旧事实变更时请先检索并传 supersedesRecordId 或同 slotKey 原地替换。' + authNote,
       inputSchema: memoryRetainSchema,
       annotations: {
         title: '写入长期记忆',
@@ -330,6 +332,8 @@ function registerBotMcpTools(
           importance: parsed.importance,
           tags: parsed.tags,
           evidenceNote: parsed.evidenceNote,
+          slotKey: parsed.slotKey,
+          validUntilMs: parsed.validUntil,
           supersedesRecordId: parsed.supersedesRecordId,
         },
         memoryManager,
