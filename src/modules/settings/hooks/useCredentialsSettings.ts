@@ -56,8 +56,6 @@ export function useCredentialsSettings({
 
   const fetchData = useCallback(async () => {
     try {
-      setLoading(true);
-
       const [apiKeysResponse, credentialsResponse] = await Promise.all([
         api.settings.apiKeys(),
         api.settings.credentials('github_token'),

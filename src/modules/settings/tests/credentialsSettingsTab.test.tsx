@@ -122,8 +122,33 @@ describe('CredentialsSettingsTab', () => {
 
     await waitFor(() => {
       const refreshed = screen.getByRole('switch', { name: 'videostudio' });
+      expect(refreshed).toBe(apiKeySwitch);
       expect(refreshed.hasAttribute('disabled')).toBe(false);
       expect(refreshed.getAttribute('aria-checked')).toBe('false');
+    });
+  });
+
+  it('keeps the list mounted without flashing loading text while refreshing after toggle', async () => {
+    let resolveRefresh: (value: unknown) => void = () => {};
+    toggleApiKey.mockResolvedValue(jsonResponse({ success: true }));
+    render(<CredentialsSettingsTab />);
+
+    const apiKeySwitch = await screen.findByRole('switch', { name: 'videostudio' });
+    listApiKeys.mockReturnValue(new Promise((resolve) => {
+      resolveRefresh = resolve;
+    }));
+
+    fireEvent.click(apiKeySwitch);
+
+    await waitFor(() => expect(listApiKeys).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('Loading...')).toBeNull();
+    expect(screen.getByRole('switch', { name: 'videostudio' })).toBe(apiKeySwitch);
+    expect(apiKeySwitch.hasAttribute('disabled')).toBe(true);
+
+    resolveRefresh(jsonResponse(apiKeysFixture({ active1: 0 })));
+    await waitFor(() => {
+      expect(apiKeySwitch.hasAttribute('disabled')).toBe(false);
+      expect(apiKeySwitch.getAttribute('aria-checked')).toBe('false');
     });
   });
 
