@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
-import type { LLMProvider, ProjectSession } from '@/shared/types';
+import type { LLMProvider, Project, ProjectSession } from '@/shared/types';
 import { readUserPreference, resetUserPreferences, writeUserPreference } from '@/shared/userSettings';
 import { saveClaudePermissions } from '@/modules/chat/utils/chatStorage';
 
@@ -33,6 +33,7 @@ const { useChatProviderState } = await import('@/modules/chat/hooks/useChatProvi
 
 type HookProps = {
   selectedSession: ProjectSession | null;
+  selectedProject?: Project | null;
   newSessionTrigger: number;
 };
 
@@ -40,14 +41,15 @@ function renderProviderState(provider: LLMProvider, props?: Partial<HookProps>) 
   localStorage.setItem('selected-provider', provider);
   const initialProps: HookProps = {
     selectedSession: null,
+    selectedProject: null,
     newSessionTrigger: 0,
     ...props,
   };
 
   return renderHook(
-    ({ selectedSession, newSessionTrigger }: HookProps) => useChatProviderState({
+    ({ selectedSession, selectedProject = null, newSessionTrigger }: HookProps) => useChatProviderState({
       selectedSession,
-      selectedProject: null,
+      selectedProject,
       newSessionTrigger,
     }),
     { initialProps },
@@ -119,18 +121,46 @@ test('草稿会话手动选择在分配会话 ID 后继续生效', async () => {
   assert.equal(localStorage.getItem('permissionMode-session-new'), 'bypassPermissions');
 });
 
-test('再次新建对话会清除草稿覆盖并恢复设置值', async () => {
+test('再次新建对话、切换项目或打开已有会话后回到空白态都会清除未发送草稿覆盖并恢复设置值', async () => {
   writeUserPreference('codexPermissions', { permissionMode: 'acceptEdits' });
+  const projectA = { projectId: 'proj-a', displayName: 'A', fullPath: '/proj-a' } as Project;
+  const projectB = { projectId: 'proj-b', displayName: 'B', fullPath: '/proj-b' } as Project;
 
-  const { result, rerender } = renderProviderState('codex');
+  const { result, rerender } = renderProviderState('codex', { selectedProject: projectA });
   await act(async () => {
     result.current.selectPermissionMode('bypassPermissions');
   });
   assert.equal(result.current.permissionMode, 'bypassPermissions');
 
-  rerender({ selectedSession: null, newSessionTrigger: 1 });
+  rerender({ selectedSession: null, selectedProject: projectA, newSessionTrigger: 1 });
   await act(async () => {});
+  assert.equal(result.current.permissionMode, 'acceptEdits');
 
+  // Unsent draft pick must not leak into another project when newSessionTrigger does not increment.
+  await act(async () => {
+    result.current.selectPermissionMode('bypassPermissions');
+  });
+  assert.equal(result.current.permissionMode, 'bypassPermissions');
+
+  rerender({ selectedSession: null, selectedProject: projectB, newSessionTrigger: 1 });
+  await act(async () => {});
+  assert.equal(result.current.permissionMode, 'acceptEdits');
+
+  // Opening an existing session discards the unsent draft pick, so returning to a blank state restores Settings.
+  await act(async () => {
+    result.current.selectPermissionMode('bypassPermissions');
+  });
+  localStorage.setItem('permissionMode-session-existing', 'default');
+  rerender({
+    selectedSession: { id: 'session-existing', __provider: 'codex' } as ProjectSession,
+    selectedProject: projectB,
+    newSessionTrigger: 1,
+  });
+  await act(async () => {});
+  assert.equal(result.current.permissionMode, 'default');
+
+  rerender({ selectedSession: null, selectedProject: projectB, newSessionTrigger: 1 });
+  await act(async () => {});
   assert.equal(result.current.permissionMode, 'acceptEdits');
 });
 

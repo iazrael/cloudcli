@@ -86,7 +86,7 @@ const getSessionSelectionKey = (provider: LLMProvider, sessionId: string): strin
 
 export function useChatProviderState({
   selectedSession,
-  selectedProject: _selectedProject,
+  selectedProject,
   newSessionTrigger = 0,
 }: UseChatProviderStateArgs) {
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('default');
@@ -156,9 +156,13 @@ export function useChatProviderState({
   const [failedModelKey, setFailedModelKey] = useState<string | null>(null);
   const sessionEffortMutationIdRef = useRef(0);
   // Keeps unsent per-provider choices inside the current draft conversation;
-  // once a session id exists the choice moves to the session-scoped key.
+  // cleared when starting a new session, switching projects, or opening/establishing a session.
   const draftPermissionModesRef = useRef<Partial<Record<LLMProvider, PermissionMode>>>({});
+  const selectedProjectKey = selectedProject
+    ? (selectedProject.projectId || selectedProject.fullPath || selectedProject.path || null)
+    : null;
   const previousNewSessionTriggerRef = useRef(newSessionTrigger);
+  const previousProjectKeyRef = useRef(selectedProjectKey);
 
   const setProviderModel = useCallback((targetProvider: LLMProvider, model: string) => {
     setProviderModels((previous) => (
@@ -389,8 +393,11 @@ export function useChatProviderState({
     : null;
 
   useEffect(() => {
-    if (previousNewSessionTriggerRef.current !== newSessionTrigger) {
+    const triggerChanged = previousNewSessionTriggerRef.current !== newSessionTrigger;
+    const projectChanged = previousProjectKeyRef.current !== selectedProjectKey;
+    if (triggerChanged || projectChanged || selectedSession?.id) {
       previousNewSessionTriggerRef.current = newSessionTrigger;
+      previousProjectKeyRef.current = selectedProjectKey;
       draftPermissionModesRef.current = {};
     }
 
@@ -412,6 +419,7 @@ export function useChatProviderState({
   }, [
     selectedSession?.id,
     selectedSession?.botId,
+    selectedProjectKey,
     resolvedServerSessionMode,
     provider,
     newSessionTrigger,
@@ -468,8 +476,8 @@ export function useChatProviderState({
 
   const persistPermissionModeForSession = useCallback((sessionId: string) => {
     localStorage.setItem(`permissionMode-${sessionId}`, permissionMode);
-    delete draftPermissionModesRef.current[provider];
-  }, [permissionMode, provider]);
+    draftPermissionModesRef.current = {};
+  }, [permissionMode]);
 
   const cyclePermissionMode = useCallback(() => {
     const modes = getPermissionModesForProvider(provider);
