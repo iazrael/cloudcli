@@ -440,12 +440,13 @@
     },
     "copyOverlay": {
       "title": "复制终端输出",
-      "lineSummary": "选择与复制（{{loaded}}/{{total}} 行）",
-      "copySelection": "复制选中内容",
+      "lineSummary": "{{loaded}}/{{total}} 行",
+      "copySelection": "复制选中",
       "copyAll": "复制全部",
       "copied": "已复制",
+      "copyFailed": "复制失败",
       "done": "完成",
-      "loadMore": "▲ 加载更早输出（上方还有 {{count}} 行）"
+      "loadMore": "加载更早输出（上方还有 {{count}} 行）"
     },
     "pasteModal": {
       "title": "确认终端粘贴",

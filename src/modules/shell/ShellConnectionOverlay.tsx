@@ -25,8 +25,8 @@ export default function ShellConnectionOverlay({
   if (mode === 'loading') {
     return (
       <div className="absolute inset-0 z-20 flex items-center justify-center bg-card/90">
-        <div className="inline-flex items-center gap-2 text-sm font-medium text-foreground">
-          <Loader2 className="h-4 w-4 animate-spin text-blue-600 dark:text-blue-300" aria-hidden="true" />
+        <div className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
+          <Loader2 className="h-4 w-4 animate-spin text-primary" aria-hidden="true" />
           <span>{loadingLabel}</span>
         </div>
       </div>
@@ -40,7 +40,7 @@ export default function ShellConnectionOverlay({
           <button
             type="button"
             onClick={onConnect}
-            className="pointer-events-auto inline-flex min-h-12 w-full max-w-xs cursor-pointer items-center justify-center gap-2 rounded-md bg-emerald-600 px-5 py-3 text-base font-semibold text-white shadow-lg shadow-emerald-950/30 transition-colors hover:bg-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-300 focus:ring-offset-2 focus:ring-offset-card active:bg-emerald-700"
+            className="pointer-events-auto inline-flex min-h-10 w-full max-w-xs cursor-pointer items-center justify-center gap-2 rounded-md border border-primary bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card active:bg-primary/80"
             title={connectTitle}
           >
             {isReconnect ? (
@@ -50,7 +50,7 @@ export default function ShellConnectionOverlay({
             )}
             <span className="min-w-0 truncate">{connectLabel}</span>
           </button>
-          <p className="max-w-md break-words px-2 text-sm leading-6 text-muted-foreground">{description}</p>
+          <p className="max-w-md break-words px-2 text-xs leading-5 text-muted-foreground">{description}</p>
         </div>
       </div>
     );
@@ -59,11 +59,11 @@ export default function ShellConnectionOverlay({
   return (
     <div className="absolute inset-0 z-20 flex items-center justify-center bg-card/90 p-6">
       <div className="flex w-full max-w-md flex-col items-center gap-3 text-center">
-        <div className="flex items-center justify-center gap-3 text-yellow-700 dark:text-yellow-300">
-          <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-          <span className="text-base font-medium">{connectingLabel}</span>
+        <div className="flex items-center justify-center gap-2 text-amber-600 dark:text-amber-400">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          <span className="text-sm font-medium">{connectingLabel}</span>
         </div>
-        <p className="max-w-md break-words px-2 text-sm leading-6 text-muted-foreground">{description}</p>
+        <p className="max-w-md break-words px-2 text-xs leading-5 text-muted-foreground">{description}</p>
       </div>
     </div>
   );

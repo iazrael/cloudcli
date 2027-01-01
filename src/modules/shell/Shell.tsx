@@ -577,11 +577,11 @@ export default function Shell({
         <div
           role="status"
           data-testid="shell-osc-clipboard-banner"
-          className="absolute left-3 right-3 top-3 z-20 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/95 px-3 py-2 shadow-lg backdrop-blur-sm"
+          className="absolute inset-x-2.5 top-2 z-20 flex flex-wrap items-center justify-between gap-2 rounded border border-border/70 bg-card/95 px-2.5 py-1.5 shadow-sm backdrop-blur-sm sm:inset-x-3.5"
           onClick={(event) => event.stopPropagation()}
         >
-          <div className="flex min-w-0 items-center gap-2 text-xs text-foreground">
-            <ClipboardCheck className="h-4 w-4 shrink-0 text-blue-500" aria-hidden="true" />
+          <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-foreground">
+            <ClipboardCheck className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
             <span className="shrink-0">
               {t('shell.oscClipboard.prompt', {
                 defaultValue: 'Terminal requested to copy text',
@@ -589,12 +589,12 @@ export default function Shell({
             </span>
             <code
               data-testid="shell-osc-clipboard-preview"
-              className="max-w-[240px] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+              className="max-w-[240px] truncate rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
             >
               {formatOscClipboardPreview(oscClipboardCandidate)}
             </code>
           </div>
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               data-testid="shell-osc-clipboard-approve"
@@ -605,7 +605,7 @@ export default function Shell({
                   void copyTextToClipboard(candidate);
                 }
               }}
-              className="min-h-[36px] rounded-md bg-blue-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-blue-500"
+              className="inline-flex h-7 items-center whitespace-nowrap rounded border border-primary bg-primary px-2.5 text-[11px] font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {t('shell.oscClipboard.copy', { defaultValue: 'Copy' })}
             </button>
@@ -614,7 +614,7 @@ export default function Shell({
               data-testid="shell-osc-clipboard-dismiss"
               aria-label={t('shell.oscClipboard.dismiss', { defaultValue: 'Dismiss' })}
               onClick={() => setOscClipboardCandidate(null)}
-              className="flex h-9 w-9 items-center justify-center rounded-md border border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="flex h-7 w-7 items-center justify-center rounded border border-border/80 bg-background/80 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>

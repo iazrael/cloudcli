@@ -383,12 +383,13 @@
     },
     "copyOverlay": {
       "title": "複製終端機輸出",
-      "lineSummary": "選取與複製（{{loaded}}/{{total}} 行）",
-      "copySelection": "複製選取內容",
+      "lineSummary": "{{loaded}}/{{total}} 行",
+      "copySelection": "複製選取",
       "copyAll": "複製全部",
       "copied": "已複製",
+      "copyFailed": "複製失敗",
       "done": "完成",
-      "loadMore": "▲ 載入更早輸出（上方還有 {{count}} 行）"
+      "loadMore": "載入更早輸出（上方還有 {{count}} 行）"
     },
     "pasteModal": {
       "title": "確認終端機貼上",

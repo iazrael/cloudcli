@@ -3,6 +3,7 @@ import type { ClipboardSelectionType } from '@xterm/addon-clipboard';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import ShellCopyOverlay from '@/modules/shell/modals/ShellCopyOverlay';
 import {
   applyModifiersToTerminalData,
   buildPastePreviewSummary,
@@ -55,9 +56,10 @@ type MockTerminalInstance = {
   } | null;
 };
 
-const { mockTerminals, clipboardWrites } = vi.hoisted(() => ({
+const { mockTerminals, clipboardWrites, clipboardCopyState } = vi.hoisted(() => ({
   mockTerminals: [] as MockTerminalInstance[],
   clipboardWrites: [] as string[],
+  clipboardCopyState: { ok: true },
 }));
 
 vi.mock('@/shared/utils', async (importOriginal) => {
@@ -65,6 +67,9 @@ vi.mock('@/shared/utils', async (importOriginal) => {
   return {
     ...actual,
     copyTextToClipboard: vi.fn(async (text: string) => {
+      if (!clipboardCopyState.ok) {
+        return false;
+      }
       clipboardWrites.push(text);
       return true;
     }),
@@ -334,6 +339,7 @@ describe('Stage B mobile terminal UX, touch gestures, and clipboard security', (
     FakeSocket.instances = [];
     mockTerminals.length = 0;
     clipboardWrites.length = 0;
+    clipboardCopyState.ok = true;
   });
 
   afterEach(() => {
@@ -999,5 +1005,65 @@ describe('Stage B mobile terminal UX, touch gestures, and clipboard security', (
     } finally {
       delete document.documentElement.dataset.keyboardOpen;
     }
+  });
+
+  it('tracks selection state and surfaces copied vs failed feedback in ShellCopyOverlay', async () => {
+    render(
+      <ShellCopyOverlay
+        snapshot={{
+          text: 'first line\n9WQ22-AH3TN\nlast line',
+          loadedFrom: 10,
+          totalLines: 60,
+          pages: 1,
+        }}
+        onLoadMore={() => {}}
+        onClose={() => {}}
+      />,
+    );
+
+    const confirmBtn = screen.getByTestId('shell-copy-confirm');
+    expect(confirmBtn.getAttribute('data-has-selection')).toBeNull();
+    expect(confirmBtn.getAttribute('data-copy-state')).toBe('idle');
+    expect(confirmBtn.textContent).toMatch(/copy all/i);
+
+    const pre = screen.getByTestId('shell-copy-content').querySelector('pre')!;
+    const range = document.createRange();
+    range.setStart(pre.firstChild!, 11);
+    range.setEnd(pre.firstChild!, 22);
+    const domSelection = window.getSelection();
+    domSelection?.removeAllRanges();
+    domSelection?.addRange(range);
+    act(() => {
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+
+    expect(confirmBtn.getAttribute('data-has-selection')).toBe('true');
+    expect(confirmBtn.textContent).toMatch(/copy selected/i);
+
+    await act(async () => {
+      fireEvent.click(confirmBtn);
+      await Promise.resolve();
+    });
+    expect(clipboardWrites).toEqual(['9WQ22-AH3TN']);
+    expect(confirmBtn.getAttribute('data-copy-state')).toBe('copied');
+
+    act(() => {
+      vi.advanceTimersByTime(1250);
+    });
+    expect(confirmBtn.getAttribute('data-copy-state')).toBe('idle');
+
+    clipboardCopyState.ok = false;
+    await act(async () => {
+      fireEvent.click(confirmBtn);
+      await Promise.resolve();
+    });
+    expect(confirmBtn.getAttribute('data-copy-state')).toBe('failed');
+    expect(confirmBtn.textContent).toMatch(/copy failed/i);
+
+    act(() => {
+      vi.advanceTimersByTime(2050);
+    });
+    expect(confirmBtn.getAttribute('data-copy-state')).toBe('idle');
+    domSelection?.removeAllRanges();
   });
 });

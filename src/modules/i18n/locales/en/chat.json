@@ -446,12 +446,13 @@
     },
     "copyOverlay": {
       "title": "Copy Terminal Output",
-      "lineSummary": "Select & Copy ({{loaded}}/{{total}} lines)",
-      "copySelection": "Copy Selection",
+      "lineSummary": "{{loaded}}/{{total}} lines",
+      "copySelection": "Copy Selected",
       "copyAll": "Copy All",
       "copied": "Copied",
+      "copyFailed": "Copy Failed",
       "done": "Done",
-      "loadMore": "▲ Load earlier lines ({{count}} above)"
+      "loadMore": "Load earlier lines ({{count}} above)"
     },
     "pasteModal": {
       "title": "Confirm Terminal Paste",

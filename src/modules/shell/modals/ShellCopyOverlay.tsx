@@ -29,11 +29,11 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Copy, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronUp, Copy, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import type { ShellCopyBufferSnapshot } from '@/shared/types';
-import { copyTextToClipboard } from '@/shared/utils';
+import { cn, copyTextToClipboard } from '@/shared/utils';
 
 type ShellCopyOverlayProps = {
   snapshot: ShellCopyBufferSnapshot;
@@ -56,8 +56,8 @@ export default function ShellCopyOverlay({
 
   // Tracks whether the user currently has an active native DOM text selection inside the buffer preview.
   const [hasSelection, setHasSelection] = useState(false);
-  // Drives brief visual confirmation feedback after an explicit Copy button press.
-  const [copiedFeedback, setCopiedFeedback] = useState(false);
+  // Drives brief confirmation or failure feedback after an explicit Copy button press.
+  const [copyFeedback, setCopyFeedback] = useState<'idle' | 'copied' | 'failed'>('idle');
 
   useEffect(() => {
     return () => {
@@ -136,16 +136,17 @@ export default function ShellCopyOverlay({
       return;
     }
     const ok = await copyTextToClipboard(targetText);
-    if (ok) {
-      setCopiedFeedback(true);
-      if (feedbackTimerRef.current !== null) {
-        clearTimeout(feedbackTimerRef.current);
-      }
-      feedbackTimerRef.current = setTimeout(() => {
-        feedbackTimerRef.current = null;
-        setCopiedFeedback(false);
-      }, 1200);
+    setCopyFeedback(ok ? 'copied' : 'failed');
+    if (feedbackTimerRef.current !== null) {
+      clearTimeout(feedbackTimerRef.current);
     }
+    feedbackTimerRef.current = setTimeout(
+      () => {
+        feedbackTimerRef.current = null;
+        setCopyFeedback('idle');
+      },
+      ok ? 1200 : 2000,
+    );
   }, [readSelectionInsideOverlay, snapshot.text]);
 
   const loadedLines = snapshot.totalLines - snapshot.loadedFrom;
@@ -161,36 +162,64 @@ export default function ShellCopyOverlay({
       className="absolute inset-0 z-40 flex flex-col bg-card text-foreground"
       onClick={(event) => event.stopPropagation()}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-2">
-        <span className="text-xs font-semibold text-foreground">
-          {t('shell.copyOverlay.lineSummary', {
-            loaded: loadedLines,
-            total: snapshot.totalLines,
-            defaultValue: 'Select & Copy ({{loaded}}/{{total}} lines)',
-          })}
-        </span>
+      <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-muted/30 px-2.5 py-1 sm:px-3.5 sm:py-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {hasSelection && (
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
+            />
+          )}
+          <span
+            className={cn(
+              'truncate font-mono text-[11px] font-medium tabular-nums',
+              hasSelection ? 'text-foreground' : 'text-muted-foreground',
+            )}
+          >
+            {t('shell.copyOverlay.lineSummary', {
+              loaded: loadedLines,
+              total: snapshot.totalLines,
+              defaultValue: '{{loaded}}/{{total}} lines',
+            })}
+          </span>
+        </div>
 
-        <div className="ml-auto flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             ref={primaryButtonRef}
             type="button"
             data-testid="shell-copy-confirm"
+            data-copy-state={copyFeedback}
+            data-has-selection={hasSelection || undefined}
             onClick={() => {
               void handleCopy();
             }}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-blue-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-blue-500 active:bg-blue-700"
+            className={cn(
+              "relative inline-flex h-7 flex-shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2 text-[11px] font-medium leading-normal transition-colors after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-[''] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              copyFeedback === 'copied'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : copyFeedback === 'failed'
+                  ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                  : hasSelection
+                    ? 'border-primary bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 active:bg-primary/80'
+                    : 'border-border/80 bg-background/80 text-foreground hover:bg-accent',
+            )}
           >
-            {copiedFeedback ? (
-              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+            {copyFeedback === 'copied' ? (
+              <Check className="h-3 w-3" aria-hidden="true" />
+            ) : copyFeedback === 'failed' ? (
+              <AlertCircle className="h-3 w-3" aria-hidden="true" />
             ) : (
-              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              <Copy className="h-3 w-3" aria-hidden="true" />
             )}
             <span>
-              {copiedFeedback
+              {copyFeedback === 'copied'
                 ? t('shell.copyOverlay.copied', { defaultValue: 'Copied' })
-                : hasSelection
-                  ? t('shell.copyOverlay.copySelection', { defaultValue: 'Copy Selection' })
-                  : t('shell.copyOverlay.copyAll', { defaultValue: 'Copy All' })}
+                : copyFeedback === 'failed'
+                  ? t('shell.copyOverlay.copyFailed', { defaultValue: 'Copy Failed' })
+                  : hasSelection
+                    ? t('shell.copyOverlay.copySelection', { defaultValue: 'Copy Selected' })
+                    : t('shell.copyOverlay.copyAll', { defaultValue: 'Copy All' })}
             </span>
           </button>
 
@@ -198,9 +227,9 @@ export default function ShellCopyOverlay({
             type="button"
             data-testid="shell-copy-close"
             onClick={onClose}
-            className="inline-flex min-h-[40px] items-center gap-1 rounded-md border border-border bg-background px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
+            className="relative inline-flex h-7 flex-shrink-0 items-center gap-1 whitespace-nowrap rounded border border-border/80 bg-background/80 px-2 text-[11px] font-medium leading-normal text-muted-foreground transition-colors after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-[''] hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            <X className="h-3 w-3" aria-hidden="true" />
             <span>{t('shell.copyOverlay.done', { defaultValue: 'Done' })}</span>
           </button>
         </div>
@@ -210,18 +239,21 @@ export default function ShellCopyOverlay({
         ref={contentRef}
         tabIndex={0}
         data-testid="shell-copy-content"
-        className="min-h-0 flex-1 overflow-auto overscroll-contain p-3"
+        className="min-h-0 flex-1 overflow-auto overscroll-contain px-2.5 pb-10 pt-2 sm:px-3.5"
       >
         {linesAbove > 0 && (
           <button
             type="button"
             onClick={handleLoadMore}
-            className="mb-3 block min-h-[40px] w-full rounded-md border border-border bg-muted/50 px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="mb-2 flex h-7 w-full items-center justify-center gap-1 rounded border border-border/60 bg-muted/30 px-2.5 text-[11px] font-medium leading-normal text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            {t('shell.copyOverlay.loadMore', {
-              count: linesAbove,
-              defaultValue: '▲ Load earlier lines ({{count}} above)',
-            })}
+            <ChevronUp className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>
+              {t('shell.copyOverlay.loadMore', {
+                count: linesAbove,
+                defaultValue: 'Load earlier lines ({{count}} above)',
+              })}
+            </span>
           </button>
         )}
 
