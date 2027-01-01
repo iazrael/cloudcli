@@ -139,15 +139,23 @@ export default function GithubCredentialsSection({
                   </div>
                 </div>
                 <div className="flex flex-shrink-0 items-center gap-2">
+                  {/* Show delete only after deactivation to avoid deleting active credentials, keeping the switch anchored right. */}
+                  {!isActive && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={t('common:buttons.delete')}
+                      onClick={() => onDeleteGithubCredential(credential.id)}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  )}
                   <SettingsToggle
                     checked={isActive}
                     disabled={isToggling}
                     onChange={() => onToggleGithubCredential(credential.id, isActive)}
                     ariaLabel={credential.credential_name}
                   />
-                  <Button size="sm" variant="ghost" onClick={() => onDeleteGithubCredential(credential.id)}>
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
                 </div>
               </div>
             );

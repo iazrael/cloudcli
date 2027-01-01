@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import { initI18n } from '@/modules/i18n';
 import CredentialsSettingsTab from '@/modules/settings/tabs/api-settings/CredentialsSettingsTab';
@@ -94,6 +94,15 @@ describe('CredentialsSettingsTab', () => {
     expect(activeTitle.className).not.toContain('text-muted-foreground');
     expect(inactiveTitle.className).toContain('text-muted-foreground');
     expect(inactiveTitle.closest('div.rounded-lg')?.className).toContain('bg-muted/30');
+
+    const activeKeyRow = activeTitle.closest('div.rounded-lg') as HTMLElement;
+    const inactiveKeyRow = inactiveTitle.closest('div.rounded-lg') as HTMLElement;
+    const activeGithubRow = screen.getByText('personal-repos').closest('div.rounded-lg') as HTMLElement;
+    expect(within(activeKeyRow).queryByRole('button', { name: 'Delete' })).toBeNull();
+    expect(within(activeGithubRow).queryByRole('button', { name: 'Delete' })).toBeNull();
+
+    const inactiveDeleteButton = within(inactiveKeyRow).getByRole('button', { name: 'Delete' });
+    expect(inactiveDeleteButton.compareDocumentPosition(inactiveKeySwitch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('disables only the toggling API key switch while its request is in flight', async () => {
@@ -125,6 +134,7 @@ describe('CredentialsSettingsTab', () => {
       expect(refreshed).toBe(apiKeySwitch);
       expect(refreshed.hasAttribute('disabled')).toBe(false);
       expect(refreshed.getAttribute('aria-checked')).toBe('false');
+      expect(within(refreshed.closest('div.rounded-lg') as HTMLElement).getByRole('button', { name: 'Delete' })).toBeTruthy();
     });
   });
 
