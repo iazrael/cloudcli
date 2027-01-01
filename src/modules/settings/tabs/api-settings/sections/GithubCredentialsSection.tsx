@@ -1,11 +1,14 @@
 import { Eye, EyeOff, Github, Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import SettingsToggle from '@/modules/settings/SettingsToggle';
 import { Button, Input } from '@/shared/ui';
+import { cn } from '@/shared/utils';
 import type { GithubCredentialItem } from '@/shared/types';
 
 type GithubCredentialsSectionProps = {
   githubCredentials: GithubCredentialItem[];
+  togglingGithubCredentialIds: string[];
   showNewGithubForm: boolean;
   showNewTokenPlainText: boolean;
   newGithubName: string;
@@ -25,6 +28,7 @@ type GithubCredentialsSectionProps = {
 /** Rendered by CredentialsSettingsTab to list, create and delete stored GitHub credentials. */
 export default function GithubCredentialsSection({
   githubCredentials,
+  togglingGithubCredentialIds,
   showNewGithubForm,
   showNewTokenPlainText,
   newGithubName,
@@ -111,31 +115,43 @@ export default function GithubCredentialsSection({
         {githubCredentials.length === 0 ? (
           <p className="text-sm italic text-muted-foreground">{t('apiKeys.github.empty')}</p>
         ) : (
-          githubCredentials.map((credential) => (
-            <div key={credential.id} className="flex items-center justify-between rounded-lg border p-3">
-              <div className="flex-1">
-                <div className="font-medium">{credential.credential_name}</div>
-                {credential.description && (
-                  <div className="text-xs text-muted-foreground">{credential.description}</div>
+          githubCredentials.map((credential) => {
+            // SQLite returns is_active as 0/1; coerce before passing to ARIA switch state.
+            const isActive = Boolean(credential.is_active);
+            const isToggling = togglingGithubCredentialIds.includes(String(credential.id));
+            return (
+              <div
+                key={credential.id}
+                className={cn(
+                  'flex items-center justify-between gap-3 rounded-lg border p-3 transition-colors',
+                  !isActive && 'bg-muted/30',
                 )}
-                <div className="mt-1 text-xs text-muted-foreground">
-                  {t('apiKeys.github.added')} {new Date(credential.created_at).toLocaleDateString()}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className={cn('truncate font-medium', !isActive && 'text-muted-foreground')}>
+                    {credential.credential_name}
+                  </div>
+                  {credential.description && (
+                    <div className="text-xs text-muted-foreground">{credential.description}</div>
+                  )}
+                  <div className="mt-1 text-xs text-muted-foreground">
+                    {t('apiKeys.github.added')} {new Date(credential.created_at).toLocaleDateString()}
+                  </div>
+                </div>
+                <div className="flex flex-shrink-0 items-center gap-2">
+                  <SettingsToggle
+                    checked={isActive}
+                    disabled={isToggling}
+                    onChange={() => onToggleGithubCredential(credential.id, isActive)}
+                    ariaLabel={credential.credential_name}
+                  />
+                  <Button size="sm" variant="ghost" onClick={() => onDeleteGithubCredential(credential.id)}>
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  variant={credential.is_active ? 'outline' : 'secondary'}
-                  onClick={() => onToggleGithubCredential(credential.id, credential.is_active)}
-                >
-                  {credential.is_active ? t('apiKeys.status.active') : t('apiKeys.status.inactive')}
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => onDeleteGithubCredential(credential.id)}>
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     </div>

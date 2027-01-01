@@ -49,6 +49,10 @@ export function useCredentialsSettings({
   const [showToken, setShowToken] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [newlyCreatedKey, setNewlyCreatedKey] = useState<CreatedApiKey | null>(null);
+  // Tracks in-flight toggle requests per table (IDs come from separate SQLite tables)
+  // so each row's switch disables while saving without blocking other rows.
+  const [togglingApiKeyIds, setTogglingApiKeyIds] = useState<string[]>([]);
+  const [togglingGithubCredentialIds, setTogglingGithubCredentialIds] = useState<string[]>([]);
 
   const fetchData = useCallback(async () => {
     try {
@@ -119,6 +123,12 @@ export function useCredentialsSettings({
   }, [confirm, confirmDeleteApiKeyText, fetchData]);
 
   const toggleApiKey = useCallback(async (keyId: string, isActive: boolean) => {
+    const id = String(keyId);
+    if (togglingApiKeyIds.includes(id)) {
+      return;
+    }
+
+    setTogglingApiKeyIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
     try {
       const response = await api.settings.toggleApiKey(keyId, !isActive);
 
@@ -131,8 +141,10 @@ export function useCredentialsSettings({
       await fetchData();
     } catch (error) {
       console.error('Error toggling API key:', error);
+    } finally {
+      setTogglingApiKeyIds((prev) => prev.filter((item) => item !== id));
     }
-  }, [fetchData]);
+  }, [fetchData, togglingApiKeyIds]);
 
   const createGithubCredential = useCallback(async () => {
     if (!newGithubName.trim() || !newGithubToken.trim()) {
@@ -185,6 +197,12 @@ export function useCredentialsSettings({
   }, [confirm, confirmDeleteGithubCredentialText, fetchData]);
 
   const toggleGithubCredential = useCallback(async (credentialId: string, isActive: boolean) => {
+    const id = String(credentialId);
+    if (togglingGithubCredentialIds.includes(id)) {
+      return;
+    }
+
+    setTogglingGithubCredentialIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
     try {
       const response = await api.settings.toggleCredential(credentialId, !isActive);
 
@@ -197,8 +215,10 @@ export function useCredentialsSettings({
       await fetchData();
     } catch (error) {
       console.error('Error toggling GitHub credential:', error);
+    } finally {
+      setTogglingGithubCredentialIds((prev) => prev.filter((item) => item !== id));
     }
-  }, [fetchData]);
+  }, [fetchData, togglingGithubCredentialIds]);
 
   const copyToClipboard = useCallback(async (text: string, id: string) => {
     try {
@@ -255,6 +275,8 @@ export function useCredentialsSettings({
     showToken,
     copiedKey,
     newlyCreatedKey,
+    togglingApiKeyIds,
+    togglingGithubCredentialIds,
     createApiKey,
     deleteApiKey,
     toggleApiKey,

@@ -27,6 +27,8 @@ export default function CredentialsSettingsTab() {
     showToken,
     copiedKey,
     newlyCreatedKey,
+    togglingApiKeyIds,
+    togglingGithubCredentialIds,
     createApiKey,
     deleteApiKey,
     toggleApiKey,
@@ -62,6 +64,7 @@ export default function CredentialsSettingsTab() {
 
       <ApiKeysSection
         apiKeys={apiKeys}
+        togglingApiKeyIds={togglingApiKeyIds}
         showNewKeyForm={showNewKeyForm}
         newKeyName={newKeyName}
         onShowNewKeyFormChange={setShowNewKeyForm}
@@ -74,6 +77,7 @@ export default function CredentialsSettingsTab() {
 
       <GithubCredentialsSection
         githubCredentials={githubCredentials}
+        togglingGithubCredentialIds={togglingGithubCredentialIds}
         showNewGithubForm={showNewGithubForm}
         showNewTokenPlainText={Boolean(showToken.new)}
         newGithubName={newGithubName}
