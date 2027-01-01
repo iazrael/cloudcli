@@ -1,8 +1,8 @@
 # 引擎 · Antigravity（存档汇总）
-> 已存档：由原 16 篇已落地设计/归档原稿按模块合并而成，供历史决策与实测记录检索。现行文档见 [docs/core/providers.md](../core/providers.md) · [docs/core/chat.md](../core/chat.md)
-> 合并日期：2026-12-25
+> 已存档：由原 17 篇已落地设计/归档原稿按模块合并而成，供历史决策与实测记录检索。现行文档见 [docs/core/providers.md](../core/providers.md) · [docs/core/chat.md](../core/chat.md)
+> 合并日期：2027-01-01
 
-## 收录目录（16 篇）
+## 收录目录（17 篇）
 
 - [1. agy 步骤清单卡](#entry-1)
 - [2. agy 重置卡显示（banked quota resets 只读接入）](#entry-2)
@@ -20,6 +20,7 @@
 - [14. Antigravity 上下文清除](#entry-14)
 - [15. Antigravity 旁路与分叉重构及移除 Print 模式](#entry-15)
 - [16. Antigravity 自动中文标题](#entry-16)
+- [17. Antigravity 原生 ACP](#entry-17)
 
 ---
 
@@ -816,3 +817,16 @@ Antigravity（`agy`）原生在 `conversation_summaries.db` 中自动写入的�
 
 - **额外请求与清理**：每次新会话首轮会额外触发一次 `gemini-helium-low` 临时请求；已复用 `ephemeral-structured-prompt` 的防索引标记与磁盘清理逻辑，若失败或超时自动保留首句标题并放行 agy 原生标题。
 - **模型下线降级**：当账号动态目录不再提供 `gemini-helium-low` 时，自动跳过生成并恢复跟随 agy 原生标题；也可随时通过 `PUT /api/providers/antigravity/session-titles/settings` 手动关闭。
+
+---
+
+<a id="entry-17"></a>
+
+## 17. Antigravity 原生 ACP（原 `Antigravity原生ACP_2026-12-28.md`）
+
+> 原文件：`docs/archive/Antigravity原生ACP_2026-12-28.md`
+> 已存档：原生模型选择、账户状态和思考展示已落地。现行文档见 [Provider 架构](../core/providers.md#antigravity-原生模型和账户)
+
+agy 1.6.4 的 session/new 提供 model 和当前模型的 thought_level，切换模型后档位会变。用隔离临时目录里的无提示词会话读取新聊天目录，逐个查询档位。真实聊天使用自己的配置，切换失败或发送前选择变化时停止。旁路提问和标题使用同样的模型 ID，移除旧后缀推断。仅支持提供 configOptions 的引擎。
+
+思考文字走共用 thinking 消息，恢复历史时避免重复。账户仅复用正常握手证据，额度读取 usage --json。验证覆盖真实引擎、模拟协议、历史恢复、设置和模型选择。改动可随提交整体回退。
