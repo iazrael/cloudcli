@@ -40,10 +40,10 @@ test('a row with a Unicode line or paragraph separator stays one line', async ()
   });
 });
 
-test('lines end at LF or CRLF, blank lines are kept, and multi-byte chunks stay intact', async () => {
+test('lines end at LF, CRLF, or standalone CR, blank lines are kept, and multi-byte chunks stay intact', async () => {
   const row = JSON.stringify({ text: `é${LINE_SEPARATOR}日本語`.repeat(100) });
-  await withTempFile(`${row}\r\n\n{"c":3}`, async (filePath) => {
-    assert.deepEqual(await collectLines(filePath, 7), [row, '', '{"c":3}']);
+  await withTempFile(`${row}\r\n\n{"b":2}\r{"c":3}`, async (filePath) => {
+    assert.deepEqual(await collectLines(filePath, 7), [row, '', '{"b":2}', '{"c":3}']);
   });
 });
 

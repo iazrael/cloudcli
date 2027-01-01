@@ -65,6 +65,7 @@ wire_api = "responses"
     }, { isWebSocketWriter: true, send: (message: any) => firstMessages.push(message) }, context as never);
 
     const firstResident = listCodexResidentSessions()[0];
+    resolvedThreadId = firstResident.threadId;
     const second = await codexRuntime.run('SECOND-RUNTIME-PROBE-TEXT', {
       sessionId: 'probe-runtime-session',
       cwd: REPO_ROOT,

@@ -2954,32 +2954,50 @@ export async function readFileTimestamps(
 //----------------- SESSION SYNCHRONIZER JSONL PARSING HELPERS ------------
 /**
  * Yields lines of a newline-delimited stream (such as a JSONL transcript).
- * Splits strictly on `\n` or `\r\n` because `node:readline` also splits on
- * U+2028/U+2029, which are valid raw characters inside JSON strings and caused
- * pasted-text rows to be dropped. Read errors propagate; closing exits the stream.
+ * Splits strictly on `\n`, `\r\n`, or standalone `\r` because `node:readline`
+ * also splits on U+2028/U+2029, which are valid raw characters inside JSON
+ * strings and caused pasted-text rows to be dropped. Read errors propagate;
+ * closing exits the stream.
  *
  * Consumers: `readJsonlRecords`, `readJsonlRows`, Claude/Codex history readers,
  * and conversation search.
  */
 export async function* readNewlineDelimitedLines(input: AsyncIterable<Buffer | string>): AsyncGenerator<string> {
   const decoder = new StringDecoder('utf8');
+  const lineBreak = /\r\n|[\r\n]/g;
   let fragments: string[] = [];
+  let pendingCr = false;
 
   const takeLine = (lastPiece: string): string => {
     const line = fragments.length === 0 ? lastPiece : fragments.join('') + lastPiece;
     fragments = [];
-    return line.endsWith('\r') ? line.slice(0, -1) : line;
+    return line;
   };
 
   for await (const chunk of input) {
     const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
+    if (text.length === 0) {
+      continue;
+    }
 
     let lineStart = 0;
-    let lineEnd = text.indexOf('\n');
-    while (lineEnd !== -1) {
-      yield takeLine(text.slice(lineStart, lineEnd));
-      lineStart = lineEnd + 1;
-      lineEnd = text.indexOf('\n', lineStart);
+    if (pendingCr) {
+      pendingCr = false;
+      if (text.charCodeAt(0) === 10) {
+        lineStart = 1;
+      }
+    }
+
+    lineBreak.lastIndex = lineStart;
+    let match = lineBreak.exec(text);
+    while (match !== null) {
+      yield takeLine(text.slice(lineStart, match.index));
+      lineStart = match.index + match[0].length;
+      if (lineStart === text.length && match[0] === '\r') {
+        pendingCr = true;
+      }
+      lineBreak.lastIndex = lineStart;
+      match = lineBreak.exec(text);
     }
     if (lineStart < text.length) {
       fragments.push(lineStart === 0 ? text : text.slice(lineStart));
