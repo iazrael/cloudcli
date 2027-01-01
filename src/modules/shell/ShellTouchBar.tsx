@@ -45,9 +45,12 @@ const KEY_REPEAT_DELAY_MS = 400;
 const KEY_REPEAT_INTERVAL_MS = 80;
 const REPEATABLE_BASE_KEYS = new Set(['Up', 'Down', 'Left', 'Right']);
 
+type TouchBarKeyRole = 'func' | 'nav' | 'clipboard' | 'danger' | 'signal' | 'primary';
+
 type TouchBarKeySpec = {
   id: string;
   label: string;
+  role: TouchBarKeyRole;
   baseKey?: string;
   rawSequence?: string;
   modifier?: 'ctrl' | 'alt';
@@ -57,60 +60,79 @@ type TouchBarKeySpec = {
   defaultAriaLabel: string;
 };
 
+const KEY_ROLE_CLASSES: Record<TouchBarKeyRole, string> = {
+  // Recessed stone keycaps for modifiers, system keys, and drawer toggles.
+  func: 'border-border/90 bg-secondary/95 text-foreground/85 shadow-[0_1px_0_rgba(0,0,0,0.04)] hover:bg-secondary active:bg-muted dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-foreground/80 dark:hover:bg-white/[0.09]',
+  // Crisp bright keycaps for directional and paging navigation.
+  nav: 'border-border/80 bg-card text-foreground shadow-[0_1px_0_rgba(0,0,0,0.04)] hover:bg-accent/60 active:bg-accent dark:border-white/[0.14] dark:bg-white/[0.11] dark:text-foreground dark:hover:bg-white/[0.17]',
+  // Calm sky tint grouping explicit clipboard actions.
+  clipboard:
+    'border-sky-600/20 bg-sky-500/[0.08] text-sky-800 shadow-[0_1px_0_rgba(0,0,0,0.03)] hover:bg-sky-500/[0.14] active:bg-sky-500/[0.20] dark:border-sky-400/25 dark:bg-sky-400/[0.10] dark:text-sky-300 dark:hover:bg-sky-400/[0.16]',
+  // Soft rose tint for interrupt (^C).
+  danger:
+    'border-rose-600/25 bg-rose-500/[0.08] font-semibold text-rose-700 shadow-[0_1px_0_rgba(0,0,0,0.03)] hover:bg-rose-500/[0.14] active:bg-rose-500/20 dark:border-rose-400/25 dark:bg-rose-400/[0.11] dark:text-rose-300 dark:hover:bg-rose-400/[0.18]',
+  // Soft amber tint for EOF/suspend control signals (^D, ^Z).
+  signal:
+    'border-amber-600/25 bg-amber-500/[0.08] text-amber-800 shadow-[0_1px_0_rgba(0,0,0,0.03)] hover:bg-amber-500/[0.14] active:bg-amber-500/20 dark:border-amber-400/25 dark:bg-amber-400/[0.10] dark:text-amber-300 dark:hover:bg-amber-400/[0.16]',
+  // Soft primary accent for Enter so the thumb target stands out cleanly.
+  primary:
+    'border-primary/35 bg-primary/[0.10] font-semibold text-primary shadow-[0_1px_0_rgba(0,0,0,0.03)] hover:bg-primary/15 active:bg-primary/20 dark:border-primary/40 dark:bg-primary/[0.18] dark:text-primary',
+};
+
 const PRIMARY_ROW_1: readonly TouchBarKeySpec[] = [
-  { id: 'esc', label: 'Esc', baseKey: 'Escape', defaultAriaLabel: 'Escape' },
-  { id: 'tab', label: 'Tab', baseKey: 'Tab', defaultAriaLabel: 'Tab' },
-  { id: 'ctrl', label: 'Ctrl', modifier: 'ctrl', defaultAriaLabel: 'Control modifier' },
-  { id: 'alt', label: 'Alt', modifier: 'alt', defaultAriaLabel: 'Alt modifier' },
-  { id: 'left', label: '←', baseKey: 'Left', defaultAriaLabel: 'Arrow Left' },
-  { id: 'down', label: '↓', baseKey: 'Down', defaultAriaLabel: 'Arrow Down' },
-  { id: 'up', label: '↑', baseKey: 'Up', defaultAriaLabel: 'Arrow Up' },
-  { id: 'right', label: '→', baseKey: 'Right', defaultAriaLabel: 'Arrow Right' },
+  { id: 'esc', label: 'Esc', role: 'func', baseKey: 'Escape', defaultAriaLabel: 'Escape' },
+  { id: 'tab', label: 'Tab', role: 'func', baseKey: 'Tab', defaultAriaLabel: 'Tab' },
+  { id: 'ctrl', label: 'Ctrl', role: 'func', modifier: 'ctrl', defaultAriaLabel: 'Control modifier' },
+  { id: 'alt', label: 'Alt', role: 'func', modifier: 'alt', defaultAriaLabel: 'Alt modifier' },
+  { id: 'left', label: '←', role: 'nav', baseKey: 'Left', defaultAriaLabel: 'Arrow Left' },
+  { id: 'down', label: '↓', role: 'nav', baseKey: 'Down', defaultAriaLabel: 'Arrow Down' },
+  { id: 'up', label: '↑', role: 'nav', baseKey: 'Up', defaultAriaLabel: 'Arrow Up' },
+  { id: 'right', label: '→', role: 'nav', baseKey: 'Right', defaultAriaLabel: 'Arrow Right' },
 ];
 
 const PRIMARY_ROW_2: readonly TouchBarKeySpec[] = [
-  { id: 'copy', label: 'Copy', action: 'copy', ariaLabelKey: 'shell.touchBar.copy', defaultAriaLabel: 'Copy' },
-  { id: 'paste', label: 'Paste', action: 'paste', ariaLabelKey: 'shell.touchBar.paste', defaultAriaLabel: 'Paste' },
-  { id: 'ctrl-c', label: '^C', rawSequence: '\x03', defaultAriaLabel: 'Ctrl+C interrupt' },
-  { id: 'shift-tab', label: '⇧Tab', baseKey: 'ShiftTab', defaultAriaLabel: 'Shift+Tab' },
-  { id: 'enter', label: '↵', baseKey: 'Enter', colSpan: 2, defaultAriaLabel: 'Enter' },
-  { id: 'keyboard', label: 'KB', action: 'keyboard', ariaLabelKey: 'shell.touchBar.keyboard', defaultAriaLabel: 'Toggle keyboard' },
-  { id: 'more', label: '⋯', action: 'more', ariaLabelKey: 'shell.touchBar.more', defaultAriaLabel: 'More terminal keys' },
+  { id: 'copy', label: 'Copy', role: 'clipboard', action: 'copy', ariaLabelKey: 'shell.touchBar.copy', defaultAriaLabel: 'Copy' },
+  { id: 'paste', label: 'Paste', role: 'clipboard', action: 'paste', ariaLabelKey: 'shell.touchBar.paste', defaultAriaLabel: 'Paste' },
+  { id: 'ctrl-c', label: '^C', role: 'danger', rawSequence: '\x03', defaultAriaLabel: 'Ctrl+C interrupt' },
+  { id: 'shift-tab', label: '⇧Tab', role: 'func', baseKey: 'ShiftTab', defaultAriaLabel: 'Shift+Tab' },
+  { id: 'enter', label: '↵', role: 'primary', baseKey: 'Enter', colSpan: 2, defaultAriaLabel: 'Enter' },
+  { id: 'keyboard', label: 'KB', role: 'func', action: 'keyboard', ariaLabelKey: 'shell.touchBar.keyboard', defaultAriaLabel: 'Toggle keyboard' },
+  { id: 'more', label: '⋯', role: 'func', action: 'more', ariaLabelKey: 'shell.touchBar.more', defaultAriaLabel: 'More terminal keys' },
 ];
 
 const EXTRA_ROW_3: readonly TouchBarKeySpec[] = [
-  { id: 'ctrl-d', label: '^D', rawSequence: '\x04', defaultAriaLabel: 'Ctrl+D EOF' },
-  { id: 'ctrl-z', label: '^Z', rawSequence: '\x1a', defaultAriaLabel: 'Ctrl+Z suspend' },
-  { id: 'ctrl-l', label: '^L', rawSequence: '\x0c', defaultAriaLabel: 'Ctrl+L clear' },
-  { id: 'home', label: 'Home', baseKey: 'Home', defaultAriaLabel: 'Home' },
-  { id: 'end', label: 'End', baseKey: 'End', defaultAriaLabel: 'End' },
-  { id: 'pgup', label: 'PgUp', baseKey: 'PageUp', defaultAriaLabel: 'Page Up' },
-  { id: 'pgdn', label: 'PgDn', baseKey: 'PageDown', defaultAriaLabel: 'Page Down' },
-  { id: 'collapse', label: 'Hide', action: 'collapse', ariaLabelKey: 'shell.touchBar.collapse', defaultAriaLabel: 'Collapse toolbar' },
+  { id: 'ctrl-d', label: '^D', role: 'signal', rawSequence: '\x04', defaultAriaLabel: 'Ctrl+D EOF' },
+  { id: 'ctrl-z', label: '^Z', role: 'signal', rawSequence: '\x1a', defaultAriaLabel: 'Ctrl+Z suspend' },
+  { id: 'ctrl-l', label: '^L', role: 'clipboard', rawSequence: '\x0c', defaultAriaLabel: 'Ctrl+L clear' },
+  { id: 'home', label: 'Home', role: 'nav', baseKey: 'Home', defaultAriaLabel: 'Home' },
+  { id: 'end', label: 'End', role: 'nav', baseKey: 'End', defaultAriaLabel: 'End' },
+  { id: 'pgup', label: 'PgUp', role: 'nav', baseKey: 'PageUp', defaultAriaLabel: 'Page Up' },
+  { id: 'pgdn', label: 'PgDn', role: 'nav', baseKey: 'PageDown', defaultAriaLabel: 'Page Down' },
+  { id: 'collapse', label: 'Hide', role: 'func', action: 'collapse', ariaLabelKey: 'shell.touchBar.collapse', defaultAriaLabel: 'Collapse toolbar' },
 ];
 
 // Single-row accessory bar used while the mobile OS keyboard is open (the OS keyboard already provides Enter).
 const KEYBOARD_OPEN_ROW: readonly TouchBarKeySpec[] = [
-  { id: 'esc', label: 'Esc', baseKey: 'Escape', defaultAriaLabel: 'Escape' },
-  { id: 'tab', label: 'Tab', baseKey: 'Tab', defaultAriaLabel: 'Tab' },
-  { id: 'ctrl', label: 'Ctrl', modifier: 'ctrl', defaultAriaLabel: 'Control modifier' },
-  { id: 'alt', label: 'Alt', modifier: 'alt', defaultAriaLabel: 'Alt modifier' },
-  { id: 'ctrl-c', label: '^C', rawSequence: '\x03', defaultAriaLabel: 'Ctrl+C interrupt' },
-  { id: 'left', label: '←', baseKey: 'Left', defaultAriaLabel: 'Arrow Left' },
-  { id: 'down', label: '↓', baseKey: 'Down', defaultAriaLabel: 'Arrow Down' },
-  { id: 'up', label: '↑', baseKey: 'Up', defaultAriaLabel: 'Arrow Up' },
-  { id: 'right', label: '→', baseKey: 'Right', defaultAriaLabel: 'Arrow Right' },
-  { id: 'keyboard', label: 'KB', action: 'keyboard', ariaLabelKey: 'shell.touchBar.keyboard', defaultAriaLabel: 'Toggle keyboard' },
+  { id: 'esc', label: 'Esc', role: 'func', baseKey: 'Escape', defaultAriaLabel: 'Escape' },
+  { id: 'tab', label: 'Tab', role: 'func', baseKey: 'Tab', defaultAriaLabel: 'Tab' },
+  { id: 'ctrl', label: 'Ctrl', role: 'func', modifier: 'ctrl', defaultAriaLabel: 'Control modifier' },
+  { id: 'alt', label: 'Alt', role: 'func', modifier: 'alt', defaultAriaLabel: 'Alt modifier' },
+  { id: 'ctrl-c', label: '^C', role: 'danger', rawSequence: '\x03', defaultAriaLabel: 'Ctrl+C interrupt' },
+  { id: 'left', label: '←', role: 'nav', baseKey: 'Left', defaultAriaLabel: 'Arrow Left' },
+  { id: 'down', label: '↓', role: 'nav', baseKey: 'Down', defaultAriaLabel: 'Arrow Down' },
+  { id: 'up', label: '↑', role: 'nav', baseKey: 'Up', defaultAriaLabel: 'Arrow Up' },
+  { id: 'right', label: '→', role: 'nav', baseKey: 'Right', defaultAriaLabel: 'Arrow Right' },
+  { id: 'keyboard', label: 'KB', role: 'func', action: 'keyboard', ariaLabelKey: 'shell.touchBar.keyboard', defaultAriaLabel: 'Toggle keyboard' },
 ];
 
 const MINIMAL_ROW: readonly TouchBarKeySpec[] = [
-  { id: 'esc', label: 'Esc', baseKey: 'Escape', defaultAriaLabel: 'Escape' },
-  { id: 'tab', label: 'Tab', baseKey: 'Tab', defaultAriaLabel: 'Tab' },
-  { id: 'ctrl-c', label: '^C', rawSequence: '\x03', defaultAriaLabel: 'Ctrl+C' },
-  { id: 'copy', label: 'Copy', action: 'copy', ariaLabelKey: 'shell.touchBar.copy', defaultAriaLabel: 'Copy' },
-  { id: 'paste', label: 'Paste', action: 'paste', ariaLabelKey: 'shell.touchBar.paste', defaultAriaLabel: 'Paste' },
-  { id: 'enter', label: '↵', baseKey: 'Enter', colSpan: 2, defaultAriaLabel: 'Enter' },
-  { id: 'keyboard', label: 'KB', action: 'keyboard', ariaLabelKey: 'shell.touchBar.keyboard', defaultAriaLabel: 'Toggle keyboard' },
+  { id: 'esc', label: 'Esc', role: 'func', baseKey: 'Escape', defaultAriaLabel: 'Escape' },
+  { id: 'tab', label: 'Tab', role: 'func', baseKey: 'Tab', defaultAriaLabel: 'Tab' },
+  { id: 'ctrl-c', label: '^C', role: 'danger', rawSequence: '\x03', defaultAriaLabel: 'Ctrl+C' },
+  { id: 'copy', label: 'Copy', role: 'clipboard', action: 'copy', ariaLabelKey: 'shell.touchBar.copy', defaultAriaLabel: 'Copy' },
+  { id: 'paste', label: 'Paste', role: 'clipboard', action: 'paste', ariaLabelKey: 'shell.touchBar.paste', defaultAriaLabel: 'Paste' },
+  { id: 'enter', label: '↵', role: 'primary', baseKey: 'Enter', colSpan: 2, defaultAriaLabel: 'Enter' },
+  { id: 'keyboard', label: 'KB', role: 'func', action: 'keyboard', ariaLabelKey: 'shell.touchBar.keyboard', defaultAriaLabel: 'Toggle keyboard' },
 ];
 
 type ShellTouchBarProps = {
@@ -326,12 +348,12 @@ export default function ShellTouchBar({
       spec.action !== 'collapse';
     const isDisabled = requiresConnection && !isConnected;
 
-    let colorClasses =
-      'border-border/70 bg-background/95 text-foreground/90 shadow-[0_1px_0_rgba(0,0,0,0.03)] hover:bg-accent active:bg-accent/80 dark:border-border/80 dark:bg-muted/55 dark:hover:bg-muted';
+    let colorClasses = KEY_ROLE_CLASSES[spec.role];
     if (isModifierActive) {
       colorClasses = 'border-primary bg-primary text-primary-foreground shadow-sm';
     } else if (isSecondaryToggleActive) {
-      colorClasses = 'border-border bg-accent text-foreground';
+      colorClasses =
+        'border-foreground/25 bg-foreground/[0.10] text-foreground shadow-inner dark:border-white/25 dark:bg-white/[0.16]';
     }
 
     const localizedLabel =
@@ -443,7 +465,7 @@ export default function ShellTouchBar({
       data-testid="shell-touchbar"
       data-keyboard-open={keyboardOpen || undefined}
       data-compact-mode={isSingleRowKeyboardBar ? 'keyboard-single-row' : 'standard'}
-      className="shrink-0 select-none border-t border-border/70 bg-muted/40 px-1 pt-1 backdrop-blur-sm dark:bg-card/90"
+      className="shrink-0 select-none border-t border-border/70 bg-background/95 px-1 pt-1 backdrop-blur-sm dark:bg-background/95"
       style={{
         paddingBottom: keyboardOpen
           ? '3px'
@@ -455,7 +477,7 @@ export default function ShellTouchBar({
           <div
             key={`touchbar-row-${rowIdx}`}
             data-testid={`shell-touchbar-row-${rowIdx}`}
-            className={rowGridClass}
+            className={`${rowGridClass}${rowSpecs === EXTRA_ROW_3 ? ' mt-0.5 border-t border-border/60 pt-1.5' : ''}`}
           >
             {rowSpecs.map(renderButton)}
           </div>

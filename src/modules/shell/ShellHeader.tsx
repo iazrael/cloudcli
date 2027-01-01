@@ -125,10 +125,10 @@ export default function ShellHeader({
             <button
               type="button"
               onClick={onDisconnect}
-              className="inline-flex h-6 flex-shrink-0 items-center gap-1 whitespace-nowrap rounded border border-border/80 bg-background/80 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex h-6 flex-shrink-0 items-center gap-1 whitespace-nowrap rounded border border-rose-500/20 bg-rose-500/[0.05] px-2 text-[11px] font-medium text-rose-700 transition-colors hover:border-rose-500/40 hover:bg-rose-500/12 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:border-rose-400/25 dark:bg-rose-400/[0.08] dark:text-rose-300 dark:hover:bg-rose-400/15"
               title={disconnectTitle}
             >
-              <X className="h-3 w-3" aria-hidden="true" />
+              <X className="h-3 w-3 text-rose-600 dark:text-rose-400" aria-hidden="true" />
               <span>{disconnectLabel}</span>
             </button>
           )}
@@ -137,11 +137,11 @@ export default function ShellHeader({
             type="button"
             onClick={onRestart}
             disabled={disableRestart}
-            className="inline-flex h-6 flex-shrink-0 items-center gap-1 whitespace-nowrap rounded border border-border/80 bg-background/80 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-6 flex-shrink-0 items-center gap-1 whitespace-nowrap rounded border border-amber-500/25 bg-amber-500/[0.05] px-2 text-[11px] font-medium text-amber-800 transition-colors hover:border-amber-500/40 hover:bg-amber-500/12 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 dark:border-amber-400/25 dark:bg-amber-400/[0.08] dark:text-amber-300 dark:hover:bg-amber-400/15"
             title={restartTitle}
           >
             <RotateCcw
-              className={`h-3 w-3 ${isRestarting ? 'animate-spin' : ''}`}
+              className={`h-3 w-3 text-amber-600 dark:text-amber-400 ${isRestarting ? 'animate-spin' : ''}`}
               aria-hidden="true"
             />
             <span>{restartLabel}</span>

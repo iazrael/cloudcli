@@ -29,7 +29,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Check, ChevronUp, Copy, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronUp, Copy, LogOut } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import type { ShellCopyBufferSnapshot } from '@/shared/types';
@@ -202,7 +202,7 @@ export default function ShellCopyOverlay({
                   ? 'border-destructive/40 bg-destructive/10 text-destructive'
                   : hasSelection
                     ? 'border-primary bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 active:bg-primary/80'
-                    : 'border-border/80 bg-background/80 text-foreground hover:bg-accent',
+                    : 'border-primary/30 bg-primary/[0.06] text-primary hover:bg-primary/[0.12]',
             )}
           >
             {copyFeedback === 'copied' ? (
@@ -227,10 +227,10 @@ export default function ShellCopyOverlay({
             type="button"
             data-testid="shell-copy-close"
             onClick={onClose}
-            className="relative inline-flex h-7 flex-shrink-0 items-center gap-1 whitespace-nowrap rounded border border-border/80 bg-background/80 px-2 text-[11px] font-medium leading-normal text-muted-foreground transition-colors after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-[''] hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="relative inline-flex h-7 flex-shrink-0 items-center gap-1 whitespace-nowrap rounded border border-border/80 bg-card px-2 text-[11px] font-medium leading-normal text-foreground/80 transition-colors after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-[''] hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-secondary/70"
           >
-            <X className="h-3 w-3" aria-hidden="true" />
-            <span>{t('shell.copyOverlay.done', { defaultValue: 'Done' })}</span>
+            <LogOut className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+            <span>{t('shell.copyOverlay.done', { defaultValue: 'Exit' })}</span>
           </button>
         </div>
       </div>

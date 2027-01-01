@@ -451,7 +451,7 @@
       "copyAll": "Copy All",
       "copied": "Copied",
       "copyFailed": "Copy Failed",
-      "done": "Done",
+      "done": "Exit",
       "loadMore": "Load earlier lines ({{count}} above)"
     },
     "pasteModal": {

@@ -445,7 +445,7 @@
       "copyAll": "复制全部",
       "copied": "已复制",
       "copyFailed": "复制失败",
-      "done": "完成",
+      "done": "退出",
       "loadMore": "加载更早输出（上方还有 {{count}} 行）"
     },
     "pasteModal": {
