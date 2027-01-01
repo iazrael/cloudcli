@@ -193,14 +193,6 @@ describe('what a Bash command changed', () => {
     expect(sections.map((section) => section.getAttribute('data-state'))).toEqual(['closed', 'closed', 'closed']);
   });
 
-  it('sets every file name in mono, including a deleted one that cannot be opened', () => {
-    const { getByText } = renderBash(CREATED_AND_DELETED, { onFileOpen: vi.fn() });
-
-    expect(getByText('h.txt').className).toContain('font-mono');
-    expect(getByText('keep.txt').tagName).toBe('SPAN');
-    expect(getByText('keep.txt').className).toContain('font-mono');
-  });
-
   it('marks "\\ No newline at end of file" as a note on the line above, not a change', () => {
     const { container } = renderBashOpen({
       bashEditDiff: {

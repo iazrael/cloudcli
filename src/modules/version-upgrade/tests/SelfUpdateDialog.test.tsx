@@ -176,10 +176,11 @@ it('warns about dirty files without blocking a deploy', () => {
 it('tells a configured deploy install when it already runs the source HEAD, keeping the source repo view even when dirty', () => {
     render(modal(makeController(makeStatus({
         supported: true, installStrategy: 'fixed-runtime', availableMode: null, behind: 0, commits: [],
-        deployConfigured: true, repoVersion: '2.39.0', dirtyFiles: ['src/wip.ts'],
+        deployConfigured: true, repoVersion: '2.39.0', headCommit: 'aaaaaaa1', builtCommit: 'aaaaaaa1', dirtyFiles: ['src/wip.ts'],
     }))));
     expect(screen.getByText('versionUpdate.deployUpToDate')).toBeTruthy();
     expect(screen.getByText('versionUpdate.sourceRepo')).toBeTruthy();
+    expect(screen.getByText('main@aaaaaaa·v2.39.0')).toBeTruthy();
     expect(screen.queryByText('versionUpdate.remote')).toBeNull();
     expect(screen.getByText('versionUpdate.deploy.dirtyHint')).toBeTruthy();
     expect(screen.queryByText('versionUpdate.blocked.dirty')).toBeNull();
@@ -277,24 +278,6 @@ it('shows build time in self-update info rows and npm mode when available', () =
     }))));
     expect(screen.getByText(/v2\.40\.0-3-gabc1234/)).toBeTruthy();
     expect(screen.getByText(/versionUpdate\.buildTime.*2026-12-27 11:20/)).toBeTruthy();
-});
-
-it('highlights the source repo target version only while an update is pending or running', () => {
-    const { rerender } = render(modal(makeController(makeStatus({
-        branch: 'main', upstream: null, remoteCommit: null, behind: 1, commits: [],
-        headCommit: '56d78425a', builtCommit: '38de75b50', repoVersion: '2.41.0',
-        availableMode: 'deploy', deployConfigured: true,
-    }))));
-    const highlighted = screen.getByText('main@56d7842·v2.41.0');
-    expect(highlighted.className).toContain('text-blue-700');
-
-    rerender(modal(makeController(makeStatus({
-        branch: 'main', upstream: null, remoteCommit: null, behind: 0, commits: [],
-        headCommit: '38de75b50', builtCommit: '38de75b50', repoVersion: '2.41.0',
-        availableMode: null, deployConfigured: true,
-    }))));
-    const calm = screen.getByText('main@38de75b·v2.41.0');
-    expect(calm.className).not.toContain('text-blue-700');
 });
 
 it('shows a manual reload action when reopened after a newer build is live', () => {

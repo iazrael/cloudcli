@@ -13,7 +13,9 @@ import type { ConfirmationRequest, GitCommitSummary, GitRemoteStatus } from '@/s
 afterEach(cleanup);
 
 function renderMobileHeader(remoteStatus: GitRemoteStatus | null) {
-  return render(
+  const onFetch = vi.fn(async () => {});
+  const onRefresh = vi.fn();
+  const view = render(
     React.createElement(
       I18nextProvider,
       { i18n },
@@ -30,10 +32,10 @@ function renderMobileHeader(remoteStatus: GitRemoteStatus | null) {
         isPushing: false,
         isPublishing: false,
         operationError: null,
-        onRefresh: () => {},
+        onRefresh,
         onSwitchBranch: async () => true,
         onCreateBranch: async () => true,
-        onFetch: async () => {},
+        onFetch,
         onPull: async () => {},
         onPush: async () => {},
         onPublish: async () => {},
@@ -42,6 +44,7 @@ function renderMobileHeader(remoteStatus: GitRemoteStatus | null) {
       }),
     ),
   );
+  return { ...view, onFetch, onRefresh };
 }
 
 const sampleCommits: GitCommitSummary[] = [
@@ -60,8 +63,8 @@ const sampleCommits: GitCommitSummary[] = [
   },
 ];
 
-test('GitPanelHeader mobile shows distinct fetch/refresh icons, pull/push counts, and no revert button', () => {
-  const { getByRole, queryByRole } = renderMobileHeader({
+test('GitPanelHeader mobile invokes distinct fetch/refresh actions, shows pull/push counts, and has no revert button', () => {
+  const { getByRole, queryByRole, onFetch, onRefresh } = renderMobileHeader({
     hasRemote: true,
     hasUpstream: true,
     remoteName: 'origin',
@@ -86,12 +89,12 @@ test('GitPanelHeader mobile shows distinct fetch/refresh icons, pull/push counts
   assert.equal(pullButton.textContent?.trim(), '3');
   assert.equal(pushButton.textContent?.trim(), '12');
 
-  // Fetch must no longer share the RefreshCw SVG markup with Refresh.
-  const fetchSvg = fetchButton.querySelector('svg')?.innerHTML;
-  const refreshSvg = refreshButton.querySelector('svg')?.innerHTML;
-  assert.ok(fetchSvg);
-  assert.ok(refreshSvg);
-  assert.notEqual(fetchSvg, refreshSvg);
+  fireEvent.click(fetchButton);
+  assert.equal(onFetch.mock.calls.length, 1);
+  assert.equal(onRefresh.mock.calls.length, 0);
+  fireEvent.click(refreshButton);
+  assert.equal(onFetch.mock.calls.length, 1);
+  assert.equal(onRefresh.mock.calls.length, 1);
 
   // Revert local commit was moved out of the header into HistoryView.
   assert.equal(

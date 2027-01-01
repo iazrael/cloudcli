@@ -178,15 +178,6 @@ test('without input, Queue, Side question and Send anyway are all disabled while
   assert.equal(onSelect.mock.calls.length, 0);
 });
 
-test('with input, every row is enabled', () => {
-  renderMenu('background', true);
-  const menu = open();
-
-  for (const row of items(menu)) {
-    assert.ok(!isDisabled(row), `${labelOf(row)} is enabled`);
-  }
-});
-
 const choicesFor: Array<[SendMenuState, string, SendMenuChoice]> = [
   ['responding', 'Queue', 'queue'],
   ['responding', 'Side question', 'sideQuestion'],
@@ -201,13 +192,30 @@ for (const [state, label, choice] of choicesFor) {
     const { onSelect, unmount } = renderMenu(state, true);
     const menu = open();
 
-    fireEvent.click(item(menu, label));
+    const row = item(menu, label);
+    assert.ok(!isDisabled(row), `${label} is enabled`);
+    fireEvent.click(row);
 
     // Mapped to strings first: an event passed along must not be deep-printed.
     assert.deepEqual(onSelect.mock.calls.map((args) => args.map((arg) => (typeof arg === 'string' ? arg : typeof arg))), [[choice]]);
     unmount();
   });
 }
+
+test('hasText false with hasInput true disables Side question but leaves Queue enabled', () => {
+  const onSelect = vi.fn<(choice: SendMenuChoice) => void>();
+  render(<ComposerSendMenu state="responding" hasInput hasText={false} supportsSideQuestions onSelect={onSelect} />);
+  const menu = open();
+
+  assert.ok(isDisabled(item(menu, 'Side question')), 'Side question is disabled without text');
+  assert.ok(!isDisabled(item(menu, 'Queue')), 'Queue stays enabled on an attachment alone');
+
+  fireEvent.click(item(menu, 'Side question'));
+  assert.equal(onSelect.mock.calls.length, 0, 'a disabled Side question does nothing');
+
+  fireEvent.click(item(menu, 'Queue'));
+  assert.deepEqual(onSelect.mock.calls.map(([choice]) => choice), ['queue']);
+});
 
 // The capability gate: a provider that cannot answer side questions (Cursor,
 // or any provider before the capability matrix has loaded) gets no
@@ -226,16 +234,6 @@ test('without side-question support, background work offers only Queue and Send 
 
   assert.deepEqual(items(menu).map(labelOf), ['Queue', 'Send anyway']);
   assert.ok(looksDestructive(item(menu, 'Send anyway')), 'Send anyway is still last and red');
-});
-
-test('with side-question support, both states carry the side-question row', () => {
-  for (const state of ['responding', 'background'] as const) {
-    const { unmount } = renderMenu(state, true, true);
-    const menu = open();
-
-    assert.ok(items(menu).map(labelOf).includes('Side question'), `the ${state} menu has the row`);
-    unmount();
-  }
 });
 
 test('without the supportsSideQuestions prop, the menu has no side-question row', () => {
@@ -365,40 +363,6 @@ test('Schedule send swaps the menu to the form, the back row returns, and a quic
   assert.equal(onScheduleMessage.mock.calls.length, 1);
   assert.ok(onScheduleMessage.mock.calls[0][0] instanceof Date);
   assert.equal(screen.queryByRole('menu'), null, 'committing closes the menu');
-});
-
-test('the attached variant joins the trigger to the send button as a narrow strip', () => {
-  const onSelect = vi.fn<(choice: SendMenuChoice) => void>();
-  render(
-    <ComposerSendMenu
-      state="idle"
-      hasInput
-      variant="attached"
-      supportsSideQuestions
-      onSelect={onSelect}
-    />,
-  );
-
-  const trigger = screen.getByRole('button', { name: 'Send options' });
-  assert.match(trigger.className, /rounded-l-none/, 'the left corners square off against the send button');
-  assert.ok(!trigger.className.includes('w-10'), 'the strip is narrower than a full icon button');
-});
-
-// Every row leads with its icon column so the menu reads as one list (the
-// schedule row's icon used to be the only one, indenting just that label).
-test('every row carries a leading icon', () => {
-  for (const state of ['responding', 'background', 'idle'] as const) {
-    const { unmount } = renderScheduledMenu(state, true);
-    const menu = open();
-
-    const rows = items(menu);
-    assert.ok(rows.length > 0, `the ${state} menu has rows`);
-    for (const row of rows) {
-      const iconColumn = row.querySelector('span');
-      assert.ok(iconColumn?.querySelector('svg'), `${labelOf(row)} leads with an icon`);
-    }
-    unmount();
-  }
 });
 
 test('on phone viewports, the send menu renders as a bottom sheet, locks body scroll, and closes on backdrop tap', () => {

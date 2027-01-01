@@ -21,45 +21,6 @@ const frChat = JSON.parse(readFileSync('src/modules/i18n/locales/fr/chat.json', 
 
 const MODES = ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'] as const;
 
-test('the composer names the mode the next message runs in', () => {
-  const { getByRole } = render(
-    <ComposerPermissionMenu
-      permissionMode="plan"
-      permissionModes={[...MODES]}
-      onSelectPermissionMode={() => {}}
-      providerLabel="Claude"
-    />,
-  );
-
-  assert.match(getByRole('button').textContent ?? '', /Plan Mode/);
-});
-
-test('a screen reader hears the mode the button shows', () => {
-  const { getByRole } = render(
-    <ComposerPermissionMenu
-      permissionMode="plan"
-      permissionModes={[...MODES]}
-      onSelectPermissionMode={() => {}}
-      providerLabel="Claude"
-    />,
-  );
-
-  assert.ok(getByRole('button', { name: /^Plan Mode/ }));
-});
-
-test('the default mode is named too', () => {
-  const { getByRole } = render(
-    <ComposerPermissionMenu
-      permissionMode="default"
-      permissionModes={[...MODES]}
-      onSelectPermissionMode={() => {}}
-      providerLabel="Claude"
-    />,
-  );
-
-  assert.match(getByRole('button').textContent ?? '', /Default Mode/);
-});
-
 const renderMenu = (permissionMode: PermissionMode, permissionModes: PermissionMode[] = [...MODES]) =>
   render(
     <ComposerPermissionMenu
@@ -83,7 +44,7 @@ test('every mode leads the accessible name, a mode with no translation by its id
   ];
 
   for (const [mode, name] of expected) {
-    const { getByRole, unmount } = renderMenu(mode, [...MODES, unknownMode]);
+    const { getByRole, unmount } = renderMenu(mode, mode === unknownMode ? [...MODES, unknownMode] : [...MODES]);
     const trigger = getByRole('button', { name: new RegExp(`^${name}: `) });
     assert.equal(trigger.textContent, name);
     unmount();

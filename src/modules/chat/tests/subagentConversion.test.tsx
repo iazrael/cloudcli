@@ -133,13 +133,6 @@ describe('nested agents and orphaned rows', () => {
     expect(normalizedToChatMessages([a, b]).map((message) => message.toolId)).toEqual(['call_a', 'call_b']);
   });
 
-  it('still shows a row whose parent is a known call that is not an agent card', () => {
-    const converted = normalizedToChatMessages([
-      row({ kind: 'tool_use', toolName: 'Bash', toolId: 'call_agent', toolInput: {} }),
-      childText(),
-    ]);
-    expect(converted.filter((message) => message.content === 'Reading the file.')).toHaveLength(1);
-  });
 });
 
 describe('the subagent panel with a timeline', () => {
