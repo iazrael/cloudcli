@@ -440,13 +440,24 @@ export function useGitPanelController({
 
   const changeWorkingTreeFile = useCallback(async (operation: 'discard' | 'deleteUntracked', filePath: string) => {
     if (!selectedProject) return;
+    const { projectId } = selectedProject;
+    const fallbackError = operation === 'discard' ? 'Discard failed' : 'Delete failed';
+    // Ignore late refusals after the user has switched to another project.
+    const showError = (message: string) => {
+      if (selectedProjectIdRef.current === projectId) {
+        setOperationError(message);
+      }
+    };
     try {
-      const response = await api.git[operation](selectedProject.projectId, filePath);
+      const response = await api.git[operation](projectId, filePath);
       const data = await readJson<GitOperationResponse>(response);
-      if (data.success) void fetchGitStatus();
-      else console.error(operation === 'discard' ? 'Discard failed:' : 'Delete failed:', data.error);
+      if (!data.success) {
+        showError(data.error ?? fallbackError);
+      }
+      // Refresh even after a refusal because the file status may have changed since listing.
+      void fetchGitStatus();
     } catch (error) {
-      console.error(operation === 'discard' ? 'Error discarding changes:' : 'Error deleting untracked file:', error);
+      showError(error instanceof Error ? error.message : fallbackError);
     }
   }, [fetchGitStatus, selectedProject]);
   const discardChanges = useCallback((path: string) => changeWorkingTreeFile('discard', path), [changeWorkingTreeFile]);

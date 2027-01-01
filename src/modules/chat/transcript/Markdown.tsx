@@ -14,7 +14,7 @@ import { usePathExistsCandidates } from '@/modules/chat/hooks/usePathExists';
 import { SyntaxHighlighter, isRegisteredLanguage } from '@/modules/chat/composer/codeHighlightLanguages';
 import { MermaidDiagram } from '@/modules/code-editor';
 import { normalizeInlineCodeFences } from '@/modules/chat/utils/chatFormatting';
-import { normalizeLatexDelimiters } from '@/modules/chat/utils/latexDelimiters';
+import { normalizeLatexDelimiters } from '@/shared/latexDelimiters';
 import { remarkImageReferences } from '@/modules/chat/utils/remarkImageReferences';
 import { remarkFileReferences } from '@/modules/chat/utils/remarkFileReferences';
 import { isLocalAbsolutePath, joinWorktreePath, lineFromRef, looksLikeFilePath, referenceProbeCandidates, stripLineSuffix } from '@/modules/chat/utils/fileReference';

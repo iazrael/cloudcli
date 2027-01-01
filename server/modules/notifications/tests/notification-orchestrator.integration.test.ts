@@ -2,14 +2,16 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 
+import webPush from 'web-push';
 import type { WebSocket } from 'ws';
 
 import {
   closeConnection,
   initializeDatabase,
   notificationPreferencesDb,
+  pushSubscriptionsDb,
   sessionTurnFailuresDb,
   sessionsDb,
   userDb,
@@ -21,8 +23,10 @@ import {
 } from '../services/desktop-notification-clients.service.js';
 import {
   buildNotificationPayload,
+  createNotificationEvent,
   notifyRunFailed,
   notifyRunStopped,
+  notifyUserIfEnabled,
 } from '../services/notification-orchestrator.service.js';
 
 async function withIsolatedDatabase(runTest: () => void | Promise<void>): Promise<void> {
@@ -326,4 +330,102 @@ test('aborted run.stopped suppresses desktop notifications while completed run.s
       unregisterDesktopNotificationClient(fakeSocket);
     }
   });
+});
+
+const APPLE_DEVICE_TOKEN = 'QAbCdEfGhIjKlMnOpQrStUvWxYz0123456789fakeDeviceToken';
+const APPLE_ENDPOINT = `https://web.push.apple.com/${APPLE_DEVICE_TOKEN}`;
+
+type PushDeliveryOutcome = { warnings: string[]; storedEndpoints: string[] };
+type FakePushSend = (endpoint: string, options: unknown) => Promise<unknown>;
+
+async function deliverWebPush(endpoints: string[], send: FakePushSend): Promise<PushDeliveryOutcome> {
+  let outcome: PushDeliveryOutcome = { warnings: [], storedEndpoints: [] };
+
+  await withIsolatedDatabase(async () => {
+    const userId = Number(userDb.createUser('push-user', 'hash').id);
+    for (const endpoint of endpoints) {
+      pushSubscriptionsDb.saveSubscription(userId, endpoint, 'p256dh-key', 'auth-key');
+    }
+    const preferences = notificationPreferencesDb.getPreferences(userId);
+    notificationPreferencesDb.updatePreferences(userId, {
+      ...preferences,
+      channels: { ...preferences.channels, webPush: true, desktop: false },
+    });
+
+    const sendNotification = mock.method(
+      webPush,
+      'sendNotification',
+      (subscription: { endpoint: string }, _payload: string, options: unknown) => send(subscription.endpoint, options),
+    );
+    const warnings: string[] = [];
+    const warn = mock.method(console, 'warn', (...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '));
+    });
+
+    try {
+      notifyUserIfEnabled({
+        userId,
+        event: {
+          ...createNotificationEvent({ provider: 'system', code: 'push.enabled' }),
+          dedupeKey: `web-push-failure:${Math.random()}`,
+        },
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+
+      assert.equal(sendNotification.mock.callCount(), endpoints.length);
+      outcome = {
+        warnings,
+        storedEndpoints: pushSubscriptionsDb.getSubscriptions(userId).map((row) => row.endpoint),
+      };
+    } finally {
+      sendNotification.mock.restore();
+      warn.mock.restore();
+    }
+  });
+
+  return outcome;
+}
+
+function pushServiceResponse(statusCode: number, body: string) {
+  return Object.assign(new Error('Received unexpected response code'), {
+    statusCode,
+    body,
+    endpoint: APPLE_ENDPOINT,
+  });
+}
+
+test('web push failure logs status and sanitized body without device tokens and keeps valid subscriptions', async () => {
+  const { warnings, storedEndpoints } = await deliverWebPush([APPLE_ENDPOINT], () =>
+    Promise.reject(pushServiceResponse(403, `{"reason":"BadJwtToken","echo":"${APPLE_ENDPOINT}"}\u009b\u202e\n`)),
+  );
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /\[WebPush\].*web\.push\.apple\.com.*403.*BadJwtToken/);
+  assert.ok(!warnings[0].includes(APPLE_DEVICE_TOKEN));
+  assert.doesNotMatch(warnings[0], /\p{Cc}|\p{Cf}/u);
+  assert.deepEqual(storedEndpoints, [APPLE_ENDPOINT]);
+});
+
+test('web push removes expired (404/410) subscriptions quietly and passes timeout option', async () => {
+  const unresponsiveEndpoint = 'https://push.example.net/never-answers';
+  const { warnings, storedEndpoints } = await deliverWebPush([APPLE_ENDPOINT, unresponsiveEndpoint], (endpoint, options) => {
+    if (endpoint === APPLE_ENDPOINT) return Promise.reject(pushServiceResponse(410, ''));
+    const timeout = (options as { timeout?: unknown } | undefined)?.timeout;
+    return typeof timeout === 'number' && timeout > 0
+      ? Promise.reject(new Error('Socket timeout'))
+      : new Promise(() => {});
+  });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /push\.example\.net.*Socket timeout/);
+  assert.deepEqual(storedEndpoints, [unresponsiveEndpoint]);
+});
+
+test('web push caps long failure bodies at 200 code points without splitting surrogate pairs', async () => {
+  const { warnings } = await deliverWebPush([APPLE_ENDPOINT], () =>
+    Promise.reject(pushServiceResponse(500, '\u{1F600}'.repeat(300))),
+  );
+  assert.equal(warnings.length, 1);
+  const detail = warnings[0].slice(warnings[0].indexOf('HTTP 500'));
+  assert.equal(detail, `HTTP 500 ${'\u{1F600}'.repeat(191)}`);
+  assert.doesNotMatch(detail, /\p{Cs}/u);
 });

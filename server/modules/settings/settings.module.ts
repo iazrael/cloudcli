@@ -45,6 +45,7 @@ const settingsService = createSettingsService({
     save: (userId, endpoint, p256dh, auth) =>
       pushSubscriptionsDb.saveSubscription(userId, endpoint, p256dh, auth),
     remove: (endpoint) => pushSubscriptionsDb.removeSubscription(endpoint),
+    count: (userId) => pushSubscriptionsDb.getSubscriptions(userId).length,
   },
   getVapidPublicKey: getPublicKey,
 });

@@ -4,7 +4,7 @@ import http from 'node:http';
 import { access, lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline';
+import { StringDecoder } from 'node:string_decoder';
 import { Transform } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
@@ -347,9 +347,8 @@ export function parseProviderJson(text: string): AnyRecord {
  */
 export async function* readJsonlRecords(filename: string): AsyncGenerator<AnyRecord> {
   const input = fs.createReadStream(filename);
-  const lines = readline.createInterface({ input, crlfDelay: Infinity });
   try {
-    for await (const line of lines) {
+    for await (const line of readNewlineDelimitedLines(input)) {
       if (!line.trim()) continue;
       let entry: unknown;
       try { entry = JSON.parse(line); } catch (error) {
@@ -359,7 +358,6 @@ export async function* readJsonlRecords(filename: string): AsyncGenerator<AnyRec
       if (entry && typeof entry === 'object' && !Array.isArray(entry)) yield entry as AnyRecord;
     }
   } finally {
-    lines.close();
     input.destroy();
   }
 }
@@ -2954,16 +2952,50 @@ export async function readFileTimestamps(
 
 // ---------------------------
 //----------------- SESSION SYNCHRONIZER JSONL PARSING HELPERS ------------
+/**
+ * Yields lines of a newline-delimited stream (such as a JSONL transcript).
+ * Splits strictly on `\n` or `\r\n` because `node:readline` also splits on
+ * U+2028/U+2029, which are valid raw characters inside JSON strings and caused
+ * pasted-text rows to be dropped. Read errors propagate; closing exits the stream.
+ *
+ * Consumers: `readJsonlRecords`, `readJsonlRows`, Claude/Codex history readers,
+ * and conversation search.
+ */
+export async function* readNewlineDelimitedLines(input: AsyncIterable<Buffer | string>): AsyncGenerator<string> {
+  const decoder = new StringDecoder('utf8');
+  let fragments: string[] = [];
+
+  const takeLine = (lastPiece: string): string => {
+    const line = fragments.length === 0 ? lastPiece : fragments.join('') + lastPiece;
+    fragments = [];
+    return line.endsWith('\r') ? line.slice(0, -1) : line;
+  };
+
+  for await (const chunk of input) {
+    const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
+
+    let lineStart = 0;
+    let lineEnd = text.indexOf('\n');
+    while (lineEnd !== -1) {
+      yield takeLine(text.slice(lineStart, lineEnd));
+      lineStart = lineEnd + 1;
+      lineEnd = text.indexOf('\n', lineStart);
+    }
+    if (lineStart < text.length) {
+      fragments.push(lineStart === 0 ? text : text.slice(lineStart));
+    }
+  }
+
+  const tail = decoder.end();
+  if (fragments.length > 0 || tail.length > 0) {
+    yield takeLine(tail);
+  }
+}
+
 async function* readJsonlRows(filePath: string): AsyncGenerator<unknown> {
   const fileStream = fs.createReadStream(filePath);
-  const lineReader = readline.createInterface({ input: fileStream, crlfDelay: Infinity });
-  let streamError: Error | undefined;
-  fileStream.on('error', (error) => {
-    streamError = error;
-    lineReader.close();
-  });
   try {
-    for await (const line of lineReader) {
+    for await (const line of readNewlineDelimitedLines(fileStream)) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       let parsed: unknown;
@@ -2971,10 +3003,9 @@ async function* readJsonlRows(filePath: string): AsyncGenerator<unknown> {
       catch (error) { if (error instanceof SyntaxError) continue; throw error; }
       yield parsed;
     }
-  } catch (error) {
-    if (error !== streamError) throw error;
+  } catch {
+    // Unreadable or vanished files yield no rows so later session scans continue.
   } finally {
-    lineReader.close();
     fileStream.destroy();
   }
 }

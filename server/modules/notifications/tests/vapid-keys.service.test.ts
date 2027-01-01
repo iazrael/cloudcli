@@ -1,38 +1,118 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after, before, mock } from 'node:test';
 
-import { closeConnection, getConnection, initializeDatabase } from '@/modules/database/index.js';
+import webPush from 'web-push';
 
-import { getPublicKey } from '../vapid-keys.service.js';
+import { closeConnection, getConnection, initializeDatabase, vapidKeysDb } from '@/modules/database/index.js';
 
-const require = createRequire(import.meta.url);
-const webPush = require('web-push') as {
-  generateVAPIDKeys(): { publicKey: string; privateKey: string };
-};
+const DEFAULT_VAPID_SUBJECT = 'https://github.com/iazrael/cloudcli';
 
-test('VAPID key lookup reads the saved public key when the feature is used', async () => {
-  const previousDatabasePath = process.env.DATABASE_PATH;
-  const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'vapid-keys-service-'));
-  const databasePath = path.join(temporaryDirectory, 'auth.db');
-  await writeFile(databasePath, '');
-  process.env.DATABASE_PATH = databasePath;
+const previousDatabasePath = process.env.DATABASE_PATH;
+const previousVapidSubject = process.env.VAPID_SUBJECT;
+let temporaryDirectory = '';
+let configureWebPush: () => void;
+
+type ConfiguredWebPush = { subject: string; keys: { publicKey: string; privateKey: string }; warnings: string[] };
+
+function setEnv(key: string, value: string | undefined): void {
+  if (value === undefined) {
+    delete process.env[key];
+  } else {
+    process.env[key] = value;
+  }
+}
+
+before(async () => {
+  temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'vapid-keys-'));
   closeConnection();
+  process.env.DATABASE_PATH = path.join(temporaryDirectory, 'auth.db');
+  await initializeDatabase();
+  ({ configureWebPush } = await import('../vapid-keys.service.js'));
+});
+
+after(async () => {
+  closeConnection();
+  setEnv('DATABASE_PATH', previousDatabasePath);
+  setEnv('VAPID_SUBJECT', previousVapidSubject);
+  await rm(temporaryDirectory, { recursive: true, force: true });
+});
+
+function configureWithSubject(
+  vapidSubject: string | undefined,
+  configure: () => void = configureWebPush,
+): ConfiguredWebPush {
+  setEnv('VAPID_SUBJECT', vapidSubject);
+  const setVapidDetails = mock.method(webPush, 'setVapidDetails');
+  const warnings: string[] = [];
+  const warn = mock.method(console, 'warn', (...args: unknown[]) => {
+    warnings.push(args.map(String).join(' '));
+  });
+  const log = mock.method(console, 'log', () => {});
 
   try {
-    await initializeDatabase();
-    const expectedKeys = webPush.generateVAPIDKeys();
-    getConnection().prepare('INSERT INTO vapid_keys (public_key, private_key) VALUES (?, ?)')
-      .run(expectedKeys.publicKey, expectedKeys.privateKey);
-
-    assert.equal(getPublicKey(), expectedKeys.publicKey);
+    configure();
+    assert.equal(setVapidDetails.mock.callCount(), 1);
+    const [subject, publicKey, privateKey] = setVapidDetails.mock.calls[0].arguments as string[];
+    return { subject, keys: { publicKey, privateKey }, warnings };
   } finally {
-    closeConnection();
-    if (previousDatabasePath === undefined) delete process.env.DATABASE_PATH;
-    else process.env.DATABASE_PATH = previousDatabasePath;
-    await rm(temporaryDirectory, { recursive: true, force: true });
+    setVapidDetails.mock.restore();
+    warn.mock.restore();
+    log.mock.restore();
   }
+}
+
+test('configureWebPush uses a public https subject that Apple accepts by default', () => {
+  const { subject, warnings } = configureWithSubject(undefined);
+
+  assert.equal(subject, DEFAULT_VAPID_SUBJECT);
+  assert.doesNotMatch(subject, /\.(local|lan)\b|localhost/);
+  assert.deepEqual(warnings, []);
+});
+
+test('configureWebPush uses VAPID_SUBJECT when it is a mailto: address or https: URL', () => {
+  assert.equal(configureWithSubject('mailto:ops@example.com').subject, 'mailto:ops@example.com');
+  assert.equal(configureWithSubject('  https://example.com/contact  ').subject, 'https://example.com/contact');
+});
+
+test('configureWebPush falls back to the default subject for a blank VAPID_SUBJECT', () => {
+  const { subject, warnings } = configureWithSubject('   ');
+
+  assert.equal(subject, DEFAULT_VAPID_SUBJECT);
+  assert.deepEqual(warnings, []);
+});
+
+test('configureWebPush ignores an invalid VAPID_SUBJECT with a warning instead of throwing', () => {
+  for (const invalidSubject of ['ops@example.com', 'http://example.com', 'not a url']) {
+    const { subject, warnings } = configureWithSubject(invalidSubject);
+
+    assert.equal(subject, DEFAULT_VAPID_SUBJECT, invalidSubject);
+    assert.equal(warnings.length, 1, invalidSubject);
+    assert.match(warnings[0], /VAPID_SUBJECT/);
+    assert.ok(warnings[0].includes(invalidSubject), invalidSubject);
+  }
+});
+
+test('configureWebPush echoes only the first 200 chars of an invalid VAPID_SUBJECT', () => {
+  const hugeSubject = 'x'.repeat(5000);
+  const { subject, warnings } = configureWithSubject(hugeSubject);
+
+  assert.equal(subject, DEFAULT_VAPID_SUBJECT);
+  assert.equal(warnings.length, 1);
+  assert.ok(warnings[0].includes(`"${'x'.repeat(200)}" (first 200 of 5000 chars)`));
+  assert.ok(!warnings[0].includes('x'.repeat(201)));
+});
+
+test('configureWebPush stores one VAPID key pair and reuses it after a restart', async () => {
+  const beforeRestart = configureWithSubject(undefined);
+  assert.deepEqual(vapidKeysDb.getVapidKeys(), beforeRestart.keys);
+
+  const restartedService = await import(`../vapid-keys.service.js?restart=${Date.now()}`);
+  const afterRestart = configureWithSubject(undefined, restartedService.configureWebPush);
+
+  assert.deepEqual(afterRestart.keys, beforeRestart.keys);
+  const { count } = getConnection().prepare('SELECT COUNT(*) AS count FROM vapid_keys').get() as { count: number };
+  assert.equal(count, 1);
 });

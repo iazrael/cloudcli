@@ -676,11 +676,17 @@ const MessageComponent = memo(({ message, prevMessage, turnAnchorMessage, isTurn
                   // Normal rendering for non-JSON content
                   return message.type === 'assistant' ? (
                     message.isStreaming ? (
-                      <StreamingMarkdown className="prose prose-sm prose-gray max-w-none font-chat dark:prose-invert">
+                      <StreamingMarkdown
+                        breaks={Boolean(message.isLocalCommandStdout)}
+                        className="prose prose-sm prose-gray max-w-none font-chat dark:prose-invert"
+                      >
                         {content}
                       </StreamingMarkdown>
                     ) : (
-                      <Markdown className="prose prose-sm prose-gray max-w-none font-chat dark:prose-invert">
+                      <Markdown
+                        breaks={Boolean(message.isLocalCommandStdout)}
+                        className="prose prose-sm prose-gray max-w-none font-chat dark:prose-invert"
+                      >
                         {content}
                       </Markdown>
                     )

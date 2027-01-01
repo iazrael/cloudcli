@@ -6,6 +6,8 @@ import { splitStreamingMarkdown } from '@/modules/chat/utils/streamingMarkdown';
 type StreamingMarkdownProps = {
   children: string;
   className?: string;
+  /** Keep single newlines, for terminal output such as Claude Code's /usage. */
+  breaks?: boolean;
 };
 
 /**
@@ -16,12 +18,12 @@ type StreamingMarkdownProps = {
  * render as direct children of one prose container, so block spacing matches a
  * single-document render.
  */
-export function StreamingMarkdown({ children, className }: StreamingMarkdownProps) {
+export function StreamingMarkdown({ children, className, breaks }: StreamingMarkdownProps) {
   const { settled, pending } = useMemo(() => splitStreamingMarkdown(children), [children]);
   return (
     <div className={className}>
-      {settled ? <MarkdownBody>{settled}</MarkdownBody> : null}
-      {pending ? <MarkdownBody>{pending}</MarkdownBody> : null}
+      {settled ? <MarkdownBody breaks={breaks}>{settled}</MarkdownBody> : null}
+      {pending ? <MarkdownBody breaks={breaks}>{pending}</MarkdownBody> : null}
     </div>
   );
 }

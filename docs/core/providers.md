@@ -143,7 +143,7 @@ Claude JSONL 同时保存真实对话和模型请求诊断快照。例如，`api
 
 `server/shared/utils.ts` 的 `isClaudeConversationRecord` 只认顶层 `type` 与 `message.role` 相符的 `user`、`assistant` 记录。主历史、普通消息归一化、工具结果配对、后台通知、子代理活动和搜索共用这个判定。诊断快照不能生成消息身份、消耗压缩摘要标记，也不能改写工具结果或子代理状态。判定不要求 UUID，合法实时事件仍由各自明确的类型分支处理。
 
-`ClaudeSessionsProvider` 的历史读取器另行保留 `last-prompt`、`progress`、`system`、`attachment` 和 `queue-operation`，分别供恢复分支、压缩边界和后台通知使用。整个转录不能只筛成普通对话。用户真实发送两次相同正文时，两条记录都保留；输入边界不按正文去重。
+`ClaudeSessionsProvider` 的历史读取器另行保留 `last-prompt`、`progress`、`system`、`attachment` 和 `queue-operation`，分别供恢复分支、压缩边界和后台通知使用。`system/local_command`（如 `/usage`）同样归一化为 `isLocalCommandStdout` 助手文本行并与直播合成行共用 `${baseId}_0` 身份。JSONL 读取（`readJsonlRecords`、`buildLookupMap`、`extractFirstValidJsonlData`、Codex 历史/子代理与会话搜索）统一经 `readNewlineDelimitedLines` 仅按 `\n`/`\r\n` 切行，保留 U+2028/U+2029。整个转录不能只筛成普通对话。用户真实发送两次相同正文时，两条记录都保留；输入边界不按正文去重。
 
 ### 历史增量读取
 

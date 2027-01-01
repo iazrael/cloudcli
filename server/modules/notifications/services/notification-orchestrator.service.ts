@@ -426,6 +426,35 @@ export function buildNotificationPayload(event: NotificationEventInput): Notific
 
 //----------------- DELIVERY ------------
 
+// A push endpoint URL embeds the device's push token, so logs name only its host.
+function describePushService(endpoint: string): string {
+  try {
+    return new URL(endpoint).host;
+  } catch {
+    return 'unknown push service';
+  }
+}
+
+const MAX_LOGGED_PUSH_RESPONSE_LENGTH = 200;
+
+// Push services explain rejections in the response body (e.g. Apple's BadJwtToken).
+// Strip endpoint echoes, control chars, and format chars so logs stay single-line and token-free.
+function describePushFailure(reason: unknown, endpoint: string): string {
+  const statusCode = (reason as { statusCode?: unknown } | undefined)?.statusCode;
+  const body = (reason as { body?: unknown } | undefined)?.body;
+  const detail = statusCode
+    ? `HTTP ${String(statusCode)} ${typeof body === 'string' ? body : ''}`
+    : normalizeErrorMessage(reason);
+  const redactedDetail = endpoint ? detail.split(endpoint).join('<endpoint>') : detail;
+  const flattenedDetail = redactedDetail.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
+  return Array.from(flattenedDetail.slice(0, 2 * MAX_LOGGED_PUSH_RESPONSE_LENGTH))
+    .slice(0, MAX_LOGGED_PUSH_RESPONSE_LENGTH)
+    .join('');
+}
+
+// web-push sets no timeout of its own, so an unresponsive endpoint would stall the batch.
+const WEB_PUSH_REQUEST_TIMEOUT_MS = 30000;
+
 function sendWebPushPayload(userId: string | number, payload: NotificationPayload): Promise<{ attempted: number; sent: number } | void> {
   const subscriptions = pushSubscriptionsDb.getSubscriptions(userId);
   if (!subscriptions.length) return Promise.resolve();
@@ -441,25 +470,23 @@ function sendWebPushPayload(userId: string | number, payload: NotificationPayloa
             auth: sub.keys_auth
           }
         },
-        serializedPayload
+        serializedPayload,
+        { timeout: WEB_PUSH_REQUEST_TIMEOUT_MS }
       )
     )
   ).then((results) => {
     results.forEach((result, index) => {
       if (result.status === 'rejected') {
+        const { endpoint } = subscriptions[index];
         const statusCode = (result.reason as { statusCode?: unknown } | undefined)?.statusCode;
+        // 404/410: the push service no longer knows this subscription, so forget it quietly.
         if (statusCode === 410 || statusCode === 404) {
-          pushSubscriptionsDb.removeSubscription(subscriptions[index].endpoint);
-        } else {
-          // Non-expiry rejections (403 BadJwtToken, network errors) used to be
-          // swallowed here, which left a dead push channel with no trace.
-          console.error(
-            `Web push send failed for ${subscriptions[index].endpoint.slice(0, 60)}:`,
-            `HTTP ${statusCode ?? 'network'}`,
-            String((result.reason as { body?: unknown; message?: unknown } | undefined)?.body
-              ?? (result.reason as { message?: unknown } | undefined)?.message ?? result.reason)
-          );
+          pushSubscriptionsDb.removeSubscription(endpoint);
+          return;
         }
+        console.warn(
+          `[WebPush] Delivery to ${describePushService(endpoint)} failed for user ${userId}: ${describePushFailure(result.reason, endpoint)}`
+        );
       }
     });
     return { attempted: results.length, sent: results.filter(r => r.status === 'fulfilled').length };

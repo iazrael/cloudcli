@@ -13,6 +13,7 @@ import { markdownUrlTransform } from '@/shared/utils';
 import MarkdownCodeBlock from '@/modules/code-editor/markdown/MarkdownCodeBlock';
 import MarkdownPreviewImage from '@/modules/code-editor/markdown/MarkdownPreviewImage';
 import MarkdownPreviewLink from '@/modules/code-editor/markdown/MarkdownPreviewLink';
+import { normalizeLatexDelimiters } from '@/shared/latexDelimiters';
 
 type MarkdownPreviewProps = {
   content: string;
@@ -150,6 +151,9 @@ const markdownPreviewComponents: Components = {
 /** Used by CodeEditorSurface inside code-editor to render markdown source as formatted preview output. */
 export default function MarkdownPreview({ content, imageContext = null }: MarkdownPreviewProps) {
   const article = useMemo(() => readArticle(content), [content]);
+  const markdownBody = article?.body ?? content;
+  // remark-math only knows `$$`; rewrite TeX delimiters `\(…\)` and `\[…\]` to match chat rendering.
+  const normalizedBody = useMemo(() => normalizeLatexDelimiters(markdownBody), [markdownBody]);
   const remarkPlugins = useMemo(() => [remarkGfm, [remarkMath, { singleDollarTextMath: false }]] as any, []);
   const hasDetails = /<details(?:\s+open)?\s*>/i.test(content);
   const rehypePlugins = useMemo(() => hasDetails ? [rehypeDetails, rehypeKatex] : [rehypeKatex], [hasDetails]);
@@ -175,7 +179,7 @@ export default function MarkdownPreview({ content, imageContext = null }: Markdo
         components={components}
         urlTransform={markdownUrlTransform}
       >
-        {article?.body ?? content}
+        {normalizedBody}
       </ReactMarkdown>
     </>
   );

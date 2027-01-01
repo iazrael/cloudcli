@@ -1327,6 +1327,26 @@ export class ClaudeSessionsProvider implements IProviderSessions {
       }
     }
 
+    if (raw.type === 'system' && raw.subtype === 'local_command' && typeof raw.content === 'string') {
+      // Newer Claude Code versions record local command output (/usage, /context)
+      // as a system row; match the live synthetic assistant row id (`${baseId}_0`).
+      const stdout = readClaudeCommandStdout(raw.content);
+      const stdoutText = stdout === null ? '' : stripAnsiSequences(stdout).trim();
+      if (!stdoutText) {
+        return [];
+      }
+      return [createNormalizedMessage({
+        id: `${baseId}_0`,
+        sessionId,
+        timestamp: ts,
+        provider: PROVIDER,
+        kind: 'text',
+        role: 'assistant',
+        content: stdoutText,
+        isLocalCommandStdout: true,
+      })];
+    }
+
     // The live stream reports on background work — a launched workflow, agent
     // or shell command — through four `system` subtypes that the transcript
     // never records. They normalize to one `task_status` kind so the client
@@ -1643,6 +1663,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
       // no footer to show it in, and a locally-fabricated row (`<synthetic>`,
       // e.g. the usage-limit notice) gets no label rather than a guessed one.
       const answeredByModel = readAssistantModel(raw.message.model);
+      const localCommandFlag = typeof raw.local_command_source === 'string' ? { isLocalCommandStdout: true } : {};
 
       if (Array.isArray(raw.message.content)) {
         let partIndex = 0;
@@ -1662,6 +1683,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
               content: cited.text,
               memoryCitations: cited.memoryCitations,
               model: answeredByModel,
+              ...localCommandFlag,
             }));
           } else if (part.type === 'tool_use') {
             messages.push(createNormalizedMessage({
