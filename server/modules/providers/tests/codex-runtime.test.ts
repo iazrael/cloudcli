@@ -2230,6 +2230,44 @@ test('/compact with instructions is refused, because Codex compacts without them
   assert.ok(messages.some((message) => message.kind === 'complete' && message.exitCode === 1));
 });
 
+test('live compaction attaches pre/post tokens from thread/tokenUsage/updated', async (t) => {
+  installFakeAppServer(t, (fake) => {
+    const notify = (method: string, params: unknown) => fake.handlers.onNotification?.(method, params as any);
+    notify('turn/started', { threadId: THREAD_ID, turn: { id: 'turn-auto-compact', status: 'inProgress' } });
+    notify('thread/tokenUsage/updated', {
+      threadId: THREAD_ID,
+      tokenUsage: { last: { totalTokens: 221845 }, modelContextWindow: 258400 },
+    });
+    notify('item/started', { threadId: THREAD_ID, turnId: 'turn-auto-compact', item: { type: 'contextCompaction', id: 'cmp-live-1' } });
+    notify('thread/tokenUsage/updated', {
+      threadId: THREAD_ID,
+      tokenUsage: { last: { totalTokens: 58782 }, modelContextWindow: 258400 },
+    });
+    notify('item/completed', { threadId: THREAD_ID, turnId: 'turn-auto-compact', item: { type: 'contextCompaction', id: 'cmp-live-1' } });
+    notify('turn/completed', { threadId: THREAD_ID, turn: { id: 'turn-auto-compact', status: 'completed', error: null } });
+  });
+
+  const sessionId = 'compact-metrics-live-session';
+  const messages: any[] = [];
+  await codexRuntime.run('hello', { sessionId, cwd: process.cwd() }, { isWebSocketWriter: true, send: (message) => messages.push(message) }, runtimeContext(true));
+
+  const compactionRows = messages.filter((message) => message.type === 'compaction');
+  assert.equal(compactionRows.length, 2);
+  assert.equal(compactionRows[0]?.phase, 'running');
+  assert.equal(compactionRows[1]?.uuid, 'cmp-live-1');
+  assert.equal(compactionRows[1]?.preTokens, 221845);
+  assert.equal(compactionRows[1]?.postTokens, 58782);
+
+  // Follow-up `/compact` turn inherits the post-compaction usage as its preTokens.
+  const compactMessages: any[] = [];
+  await codexRuntime.run('/compact', { sessionId, cwd: process.cwd() }, { isWebSocketWriter: true, send: (message) => compactMessages.push(message) }, runtimeContext(true));
+  const followUpRows = compactMessages.filter((message) => message.type === 'compaction');
+  assert.equal(followUpRows.length, 2);
+  assert.equal(followUpRows[1]?.uuid, 'compaction-1');
+  assert.equal(followUpRows[1]?.preTokens, 58782);
+  assert.equal(followUpRows[1]?.postTokens, undefined);
+});
+
 test('spawn acknowledgement tracks the child until its own turn ends', async (t) => {
   const snapshots: any[] = [];
   installFakeAppServer(t, (fake) => {

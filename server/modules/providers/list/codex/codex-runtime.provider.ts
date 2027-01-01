@@ -423,6 +423,73 @@ function readCodexTokenBudget(params: AnyRecord) {
   });
 }
 
+const MAX_CODEX_COMPACTION_TRACKED_SESSIONS = 512;
+const codexLastUsedTokens = new Map<string, number>();
+const codexRunningCompactions = new Map<string, {
+  id: string;
+  startedAtMs: number;
+  preTokens?: number;
+  postTokens?: number;
+}>();
+
+function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function recordCodexTokenUsage(sessionKey: string | null | undefined, usedTokens: number): void {
+  if (!sessionKey || !Number.isFinite(usedTokens) || usedTokens <= 0) {
+    return;
+  }
+  setBoundedMapEntry(codexLastUsedTokens, sessionKey, usedTokens, MAX_CODEX_COMPACTION_TRACKED_SESSIONS);
+  const running = codexRunningCompactions.get(sessionKey);
+  if (running) {
+    running.postTokens = usedTokens;
+  }
+}
+
+function beginCodexCompaction(sessionKey: string | null | undefined, itemId: string): void {
+  if (!sessionKey) {
+    return;
+  }
+  const preTokens = codexLastUsedTokens.get(sessionKey);
+  setBoundedMapEntry(
+    codexRunningCompactions,
+    sessionKey,
+    {
+      id: itemId,
+      startedAtMs: Date.now(),
+      ...(preTokens ? { preTokens } : {}),
+    },
+    MAX_CODEX_COMPACTION_TRACKED_SESSIONS,
+  );
+}
+
+function finishCodexCompaction(
+  sessionKey: string | null | undefined,
+  itemId: string,
+): { preTokens?: number; postTokens?: number; durationMs?: number } {
+  if (!sessionKey) {
+    return {};
+  }
+  const running = codexRunningCompactions.get(sessionKey);
+  if (!running || running.id !== itemId) {
+    return {};
+  }
+  codexRunningCompactions.delete(sessionKey);
+  const durationMs = Date.now() - running.startedAtMs;
+  return {
+    ...(running.preTokens ? { preTokens: running.preTokens } : {}),
+    ...(running.postTokens ? { postTokens: running.postTokens } : {}),
+    ...(durationMs > 0 ? { durationMs } : {}),
+  };
+}
+
 /**
  * Sends one runtime message through the run's writer.
  *
@@ -757,8 +824,20 @@ function emitCodexItem(
     }
     if (item.kind === 'collab_spawn' && itemRow.type === 'tool_use' && target.approvalSubjects.has(String(itemRow.toolCallId))) continue;
     // A compaction that has started but not finished is the running row its
-    // completion replaces (same id).
-    const row = source === 'started' && itemRow.type === 'compaction' ? { ...itemRow, phase: 'running' } : itemRow;
+    // completion replaces (same id). Track pre/post tokens and duration across
+    // the live started -> tokenUsage/updated -> completed sequence.
+    const compactionKey = backgroundWorkKey || target.threadId() || target.appSessionId;
+    let row = itemRow;
+    if (itemRow.type === 'compaction') {
+      const compactionId = String(itemRow.uuid ?? item.id);
+      if (source === 'started') {
+        beginCodexCompaction(compactionKey, compactionId);
+        row = { ...itemRow, phase: 'running' };
+      } else {
+        const metrics = finishCodexCompaction(compactionKey, compactionId);
+        row = { ...itemRow, ...metrics };
+      }
+    }
     if (row.type === 'tool_use' && !target.approvalSubjects.has(String(row.toolCallId ?? item.id))) {
       target.approvalSubjects.set(String(row.toolCallId ?? item.id), { toolName: String(row.toolName), input: row.toolInput });
     }
@@ -879,6 +958,7 @@ function handleCodexSessionEvent(
     case 'thread/tokenUsage/updated': {
       const tokenBudget = readCodexTokenBudget(params);
       if (tokenBudget) {
+        recordCodexTokenUsage(backgroundWorkKey || sessionId, tokenBudget.used);
         target.deliver(createNormalizedMessage({
           kind: 'status',
           text: 'token_budget',
@@ -1565,6 +1645,7 @@ async function queryCodex(
       case 'thread/tokenUsage/updated': {
         const tokenBudget = readCodexTokenBudget(params);
         if (tokenBudget) {
+          recordCodexTokenUsage(sessionId || capturedSessionId, tokenBudget.used);
           sendMessage(ws, createNormalizedMessage({
             kind: 'status',
             text: 'token_budget',

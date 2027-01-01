@@ -1611,3 +1611,84 @@ test('Codex /clear reads each rollout once even across late indexing and repeate
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test('Codex history attaches pre/post tokens and duration to compaction rows', { concurrency: false }, async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-compaction-metrics-'));
+  const workspacePath = await createWorkspaceFixture();
+  const restoreHomeDir = patchHomeDir(tempRoot);
+
+  try {
+    const providerSessionId = 'codex-compaction-metrics-1';
+    const transcriptPath = await writeCodexTranscript(tempRoot, providerSessionId, workspacePath);
+
+    await writeFile(transcriptPath, `${[
+      JSON.stringify({ type: 'session_meta', payload: { id: providerSessionId, cwd: workspacePath } }),
+      JSON.stringify({
+        timestamp: '2027-01-01T00:23:01.007Z',
+        type: 'compacted',
+        payload: {
+          message: '',
+          latest_token_usage_record: {
+            usage: { input_tokens: 221865, output_tokens: 1277, total_tokens: 223142 },
+          },
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2027-01-01T00:23:01.016Z',
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: {
+            last_token_usage: { input_tokens: 0, output_tokens: 0, total_tokens: 58782 },
+            model_context_window: 258400,
+          },
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2027-01-01T00:23:01.018Z',
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: { type: 'ContextCompaction', id: 'cmp-with-metrics' },
+          started_at_ms: 1798762952783,
+          completed_at_ms: 1798762981017,
+        },
+      }),
+      // Boundary: a bare compaction item with no preceding `compacted` row or timing.
+      JSON.stringify({
+        timestamp: '2027-01-01T00:25:00.000Z',
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: { type: 'ContextCompaction', id: 'cmp-bare' },
+        },
+      }),
+    ].join('\n')}\n`, 'utf8');
+
+    await withIsolatedDatabase(async () => {
+      sessionsDb.createAppSession('app-codex-compaction-metrics', 'codex', workspacePath);
+      sessionsDb.assignProviderSessionId('app-codex-compaction-metrics', providerSessionId);
+      await new CodexSessionSynchronizer().synchronize();
+
+      const history = await new CodexSessionsProvider().fetchHistory('app-codex-compaction-metrics');
+      const compactions = history.messages.filter((message) => message.compact);
+
+      assert.equal(compactions.length, 2);
+      assert.equal(compactions[0]?.id, 'cmp-with-metrics');
+      assert.deepEqual(compactions[0]?.compact, {
+        phase: 'done',
+        preTokens: 223142,
+        postTokens: 58782,
+        durationMs: 28234,
+      });
+      assert.equal(compactions[0]?.content, 'Compacted · 223k → 59k tokens · 28s');
+
+      assert.equal(compactions[1]?.id, 'cmp-bare');
+      assert.deepEqual(compactions[1]?.compact, { phase: 'done' });
+      assert.equal(compactions[1]?.content, 'Compacted');
+    });
+  } finally {
+    restoreHomeDir();
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});

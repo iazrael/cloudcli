@@ -941,6 +941,23 @@ async function findCodexSessionFile(
  * `task_complete` that closes a failed turn with the cause the engine
  * reports.
  */
+function readPositiveNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function readCodexUsageTotalTokens(usage: AnyRecord | null): number | undefined {
+  if (!usage) {
+    return undefined;
+  }
+  const total = readPositiveNumber(usage.total_tokens);
+  if (total) {
+    return total;
+  }
+  const input = readPositiveNumber(usage.input_tokens) ?? 0;
+  const output = readPositiveNumber(usage.output_tokens) ?? 0;
+  return input + output > 0 ? input + output : undefined;
+}
+
 async function getCodexSessionMessages(sessionId: string, options: FetchHistoryOptions): Promise<CodexHistoryResult> {
   const session = sessionsDb.getSessionById(sessionId);
   const threadId = options.providerSessionId ?? session?.provider_session_id;
@@ -959,6 +976,7 @@ async function getCodexSessionMessages(sessionId: string, options: FetchHistoryO
 
   const messages: AnyRecord[] = [];
   let tokenUsage: ProviderTokenUsageResult | null = null;
+  let pendingCompaction: { preTokens?: number; postTokens?: number } | null = null;
 
   const turns = createCodexTurnTracker();
   /** Turns whose prompt already carries the anchor, so only the first does. */
@@ -1047,6 +1065,16 @@ async function getCodexSessionMessages(sessionId: string, options: FetchHistoryO
       continue;
     }
 
+    if (entry.type === 'compacted') {
+      // Codex writes `compacted` immediately before the post-compaction
+      // `token_count` and `ContextCompaction` item completion; its latest
+      // token usage record carries the pre-compaction context occupancy.
+      const latestUsage = readObjectRecord(readObjectRecord(payload.latest_token_usage_record)?.usage);
+      const preTokens = readCodexUsageTotalTokens(latestUsage) ?? (tokenUsage && tokenUsage.used > 0 ? tokenUsage.used : undefined);
+      pendingCompaction = preTokens ? { preTokens } : {};
+      continue;
+    }
+
     if (entry.type !== 'event_msg') {
       continue;
     }
@@ -1061,6 +1089,9 @@ async function getCodexSessionMessages(sessionId: string, options: FetchHistoryO
         total: info.total_token_usage,
         contextWindow: info.model_context_window,
       }) ?? tokenUsage;
+      if (pendingCompaction && tokenUsage && tokenUsage.used > 0) {
+        pendingCompaction.postTokens = tokenUsage.used;
+      }
       continue;
     }
 
@@ -1163,6 +1194,24 @@ async function getCodexSessionMessages(sessionId: string, options: FetchHistoryO
     }
 
     const rows = codexThreadItemToRows(item, timestamp);
+
+    if (item.kind === 'context_compaction' && rows.length > 0) {
+      const startedAtMs = readPositiveNumber(payload.started_at_ms);
+      const completedAtMs = readPositiveNumber(payload.completed_at_ms);
+      const durationMs = startedAtMs && completedAtMs && completedAtMs > startedAtMs
+        ? completedAtMs - startedAtMs
+        : undefined;
+      if (pendingCompaction?.preTokens) {
+        rows[0].preTokens = pendingCompaction.preTokens;
+      }
+      if (pendingCompaction?.postTokens) {
+        rows[0].postTokens = pendingCompaction.postTokens;
+      }
+      if (durationMs) {
+        rows[0].durationMs = durationMs;
+      }
+      pendingCompaction = null;
+    }
 
     if (item.kind === 'user_message') {
       // Only the first prompt of a turn is anchored. A turn can hold more than
@@ -1373,12 +1422,19 @@ export class CodexSessionsProvider implements IProviderSessions {
     const baseId = raw.uuid || generateMessageId('codex');
 
     if (raw.type === 'compaction') {
+      const preTokens = readPositiveNumber(raw.preTokens);
+      const postTokens = readPositiveNumber(raw.postTokens);
+      const durationMs = readPositiveNumber(raw.durationMs);
       return [createCompactionMessage({
         id: baseId,
         sessionId,
         timestamp: ts,
         provider: PROVIDER,
         phase: raw.phase === 'running' ? 'running' : 'done',
+        ...(raw.trigger === 'manual' || raw.trigger === 'auto' ? { trigger: raw.trigger } : {}),
+        ...(preTokens ? { preTokens } : {}),
+        ...(postTokens ? { postTokens } : {}),
+        ...(durationMs ? { durationMs } : {}),
       })];
     }
 
