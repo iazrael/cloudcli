@@ -23,7 +23,7 @@ const historicalCursorReader = new CursorSessionsProvider();
  */
 export const providerRegistry = {
   /** Transcript reads alone may resolve a retired provider; no runtime or mutation facet is exposed. */
-  resolveHistoryReader(provider: string): Pick<IProviderSessions, 'fetchHistory' | 'listStorageRoots' | 'listSessionArtifactDirs'> {
+  resolveHistoryReader(provider: string): Pick<IProviderSessions, 'fetchHistory' | 'attachSubagentTimelines' | 'listStorageRoots' | 'listSessionArtifactDirs'> {
     return provider === 'cursor' ? historicalCursorReader : providerRegistry.resolveProvider(provider).sessions;
   },
 

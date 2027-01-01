@@ -16,6 +16,7 @@ import type {
   ProviderCurrentActiveModel,
   ProviderMcpCapabilities,
   ProviderMcpServer,
+  ProviderModelOption,
   ProviderModelsDefinition,
   ProviderQuotaData,
   ProviderQuotaResetConsumeInput,
@@ -32,6 +33,7 @@ import type {
   ProviderSkillListOptions,
   ProviderSkillRemoveInput,
   ProviderTokenUsageResult,
+  SubagentTimelineSource,
   UpsertProviderMcpServerInput,
   WorkflowAgentActivity,
 } from '@/shared/types.js';
@@ -239,6 +241,17 @@ export interface IProviderModels {
   getSessionCatalog?(sessionId: string): ProviderModelsDefinition | null;
 
   /**
+   * Reads the provider's own model restrictions and returns a filter that
+   * leaves out the models they do not allow.
+   *
+   * `getSupportedModels()` already has them applied. The Providers service
+   * applies the filter to user custom models so restricted models are not
+   * offered either. The filter is synchronous so read/filter/write runs
+   * atomically. Only adapters whose CLI enforces such restrictions implement it.
+   */
+  readModelFilter?(): Promise<(options: ProviderModelOption[]) => ProviderModelOption[]>;
+
+  /**
    * Reads the model the provider itself believes one session is running with.
    *
    * Only consulted for sessions the app has never recorded a model for — a
@@ -363,6 +376,18 @@ export interface IProviderSessions {
    */
   resetLiveMessageState?(sessionId: string): void;
   fetchHistory(sessionId: string, options?: FetchHistoryOptions): Promise<FetchHistoryResult>;
+  /**
+   * Adds each spawned agent's timeline to the history rows that show one,
+   * returning rows in the same order without mutating inputs.
+   *
+   * Completes rows returned by `fetchHistory` with `deferSubagentTimelines`,
+   * called only for the rows being sent so long sessions do not read every
+   * subagent transcript for a single page.
+   */
+  attachSubagentTimelines?(
+    messages: NormalizedMessage[],
+    source: SubagentTimelineSource,
+  ): Promise<NormalizedMessage[]>;
   cleanupSession?(nativeSessionId: string, jsonlPath?: string | null): Promise<boolean>;
   cleanupProjectStorage?(projectPath: string): Promise<void>;
   /**

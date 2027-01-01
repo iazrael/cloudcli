@@ -92,6 +92,32 @@ export function createSessionHistoryCache(
     }
   }
 
+  /**
+   * The session's cached history if its file is still as it was when loaded,
+   * marking it as most recently used. Otherwise the entry is dropped before
+   * returning so `getFullHistory` does not hold the stale history while its
+   * replacement is being read.
+   */
+  function takeCurrentHistory(
+    sessionId: string,
+    transcriptPath: string,
+    stat: { mtimeMs: number; size: number },
+  ): FetchHistoryResult | null {
+    const cached = entries.get(sessionId);
+    entries.delete(sessionId);
+    if (
+      !cached
+      || cached.transcriptPath !== transcriptPath
+      || cached.mtimeMs !== stat.mtimeMs
+      || cached.size !== stat.size
+    ) {
+      return null;
+    }
+
+    entries.set(sessionId, cached);
+    return cached.full;
+  }
+
   return {
     /**
      * Returns the session's full transcript through the cache, or null when
@@ -115,17 +141,11 @@ export function createSessionHistoryCache(
         return null;
       }
 
-      const cached = entries.get(sessionId);
-      if (
-        cached
-        && cached.transcriptPath === transcriptPath
-        && cached.mtimeMs === stat.mtimeMs
-        && cached.size === stat.size
-      ) {
-        // Re-insert to mark as most recently used.
-        entries.delete(sessionId);
-        entries.set(sessionId, cached);
-        return cached.full;
+      // Drop an outdated history before reading its replacement so both are
+      // never held in memory at once.
+      const current = takeCurrentHistory(sessionId, transcriptPath, stat);
+      if (current) {
+        return current;
       }
 
       // Concurrent requests for the same session share one parse. The file may

@@ -154,12 +154,14 @@ test('rejects an empty or malformed CLI model list', () => {
   assert.throws(() => buildClaudeModelsDefinition([{ value: '', displayName: 'x', description: '' }]));
 });
 
+const noRestrictions = async () => null;
+
 test('caches the discovered catalog instead of spawning the CLI per request', async () => {
   let calls = 0;
   const models = new ClaudeProviderModels(async () => {
     calls += 1;
     return [...CLI_MODELS].map((model) => ({ ...model, supportedEffortLevels: undefined }));
-  });
+  }, noRestrictions);
 
   const [first, second] = await Promise.all([models.getSupportedModels(), models.getSupportedModels()]);
   await models.getSupportedModels();
@@ -181,7 +183,7 @@ test('a failed first load is an error, so the picker offers a retry instead of a
   await quietly(async () => {
     const models = new ClaudeProviderModels(async () => {
       throw new Error('claude not installed');
-    });
+    }, noRestrictions);
     await assert.rejects(models.getSupportedModels(), /claude not installed/);
     assert.equal((await models.getCurrentActiveModel()).model, CLAUDE_PREDEFINED_MODELS.DEFAULT);
   });
@@ -194,7 +196,7 @@ test('a failed first load is not retried inside the back-off', async (t) => {
     calls += 1;
     if (calls === 1) throw new Error('hung');
     return [CLI_MODELS[2]] as never;
-  });
+  }, noRestrictions);
   await quietly(async () => {
     await assert.rejects(models.getSupportedModels(), /hung/);
     await assert.rejects(models.getSupportedModels(), /hung/);
@@ -213,7 +215,7 @@ test('an expired list is returned at once and refreshed behind it; a failed refr
     async () => [CLI_MODELS[0], CLI_MODELS[2]],
   ];
   let calls = 0;
-  const models = new ClaudeProviderModels(() => answers[calls++]() as never);
+  const models = new ClaudeProviderModels(() => answers[calls++]() as never, noRestrictions);
   await quietly(async () => {
     const first = await models.getSupportedModels();
     assert.deepEqual(first.OPTIONS.map((option) => option.value), ['haiku']);

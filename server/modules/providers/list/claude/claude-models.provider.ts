@@ -3,6 +3,10 @@ import os from 'node:os';
 import { query, type ModelInfo, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import { sessionsDb } from '@/modules/database/index.js';
+import {
+  claudeModelRestrictionsService,
+  type ClaudeModelRestrictions,
+} from '@/modules/providers/services/claude-model-restrictions.service.js';
 import type { IProviderModels } from '@/shared/interfaces.js';
 import type {
   ProviderCurrentActiveModel,
@@ -54,7 +58,7 @@ export const CLAUDE_PREDEFINED_MODELS: ProviderModelsDefinition = {
     {
       value: 'default',
       label: 'Default (recommended)',
-      description: 'Use the recommended model for your Claude account and deployment.',
+      description: 'Use the model set in your Claude settings, or the recommended one for your account.',
       effort: ADJUSTABLE_EFFORT,
     },
     {
@@ -283,8 +287,14 @@ export class ClaudeProviderModels implements IProviderModels {
   private cacheExpiry = 0;
   private pending: Promise<ProviderModelsDefinition> | null = null;
   private lastFailure: unknown = null;
+  private readonly readModelRestrictions: () => Promise<ClaudeModelRestrictions | null>;
 
-  constructor(private readonly fetchCliModels: () => Promise<ClaudeCliModel[]> = fetchClaudeCliModels) {}
+  constructor(
+    private readonly fetchCliModels: () => Promise<ClaudeCliModel[]> = fetchClaudeCliModels,
+    readModelRestrictions: () => Promise<ClaudeModelRestrictions | null> = () => claudeModelRestrictionsService.read(),
+  ) {
+    this.readModelRestrictions = readModelRestrictions;
+  }
 
   /**
    * Every send validates its effort against this list, so an expired list is returned at
@@ -293,14 +303,32 @@ export class ClaudeProviderModels implements IProviderModels {
    * would make the page reset a saved choice the guess does not contain.
    */
   async getSupportedModels(): Promise<ProviderModelsDefinition> {
+    let catalog: ProviderModelsDefinition;
     if (this.cachedModels) {
       if (Date.now() >= this.cacheExpiry && !this.pending) void this.refresh().catch(() => {});
-      return this.cachedModels;
+      catalog = this.cachedModels;
+    } else if (this.pending) {
+      catalog = await this.pending;
+    } else if (this.lastFailure && Date.now() < this.cacheExpiry) {
+      // A CLI that just failed (or hung for the full timeout) is not asked again inside the back-off.
+      throw this.lastFailure;
+    } else {
+      catalog = await this.refresh();
     }
-    if (this.pending) return this.pending;
-    // A CLI that just failed (or hung for the full timeout) is not asked again inside the back-off.
-    if (this.lastFailure && Date.now() < this.cacheExpiry) throw this.lastFailure;
-    return this.refresh();
+
+    const restrictions = await this.readModelRestrictions();
+    return restrictions
+      ? { ...catalog, OPTIONS: claudeModelRestrictionsService.filterOptions(catalog.OPTIONS, restrictions) }
+      : catalog;
+  }
+
+  /**
+   * Returns a synchronous filter matching the CLI's model restrictions so the
+   * Providers service can exclude restricted user-defined custom models too.
+   */
+  async readModelFilter(): Promise<(options: ProviderModelOption[]) => ProviderModelOption[]> {
+    const restrictions = await this.readModelRestrictions();
+    return (options) => claudeModelRestrictionsService.filterOptions(options, restrictions);
   }
 
   private refresh(): Promise<ProviderModelsDefinition> {

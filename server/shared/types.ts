@@ -723,6 +723,10 @@ export type ProviderRunFunction = (
  * row points at. It is how an earlier part of a conversation — one its context
  * was cleared off — is read back, and must be paired with that part's own
  * `providerSessionId`. Only readers that parse a per-session file honour it.
+ *
+ * `deferSubagentTimelines` returns each spawned agent's card without what is
+ * read from the agent's own transcript. The caller must then pass the rows it
+ * sends through the provider's `attachSubagentTimelines`.
  */
 export type FetchHistoryOptions = {
   projectPath?: string;
@@ -730,6 +734,20 @@ export type FetchHistoryOptions = {
   offset?: number;
   providerSessionId?: string;
   transcriptPath?: string;
+  deferSubagentTimelines?: boolean;
+};
+
+/**
+ * Which transcript a page of history rows was read from, for the provider's
+ * `attachSubagentTimelines` to find spawned agents' own transcripts beside it.
+ *
+ * Consumers: `server/shared/interfaces.ts`, `claude-sessions.provider.ts`, and
+ * `sessions.service.ts`.
+ */
+export type SubagentTimelineSource = {
+  sessionId: string;
+  providerSessionId: string;
+  transcriptPath?: string | null;
 };
 
 /**

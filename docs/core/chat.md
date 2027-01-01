@@ -3,7 +3,7 @@
 > **核心文档**：改动 `server/modules/websocket/**` 或 `src/modules/chat/**` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
-一个值得先记住的模型：**同一段对话有两条路**。实时事件从 WebSocket 下来，持久化历史从 REST 上去；前端 `SessionTimelineStore` 采用**三区互斥的回合级单权威模型**（持久化历史 `serverMessages` + 仅限当前在途/待结算回合的 `liveOverlay` + 永不落盘的本地 `ephemeralNotices`），同一回合在任意时刻只由一个数据源拥有渲染权，回合结束且持久化追平后整批原子切权清零，杜绝两路混排重复与孤儿实时行滞留。
+一个值得先记住的模型：**同一段对话有两条路**。实时事件从 WebSocket 下来，持久化历史从 REST 上去；前端 `SessionTimelineStore` 采用**三区互斥的回合级单权威模型**（持久化历史 `serverMessages` + 仅限当前在途/待结算回合的 `liveOverlay` + 永不落盘的本地 `ephemeralNotices`），同一回合在任意时刻只由一个数据源拥有渲染权，回合结束且持久化追平后整批原子切权清零，杜绝两路混排重复与孤儿实时行滞留。Claude 聊天回合通过 `streamsText` 开启部分消息流式推送（每 50ms 批刷 `stream_delta`）：重连或重试重启消息时带 `startsStreamedText`，定稿整段 `text` 带 `replacesStreamedText`，客户端据此原地重置或丢弃 `__streaming_<sessionId>` 行后再落入定稿正文（不影响 `full_turn` 归属锚点），在 `tail_append` 降级路径下已落盘正文的前缀也会回收未关闭的流式行。
 
 深度细节（帧表、握手、滚动、工具视图的逐文件分析）在上游自带文档 `docs/architecture/`（英文，6 篇）。**注意**：其中《04 message store》《05 scrolling》写作早于本 fork 的重构，消息存储与滚动以本文为准。
 
@@ -15,7 +15,7 @@
 | --- | --- |
 | 会话先创建（REST） | `POST /api/providers/sessions` → `sessionsService.createAppSession` → `sessionsDb`；app session id 是服务端生成的 `randomUUID`，URL/帧/store 全用它 |
 | `chat.send` 入口 | `server/modules/websocket/services/chat-websocket.service.ts` 的 `handleChatSend`：`resolveSendTarget`（会话行以 DB 为准，不信任客户端）→ `dispatchRun`（`readClientRuntimeOptions` 剥离 `cwd`/`projectPath`/`forceNewSession` 等服务端保留字段；附件过滤只放行 `~/.cloudcli/assets` 直接子文件、记录 model/effort；`beforeRun` 准入前先做缺目录诊断 `describeMissingWorkingDirectory`——仅 ENOENT/ENOTDIR，报「文件夹不存在于本机」并发 `notifyRunFailed`，排程轮同路径受益） |
-| 运行登记 | `chat-run-registry.service.ts`：`startRun` / `replayEvents` / `completeRunIfCurrent`；**run 属于服务端不属于 socket**——断线存活、多端同看、无观察者也能跑；每个 run 有稳定 `runId`，Agent API 的 `GET /api/agent/runs/:runId/events?after=seq` 用会话 `seq` 水位续读；完成后事件缓冲保留约 5 分钟供补发，过期后只有持久化历史/结果可用 |
+| 运行登记 | `chat-run-registry.service.ts`：`startRun` / `replayEvents` / `completeRunIfCurrent`；**run 属于服务端不属于 socket**——断线存活、多端同看、无观察者也能跑；每个 run 有稳定 `runId`，Agent API 的 `GET /api/agent/runs/:runId/events?after=seq` 用会话 `seq` 水位续读；完成后事件缓冲保留约 5 分钟供补发，过期后只有持久化历史/结果可用；当带 `replacesStreamedText` 的定稿助手文本入缓冲时，仅清空同 provider 前序 `stream_delta` 的 `content` 并扣减字节计数，保留原 `seq` 槽位以维持客户端连续 `seq` 重放契约 |
 | 工具回执 | 人设提案和创建定时任务的消息独立显示，不参与工具分组。已应用的人设折叠显示。任务卡片展示创建时的计划，当前状态以任务管理页为准。 |
 | Bot 人设确认 | `bot_state_get` 默认返回最近创建的提案状态，传 `proposalId` 可查本 Bot 的指定提案。确认后在来源会话下一次普通交互中附带回执，跳过斜杠命令，不主动发消息、不改冻结快照。 |
 | Bot 工具发现 | 引擎通过会话级 `cloudcli-bot` MCP 获取工具说明和参数，通用提示词只保留身份和行为规则。桥接进程从环境变量读取会话令牌，未授权请求由服务端拒绝。Claude、Codex、Antigravity 和 OpenCode 沿用已冻结的提示词快照，新会话或 `/clear` 后重新生成。 |

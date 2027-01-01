@@ -146,6 +146,27 @@ function releaseBufferedEvents(channel: ChatSessionChannel): void {
 }
 
 /**
+ * Clears the text payload of prior `stream_delta` events for `provider` once a
+ * finished assistant `text` replaces them, freeing replay buffer bytes without
+ * removing slots (client `SessionEventReplay` requires contiguous `seq` values).
+ */
+function compactReplacedStreamDeltas(channel: ChatSessionChannel, provider: LLMProvider): void {
+  for (let index = 0; index < channel.events.length; index += 1) {
+    const existing = channel.events[index];
+    if (existing.kind !== 'stream_delta' || existing.provider !== provider || !existing.content) {
+      continue;
+    }
+    const compacted: NormalizedMessage = { ...existing, content: '' };
+    const nextBytes = Buffer.byteLength(JSON.stringify(compacted));
+    const previousBytes = channel.eventBytes[index] ?? 0;
+    channel.events[index] = compacted;
+    channel.eventBytes[index] = nextBytes;
+    channel.bufferedBytes += nextBytes - previousBytes;
+    totalBufferedBytes += nextBytes - previousBytes;
+  }
+}
+
+/**
  * Active and recently-completed runs keyed by app session id.
  *
  * This map is the single in-memory source of truth for "is something running
@@ -334,6 +355,9 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
     evictRunLater(run);
   }
 
+  if (message.replacesStreamedText) {
+    compactReplacedStreamDeltas(run.channel, outbound.provider);
+  }
   bufferSessionEvent(run.channel, outbound);
   if (message.kind === 'complete' || isBackgroundTasksSnapshot(message)) {
     onWorkChanged?.();
@@ -356,6 +380,9 @@ function decorateSessionEvent(channel: ChatSessionChannel, message: NormalizedMe
     return null;
   }
   const outbound = stampSessionEvent(channel, message);
+  if (message.replacesStreamedText) {
+    compactReplacedStreamDeltas(channel, outbound.provider);
+  }
   bufferSessionEvent(channel, outbound);
   if (isBackgroundTasksSnapshot(message)) {
     onWorkChanged?.();

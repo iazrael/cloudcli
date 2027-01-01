@@ -15,13 +15,14 @@ import type {
   ProviderTokenUsageResult,
   SubagentActivity,
   SubagentInfo,
+  SubagentTimelineSource,
   TaskUsage,
   WorkflowAgentActivity,
   WorkflowAgentInfo,
   WorkflowAgentProgress,
   WorkflowInfo } from '@/shared/types.js';
 import { parseFilesInputTag } from '@/shared/image-attachments.js';
-import { prepareTranscriptMessages, truncateNestedOutput } from '@/shared/message-unification.js';
+import { omitEncodedData, prepareTranscriptMessages, truncateNestedOutput } from '@/shared/message-unification.js';
 import { ProviderDisplayAssetError, readJsonlRecords, compactProviderPayload, AppError, canonicalClaudeSubagentToolName, createCompactionMessage, createNormalizedMessage, generateMessageId, isClaudeNonTurnMessageRow, isPlaceholderProviderModel, normalizeProjectPath, readObjectRecord, removePathIfExists, sanitizeLeafDirectoryName, sliceTailPage, stripAnsiSequences, MAX_TRANSMITTED_SUBAGENT_ACTIVITIES, truncateSubagentActivity } from '@/shared/utils.js';
 import { sessionsDb } from '@/modules/database/index.js';
 import { createTranscriptCache, detachFromSource } from '@/modules/providers/list/claude/claude-transcript-cache.js';
@@ -37,7 +38,6 @@ const PROVIDER = 'claude';
 type ClaudeToolResult = {
   content: unknown;
   isError: boolean;
-  subagentTools?: SubagentActivity[];
   subagent?: SubagentInfo;
   workflow?: WorkflowInfo;
   toolUseResult?: unknown;
@@ -306,6 +306,16 @@ async function readWorkflowJournal(transcriptDir: string): Promise<WorkflowAgent
  * because its card is built the same way; only `isAsync` says it launched.
  */
 type ClaudeBackgroundLaunch = 'agent' | 'workflow' | 'bash';
+
+/**
+ * A tool result's content as the text the transcript shows. Encoded images
+ * (base64 parts or `data:` URLs) are replaced with a size note before
+ * stringifying so image payloads never ship as raw text.
+ */
+function readToolResultText(content: unknown): string {
+  const cleaned = omitEncodedData(content);
+  return typeof cleaned === 'string' ? cleaned : JSON.stringify(cleaned);
+}
 
 function readBackgroundLaunch(toolUseResult: unknown): ClaudeBackgroundLaunch | null {
   const result = readObjectRecord(toolUseResult);
@@ -719,50 +729,9 @@ async function getSessionMessages(
       return { messages: [], total: 0, hasMore: false };
     }
 
-    const projectDir = path.dirname(jsonLPath);
-
     const messages = dropSupersededPromptBranches(
       await readTranscriptRows(jsonLPath, providerSessionId),
     ).map((row) => (readBackgroundLaunch(row.toolUseResult) ? copyLaunchRow(row) : row));
-
-    const agentIds = new Set<string>();
-    for (const message of messages) {
-      const agentId = message.toolUseResult?.agentId;
-      if (agentId) {
-        agentIds.add(String(agentId));
-      }
-    }
-
-    // Read each spawned agent's own transcript once, then hang it off every
-    // row that references it. Status is not part of this: the transcript
-    // cannot say whether the agent finished (see the loop below).
-    const subagentsById = new Map<string, {
-      activity: SubagentActivity[];
-      info: Omit<SubagentInfo, 'status'>;
-    }>();
-    for (const agentId of agentIds) {
-      const located = await findClaudeSubagentTranscript(projectDir, providerSessionId, agentId);
-      if (!located) {
-        continue;
-      }
-
-      const [transcript, meta] = await Promise.all([
-        readClaudeSubagentTranscript(located.transcriptPath),
-        readClaudeSubagentMeta(located.metaPath),
-      ]);
-
-      subagentsById.set(agentId, {
-        activity: transcript.activity,
-        info: {
-          id: agentId,
-          name: meta.agentType,
-          type: meta.agentType,
-          description: meta.description,
-          model: transcript.model,
-          activityCount: transcript.activityCount,
-        },
-      });
-    }
 
     // Read each workflow run's journal once, keyed by the directory the launch
     // row names. The journal is the only thing that says which of a run's
@@ -843,27 +812,18 @@ async function getSessionMessages(
 
       if (launch === 'agent') {
         const agentId = String(message.toolUseResult.agentId);
-        const subagent = subagentsById.get(agentId);
         const status: SubagentInfo['status'] = notification
           ? notification.status === 'completed' ? 'completed' : 'failed'
           : unreportedStatus;
 
-        if (subagent && subagent.activity.length > 0) {
-          message.subagentTools = subagent.activity;
-        }
         // The agent's own transcript names its type, model and timeline, but
-        // it is not what says whether the agent finished, and it can be
-        // missing — a fork copies only the parent's `.jsonl`. The card reads
-        // its status off `subagent`, so the launch row publishes one with or
-        // without it; otherwise a notification saying "completed" left the
-        // card `running`.
+        // reading every spawned agent up front slows long sessions; only the
+        // launch metadata and settled status attach here, and
+        // `attachSubagentTimelines` enriches the rows actually being sent.
         message.subagent = {
           id: agentId,
-          ...subagent?.info,
-          description: subagent?.info.description
-            ?? (typeof message.toolUseResult?.description === 'string' ? message.toolUseResult.description : undefined),
-          model: subagent?.info.model
-            ?? (typeof message.toolUseResult?.resolvedModel === 'string' ? message.toolUseResult.resolvedModel : undefined),
+          description: typeof message.toolUseResult?.description === 'string' ? message.toolUseResult.description : undefined,
+          model: typeof message.toolUseResult?.resolvedModel === 'string' ? message.toolUseResult.resolvedModel : undefined,
           status,
         };
       } else if (launch === 'workflow') {
@@ -1471,7 +1431,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
               provider: PROVIDER,
               kind: 'tool_result',
               toolId: part.tool_use_id,
-              content: typeof part.content === 'string' ? part.content : JSON.stringify(part.content),
+              content: readToolResultText(part.content),
               isError: Boolean(part.is_error),
               // `toolUseResult` on disk, `tool_use_result` on the live SDK
               // stream. Reading only the transcript key meant a live agent
@@ -1838,6 +1798,59 @@ export class ClaudeSessionsProvider implements IProviderSessions {
   }
 
   /**
+   * Adds each spawned agent's timeline to the rows that show one, reading the
+   * agent's own transcript (through `subagentTranscripts`) only for those rows.
+   * Returns a new array without mutating inputs so cached history stays clean.
+   */
+  async attachSubagentTimelines(
+    messages: NormalizedMessage[],
+    source: SubagentTimelineSource,
+  ): Promise<NormalizedMessage[]> {
+    if (!messages.some((message) => message.subagent)) {
+      return messages;
+    }
+
+    const jsonlPath = source.transcriptPath ?? sessionsDb.getSessionById(source.sessionId)?.jsonl_path;
+    if (!jsonlPath) {
+      return messages;
+    }
+    const projectDirectory = path.dirname(jsonlPath);
+
+    const completed: NormalizedMessage[] = [];
+    for (const message of messages) {
+      const launched = message.subagent;
+      const located = launched
+        ? await findClaudeSubagentTranscript(projectDirectory, source.providerSessionId, launched.id)
+        : null;
+      if (!launched || !located) {
+        completed.push(message);
+        continue;
+      }
+
+      const [transcript, meta] = await Promise.all([
+        readClaudeSubagentTranscript(located.transcriptPath),
+        readClaudeSubagentMeta(located.metaPath),
+      ]);
+
+      completed.push({
+        ...message,
+        subagentTools: transcript.activity.length > 0 ? transcript.activity : undefined,
+        subagent: {
+          id: launched.id,
+          name: meta.agentType,
+          type: meta.agentType,
+          description: meta.description ?? launched.description,
+          model: transcript.model ?? launched.model,
+          activityCount: transcript.activityCount,
+          status: launched.status,
+        },
+      });
+    }
+
+    return completed;
+  }
+
+  /**
    * Loads Claude JSONL history for a project/session and returns normalized
    * messages, preserving the existing pagination behavior from projects.js.
    */
@@ -1877,7 +1890,6 @@ export class ClaudeSessionsProvider implements IProviderSessions {
             toolResultMap.set(part.tool_use_id, {
               content: part.content,
               isError: Boolean(part.is_error),
-              subagentTools: raw.subagentTools,
               subagent: raw.subagent,
               workflow: raw.workflow,
               toolUseResult: raw.toolUseResult,
@@ -1900,13 +1912,10 @@ export class ClaudeSessionsProvider implements IProviderSessions {
         }
 
         msg.toolResult = {
-          content: typeof toolResult.content === 'string'
-            ? toolResult.content
-            : JSON.stringify(toolResult.content),
+          content: readToolResultText(toolResult.content),
           isError: toolResult.isError,
           toolUseResult: toolResult.toolUseResult,
         };
-        msg.subagentTools = toolResult.subagentTools;
         msg.subagent = toolResult.subagent;
         msg.workflow = toolResult.workflow;
       }
@@ -1921,7 +1930,13 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     const { page, hasMore } = sliceTailPage(transcript, normalizedLimit, normalizedOffset);
 
     return {
-      messages: page,
+      messages: options.deferSubagentTimelines
+        ? page
+        : await this.attachSubagentTimelines(page, {
+          sessionId,
+          providerSessionId,
+          transcriptPath: options.transcriptPath,
+        }),
       total,
       hasMore,
       offset: normalizedOffset,

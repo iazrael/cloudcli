@@ -1329,6 +1329,8 @@ async function dispatchRun(
       // clients cannot escape or override a worktree-bound session's cwd.
       cwd: session.worktree_path ?? session.project_path ?? undefined,
       projectPath: session.project_path ?? undefined,
+      // Chat shows replies while they are written; other runtime callers read finished messages.
+      streamsText: true,
       // The conversation's later turns come through here too, so a runtime may
       // keep its engine process alive for them unless an internal caller opts out
       // (e.g. orchestrated worker runs).

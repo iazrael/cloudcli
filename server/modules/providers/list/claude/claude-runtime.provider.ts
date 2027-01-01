@@ -29,6 +29,7 @@ import {
   normalizeImageDescriptors
 } from '@/shared/image-attachments.js';
 import { stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
+import { readClaudeConfiguredModel } from '@/modules/providers/list/claude/claude-configured-model.provider.js';
 import {
   CLAUDE_PREDEFINED_MODELS,
   CLAUDE_ULTRACODE_EFFORT
@@ -269,6 +270,10 @@ type ClaudeRunOptions = {
   sessionSummary?: string | null;
   cwd?: string;
   model?: string | null;
+  /** Resolved model from Claude settings / ANTHROPIC_MODEL when `model` is "default". */
+  configuredModel?: string;
+  /** Ask the SDK for partial stream events so replies appear while being written. */
+  streamsText?: boolean;
   effort?: string | null;
   effortModels?: ProviderModelsDefinition;
   toolsSettings?: {
@@ -835,8 +840,8 @@ export function matchesToolPermission(entry: string, toolName: string, input: un
   return false;
 }
 
-/** Maps the runtime's run options onto the SDK's own options for one process. */
-function mapCliOptionsToSDK(options: ClaudeRunOptions = {}): ClaudeSdkOptions {
+/** Maps the runtime's run options onto the SDK's own options for one process. Used by queryClaudeSDK and claude-configured-model tests. */
+export function mapCliOptionsToSDK(options: ClaudeRunOptions = {}): ClaudeSdkOptions {
   const { providerSessionId, cwd, toolsSettings, permissionMode, effort, resumeAnchorId, resumeFromScratch } = options;
 
   const sdkOptions = {} as ClaudeSdkOptions;
@@ -902,13 +907,24 @@ function mapCliOptionsToSDK(options: ClaudeRunOptions = {}): ClaudeSdkOptions {
 
   sdkOptions.disallowedTools = settings.disallowedTools || [];
 
-  sdkOptions.model = options.model || CLAUDE_PREDEFINED_MODELS.DEFAULT;
+  // "Default" in the picker means the CLI's own default, including the model
+  // configured in settings or ANTHROPIC_MODEL. Passing the alias itself skips
+  // that and asks for the account's default, which breaks custom gateways.
+  const selectedModel = options.model || CLAUDE_PREDEFINED_MODELS.DEFAULT;
+  sdkOptions.model = selectedModel === CLAUDE_PREDEFINED_MODELS.DEFAULT && options.configuredModel
+    ? options.configuredModel
+    : selectedModel;
 
+  // Effort levels belong to the picked option; a configured model need not be in the catalog.
   applyClaudeEffort(sdkOptions, resolveClaudeEffort(
-    sdkOptions.model,
+    selectedModel,
     effort,
     options.effortModels || CLAUDE_PREDEFINED_MODELS,
   ));
+
+  if (options.streamsText) {
+    sdkOptions.includePartialMessages = true;
+  }
 
   const botSystemPrompt = typeof options.botSystemPrompt === 'string' && options.botSystemPrompt.trim()
     ? options.botSystemPrompt.trim()
@@ -1067,6 +1083,60 @@ function getSession(sessionId: string | null | undefined): ActiveClaudeSession |
  */
 function getAllSessions(): string[] {
   return Array.from(activeSessions.keys());
+}
+
+// How long streamed text is gathered before sending; avoids one frame per token.
+const STREAMED_TEXT_FLUSH_MS = 50;
+
+/**
+ * Sends a reply's text while Claude writes it. The SDK emits text blocks both
+ * piecemeal (`stream_event`) and whole (`assistant`); whole rows set
+ * `replacesStreamedText` when `finishText()` reports anything was streamed.
+ */
+function createTextStreamer(sendText: (text: string, isStart: boolean) => void) {
+  let pendingText = '';
+  let isMidMessage = false;
+  let isStart = true;
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const drop = () => {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    pendingText = '';
+  };
+
+  return {
+    read(event: Record<string, unknown> | undefined): void {
+      if (event?.type === 'message_start' && isMidMessage) {
+        drop();
+        isStart = true;
+        return;
+      }
+      const delta = event?.delta as { type?: unknown; text?: unknown } | undefined;
+      if (event?.type !== 'content_block_delta' || delta?.type !== 'text_delta' || typeof delta.text !== 'string' || !delta.text) {
+        return;
+      }
+      isMidMessage = true;
+      pendingText += delta.text;
+      flushTimer ??= setTimeout(() => {
+        const text = pendingText;
+        const startsMessage = isStart;
+        drop();
+        isStart = false;
+        sendText(text, startsMessage);
+      }, STREAMED_TEXT_FLUSH_MS);
+    },
+    finishText(): boolean {
+      const wasStreamed = isMidMessage;
+      drop();
+      isMidMessage = false;
+      isStart = true;
+      return wasStreamed;
+    },
+    stop: drop,
+  };
 }
 
 /**
@@ -1570,6 +1640,7 @@ async function prepareTurnInputs(
     ...options,
     providerSessionId,
     model: resolvedModel || options.model,
+    configuredModel: await readClaudeConfiguredModel(options.cwd),
     effortModels,
   });
 
@@ -1976,6 +2047,19 @@ async function runClaudeProcess(
   // Only read once assigned inside the try, or in paths guarded by the
   // superseded/aborted flags that imply assignment happened.
   let queryInstance!: ClaudeQuery;
+
+  const textStreamer = createTextStreamer((text, isStart) => {
+    if ((queryInstance && (abortedInstances.has(queryInstance) || supersededInstances.has(queryInstance)))) {
+      return;
+    }
+    ws.send(createNormalizedMessage({
+      kind: 'stream_delta',
+      content: text,
+      ...(isStart ? { startsStreamedText: true } : {}),
+      sessionId: capturedSessionId || sessionId || null,
+      provider: 'claude',
+    }));
+  });
 
   // Ends idle residency: the process takes a turn again, or is going away.
   const leaveResidentIdle = () => {
@@ -2526,6 +2610,8 @@ async function runClaudeProcess(
       }
       idleBeforeHandover = false;
       leaveResidentIdle();
+      // Drop any buffered partial text from the previous turn before rebinding `ws`.
+      textStreamer.stop();
       // Only the lines written from here on are compared against another writer.
       ownEntryUuids.clear();
 
@@ -2748,6 +2834,14 @@ async function runClaudeProcess(
         continue;
       }
 
+      // Text as it is being written. Subagent text stays inside its finished card.
+      if (message.type === 'stream_event') {
+        if (!message.parent_tool_use_id) {
+          textStreamer.read(message.event as unknown as Record<string, unknown>);
+        }
+        continue;
+      }
+
       // Transform and normalize message via adapter
       const transformedMessage = transformMessage(message);
       const sid = capturedSessionId || sessionId || null;
@@ -2761,6 +2855,9 @@ async function runClaudeProcess(
         }
         if (isSubagentPromptEcho(msg)) {
           continue;
+        }
+        if (msg.kind === 'text' && msg.role === 'assistant' && !msg.parentToolUseId && textStreamer.finishText()) {
+          msg.replacesStreamedText = true;
         }
         ws.send(msg);
       }
@@ -3098,6 +3195,7 @@ async function runClaudeProcess(
       });
     }
   } finally {
+    textStreamer.stop();
     streamLoopEnded = true;
     await reportTurnInputPersisted();
     // Always close stdin — otherwise an aborted or failed run leaves the CLI

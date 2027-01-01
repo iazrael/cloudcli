@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { prepareTranscriptMessages } from '@/shared/message-unification.js';
+import { omitEncodedData, prepareTranscriptMessages, truncateNestedOutput } from '@/shared/message-unification.js';
 import type { NormalizedMessage } from '@/shared/types.js';
 
 let nextId = 0;
@@ -237,8 +237,8 @@ test('a huge tool output is capped, and says how much it dropped', () => {
   assert.match(content, /… 80000 more characters$/);
   const toolUseResult = unified.toolResult?.toolUseResult as { file: { base64: string } } | undefined;
   assert.ok(toolUseResult, 'expected toolUseResult');
-  const nested = toolUseResult.file.base64;
-  assert.equal(nested, content, 'the structured copy is capped the same way');
+  // The structured copy of an image that was read is encoded data: replace with a size note instead of cutting.
+  assert.equal(toolUseResult.file.base64, '[encoded data omitted: 88 KB]');
 });
 
 test('a search result keeps every file it found', () => {
@@ -301,4 +301,49 @@ test('MCP tool results are unwrapped and nested isError flags are lifted in tran
 
   assert.equal(errRow.toolResult?.isError, true);
   assert.deepEqual(errRow.toolResult?.toolUseResult, { error: 'too large', code: 'BOT_WORKING_STATE_TOO_LARGE' });
+});
+
+test('an encoded file inside a tool result becomes a note of its size', () => {
+  const encoded = 'QUJD'.repeat(10_000);
+  const note = '[encoded data omitted: 29 KB]';
+
+  assert.deepEqual(
+    omitEncodedData([
+      { type: 'text', text: 'Took a screenshot' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: encoded } },
+    ]),
+    [
+      { type: 'text', text: 'Took a screenshot' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: note } },
+    ],
+  );
+  assert.deepEqual(
+    omitEncodedData({ type: 'image', file: { base64: encoded, type: 'image/jpeg' } }),
+    { type: 'image', file: { base64: note, type: 'image/jpeg' } },
+  );
+  assert.deepEqual(
+    omitEncodedData([{ type: 'image', data: encoded, mimeType: 'image/png' }]),
+    [{ type: 'image', data: note, mimeType: 'image/png' }],
+  );
+  assert.equal(omitEncodedData(`data:image/png;base64,${encoded}`), '[image/png data omitted: 29 KB]');
+  assert.deepEqual(omitEncodedData({ screenshot: `data:image/png;base64,${encoded}` }), { screenshot: '[image/png data omitted: 29 KB]' });
+  assert.deepEqual(truncateNestedOutput({ file: { base64: encoded } }), { file: { base64: note } });
+});
+
+test('text is never taken for an encoded file', () => {
+  const unbroken = 'x'.repeat(50_000);
+  const digits = '0123456789'.repeat(240);
+  const longText = 'The quick brown fox jumps over the lazy dog. '.repeat(200);
+
+  assert.equal(omitEncodedData(unbroken), unbroken);
+  assert.deepEqual(omitEncodedData({ originalFile: unbroken }), { originalFile: unbroken });
+  assert.deepEqual(omitEncodedData({ data: digits }), { data: digits });
+  assert.deepEqual(omitEncodedData({ result: { base64: digits, rows: 3 } }), { result: { base64: digits, rows: 3 } });
+  assert.deepEqual(truncateNestedOutput({ data: digits }), { data: digits });
+  assert.deepEqual(
+    omitEncodedData({ source: { media_type: 'text/plain', data: longText }, file: { base64: 'QUJD' } }),
+    { source: { media_type: 'text/plain', data: longText }, file: { base64: 'QUJD' } },
+  );
+  assert.equal(omitEncodedData(42), 42);
+  assert.equal(omitEncodedData(null), null);
 });

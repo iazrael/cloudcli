@@ -503,6 +503,20 @@ export type NormalizedMessage = {
    */
   transcriptAnchorId?: string;
   /**
+   * On a finished assistant `text`: this is the whole of what the preceding
+   * `stream_delta` events showed as it was written, so it takes their place
+   * instead of following them. Set by runtimes that send a message both ways
+   * (today: Claude); providers that only stream never set it.
+   */
+  replacesStreamedText?: boolean;
+  /**
+   * On a `stream_delta`: a message starts with this text, so what is still held
+   * of streamed text before it is void (e.g. a broken attempt restarted or a
+   * missed turn end after reconnect). Set by runtimes that set
+   * `replacesStreamedText`.
+   */
+  startsStreamedText?: boolean;
+  /**
    * Provider-defined identity for matching one live-rendered row with the same
    * row later loaded from history. It is scoped to a provider session, must be
    * reproducible on both transport paths, and is used only for timeline

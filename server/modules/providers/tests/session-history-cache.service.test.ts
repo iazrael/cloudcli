@@ -3,6 +3,8 @@ import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 
 import { createSessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
 import type { FetchHistoryResult, NormalizedMessage } from '@/shared/types.js';
@@ -182,5 +184,46 @@ test('invalidating a session re-parses its unchanged transcript on the next read
     assert.equal(loads, 2);
     assert.notEqual(second, first);
     assert.equal(second?.messages[0]?.content, 'load-2');
+  });
+});
+
+async function collectGarbage(): Promise<void> {
+  v8.setFlagsFromString('--expose-gc');
+  const collect = vm.runInNewContext('gc') as () => void;
+  await new Promise((resolve) => setImmediate(resolve));
+  collect();
+}
+
+async function cacheHistory(
+  cache: ReturnType<typeof createSessionHistoryCache>,
+  transcriptPath: string,
+): Promise<WeakRef<FetchHistoryResult>> {
+  const full = historyResult('as the file was');
+  await cache.getFullHistory({ sessionId: 's1', transcriptPath, loadFull: async () => full });
+  return new WeakRef(full);
+}
+
+test('the history of a file that has changed is let go before its replacement is loaded', async () => {
+  await withTranscriptFile(async (transcriptPath) => {
+    const cache = createSessionHistoryCache();
+    const outdated = await cacheHistory(cache, transcriptPath);
+    await collectGarbage();
+    assert.ok(outdated.deref() !== undefined, 'the cache holds the history while the file is as it was');
+
+    await appendFile(transcriptPath, '{"type":"assistant"}\n', 'utf8');
+
+    let heldWhileLoading: boolean | null = null;
+    const reloaded = await cache.getFullHistory({
+      sessionId: 's1',
+      transcriptPath,
+      loadFull: async () => {
+        await collectGarbage();
+        heldWhileLoading = outdated.deref() !== undefined;
+        return historyResult('as the file is');
+      },
+    });
+
+    assert.equal(reloaded?.messages[0]?.content, 'as the file is');
+    assert.equal(heldWhileLoading, false);
   });
 });

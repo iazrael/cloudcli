@@ -771,6 +771,20 @@ function reconcileTailAppendUnkeyedStream(
     return { verdict: 'retain' };
   }
   if (isOpenStreamRow(row)) {
+    // Only runtimes that emit `replacesStreamedText` / `startsStreamedText`
+    // (Claude) allow retiring an open row from a persisted prefix; ACP streams
+    // (Antigravity) must keep matching only the final row exactly so a prefix
+    // or repeated sentence does not split the open stream.
+    if (row.startsStreamedText) {
+      const matched = latestTurn.some(
+        (candidate) =>
+          candidate.kind === 'text'
+          && candidate.role === 'assistant'
+          && candidate.provider === row.provider
+          && (candidate.content || '').trim().startsWith(liveBody),
+      );
+      return matched ? { verdict: 'retire' } : { verdict: 'retain' };
+    }
     const last = latestTurn[latestTurn.length - 1];
     if (
       last
@@ -1232,6 +1246,7 @@ export class SessionTimelineStore {
     content: string;
     provider: LLMProvider;
     providerRowKey?: string;
+    startsStreamedText?: boolean;
   }>();
   private readonly resumeSeqs = new Map<string, number>();
   private readonly subscribeSentAt = new Map<string, number>();
@@ -1968,7 +1983,9 @@ export class SessionTimelineStore {
 
     const route = SERVER_EVENT_ROUTES[msg.kind] ?? UNKNOWN_EVENT_ROUTE;
     const message = isNormalizedMessageEvent(msg) ? msg : null;
-    if (sid && route.flushesStream && !isSubagentStep(message)) {
+    if (sid && !isSubagentStep(message) && message?.replacesStreamedText) {
+      this.discardStreaming(sid);
+    } else if (sid && route.flushesStream && !isSubagentStep(message)) {
       this.flushStream(sid);
     }
 
@@ -2641,7 +2658,7 @@ export class SessionTimelineStore {
 
   private updateStreaming(
     sessionId: string,
-    accumulatedStream: { content: string; provider: LLMProvider; providerRowKey?: string },
+    accumulatedStream: { content: string; provider: LLMProvider; providerRowKey?: string; startsStreamedText?: boolean },
   ): void {
     const slot = this.getSlot(sessionId);
     const overlay = this.ensureLiveOverlayForEngineFrame(sessionId, slot);
@@ -2656,6 +2673,7 @@ export class SessionTimelineStore {
       kind: 'stream_delta',
       content: accumulatedStream.content,
       providerRowKey: accumulatedStream.providerRowKey,
+      ...(accumulatedStream.startsStreamedText ? { startsStreamedText: true } : {}),
     };
     const nextRows = idx >= 0
       ? overlay.rows.map((row, index) => (index === idx ? msg : row))
@@ -2734,6 +2752,9 @@ export class SessionTimelineStore {
     fallbackProvider: LLMProvider,
   ): void {
     const text = message.content || '';
+    if (message.startsStreamedText) {
+      this.accumulatedStreams.delete(sessionId);
+    }
     const existing = this.accumulatedStreams.get(sessionId);
     if (
       existing
@@ -2748,6 +2769,7 @@ export class SessionTimelineStore {
       content: (current?.content ?? '') + text,
       provider: message.provider ?? current?.provider ?? fallbackProvider,
       providerRowKey: message.providerRowKey ?? current?.providerRowKey,
+      ...(message.startsStreamedText || current?.startsStreamedText ? { startsStreamedText: true } : {}),
     });
     if (!this.streamTimers.has(sessionId)) {
       const timer = window.setTimeout(() => {
@@ -2759,6 +2781,21 @@ export class SessionTimelineStore {
       }, 100);
       this.streamTimers.set(sessionId, timer);
     }
+  }
+
+  private discardStreaming(sessionId: string): void {
+    this.clearStreamBuffers(sessionId);
+    const slot = this.slots.get(sessionId);
+    const overlay = slot?.liveOverlay;
+    if (!slot || !overlay) return;
+    const streamId = `__streaming_${sessionId}`;
+    if (!overlay.rows.some((row) => row.id === streamId)) return;
+    slot.liveOverlay = {
+      ...overlay,
+      rows: overlay.rows.filter((row) => row.id !== streamId),
+    };
+    recomputeMergedIfNeeded(slot);
+    this.notify(sessionId);
   }
 
   private flushStream(sessionId: string): void {

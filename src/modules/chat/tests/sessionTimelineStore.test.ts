@@ -3183,3 +3183,79 @@ test('stale reconnect downgraded to tail_append does not splice an empty-session
   assert.equal(rows.some((row) => row.id === 'local_exec_run-exec-3'), false);
   assert.deepEqual(rows.map((row) => row.id), ['srv_tool_106', 'live_after_106']);
 });
+
+test('replacesStreamedText swaps buffered and shown stream_delta rows for the finished assistant text', async () => {
+  const store = new SessionTimelineStore();
+  store.setActiveSession(SESSION_ID);
+
+  emit(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'Let me check ' });
+  await tickThrottle();
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => `${row.kind}:${row.content}`),
+    ['stream_delta:Let me check '],
+  );
+
+  emit(store, {
+    kind: 'text',
+    id: 'srv-1',
+    sessionId: SESSION_ID,
+    role: 'assistant',
+    content: 'Let me check the file.',
+    replacesStreamedText: true,
+  });
+  emit(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'Not flushed yet' });
+  emit(store, {
+    kind: 'text',
+    id: 'srv-2',
+    sessionId: SESSION_ID,
+    role: 'assistant',
+    content: 'Final text.',
+    replacesStreamedText: true,
+  });
+  await tickThrottle();
+
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => `${row.kind}:${row.content}`),
+    ['text:Let me check the file.', 'text:Final text.'],
+  );
+});
+
+test('startsStreamedText discards prior partial text when a message starts over', async () => {
+  const store = new SessionTimelineStore();
+  store.setActiveSession(SESSION_ID);
+
+  emit(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'The answer i' });
+  await tickThrottle();
+  emit(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'It is ', startsStreamedText: true });
+  emit(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'four.' });
+  await tickThrottle();
+
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => `${row.kind}:${row.content}`),
+    ['stream_delta:It is four.'],
+  );
+});
+
+test('tail_append retires a partial open stream_delta whose persisted reply starts with it', async () => {
+  const store = new SessionTimelineStore({
+    fetchPage: async () => ({
+      messages: [
+        msg(1, { id: 'u1', role: 'user', content: 'Look at it' }),
+        msg(2, { id: 'a1', role: 'assistant', content: 'Let me check the file.' }),
+      ],
+      total: 2,
+      hasMore: false,
+    }),
+  });
+  store.setActiveSession(SESSION_ID);
+
+  emit(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'Let me check ', startsStreamedText: true });
+  await tickThrottle();
+  assert.ok(store.getMessages(SESSION_ID).some((row) => row.kind === 'stream_delta'));
+
+  await store.fetchFromServer(SESSION_ID, { limit: 20, offset: 0 });
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => `${row.kind}:${row.content}`),
+    ['text:Look at it', 'text:Let me check the file.'],
+  );
+});

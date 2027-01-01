@@ -892,6 +892,104 @@ test('a live SDK tool result caps the strings inside its structured output', () 
   assert.match(forwarded?.originalFile ?? '', /… 10000 more characters$/);
 });
 
+const SCREENSHOT_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAA'.repeat(5_000);
+const screenshotResultParts = () => [
+  { type: 'text', text: 'Took a screenshot of the page' },
+  { type: 'image', source: { type: 'base64', media_type: 'image/png', data: SCREENSHOT_BASE64 } },
+];
+
+test('a live tool result with a screenshot compacts image data to an asset URL without shipping raw base64', () => {
+  const [normalized] = new ClaudeSessionsProvider().normalizeMessage({
+    type: 'user',
+    session_id: SESSION_ID,
+    parent_tool_use_id: null,
+    uuid: 'screenshot-result-live',
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'toolu_screenshot', content: screenshotResultParts() }],
+    },
+    tool_use_result: screenshotResultParts(),
+  }, SESSION_ID);
+
+  const content = String(normalized?.content);
+  assert.ok(content.length < 500, `the row must not carry the image, got ${content.length} characters`);
+  const parts = JSON.parse(content) as Array<{ type: string; text?: string; source?: { type?: string; url?: string } }>;
+  assert.equal(parts[0].text, 'Took a screenshot of the page');
+  assert.equal(parts[1].source?.type, 'url');
+  assert.match(parts[1].source?.url ?? '', /^\/api\/assets\/images\/inline-/);
+
+  const structured = normalized?.toolUseResult as Array<{ source?: { type?: string; url?: string } }>;
+  assert.equal(structured[1].source?.type, 'url');
+  assert.match(structured[1].source?.url ?? '', /^\/api\/assets\/images\/inline-/);
+});
+
+test('a tool result holding non-image encoded data becomes a note, while image data URLs become asset URLs', () => {
+  const imageDataUrl = `data:image/png;base64,${SCREENSHOT_BASE64}`;
+  const [imageNormalized] = new ClaudeSessionsProvider().normalizeMessage({
+    type: 'user',
+    session_id: SESSION_ID,
+    parent_tool_use_id: null,
+    uuid: 'image-data-url-result-live',
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'toolu_screenshot', content: imageDataUrl }],
+    },
+  }, SESSION_ID);
+  assert.match(String(imageNormalized?.content), /^\/api\/assets\/images\/inline-/);
+
+  const pdfDataUrl = `data:application/pdf;base64,${'JVBERi0xLjQK'.repeat(500)}`;
+  const [pdfNormalized] = new ClaudeSessionsProvider().normalizeMessage({
+    type: 'user',
+    session_id: SESSION_ID,
+    parent_tool_use_id: null,
+    uuid: 'pdf-data-url-result-live',
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'toolu_pdf', content: pdfDataUrl }],
+    },
+  }, SESSION_ID);
+  assert.equal(pdfNormalized?.content, '[application/pdf data omitted: 4 KB]');
+
+  const [plain] = new ClaudeSessionsProvider().normalizeMessage({
+    type: 'user',
+    session_id: SESSION_ID,
+    parent_tool_use_id: null,
+    uuid: 'plain-result-live',
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_read', content: 'The file has been updated.' }] },
+  }, SESSION_ID);
+  assert.equal(plain?.content, 'The file has been updated.');
+});
+
+test('Claude history shows a screenshot result as its text and a note, not as cut-off image data', { concurrency: false }, async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'claude-screenshot-'));
+
+  try {
+    const transcriptPath = path.join(tempRoot, `${SESSION_ID}.jsonl`);
+    const rows = [
+      { type: 'user', uuid: 'u1', parentUuid: null, sessionId: SESSION_ID, timestamp: '2026-08-21T10:00:00.000Z', message: { role: 'user', content: 'take a screenshot' } },
+      { type: 'assistant', uuid: 'a1', parentUuid: 'u1', sessionId: SESSION_ID, timestamp: '2026-08-21T10:00:01.000Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_screenshot', name: 'mcp__browser__browser_take_screenshot', input: {} }] } },
+      { type: 'user', uuid: 'r1', parentUuid: 'a1', sessionId: SESSION_ID, timestamp: '2026-08-21T10:00:02.000Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_screenshot', content: screenshotResultParts() }] }, toolUseResult: screenshotResultParts() },
+    ];
+    await writeFile(transcriptPath, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8');
+
+    await withIsolatedDatabase(async () => {
+      const now = new Date().toISOString();
+      sessionsDb.createSession(SESSION_ID, 'claude', tempRoot, 'Screenshot', now, now, transcriptPath);
+
+      const history = await new ClaudeSessionsProvider().fetchHistory(SESSION_ID, { providerSessionId: SESSION_ID });
+      const call = history.messages.find((message) => message.kind === 'tool_use' && message.toolId === 'toolu_screenshot');
+      const content = String(call?.toolResult?.content);
+
+      assert.ok(content.length < 500, `the card must not hold the image, got ${content.length} characters`);
+      assert.doesNotThrow(() => JSON.parse(content), 'the result must still be whole');
+      assert.match(content, /Took a screenshot of the page/);
+      assert.ok(JSON.stringify(history.messages).length < 5_000, 'no row of the page may carry the image');
+    });
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
 const WORKFLOW_SESSION_ID = 'claude-workflow-session';
 const WORKFLOW_TOOL_USE_ID = 'toolu_workflow_1';
 const WORKFLOW_RUN_ID = 'wf_16fbf852-274';

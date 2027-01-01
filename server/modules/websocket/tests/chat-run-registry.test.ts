@@ -832,3 +832,67 @@ test('an engine abort frame takes precedence over a zero exit code', async () =>
     assert.equal(run.endReason, 'client_abort');
   });
 });
+
+test('replacesStreamedText compacts prior stream_delta payloads while keeping seq contiguous', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-run-stream', 'claude', '/workspace/demo');
+    const run = chatRunRegistry.startRun({
+      appSessionId: 'app-run-stream',
+      provider: 'claude',
+      providerSessionId: null,
+      connection: new FakeConnection(),
+      userId: 'user-1',
+    });
+    assert.ok(run);
+    const send = (fields: Record<string, unknown>) => run.writer.send({ provider: 'claude', sessionId: 'native', ...fields } as never);
+
+    send({ kind: 'stream_delta', content: 'Let me ' });
+    send({ kind: 'stream_delta', content: 'check.' });
+    const bytesBefore = run.bufferedBytes;
+    send({ kind: 'text', role: 'assistant', content: 'Let me check.', replacesStreamedText: true });
+    send({ kind: 'stream_delta', content: 'Still being ' });
+
+    const replay = chatRunRegistry.replayEvents('app-run-stream', 0);
+    assert.equal(replay.stale, false);
+    assert.equal(replay.replayFromSeq, 1);
+    assert.deepEqual(
+      replay.events.map((event) => [event.seq, event.kind, event.content]),
+      [
+        [1, 'stream_delta', ''],
+        [2, 'stream_delta', ''],
+        [3, 'text', 'Let me check.'],
+        [4, 'stream_delta', 'Still being '],
+      ],
+    );
+
+    const midTurn = chatRunRegistry.replayEvents('app-run-stream', 1);
+    assert.equal(midTurn.stale, false);
+    assert.deepEqual(
+      midTurn.events.map((event) => [event.seq, event.kind, event.content]),
+      [
+        [2, 'stream_delta', ''],
+        [3, 'text', 'Let me check.'],
+        [4, 'stream_delta', 'Still being '],
+      ],
+    );
+    assert.ok(run.bufferedBytes >= bytesBefore - 20 && replay.events[0]?.content === '');
+  });
+});
+
+test('replacesStreamedText does not compact another provider\'s stream_delta events', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-run-stream-other', 'claude', '/workspace/demo');
+    const run = chatRunRegistry.startRun({
+      appSessionId: 'app-run-stream-other',
+      provider: 'claude',
+      providerSessionId: null,
+      connection: new FakeConnection(),
+      userId: 'user-1',
+    });
+    assert.ok(run);
+    run.writer.send({ provider: 'antigravity', sessionId: 'native', kind: 'stream_delta', content: 'kept' } as never);
+    run.writer.send({ provider: 'claude', sessionId: 'native', kind: 'text', role: 'assistant', content: 'done', replacesStreamedText: true } as never);
+    const replay = chatRunRegistry.replayEvents('app-run-stream-other', 0);
+    assert.equal(replay.events[0]?.content, 'kept');
+  });
+});

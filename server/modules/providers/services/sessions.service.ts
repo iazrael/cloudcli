@@ -23,6 +23,7 @@ import type {
   NormalizedMessage,
   SessionForkAncestor,
   SessionInterruption,
+  SubagentTimelineSource,
   WorkflowAgentActivity,
 } from '@/shared/types.js';
 import {
@@ -439,6 +440,7 @@ async function readClearedContextSegment(
     projectPath,
     providerSessionId: segment.providerSessionId,
     transcriptPath: segment.jsonlPath ?? undefined,
+    deferSubagentTimelines: true,
   });
 
   // Claude needs the indexed path. Codex and Antigravity can also
@@ -464,6 +466,11 @@ async function readClearedContextSegment(
   });
   return {
     size: rows.length + 1,
+    source: {
+      sessionId,
+      providerSessionId: segment.providerSessionId,
+      transcriptPath: segment.jsonlPath,
+    } satisfies SubagentTimelineSource,
     at: (i: number) => i === rows.length ? marker : {
       ...rows[i],
       sessionId,
@@ -472,6 +479,19 @@ async function readClearedContextSegment(
       transcriptAnchorId: undefined,
     },
   };
+}
+
+/**
+ * Adds spawned agents' timelines to the rows actually being sent so long
+ * sessions do not read every subagent transcript for a single page.
+ */
+async function attachSubagentTimelines(
+  provider: LLMProvider,
+  messages: NormalizedMessage[],
+  source: SubagentTimelineSource,
+): Promise<NormalizedMessage[]> {
+  const providerSessions = providerRegistry.resolveHistoryReader(provider);
+  return await providerSessions.attachSubagentTimelines?.(messages, source) ?? messages;
 }
 
 /** The row that says a server restart cut the session's work off. */
@@ -557,7 +577,9 @@ async function readCurrentContextHistory(
   session: { session_id: string; provider: string; provider_session_id: string | null; project_path: string | null; jsonl_path: string | null },
   requestedLimit: number | null,
   requestedOffset: number,
+  options: { deferSubagentTimelines?: boolean } = {},
 ): Promise<FetchHistoryResult> {
+  const { deferSubagentTimelines = false } = options;
   const sessionId = session.session_id;
 
   // App-created sessions that never produced a provider transcript yet
@@ -586,12 +608,13 @@ async function readCurrentContextHistory(
     ? session.jsonl_path
     : null;
   const interruptions = sessionWorkDb.listInterruptions(sessionId);
-  const readPage = (limit: number | null, offset: number) => readPageWithInterruptions(
+  const readPage = (limit: number | null, offset: number, deferTimelines: boolean) => readPageWithInterruptions(
     (providerLimit, providerOffset) => providerSessions.fetchHistory(sessionId, {
       limit: providerLimit,
       offset: providerOffset,
       projectPath,
       providerSessionId,
+      deferSubagentTimelines: deferTimelines,
     }),
     interruptions,
     sessionId,
@@ -602,23 +625,27 @@ async function readCurrentContextHistory(
   const fullHistory = await sessionHistoryCache.getFullHistory({
     sessionId,
     transcriptPath,
-    loadFull: () => readPage(null, 0),
+    loadFull: () => readPage(null, 0, true),
   });
 
   if (fullHistory) {
-    if (requestedLimit === null && requestedOffset === 0 && !fullHistory.hasMore) return fullHistory;
-    // Providers slice with this same helper, so a cached page is identical
-    // to what a direct `(limit, offset)` read would have returned.
-    const { page, hasMore } = sliceTailPage(fullHistory.messages, requestedLimit, Math.max(0, requestedOffset));
+    const { page, hasMore } = requestedLimit === null && requestedOffset === 0 && !fullHistory.hasMore
+      ? { page: fullHistory.messages, hasMore: fullHistory.hasMore }
+      // Providers slice with this same helper, so a cached page is identical
+      // to what a direct `(limit, offset)` read would have returned.
+      : sliceTailPage(fullHistory.messages, requestedLimit, Math.max(0, requestedOffset));
     return {
       ...fullHistory,
-      messages: page,
+      // Cached history omits agent timelines; read them only for this page.
+      messages: deferSubagentTimelines
+        ? page
+        : await attachSubagentTimelines(provider, page, { sessionId, providerSessionId }),
       hasMore,
       offset: requestedOffset,
       limit: requestedLimit,
     };
   }
-  return readPage(requestedLimit, Math.max(0, requestedOffset));
+  return readPage(requestedLimit, Math.max(0, requestedOffset), deferSubagentTimelines);
 }
 
 function mapSessionRowsToConversationItems(
@@ -1194,19 +1221,35 @@ export const sessionsService = {
 
     // Count every segment, but only project rows the client will receive.
     // Do not trust provider.total here: it can count restart notices omitted from a full read.
-    const parts: Array<{ size: number; at: (index: number) => NormalizedMessage }> = [];
+    const parts: Array<{ size: number; source: SubagentTimelineSource; at: (index: number) => NormalizedMessage }> = [];
     for (const segment of clearedSegments) {
       parts.push(await readClearedContextSegment(sessionId, provider, projectPath, segment));
     }
-    const current = session.provider_session_id ? await readCurrentContextHistory(session, null, 0) : null;
-    if (current) parts.push({ size: current.messages.length, at: i => ({ ...current.messages[i], sessionId }) });
+    const current = session.provider_session_id
+      ? await readCurrentContextHistory(session, null, 0, { deferSubagentTimelines: true })
+      : null;
+    if (current && session.provider_session_id) {
+      parts.push({
+        size: current.messages.length,
+        source: { sessionId, providerSessionId: session.provider_session_id },
+        at: i => ({ ...current.messages[i], sessionId }),
+      });
+    }
     const total = parts.reduce((sum, part) => sum + part.size, 0);
     const end = Math.max(0, total - Math.max(0, requestedOffset));
     const start = requestedLimit === null ? 0 : Math.max(0, end - Math.max(0, requestedLimit));
     const messages: NormalizedMessage[] = [];
     let base = 0;
     for (const part of parts) {
-      for (let i = Math.max(0, start - base); i < Math.min(part.size, end - base); i++) messages.push(part.at(i));
+      for (let i = Math.max(0, start - base); i < Math.min(part.size, end - base); i++) {
+        const row = part.at(i);
+        if (row.subagent) {
+          const [enriched] = await attachSubagentTimelines(provider, [row], part.source);
+          messages.push(enriched);
+        } else {
+          messages.push(row);
+        }
+      }
       base += part.size;
     }
     return withReceipts({

@@ -137,6 +137,12 @@ Codex app-server（0.159.2+）在协议层面支持脱离父回合的工具结�
 
 运行时向 SDK 透传宿主环境，默认设置 `CLAUDE_CODE_ARTIFACT=1`，宿主显式值优先。后台等待上限继续由运行时设置；Artifact 工具沿用现有工具权限和引擎配置，环境默认值不替代工具可用性的实际核验。
 
+当用户选择模型 `default` 时，运行时和旁问 fork 经 `claude-configured-model.provider.ts` 读取用户配置的模型（优先级与 CLI 一致：项目 `.claude/settings.local.json` > `.claude/settings.json` > 继承环境变量 `ANTHROPIC_MODEL` > 用户 `settings.json`，且仅在设置值为非 `'default'` 时生效），避免显式 `--model default` 跳过网关自定义模型配置；其他明确选择的模型保持原样。
+
+模型目录与自定义模型列表经 `claude-settings-file.service.ts` 与 `claude-model-restrictions.service.ts` 读取 Claude CLI 的 `availableModels`、`availableModelsMatch` 与 `deniedModels`（仅 `remote-settings.json`、系统 `managed-settings.json` 与用户 `settings.json`；默认只取最高优先级含策略的托管源，`managedSourcesBehavior: "merge"` 时合并），并经 `IProviderModels.readModelFilter` 同步过滤用户自定义模型（受限模型新增/改名时返回 `403 MODEL_RESTRICTED`，已存记录保留待限制解除后恢复展示）。
+
+工具结果中的内联图片优先由 `compactProviderPayload` 转为 `/api/assets/images/inline-*` 引用；其余编码载荷（如非图片 base64、`source.data`、`file.base64`、含 media type 的块内 `data` 以及任意长 `data:` URL）在 `omitEncodedData` 与 `truncateNestedOutput` 中统一替换为 `[<mediaType|encoded> data omitted: <KB> KB]` 短注释，避免直播流和历史卡片传输 base64 原文。
+
 ## Claude 转录记录边界
 
 Claude JSONL 同时保存真实对话和模型请求诊断快照。例如，`api-request-blob` 的 `message.role` 可以是 `user`，正文也可以完整复制原提问。快照不代表用户又发送了一次消息。
@@ -150,6 +156,8 @@ Claude JSONL 同时保存真实对话和模型请求诊断快照。例如，`api
 历史读取有两层缓存。`sessionHistoryCache` 存整理好的历史页，转录一追加就失效；它下面的 `claude-transcript-cache.ts` 存每份转录已解析的内容，刷新时只解析新追加的行，主转录和子代理转录都走这一层。例如，一个会话的转录合计 650 MB，每次刷新都从头解析要 7 秒、产生数百 MB 垃圾，内存会顶到 PM2 上限，宿主连同在跑的任务一起被杀；增量读取只要约 0.2 秒。
 
 - 缓存的行由所有读取方共用，改写前必须先复制（`copyLaunchRow`）。
+- `sessionHistoryCache` 在文件变化后先经 `takeCurrentHistory` 释放旧缓存再加载新副本，避免长会话刷新时两份完整历史同时驻留内存。
+- `FetchHistoryOptions.deferSubagentTimelines` 与 `IProviderSessions.attachSubagentTimelines` 将子代理时间线读取推迟到分页之后：`sessionsService` 缓存整份不含子代理时间线的历史，仅对实际返回的当前页（含 `/clear` 旧段中落在本页的卡片）按需挂载子代理步骤，避免打开单页时遍历会话的全部子代理转录。
 - 缓存只保留压缩后的内容。`compactProviderPayload` 把图片换成文件引用，包括 `toolUseResult.file.base64` 里的第二份；截短的文字经 `detachFromSource` 复制，否则 V8 的切片会让原文一直留在内存里。
 - 子代理只保留最近 `MAX_TRANSMITTED_SUBAGENT_ACTIVITIES` 条活动和总数。
 - `readJsonlIncrementally` 续读前核对文件标识、大小、修改时间和已读过的字节，任一不符就从头读。文件没变时直接返回上次的状态。已读部分不超过 16 MB 时每次增长都全量比对摘要（只读不解析）；更大的文件持续增长时每 30 秒全量比对一次，其间只比对末尾 256 字节。

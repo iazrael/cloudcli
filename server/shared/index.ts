@@ -46,6 +46,7 @@ export type {
   SessionTitleSource,
   SessionTitleWriteAction,
   SessionTitleWriteResult,
+  SubagentTimelineSource,
   TaskContinuationTargetCheck,
   WeixinCredentials,
 } from './types.js';
