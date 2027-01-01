@@ -303,7 +303,7 @@ export function SidebarBotsList({
   const untitledSessionLabel = t('sidebar.untitledSession', { defaultValue: 'New conversation' });
 
   return (
-    <div className="space-y-2 px-2 pb-3">
+    <div className="space-y-2 px-2 pt-1 pb-3">
       {/* Compact single-row toolbar: archive toggle + New Bot */}
       <div className="flex items-center justify-end gap-1">
         <div className="flex flex-shrink-0 items-center gap-1">

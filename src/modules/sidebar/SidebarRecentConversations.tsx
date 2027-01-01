@@ -42,7 +42,7 @@ type SidebarRecentConversationsProps = {
 
 function RecentConversationSkeleton() {
   return (
-    <div className="space-y-1 px-1" aria-label="Loading recent conversations">
+    <div className="space-y-1 px-1 pt-1" aria-label="Loading recent conversations">
       {Array.from({ length: 8 }).map((_, index) => (
         <div key={index} className="flex items-center gap-2 rounded-lg px-2 py-2.5">
           <div className="h-7 w-7 animate-pulse rounded-md bg-muted" />
@@ -174,7 +174,7 @@ export default function SidebarRecentConversations({
 
   return (
     <div
-      className="px-1"
+      className="px-1 pt-1"
       data-testid={isPinnedList ? 'pinned-conversations-list' : 'recent-conversations-list'}
     >
       <div className="flex items-center justify-between px-2 pb-1.5 pt-0.5">

@@ -76,7 +76,7 @@ export default function SidebarNewConversation({
   const chooseProjectLabel = t('recent.newSessionChooseProject', 'New Session in another project');
 
   return (
-    <div className="flex items-center gap-1 px-1 pb-2" data-testid="conversations-new-session">
+    <div className="flex items-center gap-1 px-1 pt-1 pb-2" data-testid="conversations-new-session">
       <button
         type="button"
         onClick={() => onNewSession(target)}
