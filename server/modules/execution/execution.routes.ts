@@ -36,20 +36,20 @@ const notifyModeSchema = z.enum(['each', 'batch', 'none']);
 const workspaceModeSchema = z.enum(['worktree', 'inplace']);
 
 const singleDispatchShape = {
-  requestId: identifier,
+  requestId: identifier.describe('幂等请求标识（同主体唯一，重复提交相同参数返回已有任务）。'),
   provider: z.string().min(1).max(50),
   prompt: z.string().min(1).max(1_000_000),
   model: z.string().min(1).max(200).optional(),
   effort: z.string().min(1).max(64).optional(),
   projectPath: z.string().min(1).max(4096).optional(),
   cwd: z.string().min(1).max(4096).optional(),
-  workspaceMode: workspaceModeSchema.optional(),
+  workspaceMode: workspaceModeSchema.optional().describe('工作区模式：worktree 为独立工作树（聊天总控默认），inplace 直接在目标目录执行。'),
   branch: z.string().min(1).max(200).optional(),
   baseBranch: z.string().min(1).max(200).optional(),
   permissionMode: permissionModeSchema.optional(),
-  batchId: identifier.optional(),
-  expectedBatchCount: z.number().int().min(1).max(100).optional(),
-  notifyMode: notifyModeSchema.optional(),
+  batchId: identifier.optional().describe('批次标识；与 tasks[] 同用时自动封存，逐个派发同批次时配合 expectedBatchCount 或 task_batch_seal 触发整批回投。'),
+  expectedBatchCount: z.number().int().min(1).max(100).optional().describe('逐个派发同批次时的预期任务总数，达到该数量且全部终态后自动合并回投。'),
+  notifyMode: notifyModeSchema.optional().describe('终态回投方式：each 每项完成立即回投；batch 整批全部终态后合并回投一次；none 关闭自动回投（适用于发后不管）。聊天总控省略时单发默认 each、批量默认 batch。'),
   timeoutSec: z.number().int().min(30).max(14_400).optional(),
   skipWorktreeInit: z.boolean().optional(),
 };
@@ -129,13 +129,13 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
     'task_dispatch',
     {
       title: '派发编排任务',
-      description: '单项或批量派发。这是服务端编排接口：鉴权、目录范围和权限上限都在服务端校验，Worker 由服务端启动，与调用方本地的沙箱或文件写权限无关，选独立工作树时不会改动调用方的工作目录。permissionMode 是服务端授权给 Worker 的档位，只能与总控当前权限持平或更低。聊天总控限当前项目，默认继承当前权限并使用独立工作树。inplace 会直接影响已有目录。effort 可选指定该 Worker 的思考等级，取值以目标模型声明的档位为准（各家词表不同，如 GLM 含 xhigh/max、Codex 为 minimal..high）；不在档位表内的值回落引擎默认，返回里的 effort 是实际生效值。总控应显式传值（通常与自身会话当前档位一致），单发与 tasks 批量项均支持。timeoutSec 为无活动超时（秒），持续有引擎事件输出自动续期，等待审批期间暂停计时。',
+      description: '异步派发单项或批量任务，默认在终态自动回投结果通知唤醒当前会话，派发后直接结束当前回合等待回投即可。这是服务端编排接口：鉴权、目录范围和权限上限都在服务端校验，Worker 由服务端启动，与调用方本地的沙箱或文件写权限无关，选独立工作树时不会改动调用方的工作目录。permissionMode 是服务端授权给 Worker 的档位，只能与总控当前权限持平或更低。聊天总控限当前项目，默认继承当前权限并使用独立工作树。inplace 会直接影响已有目录。effort 可选指定该 Worker 的思考等级，取值以目标模型声明的档位为准（各家词表不同，如 GLM 含 xhigh/max、Codex 为 minimal..high）；不在档位表内的值回落引擎默认，返回里的 effort 是实际生效值。总控应显式传值（通常与自身会话当前档位一致），单发与 tasks 批量项均支持。timeoutSec 为无活动超时（秒），持续有引擎事件输出自动续期，等待审批期间暂停计时。',
       inputSchema: {
         ...singleDispatchShape,
         requestId: singleDispatchShape.requestId.optional(),
         provider: singleDispatchShape.provider.optional(),
         prompt: singleDispatchShape.prompt.optional(),
-        tasks: z.array(batchItemSchema).min(1).max(20).optional(),
+        tasks: z.array(batchItemSchema).min(1).max(20).optional().describe('批量派发任务列表（1–20 项）；传入时必须同时提供顶层 batchId，服务端会自动封存该批次并在全部任务终态后按 batch 模式回投。'),
       },
       annotations: { title: '派发编排任务', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -159,7 +159,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
     'task_batch_seal',
     {
       title: '封存任务批次',
-      description: '显式封存批次，允许全部任务终态后一次性合并回投。',
+      description: '显式封存逐个派发的批次，待全部任务终态后一次性合并回投（使用 task_dispatch 的 tasks[] 批量派发时已自动封存）。',
       inputSchema: { batchId: identifier },
       annotations: { title: '封存任务批次', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -170,7 +170,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
     'task_continue',
     {
       title: '续跑返工任务',
-      description: '在原 worker 会话与原工作树上严格续跑返工，成功排队后自动确认上一轮结果。effort 取值以目标模型声明的档位为准，无效值回落引擎默认；未传沿用任务既有值。timeoutSec 为无活动超时（秒），持续有事件输出自动续期，等待审批期间暂停计时。',
+      description: '异步在原 worker 会话与原工作树上严格续跑返工，完成后自动回投新一轮结果，排入后结束当前回合等待回投即可；成功排队后自动确认上一轮结果。effort 取值以目标模型声明的档位为准，无效值回落引擎默认；未传沿用任务既有值。timeoutSec 为无活动超时（秒），持续有事件输出自动续期，等待审批期间暂停计时。',
       inputSchema: {
         taskId: identifier,
         requestId: identifier,
@@ -215,10 +215,10 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
       title: '查询任务详情',
       description: '查询任务详情、客观 Git 摘要、最新回复与字节游标分页事件。查询不会确认回调，主动处理结果后调用 task_ack。',
       inputSchema: {
-        taskId: identifier.optional(),
-        runId: identifier.optional(),
-        cursor: z.number().int().nonnegative().optional(),
-        includeEvents: z.boolean().optional(),
+        taskId: identifier.optional().describe('任务标识，与 runId 二选一。'),
+        runId: identifier.optional().describe('轮次标识，与 taskId 二选一。'),
+        cursor: z.number().int().nonnegative().optional().describe('事件字节游标，用于增量拉取后续事件。'),
+        includeEvents: z.boolean().optional().describe('是否返回分页事件，默认 true；仅查看状态与摘要时可设为 false。'),
       },
       annotations: { title: '查询任务详情', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -404,7 +404,12 @@ export function createExecutionMcpRouter(options: {
     try {
       const caller = (req as express.Request & { executionCaller?: ExecutionCaller }).executionCaller!;
       const kernel = options.kernel();
-      server = new McpServer({ name: 'cloudcli-execution', version: '2.0.0' });
+      server = new McpServer(
+        { name: 'cloudcli-execution', version: '2.0.0' },
+        {
+          instructions: '异步任务编排服务：通过 task_dispatch 派发后任务在后台运行，默认在单任务（each）或整批（batch）进入终态时由服务端自动回投结果通知唤醒当前会话；常规编排在派发完成后直接结束当前回合等待回投即可。',
+        },
+      );
       registerMcpTools(server, kernel, caller);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.once('close', () => {

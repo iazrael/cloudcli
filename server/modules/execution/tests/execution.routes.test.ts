@@ -201,11 +201,22 @@ test('task_dispatch keeps the server-side orchestration description sections', a
   try {
     await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
     const { tools } = await client.listTools();
+    const instructions = client.getInstructions();
+    assert.ok(instructions?.includes('自动回投结果通知'), 'MCP server instructions must describe automatic terminal callbacks');
+    assert.ok(instructions?.includes('结束当前回合等待回投'), 'MCP server instructions must guide coordinator to finish the turn and wait');
+
     const dispatch = tools.find((tool) => tool.name === 'task_dispatch');
     assert.ok(dispatch, 'task_dispatch must be registered');
     // These two sections stop models from refusing the call citing their own sandbox; see docs 7.1.
     assert.ok(dispatch.description?.includes('服务端编排接口'), 'must keep the server-side orchestration section');
     assert.ok(dispatch.description?.includes('与调用方本地的沙箱或文件写权限无关'), 'must keep the caller-sandbox disclaimer');
+    assert.ok(dispatch.description?.includes('自动回投结果通知'), 'task_dispatch must describe automatic terminal callbacks');
+    const notifyModeSchema = (dispatch.inputSchema.properties as Record<string, { description?: string }> | undefined)?.notifyMode;
+    assert.ok(notifyModeSchema?.description?.includes('单发默认 each'), 'notifyMode schema must document default callback modes');
+    assert.ok(notifyModeSchema?.description?.includes('批量默认 batch'), 'notifyMode schema must document batch default');
+
+    const cont = tools.find((tool) => tool.name === 'task_continue');
+    assert.ok(cont?.description?.includes('自动回投新一轮结果'), 'task_continue must describe automatic callback on completion');
   } finally {
     await client.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
