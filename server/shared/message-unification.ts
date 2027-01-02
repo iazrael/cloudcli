@@ -424,6 +424,10 @@ function capNestedStrings(value: unknown): unknown {
  * only a single oversized string — a file body or an encoded image — is ever
  * the thing making it large. An encoded image is replaced by a note of its
  * size instead of being cut: the first part of one is of no use to anyone.
+ *
+ * Consumers: `claude-sessions.provider.ts` (for persisted `toolUseResult`
+ * payloads), `chat-session-writer.service.ts` (for live `toolUseResult`
+ * frames), and `capToolResult` below.
  */
 export function truncateNestedOutput(value: unknown): unknown {
   return capNestedStrings(omitEncodedData(value));

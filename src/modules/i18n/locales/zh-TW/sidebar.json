@@ -222,6 +222,18 @@
     "deleteProjectPermanently": "永久刪除",
     "toggleSessions": "展開或收起工作階段"
   },
+  "recent": {
+    "newSession": "新增工作階段",
+    "newSessionIn": "在 {{project}} 中新增工作階段",
+    "newSessionChooseProject": "在其他專案中新增工作階段",
+    "newSessionAllProjects": "所有專案",
+    "title": "最近對話",
+    "emptyTitle": "暫無對話",
+    "emptyDescription": "最近更新的對話會顯示在這裡。",
+    "loadFailed": "無法載入最近對話",
+    "loadMore": "載入較早的對話",
+    "loadingMore": "正在載入更多..."
+  },
   "tasksHub": {
     "title": "任務中心",
     "scheduledTab": "定時任務",

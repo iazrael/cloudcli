@@ -3,7 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import { getCodexHome } from '@/shared/index.js';
-import { sessionsDb } from '@/modules/database/index.js';
+import { hasConnection, sessionTurnFailuresDb, sessionsDb } from '@/modules/database/index.js';
 import { codexAppServer } from '@/modules/providers/list/codex/codex-app-server.client.js';
 import { codexBackgroundWork } from '@/modules/providers/list/codex/codex-background-work.js';
 import { releaseCodexResidentSession } from '@/modules/providers/list/codex/codex-session-manager.js';
@@ -45,6 +45,7 @@ import {
   generateMessageId,
   readNewlineDelimitedLines,
   readObjectRecord,
+  readPositiveNumber,
   removePathIfExists,
   sliceTailPage,
   MAX_TRANSMITTED_SUBAGENT_ACTIVITIES,
@@ -52,6 +53,52 @@ import {
 } from '@/shared/utils.js';
 
 const PROVIDER = 'codex';
+
+/**
+ * Appends the latest persisted turn failure for a Codex session when the
+ * rollout JSONL did not record an `event_msg.error` / `task_complete.error`
+ * row for that failure (for example, a transport crash, process exit, or
+ * engine-initiated `turn_aborted`).
+ *
+ * Guards prevent duplicates and stale rows: skipped when the transcript
+ * already ends with an error row, when the stored failure belongs to another
+ * provider, or when a newer transcript row post-dates `failedAt`.
+ */
+function overlayStoredTurnFailure(appSessionId: string, messages: NormalizedMessage[]): void {
+  if (!hasConnection()) {
+    return;
+  }
+
+  const failure = sessionTurnFailuresDb.getTurnFailure(appSessionId);
+  if (!failure || failure.provider !== PROVIDER || !failure.errorText.trim()) {
+    return;
+  }
+
+  const failureTime = Date.parse(failure.failedAt);
+  if (!Number.isFinite(failureTime)) {
+    return;
+  }
+
+  if (messages.length > 0) {
+    const last = messages[messages.length - 1];
+    if (last.kind === 'error') {
+      return;
+    }
+    const lastTime = Date.parse(last.timestamp);
+    if (Number.isFinite(lastTime) && failureTime < lastTime) {
+      return;
+    }
+  }
+
+  messages.push(createNormalizedMessage({
+    id: `stored_turn_failure_${failure.failedAt}`,
+    sessionId: appSessionId,
+    timestamp: failure.failedAt,
+    provider: PROVIDER,
+    kind: 'error',
+    content: failure.errorText,
+  }));
+}
 
 /**
  * How far up the `~/.codex/sessions/<year>/<month>/<day>` tree a subagent
@@ -882,6 +929,8 @@ async function readCodexSubagentTranscript(filePath: string): Promise<CodexSubag
     }
   } catch (error) {
     console.warn(`Error reading Codex subagent rollout ${filePath}:`, error instanceof Error ? error.message : String(error));
+  } finally {
+    fileStream.destroy();
   }
 
   return transcript;
@@ -946,10 +995,6 @@ async function findCodexSessionFile(
  * `task_complete` that closes a failed turn with the cause the engine
  * reports.
  */
-function readPositiveNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
-}
-
 function readCodexUsageTotalTokens(usage: AnyRecord | null): number | undefined {
   if (!usage) {
     return undefined;
@@ -1089,13 +1134,16 @@ async function getCodexSessionMessages(sessionId: string, options: FetchHistoryO
       // Same mapping the live notification goes through: the composer shows
       // the last turn's occupancy, the `/cost` detail shows the cumulative
       // block this snapshot also carries.
-      tokenUsage = buildCodexUsageSnapshot({
+      const snapshot = buildCodexUsageSnapshot({
         last: info.last_token_usage,
         total: info.total_token_usage,
         contextWindow: info.model_context_window,
-      }) ?? tokenUsage;
-      if (pendingCompaction && tokenUsage && tokenUsage.used > 0) {
-        pendingCompaction.postTokens = tokenUsage.used;
+      });
+      if (snapshot) {
+        tokenUsage = snapshot;
+        if (pendingCompaction && snapshot.used > 0) {
+          pendingCompaction.postTokens = snapshot.used;
+        }
       }
       continue;
     }
@@ -1694,6 +1742,12 @@ export class CodexSessionsProvider implements IProviderSessions {
     // Everything the transcript draws, and nothing else — so a page of N rows
     // is N rows the user sees, and `total` counts the same thing.
     const transcript = prepareTranscriptMessages(normalized);
+    const activeProviderSessionId = hasConnection()
+      ? sessionsDb.getSessionById(sessionId)?.provider_session_id
+      : undefined;
+    if (!options.transcriptPath && (!options.providerSessionId || options.providerSessionId === activeProviderSessionId)) {
+      overlayStoredTurnFailure(sessionId, transcript);
+    }
     const total = transcript.length;
     const normalizedOffset = Math.max(0, offset);
     const normalizedLimit = limit === null ? null : Math.max(0, limit);

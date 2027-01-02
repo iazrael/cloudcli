@@ -234,8 +234,10 @@ export default function Shell({
       }
     }
     if (prevProjectKey !== projectTargetKey || prevMode !== resolvedMode) {
-      if (hasConnectedOnce !== isConnected) {
-        setHasConnectedOnce(isConnected);
+      // Reset unconditionally on target/mode switch so a still-open socket from the
+      // previous target does not leak `hasConnectedOnce = true` into the new target.
+      if (hasConnectedOnce) {
+        setHasConnectedOnce(false);
       }
     } else if (isConnected && !hasConnectedOnce) {
       setHasConnectedOnce(true);

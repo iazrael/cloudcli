@@ -2211,3 +2211,52 @@ test('inactivity timeout re-arms when engine rejects cancellation and retries on
     teardownTestEnv(env.root, env.repoDir);
   }
 });
+
+test('inactivity timeout ignores pure status and activity_state heartbeats', async () => {
+  const env = setupTestEnv();
+  try {
+    let cancelCalls = 0;
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId, {
+      launchImpl: (input, onEvent) => {
+        sessionsDb.assignProviderSessionId(input.workerSessionId, `native-${input.workerSessionId}`);
+        let resolveDone!: (value: KernelLaunchResult) => void;
+        const done = new Promise<KernelLaunchResult>((resolve) => {
+          resolveDone = resolve;
+        });
+        const interval = setInterval(() => {
+          onEvent({ kind: 'status', text: 'activity_state', activityState: { queued: false, reporting: false } });
+          onEvent({ kind: 'activity_state', queued: false, reporting: false });
+          onEvent({ kind: 'token_budget', used: 100 });
+        }, 30);
+        return {
+          done,
+          cancel: async () => {
+            cancelCalls += 1;
+            clearInterval(interval);
+            resolveDone({ success: false, cancelled: true, stopped: true });
+            return true;
+          },
+        };
+      },
+    });
+    const caller: ExecutionCaller = {
+      principalKey: 'session:coord-a', callerType: 'session', userId: env.userId,
+      coordinatorSessionId: 'coord-a', coordinatorPermissionMode: 'bypassPermissions',
+      projectPath: env.repoDir, depth: 0,
+    };
+    const task = await kernel.dispatchTask({
+      requestId: 'idle-timeout-heartbeats-only',
+      provider: 'zcode',
+      prompt: 'heartbeat forever',
+      workspaceMode: 'inplace',
+      timeoutSec: 0.12,
+    }, caller);
+    await waitUntil(() => kernel.getTask({ taskId: task.taskId }, caller).state === 'cancelled', 4000);
+    const view = kernel.getTask({ taskId: task.taskId }, caller);
+    assert.equal(cancelCalls, 1);
+    assert.equal(view.state, 'cancelled');
+    assert.match(view.error ?? '', /无活动.*已超时取消/);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});

@@ -4,7 +4,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { closeConnection, initializeDatabase, scheduledJobsDb, sessionsDb, userDb } from '@/modules/database/index.js';
+import {
+  closeConnection,
+  initializeDatabase,
+  projectsDb,
+  scheduledJobsDb,
+  sessionsDb,
+  userDb,
+} from '@/modules/database/index.js';
 import { setImSessionPlatformLookup } from '@/modules/providers/index.js';
 import {
   broadcastSessionRemoved,
@@ -216,5 +223,27 @@ test('an upsert reports null origin fields for plain sessions', async () => {
     const session = connection.frames[0].session as Record<string, unknown>;
     assert.equal(session.imChannelType, null);
     assert.equal(session.scheduledJobId, null);
+  });
+});
+
+test('a session belonging to an archived project is not broadcast', async () => {
+  await withIsolatedDatabase(async () => {
+    projectsDb.ensureProjectPath('/workspace/archived-demo');
+    projectsDb.updateProjectIsArchived('/workspace/archived-demo', true);
+    sessionsDb.createAppSession('app-archived-proj-1', 'claude', '/workspace/archived-demo', 'Hidden session');
+    sessionsDb.assignProviderSessionId('app-archived-proj-1', 'native-archived-proj-1');
+
+    const connection = new FakeConnection();
+    connectedClients.add(connection as never);
+
+    await broadcastSessionUpserted('app-archived-proj-1');
+    await broadcastSessionUpsertedBatch(['native-archived-proj-1']);
+    assert.deepEqual(connection.frames, []);
+
+    projectsDb.updateProjectIsArchived('/workspace/archived-demo', false);
+    await broadcastSessionUpserted('app-archived-proj-1');
+    const [restoredFrame] = connection.frames as Array<Record<string, unknown>>;
+    assert.equal(connection.frames.length, 1);
+    assert.equal(restoredFrame?.sessionId, 'app-archived-proj-1');
   });
 });

@@ -840,8 +840,8 @@ export function matchesToolPermission(entry: string, toolName: string, input: un
   return false;
 }
 
-/** Maps the runtime's run options onto the SDK's own options for one process. Used by queryClaudeSDK and claude-configured-model tests. */
-export function mapCliOptionsToSDK(options: ClaudeRunOptions = {}): ClaudeSdkOptions {
+/** Maps the runtime's run options onto the SDK's own options for one process. Used by queryClaudeSDK. */
+function mapCliOptionsToSDK(options: ClaudeRunOptions = {}): ClaudeSdkOptions {
   const { providerSessionId, cwd, toolsSettings, permissionMode, effort, resumeAnchorId, resumeFromScratch } = options;
 
   const sdkOptions = {} as ClaudeSdkOptions;
@@ -1135,7 +1135,11 @@ function createTextStreamer(sendText: (text: string, isStart: boolean) => void) 
       isStart = true;
       return wasStreamed;
     },
-    stop: drop,
+    stop(): void {
+      drop();
+      isMidMessage = false;
+      isStart = true;
+    },
   };
 }
 
@@ -2960,6 +2964,7 @@ async function runClaudeProcess(
       }
 
       if (message.type === 'result') {
+        textStreamer.stop();
         cliTurnActive = false;
         turnSawInputEcho = true;
         await reportTurnInputPersisted();

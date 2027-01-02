@@ -11,7 +11,14 @@ import { isRetiredProvider, PROVIDER_RETIRED_MESSAGE } from '@/shared/index.js';
 import { parseGitLogWithStats, parseGitStatusOutput } from './git-parsing.service.js';
 import { deleteLocalBranch } from './git-branch.service.js';
 import { getBranchDiffForFile, listBranchDiffFiles } from './git-branch-diff.service.js';
-import { deleteUntrackedFile, discardFileChanges } from './git-discard.service.js';
+import {
+  deleteUntrackedFile,
+  discardFileChanges,
+  readFileStatus,
+  readUntrackedDiffPreview,
+  resolveSelectedRepositoryFile,
+  runGitOnFile,
+} from './git-discard.service.js';
 
 type GitRouterDependencies = {
   fileSystem: typeof import('node:fs/promises');
@@ -68,16 +75,6 @@ function spawnAsync(command, args, options = {}) {
       reject(error);
     });
   });
-}
-
-// Runs a git command on exactly one file so glob characters like `[id].tsx` stay literal.
-function runGitOnFile(repositoryRootPath, args, filePath) {
-  return spawnAsync('git', ['--literal-pathspecs', ...args, '--', filePath], { cwd: repositoryRootPath });
-}
-
-// Always ask for untracked files explicitly so `status.showUntrackedFiles=no` cannot hide them.
-function readFileStatus(repositoryRootPath, filePath) {
-  return runGitOnFile(repositoryRootPath, ['status', '--porcelain', '--untracked-files=all'], filePath);
 }
 
 // Input validation helpers (defense-in-depth)
@@ -322,7 +319,7 @@ async function resolveRepositoryFilePath(projectPath, filePath) {
   const candidateFilePaths = buildFilePathCandidates(projectPath, repositoryRootPath, filePath);
 
   for (const candidateFilePath of candidateFilePaths) {
-    const { stdout } = await readFileStatus(repositoryRootPath, candidateFilePath);
+    const { stdout } = await readFileStatus(repositoryRootPath, candidateFilePath, spawnAsync);
     if (stdout.trim()) {
       return {
         repositoryRootPath,
@@ -458,31 +455,18 @@ router.get('/diff', async (req, res) => {
     } = await resolveRepositoryFilePath(projectPath, file);
 
     // Check if file is untracked or deleted
-    const { stdout: statusOutput } = await readFileStatus(repositoryRootPath, repositoryRelativeFilePath);
+    const { stdout: statusOutput } = await readFileStatus(repositoryRootPath, repositoryRelativeFilePath, spawnAsync);
     const isUntracked = statusOutput.startsWith('??');
     const isDeleted = statusOutput.trim().startsWith('D ') || statusOutput.trim().startsWith(' D');
 
     let diff;
     if (isUntracked) {
-      // For untracked files, show the entire file content as additions (lstat keeps symlinks literal).
-      const filePath = path.join(repositoryRootPath, repositoryRelativeFilePath);
-      const stats = await fs.lstat(filePath);
-
-      if (stats.isDirectory()) {
-        // For directories, show a simple message
-        diff = `Directory: ${repositoryRelativeFilePath}\n(Cannot show diff for directories)`;
-      } else if (!stats.isSymbolicLink() && stats.size > DIFF_CHARACTER_LIMIT) {
-        // Untracked files are rendered by reading the whole file; a huge one
-        // would be read into memory only to be truncated on the way out.
-        diff = `--- /dev/null\n+++ b/${repositoryRelativeFilePath}\n@@ -0,0 +1,1 @@\n+(new file, ${stats.size} bytes — too large to preview)`;
-      } else {
-        const fileContent = stats.isSymbolicLink()
-          ? await fs.readlink(filePath)
-          : await fs.readFile(filePath, 'utf-8');
-        const lines = fileContent.split('\n');
-        diff = `--- /dev/null\n+++ b/${repositoryRelativeFilePath}\n@@ -0,0 +1,${lines.length} @@\n` +
-               lines.map(line => `+${line}`).join('\n');
-      }
+      diff = await readUntrackedDiffPreview({
+        repositoryRootPath,
+        file: repositoryRelativeFilePath,
+        maxCharacters: DIFF_CHARACTER_LIMIT,
+        fileSystem: fs,
+      });
     } else if (isDeleted) {
       // For deleted files, show the entire file content from HEAD as deletions
       const { stdout: fileContent } = await spawnAsync(
@@ -496,14 +480,14 @@ router.get('/diff', async (req, res) => {
     } else {
       // Get diff for tracked files
       // First check for unstaged changes (working tree vs index)
-      const { stdout: unstagedDiff } = await runGitOnFile(repositoryRootPath, ['diff'], repositoryRelativeFilePath);
+      const { stdout: unstagedDiff } = await runGitOnFile(repositoryRootPath, ['diff'], repositoryRelativeFilePath, spawnAsync);
 
       if (unstagedDiff) {
         // Show unstaged changes if they exist
         diff = stripDiffHeaders(unstagedDiff);
       } else {
         // If no unstaged changes, check for staged changes (index vs HEAD)
-        const { stdout: stagedDiff } = await runGitOnFile(repositoryRootPath, ['diff', '--cached'], repositoryRelativeFilePath);
+        const { stdout: stagedDiff } = await runGitOnFile(repositoryRootPath, ['diff', '--cached'], repositoryRelativeFilePath, spawnAsync);
         diff = stripDiffHeaders(stagedDiff) || '';
       }
     }
@@ -535,7 +519,7 @@ router.get('/file-with-diff', async (req, res) => {
     } = await resolveRepositoryFilePath(projectPath, file);
 
     // Check file status
-    const { stdout: statusOutput } = await readFileStatus(repositoryRootPath, repositoryRelativeFilePath);
+    const { stdout: statusOutput } = await readFileStatus(repositoryRootPath, repositoryRelativeFilePath, spawnAsync);
     const isUntracked = statusOutput.startsWith('??');
     const isDeleted = statusOutput.trim().startsWith('D ') || statusOutput.trim().startsWith(' D');
 
@@ -653,7 +637,7 @@ router.post('/commit', async (req, res) => {
     // Stage selected files
     for (const file of files) {
       const { repositoryRelativeFilePath } = await resolveRepositoryFilePath(projectPath, file);
-      await runGitOnFile(repositoryRootPath, ['add'], repositoryRelativeFilePath);
+      await runGitOnFile(repositoryRootPath, ['add'], repositoryRelativeFilePath, spawnAsync);
     }
 
     // Commit with message
@@ -682,7 +666,7 @@ router.post('/stage', async (req, res) => {
 
     for (const file of files) {
       const { repositoryRelativeFilePath } = await resolveRepositoryFilePath(projectPath, file);
-      await runGitOnFile(repositoryRootPath, ['add'], repositoryRelativeFilePath);
+      await runGitOnFile(repositoryRootPath, ['add'], repositoryRelativeFilePath, spawnAsync);
     }
 
     res.json({ success: true });
@@ -709,11 +693,11 @@ router.post('/unstage', async (req, res) => {
     for (const file of files) {
       const { repositoryRelativeFilePath } = await resolveRepositoryFilePath(projectPath, file);
       if (hasCommits) {
-        await runGitOnFile(repositoryRootPath, ['reset', 'HEAD'], repositoryRelativeFilePath);
+        await runGitOnFile(repositoryRootPath, ['reset', 'HEAD'], repositoryRelativeFilePath, spawnAsync);
       } else {
         // No HEAD to reset against before the first commit; dropping the
         // index entry is the only way to unstage while keeping the file.
-        await runGitOnFile(repositoryRootPath, ['rm', '--cached', '-r', '--force'], repositoryRelativeFilePath);
+        await runGitOnFile(repositoryRootPath, ['rm', '--cached', '-r', '--force'], repositoryRelativeFilePath, spawnAsync);
       }
     }
 
@@ -1093,7 +1077,7 @@ router.post('/generate-commit-message', async (req, res) => {
     for (const file of files) {
       try {
         const { repositoryRelativeFilePath } = await resolveRepositoryFilePath(projectPath, file);
-        const { stdout } = await runGitOnFile(repositoryRootPath, ['diff', 'HEAD'], repositoryRelativeFilePath);
+        const { stdout } = await runGitOnFile(repositoryRootPath, ['diff', 'HEAD'], repositoryRelativeFilePath, spawnAsync);
         if (stdout) {
           diffContext += `\n--- ${repositoryRelativeFilePath} ---\n${stdout}`;
         }
@@ -1594,20 +1578,6 @@ router.post('/publish', async (req, res) => {
   }
 });
 
-// `/discard` and `/delete-untracked` lose work permanently, so they act only on the
-// exact path listed by `/status` (never guessing at a similar filename).
-async function readSelectedFile(project, file) {
-  validateFilePath(file);
-  const projectPath = await getActualProjectPath(project);
-  await validateGitRepository(projectPath);
-  return {
-    repositoryRootPath: await getRepositoryRootPath(projectPath),
-    file: normalizeRepositoryRelativeFilePath(file),
-    runCommand: spawnAsync,
-    fileSystem: fs,
-  };
-}
-
 function sendSelectedFileError(res, error, context) {
   console.error(`Git ${context} error:`, error);
   res.status(error instanceof AppError ? error.statusCode : 500).json({ error: error.message });
@@ -1622,7 +1592,13 @@ router.post('/discard', async (req, res) => {
   }
 
   try {
-    const selected = await readSelectedFile(project, file);
+    const projectPath = await getActualProjectPath(project);
+    const selected = await resolveSelectedRepositoryFile({
+      projectPath,
+      file,
+      runCommand: spawnAsync,
+      fileSystem: fs,
+    });
     await discardFileChanges(selected);
     res.json({ success: true, message: `Changes discarded for ${selected.file}` });
   } catch (error) {
@@ -1639,7 +1615,13 @@ router.post('/delete-untracked', async (req, res) => {
   }
 
   try {
-    const selected = await readSelectedFile(project, file);
+    const projectPath = await getActualProjectPath(project);
+    const selected = await resolveSelectedRepositoryFile({
+      projectPath,
+      file,
+      runCommand: spawnAsync,
+      fileSystem: fs,
+    });
     await deleteUntrackedFile(selected);
     res.json({ success: true, message: `Untracked file ${selected.file} deleted successfully` });
   } catch (error) {

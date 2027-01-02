@@ -45,7 +45,7 @@ const KEY_REPEAT_DELAY_MS = 400;
 const KEY_REPEAT_INTERVAL_MS = 80;
 const REPEATABLE_BASE_KEYS = new Set(['Up', 'Down', 'Left', 'Right']);
 
-type TouchBarKeyRole = 'func' | 'nav' | 'clipboard' | 'danger' | 'signal' | 'primary';
+type TouchBarKeyRole = 'func' | 'nav' | 'clipboard' | 'utility' | 'danger' | 'signal' | 'primary';
 
 type TouchBarKeySpec = {
   id: string;
@@ -60,14 +60,18 @@ type TouchBarKeySpec = {
   defaultAriaLabel: string;
 };
 
+const SKY_ACCENT_KEY_CLASSES =
+  'border-sky-600/20 bg-sky-500/[0.08] text-sky-800 shadow-[0_1px_0_rgba(0,0,0,0.03)] hover:bg-sky-500/[0.14] active:bg-sky-500/[0.20] dark:border-sky-400/25 dark:bg-sky-400/[0.10] dark:text-sky-300 dark:hover:bg-sky-400/[0.16]';
+
 const KEY_ROLE_CLASSES: Record<TouchBarKeyRole, string> = {
   // Recessed stone keycaps for modifiers, system keys, and drawer toggles.
   func: 'border-border/90 bg-secondary/95 text-foreground/85 shadow-[0_1px_0_rgba(0,0,0,0.04)] hover:bg-secondary active:bg-muted dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-foreground/80 dark:hover:bg-white/[0.09]',
   // Crisp bright keycaps for directional and paging navigation.
   nav: 'border-border/80 bg-card text-foreground shadow-[0_1px_0_rgba(0,0,0,0.04)] hover:bg-accent/60 active:bg-accent dark:border-white/[0.14] dark:bg-white/[0.11] dark:text-foreground dark:hover:bg-white/[0.17]',
   // Calm sky tint grouping explicit clipboard actions.
-  clipboard:
-    'border-sky-600/20 bg-sky-500/[0.08] text-sky-800 shadow-[0_1px_0_rgba(0,0,0,0.03)] hover:bg-sky-500/[0.14] active:bg-sky-500/[0.20] dark:border-sky-400/25 dark:bg-sky-400/[0.10] dark:text-sky-300 dark:hover:bg-sky-400/[0.16]',
+  clipboard: SKY_ACCENT_KEY_CLASSES,
+  // Calm sky tint for non-destructive terminal utility actions (^L clear).
+  utility: SKY_ACCENT_KEY_CLASSES,
   // Soft rose tint for interrupt (^C).
   danger:
     'border-rose-600/25 bg-rose-500/[0.08] font-semibold text-rose-700 shadow-[0_1px_0_rgba(0,0,0,0.03)] hover:bg-rose-500/[0.14] active:bg-rose-500/20 dark:border-rose-400/25 dark:bg-rose-400/[0.11] dark:text-rose-300 dark:hover:bg-rose-400/[0.18]',
@@ -103,7 +107,7 @@ const PRIMARY_ROW_2: readonly TouchBarKeySpec[] = [
 const EXTRA_ROW_3: readonly TouchBarKeySpec[] = [
   { id: 'ctrl-d', label: '^D', role: 'signal', rawSequence: '\x04', defaultAriaLabel: 'Ctrl+D EOF' },
   { id: 'ctrl-z', label: '^Z', role: 'signal', rawSequence: '\x1a', defaultAriaLabel: 'Ctrl+Z suspend' },
-  { id: 'ctrl-l', label: '^L', role: 'clipboard', rawSequence: '\x0c', defaultAriaLabel: 'Ctrl+L clear' },
+  { id: 'ctrl-l', label: '^L', role: 'utility', rawSequence: '\x0c', defaultAriaLabel: 'Ctrl+L clear' },
   { id: 'home', label: 'Home', role: 'nav', baseKey: 'Home', defaultAriaLabel: 'Home' },
   { id: 'end', label: 'End', role: 'nav', baseKey: 'End', defaultAriaLabel: 'End' },
   { id: 'pgup', label: 'PgUp', role: 'nav', baseKey: 'PageUp', defaultAriaLabel: 'Page Up' },

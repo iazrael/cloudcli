@@ -15,8 +15,8 @@ type VapidKeyPair = NonNullable<ReturnType<typeof vapidKeysDb.getVapidKeys>>;
 
 let cachedKeys: VapidKeyPair | null = null;
 
-/** Used internally and by notifications barrel to ensure one persistent VAPID key pair exists. */
-export function ensureVapidKeys(): VapidKeyPair {
+/** Ensures one persistent VAPID key pair exists in the database and caches it in memory. */
+function ensureVapidKeys(): VapidKeyPair {
   if (cachedKeys) return cachedKeys;
 
   const storedKeys = vapidKeysDb.getVapidKeys();

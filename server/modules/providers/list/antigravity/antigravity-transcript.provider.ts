@@ -1,9 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline';
 
 import type { AnyRecord } from '@/shared/types.js';
-import { parseProviderJson, readObjectRecord, sanitizeLeafDirectoryName } from '@/shared/utils.js';
+import {
+  parseProviderJson,
+  readNewlineDelimitedLines,
+  readObjectRecord,
+  sanitizeLeafDirectoryName,
+} from '@/shared/utils.js';
 
 import { getAntigravityTranscriptCandidates } from './antigravity-data-root.js';
 
@@ -24,10 +28,9 @@ export function forkHistoryPath(safeId: string): string {
 
 async function readJsonl(pathname: string): Promise<CanonicalAntigravityTranscriptRow[]> {
   const rows: CanonicalAntigravityTranscriptRow[] = [];
+  const input = fs.createReadStream(pathname);
   try {
-    const input = fs.createReadStream(pathname);
-    const lines = readline.createInterface({ input, crlfDelay: Infinity });
-    for await (const line of lines) {
+    for await (const line of readNewlineDelimitedLines(input)) {
       if (!line.trim()) continue;
       try {
         const entry = readObjectRecord(parseProviderJson(line));
@@ -38,6 +41,8 @@ async function readJsonl(pathname: string): Promise<CanonicalAntigravityTranscri
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  } finally {
+    input.destroy();
   }
   return rows;
 }

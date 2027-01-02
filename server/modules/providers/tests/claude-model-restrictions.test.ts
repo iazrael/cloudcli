@@ -6,8 +6,7 @@ import test from 'node:test';
 
 import { ClaudeProviderModels } from '@/modules/providers/list/claude/claude-models.provider.js';
 import { claudeModelRestrictionsService } from '@/modules/providers/services/claude-model-restrictions.service.js';
-import type { ClaudeModelRestrictions } from '@/modules/providers/services/claude-model-restrictions.service.js';
-import type { ProviderModelOption } from '@/shared/types.js';
+import type { ClaudeModelRestrictions, ProviderModelOption } from '@/shared/types.js';
 
 const CATALOG_OPTIONS: ProviderModelOption[] = [
   { value: 'default', label: 'Default' },
@@ -171,4 +170,59 @@ test('ClaudeProviderModels applies restrictions without mutating cached catalog'
     filter([{ value: 'opus', label: 'Opus' }, { value: 'sonnet', label: 'Sonnet' }]).map((option) => option.value),
     ['sonnet'],
   );
+});
+
+test('Claude 3.x model ids honor family allowlists, denylists, and version matching', () => {
+  const legacyOptions: ProviderModelOption[] = [
+    { value: 'default', label: 'Default' },
+    { value: 'claude-3-5-sonnet-20241022', label: 'Sonnet 3.5' },
+    { value: 'claude-3-7-sonnet-20250219', label: 'Sonnet 3.7' },
+    { value: 'claude-3-sonnet-20240229', label: 'Sonnet 3' },
+    { value: 'us.anthropic.claude-3-5-haiku-20241022-v1:0', label: 'Haiku 3.5 Bedrock' },
+    { value: 'claude-3-opus-20240229', label: 'Opus 3' },
+  ];
+  const filterLegacy = (restrictions: Partial<ClaudeModelRestrictions>) => claudeModelRestrictionsService
+    .filterOptions(legacyOptions, { match: 'prefix', denied: [], ...restrictions })
+    .map((option) => option.value);
+
+  assert.deepEqual(filterLegacy({ denied: ['sonnet'] }), [
+    'default',
+    'us.anthropic.claude-3-5-haiku-20241022-v1:0',
+    'claude-3-opus-20240229',
+  ]);
+
+  assert.deepEqual(filterLegacy({ available: ['opus'] }), [
+    'default',
+    'claude-3-opus-20240229',
+  ]);
+
+  assert.deepEqual(filterLegacy({ available: ['claude-3-5-sonnet'] }), [
+    'default',
+    'claude-3-5-sonnet-20241022',
+  ]);
+
+  assert.deepEqual(filterLegacy({ available: ['claude-3-5-sonnet'], match: 'exact' }), [
+    'default',
+    'claude-3-5-sonnet-20241022',
+  ]);
+
+  assert.deepEqual(filterLegacy({ available: ['claude-3-sonnet'], match: 'prefix' }), [
+    'default',
+    'claude-3-5-sonnet-20241022',
+    'claude-3-7-sonnet-20250219',
+    'claude-3-sonnet-20240229',
+  ]);
+
+  assert.deepEqual(filterLegacy({ available: ['claude-3-sonnet'], match: 'exact' }), [
+    'default',
+    'claude-3-sonnet-20240229',
+  ]);
+
+  assert.deepEqual(filterLegacy({ denied: ['claude-3-5-haiku'] }), [
+    'default',
+    'claude-3-5-sonnet-20241022',
+    'claude-3-7-sonnet-20250219',
+    'claude-3-sonnet-20240229',
+    'claude-3-opus-20240229',
+  ]);
 });

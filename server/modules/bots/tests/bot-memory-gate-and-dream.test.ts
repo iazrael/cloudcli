@@ -335,6 +335,7 @@ test('candidate pool stages importance=4 consolidations, ignores same-session re
         },
         t0.getTime() + 60_000,
       );
+      assert.ok(sameSessionObs);
       assert.equal(sameSessionObs.shouldAutoPromote, false);
       assert.equal(sameSessionObs.candidate.seenCount, 1);
 
@@ -567,14 +568,14 @@ test('dreaming injects metadata/candidates/negatives, blocks cosmetic 1-to-1 rew
         importance: 4,
         sourceType: 'auto_consolidator',
         sourceSessionId: 'sess-1',
-      }).candidate;
+      })!.candidate;
       const badCand = observeMemoryCandidate(projectPath, {
         content: '今天查了一次日志没有报错。',
         category: 'observation',
         importance: 4,
         sourceType: 'auto_consolidator',
         sourceSessionId: 'sess-1',
-      }).candidate;
+      })!.candidate;
 
       let capturedEffort: string | null | undefined;
       let capturedTimeoutMs: number | undefined;
@@ -638,7 +639,7 @@ test('dreaming injects metadata/candidates/negatives, blocks cosmetic 1-to-1 rew
         importance: 4,
         sourceType: 'mcp_agent',
         sourceSessionId: 'sess-manual',
-      }).candidate;
+      })!.candidate;
       assert.equal(botsService.listBotMemoryCandidates(bot.botId).candidates.length, 1);
       await botsService.promoteBotMemoryCandidate(bot.botId, manualCand.id, { principal: 'user:1' }, memoryManager);
       assert.equal(botsService.listBotMemoryCandidates(bot.botId).candidates.length, 0);
@@ -654,7 +655,7 @@ test('dreaming injects metadata/candidates/negatives, blocks cosmetic 1-to-1 rew
         importance: 4,
         sourceType: 'mcp_agent',
         sourceSessionId: 'sess-manual',
-      }).candidate;
+      })!.candidate;
       const dismissedRes = botsService.dismissBotMemoryCandidate(bot.botId, dismissCand.id);
       assert.equal(dismissedRes.dismissed, true);
       assert.equal(botsService.listBotMemoryCandidates(bot.botId).candidates.length, 0);
@@ -686,7 +687,7 @@ test('high-risk dream proposal includes exact retireFactsPreview and promoteCand
         importance: 4,
         sourceType: 'auto_consolidator',
         sourceSessionId: 'sess-p',
-      }).candidate;
+      })!.candidate;
 
       const dreamService = createBotMemoryDreamService({
         runRegistry,

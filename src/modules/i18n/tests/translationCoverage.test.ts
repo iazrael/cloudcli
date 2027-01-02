@@ -13,6 +13,8 @@ import zhTWGit from '@/modules/i18n/locales/zh-TW/git.json';
 await initI18n();
 await switchLanguage('zh-CN');
 await switchLanguage('zh-TW');
+await switchLanguage('ja');
+await switchLanguage('ko');
 await switchLanguage('en');
 
 /**
@@ -195,6 +197,7 @@ describe('Chinese locales ship complete Bot, onboarding, voice, and Git settings
     { namespace: 'chat', section: 'voice', compareRefTags: true },
     { namespace: 'settings', section: 'voiceSettings', compareRefTags: true },
     { namespace: 'settings', section: 'git', compareRefTags: true },
+    { namespace: 'sidebar', section: 'recent', compareRefTags: true },
   ] as const;
 
   test.each(CHINESE_LOCALES)('%s translates the required sections', locale => {
@@ -212,6 +215,47 @@ describe('Chinese locales ship complete Bot, onboarding, voice, and Git settings
       };
       expect(auth.onboarding?.gitNameHint, locale).toBeTruthy();
       expect(auth.onboarding?.gitEmailHint, locale).toBeTruthy();
+    }
+  });
+});
+
+describe('CJK locales ship shell connect/copy overlay and voice permission guidance keys', () => {
+  const CJK_LOCALES = ['zh-CN', 'zh-TW', 'ja', 'ko'] as const;
+
+  test.each(CJK_LOCALES)('%s translates shell.copyOverlay, shell openTerminal actions, and voice denied guidance', locale => {
+    const enChat = i18n.getResourceBundle('en', 'chat') as {
+      shell: {
+        actions: Record<string, string>;
+        copyOverlay: Record<string, string>;
+      };
+      voice: {
+        errors: Record<string, string>;
+      };
+    };
+    const localizedChat = i18n.getResourceBundle(locale, 'chat') as {
+      shell?: {
+        actions?: Record<string, string>;
+        copyOverlay?: Record<string, string>;
+      };
+      voice?: {
+        errors?: Record<string, string>;
+      };
+    };
+
+    assertLocaleContract(
+      enChat.shell.copyOverlay,
+      localizedChat.shell?.copyOverlay,
+      `${locale} chat.shell.copyOverlay`,
+    );
+
+    for (const actionKey of ['openTerminal', 'openTerminalTitle'] as const) {
+      const value = localizedChat.shell?.actions?.[actionKey];
+      expect(value?.trim(), `${locale} chat.shell.actions.${actionKey}`).toBeTruthy();
+    }
+
+    for (const errorKey of ['denied', 'denied_ios_pwa'] as const) {
+      const value = localizedChat.voice?.errors?.[errorKey];
+      expect(value?.trim(), `${locale} chat.voice.errors.${errorKey}`).toBeTruthy();
     }
   });
 });

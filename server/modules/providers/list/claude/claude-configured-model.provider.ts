@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import {
+  managedClaudeSettingsPath,
   readClaudeSettingsFile,
   resolveClaudeUserSettingsPath,
 } from '@/modules/providers/services/claude-settings-file.service.js';
@@ -32,8 +33,13 @@ async function readConfiguredModelFields(filePath: string): Promise<ClaudeConfig
  *
  * Precedence matches the CLI: `ANTHROPIC_MODEL` in settings `env`, then
  * `ANTHROPIC_MODEL` in the inherited environment, then `model` in settings.
- * Among files, project `.claude/settings.local.json` wins over
- * `.claude/settings.json`, which wins over the user's file.
+ * Among files, server-managed `remote-settings.json` (cached next to the
+ * user's settings) wins over administrator-installed `managed-settings.json`,
+ * which wins over project `.claude/settings.local.json`, then project
+ * `.claude/settings.json`, then the user's `settings.json`.
+ *
+ * `managedSettingsPath` is only overridden by tests, which cannot write to the
+ * OS-managed path.
  *
  * Consumers: `claude-runtime.provider.ts` and `claude-side-question.provider.ts`
  * so the picker's "Default" honors the user's configured model instead of
@@ -42,12 +48,16 @@ async function readConfiguredModelFields(filePath: string): Promise<ClaudeConfig
 export async function readClaudeConfiguredModel(
   cwd: string | undefined,
   environment: NodeJS.ProcessEnv = process.env,
+  managedSettingsPath: string = managedClaudeSettingsPath(),
 ): Promise<string | undefined> {
+  const userSettingsPath = resolveClaudeUserSettingsPath();
   const filePaths = [
+    path.join(path.dirname(userSettingsPath), 'remote-settings.json'),
+    managedSettingsPath,
     ...(cwd
       ? [path.join(cwd, '.claude', 'settings.local.json'), path.join(cwd, '.claude', 'settings.json')]
       : []),
-    resolveClaudeUserSettingsPath(),
+    userSettingsPath,
   ];
   const files = await Promise.all(filePaths.map(readConfiguredModelFields));
 

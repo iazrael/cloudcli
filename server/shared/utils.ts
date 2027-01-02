@@ -1618,6 +1618,19 @@ export const readOptionalString = (value: unknown): string | undefined => {
 };
 
 /**
+ * Reads a finite positive number from unknown input, returning `undefined` for
+ * non-numbers, `NaN`, `Infinity`, zero, and negative values.
+ *
+ * Useful for optional token counts, durations, and epoch timestamps in provider
+ * payloads where zero or invalid values should be treated as absent.
+ *
+ * Consumers: `codex-sessions.provider.ts` and `zcode-live-event-normalizer.ts`.
+ */
+export function readPositiveNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/**
  * Reads an optional string array from unknown input.
  *
  * Non-array values are ignored, and any array entries that are not strings are
@@ -2959,8 +2972,8 @@ export async function readFileTimestamps(
  * strings and caused pasted-text rows to be dropped. Read errors propagate;
  * closing exits the stream.
  *
- * Consumers: `readJsonlRecords`, `readJsonlRows`, Claude/Codex history readers,
- * and conversation search.
+ * Consumers: `readJsonlRecords`, `readJsonlRows`, Claude/Codex/Antigravity
+ * history readers, and conversation search.
  */
 export async function* readNewlineDelimitedLines(input: AsyncIterable<Buffer | string>): AsyncGenerator<string> {
   const decoder = new StringDecoder('utf8');
@@ -3010,6 +3023,8 @@ export async function* readNewlineDelimitedLines(input: AsyncIterable<Buffer | s
   }
 }
 
+const UNREADABLE_JSONL_ERROR_CODES = new Set(['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'ENOTDIR', 'EBADF']);
+
 async function* readJsonlRows(filePath: string): AsyncGenerator<unknown> {
   const fileStream = fs.createReadStream(filePath);
   try {
@@ -3021,8 +3036,13 @@ async function* readJsonlRows(filePath: string): AsyncGenerator<unknown> {
       catch (error) { if (error instanceof SyntaxError) continue; throw error; }
       yield parsed;
     }
-  } catch {
-    // Unreadable or vanished files yield no rows so later session scans continue.
+  } catch (error) {
+    const code = error && typeof error === 'object' ? (error as NodeJS.ErrnoException).code : undefined;
+    if (typeof code === 'string' && UNREADABLE_JSONL_ERROR_CODES.has(code)) {
+      // Unreadable or vanished files yield no rows so later session scans continue.
+      return;
+    }
+    throw error;
   } finally {
     fileStream.destroy();
   }

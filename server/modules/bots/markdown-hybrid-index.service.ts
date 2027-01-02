@@ -673,6 +673,59 @@ function stripCommentsAndBoilerplate(raw: string): string {
   return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+function isDerivedMemoryMirrorRelPath(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, '/');
+  return (
+    normalized === '.bot/MEMORY.md'
+    || normalized === 'MEMORY.md'
+    || normalized === '.bot/knowledge/memory-archive.md'
+  );
+}
+
+function normalizeMirrorLineFingerprint(raw: string): string {
+  return raw
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/^[-*]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function sanitizeMirrorChunkRow(
+  row: StoredChunkRow,
+  expiredFingerprints: ReadonlySet<string>,
+  queryTokens?: readonly string[],
+): StoredChunkRow | null {
+  if (expiredFingerprints.size === 0 || !isDerivedMemoryMirrorRelPath(row.rel_path)) {
+    return row;
+  }
+  const rawLines = row.content.split(/\r?\n/);
+  let removedAny = false;
+  const keptLines: string[] = [];
+  for (const line of rawLines) {
+    const fp = normalizeMirrorLineFingerprint(line);
+    if (fp && expiredFingerprints.has(fp)) {
+      removedAny = true;
+      continue;
+    }
+    keptLines.push(line);
+  }
+  if (!removedAny) {
+    return row;
+  }
+  const nextContent = keptLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (!nextContent || !normalizeMirrorLineFingerprint(nextContent)) {
+    return null;
+  }
+  if (queryTokens && queryTokens.length > 0 && computeTokenCoverage(queryTokens, row.heading_path, nextContent) === 0) {
+    return null;
+  }
+  return {
+    ...row,
+    content: nextContent,
+  };
+}
+
 function splitIntoBoundedParts(text: string, maxChars: number): string[] {
   const trimmed = text.trim();
   if (!trimmed) {
@@ -1704,8 +1757,45 @@ export function createWorkspaceMarkdownIndex(options: {
     const whereExtra = filters.length > 0 ? `AND ${filters.join(' AND ')}` : '';
     const whereClause = filters.length > 0 ? `WHERE ${filters.join(' AND ')}` : '';
 
+    // Build fingerprints for semantic records expired at `nowMs` (excluding any text still backed
+    // by an active non-expired semantic record) so derived MEMORY.md / memory-archive.md mirror
+    // chunks never leak expired bullets into default recall.
+    const expiredFingerprints = new Set<string>();
+    const expiredRows = db
+      .prepare(
+        `SELECT content
+         FROM memory_records
+         WHERE tier = 'semantic'
+           AND valid_until_ms IS NOT NULL
+           AND valid_until_ms <= ?`,
+      )
+      .all(nowMs) as Array<{ content: string }>;
+    if (expiredRows.length > 0) {
+      const activeRows = db
+        .prepare(
+          `SELECT content
+           FROM memory_records
+           WHERE invalidated = 0
+             AND tier = 'semantic'
+             AND (valid_until_ms IS NULL OR valid_until_ms > ?)`,
+        )
+        .all(nowMs) as Array<{ content: string }>;
+      const activeFingerprints = new Set<string>();
+      for (const row of activeRows) {
+        const fp = normalizeMirrorLineFingerprint(row.content);
+        if (fp) activeFingerprints.add(fp);
+      }
+      for (const row of expiredRows) {
+        const fp = normalizeMirrorLineFingerprint(row.content);
+        if (fp && !activeFingerprints.has(fp)) {
+          expiredFingerprints.add(fp);
+        }
+      }
+    }
+
     const trimmedQuery = input.query.trim();
     if (!trimmedQuery) {
+      const fetchLimit = expiredFingerprints.size > 0 ? Math.max(limit * 3, 24) : limit;
       const rows = db
         .prepare(
           `SELECT c.*
@@ -1714,9 +1804,18 @@ export function createWorkspaceMarkdownIndex(options: {
            ORDER BY c.recorded_at_ms DESC
            LIMIT ?`,
         )
-        .all(...filterValues, limit) as StoredChunkRow[];
+        .all(...filterValues, fetchLimit) as StoredChunkRow[];
 
-      return rows
+      const sanitizedRows: StoredChunkRow[] = [];
+      for (const row of rows) {
+        const sanitized = sanitizeMirrorChunkRow(row, expiredFingerprints);
+        if (sanitized) {
+          sanitizedRows.push(sanitized);
+          if (sanitizedRows.length >= limit) break;
+        }
+      }
+
+      return sanitizedRows
         .map((row) => {
           const importance = row.tier === 'semantic' ? 4 : 3;
           const score = computeTierWeightedFallbackScore(importance, row.recorded_at_ms, nowMs, row.tier);
@@ -1741,19 +1840,24 @@ export function createWorkspaceMarkdownIndex(options: {
 
     const ftsRows = searchTokenMatches(queryTokens, runFts);
 
-    const ftsRanked = ftsRows
-      .map((row) => {
-        const rawRelevance = Math.max(0, -row.bm25_rank);
-        const bm25Score = rawRelevance > 0 ? rawRelevance / (1 + rawRelevance) : 0.35;
-        const coverageScore = computeTokenCoverage(queryTokens, row.heading_path, row.content);
-        const textScore = bm25Score * 0.55 + coverageScore * 0.45;
-        const recencyScore = computeRecencyScore(row.recorded_at_ms, nowMs, row.tier);
-        const ftsScore = row.tier === 'semantic'
-          ? textScore * 0.82 + recencyScore * 0.18
-          : textScore * 0.72 + recencyScore * 0.28;
-        return { row, ftsScore };
-      })
-      .sort((left, right) => right.ftsScore - left.ftsScore || right.row.recorded_at_ms - left.row.recorded_at_ms);
+    const ftsRanked: Array<{ row: FtsChunkRow; ftsScore: number }> = [];
+    for (const row of ftsRows) {
+      const sanitized = sanitizeMirrorChunkRow(row, expiredFingerprints, queryTokens);
+      if (!sanitized) {
+        continue;
+      }
+      const nextRow: FtsChunkRow = sanitized === row ? row : { ...row, content: sanitized.content };
+      const rawRelevance = Math.max(0, -nextRow.bm25_rank);
+      const bm25Score = rawRelevance > 0 ? rawRelevance / (1 + rawRelevance) : 0.35;
+      const coverageScore = computeTokenCoverage(queryTokens, nextRow.heading_path, nextRow.content);
+      const textScore = bm25Score * 0.55 + coverageScore * 0.45;
+      const recencyScore = computeRecencyScore(nextRow.recorded_at_ms, nowMs, nextRow.tier);
+      const ftsScore = nextRow.tier === 'semantic'
+        ? textScore * 0.82 + recencyScore * 0.18
+        : textScore * 0.72 + recencyScore * 0.28;
+      ftsRanked.push({ row: nextRow, ftsScore });
+    }
+    ftsRanked.sort((left, right) => right.ftsScore - left.ftsScore || right.row.recorded_at_ms - left.row.recorded_at_ms);
 
     // 2. Optional dense-vector cosine similarity leg (gracefully skipped when unconfigured or offline).
     const embeddingProvider = resolveEmbeddingProvider();
@@ -1779,7 +1883,10 @@ export function createWorkspaceMarkdownIndex(options: {
           queryVec,
           minVectorCosine,
           Math.max(limit * 5, 40),
-        );
+        ).flatMap(({ row, cosine }) => {
+          const sanitized = sanitizeMirrorChunkRow(row, expiredFingerprints);
+          return sanitized ? [{ row: sanitized, cosine }] : [];
+        });
       }
     }
 

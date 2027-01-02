@@ -34,8 +34,8 @@ import {
 } from './bot-ledger.store.js';
 import type { LedgerAppendFileHandle } from './bot-ledger.store.js';
 import {
-  normalizeBotMemorySlotKey,
-  parseBotMemoryValidUntilMs,
+  isBotMemoryExpired,
+  parseValidatedBotMemoryLifecycleInput,
 } from './bot-memory-gate.js';
 import {
   botWorkspaceStore,
@@ -169,6 +169,8 @@ function foldAllSemanticInspectRecords(
         ...(record.sourceSessionId ? { sourceSessionId: record.sourceSessionId } : {}),
         ...(record.whenCondition ? { whenCondition: record.whenCondition } : {}),
         ...(record.evidenceNote ? { evidenceNote: record.evidenceNote } : {}),
+        ...(record.slotKey ? { slotKey: record.slotKey } : {}),
+        ...(record.validUntilMs !== undefined ? { validUntilMs: record.validUntilMs } : {}),
         ...(record.opId ? { lastOpId: record.opId } : {}),
         ...(record.sourceType ? { sourceType: record.sourceType } : {}),
         ...(record.principal ? { principal: record.principal } : {}),
@@ -1517,7 +1519,7 @@ export function createBotMemoryManager(options: {
     const nowBaseMs = Date.now();
     let opSeq = 0;
 
-    // A split, restore or hand-entered fact starts fresh; only an edit inherits old tags and importance.
+    // A split, restore or hand-entered fact starts fresh; only an edit inherits old tags, importance, slotKey and validUntilMs.
     const queueMarkdownUpsert = (
       bullet: (typeof doc.bullets)[number],
       kind: 'retain' | 'restore' | 'split' | 'supersede',
@@ -1536,6 +1538,8 @@ export function createBotMemoryManager(options: {
         importance: previous && previous.importance >= 1 && previous.importance <= 5
           ? previous.importance as BotMemoryLedgerRecord['importance'] : 4,
         tags: previous ? normalizeTags([...(previous.tags ?? []), 'workspace-md-sync']) : ['workspace-md-sync'],
+        ...(previous?.slotKey ? { slotKey: previous.slotKey } : {}),
+        ...(previous?.validUntilMs !== undefined ? { validUntilMs: previous.validUntilMs } : {}),
         sourceType: 'workspace_edit',
         principal: 'workspace:md',
         trustLevel: 'verified',
@@ -1900,25 +1904,10 @@ export function createBotMemoryManager(options: {
         const whenCondition = normalizeOptionalNote(input.whenCondition);
         const evidenceNote = normalizeOptionalNote(input.evidenceNote);
         const nowMs = input.nowMs ?? Date.now();
-        const normalizedSlotKey = normalizeBotMemorySlotKey(input.slotKey);
-        if (normalizedSlotKey === null) {
-          throw new AppError(
-            'slotKey must be 2..64 lowercase ASCII characters matching ^[a-z0-9][a-z0-9:._-]{1,63}$ (e.g. pref:language).',
-            {
-              code: 'INVALID_BOT_MEMORY_INPUT',
-              statusCode: 400,
-            },
-          );
-        }
-        const slotKey = normalizedSlotKey;
-        const parsedValidUntilMs = parseBotMemoryValidUntilMs(input.validUntilMs);
-        if (parsedValidUntilMs === null) {
-          throw new AppError('validUntilMs must be a valid future timestamp or ISO-8601 date/datetime string.', {
-            code: 'INVALID_BOT_MEMORY_INPUT',
-            statusCode: 400,
-          });
-        }
-        const validUntilMs = parsedValidUntilMs;
+        const { slotKey, validUntilMs } = parseValidatedBotMemoryLifecycleInput({
+          slotKey: input.slotKey,
+          validUntilMs: input.validUntilMs,
+        });
 
         // Catch up any previously appended-but-unindexed ledger events first so
         // idempotent retries return the original committed record (including its real recordId)
@@ -1976,7 +1965,7 @@ export function createBotMemoryManager(options: {
           return { record: existingOp, deduplicated: true };
         }
 
-        if (validUntilMs !== undefined && validUntilMs <= nowMs) {
+        if (isBotMemoryExpired(validUntilMs, nowMs)) {
           throw new AppError('validUntilMs must be in the future.', {
             code: 'INVALID_BOT_MEMORY_INPUT',
             statusCode: 400,
@@ -2319,6 +2308,7 @@ export function createBotMemoryManager(options: {
 
         const restoredRecordId = randomUUID();
         const isSupersedeRevert = targetOp.op === 'upsert' && Boolean(targetOp.supersedesRecordId);
+        const prevExpired = isBotMemoryExpired(prevRecord.validUntilMs, nowMs);
         const compensation: BotMemoryLedgerRecord = {
           opId: undoOpId,
           recordId: restoredRecordId,
@@ -2332,9 +2322,7 @@ export function createBotMemoryManager(options: {
           ...(prevRecord.sourceSessionId ? { sourceSessionId: prevRecord.sourceSessionId } : {}),
           ...(prevRecord.whenCondition ? { whenCondition: prevRecord.whenCondition } : {}),
           ...(prevRecord.slotKey ? { slotKey: prevRecord.slotKey } : {}),
-          ...(prevRecord.validUntilMs !== undefined && prevRecord.validUntilMs > nowMs
-            ? { validUntilMs: prevRecord.validUntilMs }
-            : {}),
+          ...(prevRecord.validUntilMs !== undefined ? { validUntilMs: prevRecord.validUntilMs } : {}),
           evidenceNote: `撤销操作 ${targetOpId}`,
           sourceType: 'undo',
           principal,
@@ -2348,15 +2336,27 @@ export function createBotMemoryManager(options: {
         await syncFromCursorUnlocked(workspaceTarget);
         const committed = await workspaceIndex.getAppliedOp(workspaceTarget.projectPath, undoOpId);
         if (committed) {
-          await syncRetainedSemanticToWorkspaceUnlocked(botId, workspaceTarget, committed);
-          await mirrorRetainedToExternalProvidersUnlocked(botId, workspaceTarget.projectPath, committed);
-          if (isSupersedeRevert) {
-            await mirrorInvalidatedToExternalProvidersUnlocked(
-              botId,
-              workspaceTarget.projectPath,
-              targetOp.recordId,
-              `${undoOpId}:supersede`,
-            );
+          if (prevExpired) {
+            if (isSupersedeRevert) {
+              await syncInvalidatedToWorkspaceUnlocked(botId, workspaceTarget, targetOp.recordId);
+              await mirrorInvalidatedToExternalProvidersUnlocked(
+                botId,
+                workspaceTarget.projectPath,
+                targetOp.recordId,
+                `${undoOpId}:supersede`,
+              );
+            }
+          } else {
+            await syncRetainedSemanticToWorkspaceUnlocked(botId, workspaceTarget, committed);
+            await mirrorRetainedToExternalProvidersUnlocked(botId, workspaceTarget.projectPath, committed);
+            if (isSupersedeRevert) {
+              await mirrorInvalidatedToExternalProvidersUnlocked(
+                botId,
+                workspaceTarget.projectPath,
+                targetOp.recordId,
+                `${undoOpId}:supersede`,
+              );
+            }
           }
         }
         recordBotMetric(resolveUndoTelemetryKey(targetOp.sourceType), { botId });
@@ -2600,13 +2600,21 @@ export function createBotMemoryManager(options: {
         }
         if (externalGroups.length > 0) {
           const extCandidateIds = externalGroups.flatMap((group) => group.map((hit) => hit.recordId));
-          const locallyInvalidated = workspaceIndex.getInvalidatedRecordIds
-            ? await workspaceIndex.getInvalidatedRecordIds(projectPath, extCandidateIds)
-            : new Set<string>();
+          const [locallyInvalidated, locallyExpired] = await Promise.all([
+            workspaceIndex.getInvalidatedRecordIds
+              ? workspaceIndex.getInvalidatedRecordIds(projectPath, extCandidateIds)
+              : Promise.resolve(new Set<string>()),
+            workspaceIndex.getExpiredRecordIds
+              ? workspaceIndex.getExpiredRecordIds(projectPath, extCandidateIds, nowMs)
+              : Promise.resolve(new Set<string>()),
+          ]);
           for (const extHits of externalGroups) {
-            const aliveExtHits = locallyInvalidated.size > 0
-              ? extHits.filter((hit) => !locallyInvalidated.has(hit.recordId))
-              : extHits;
+            const aliveExtHits = extHits.filter(
+              (hit) =>
+                !locallyInvalidated.has(hit.recordId)
+                && !locallyExpired.has(hit.recordId)
+                && !isBotMemoryExpired(hit.validUntilMs, nowMs),
+            );
             if (aliveExtHits.length > 0) {
               hitGroups.push(aliveExtHits);
             }

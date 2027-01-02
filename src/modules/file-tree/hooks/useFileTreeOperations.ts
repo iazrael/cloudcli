@@ -1,4 +1,4 @@
-import { useContext, useCallback, useRef, useState } from 'react';
+import { useContext, useCallback, useEffect, useRef, useState } from 'react';
 import type { FocusEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import JSZip from 'jszip';
@@ -15,21 +15,117 @@ const RESERVED_NAMES = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
 // Stage of an open create/rename input with the server.
 type NameInputStage = 'closed' | 'editing' | 'sending' | 'refused';
 
+type NameInputChannelState = {
+  stage: NameInputStage;
+  value: string;
+  token: number;
+  blurTimer: ReturnType<typeof setTimeout> | null;
+};
+
+type NameInputChannel = {
+  open: (initialValue: string) => void;
+  close: () => void;
+  updateValue: (value: string) => void;
+  scheduleBlurConfirm: (input: HTMLInputElement, confirm: () => void) => void;
+  markRefused: () => void;
+  beginSend: () => number | null;
+  finishSendFailure: (token: number, submittedValue: string) => void;
+  isCurrent: (token: number) => boolean;
+  canConfirm: () => boolean;
+  dispose: () => void;
+};
+
+type NameSubmitArgs = {
+  channel: NameInputChannel;
+  value: string;
+  request: () => Promise<Response>;
+  successMessage: string;
+  fallbackError: string;
+  onClose: () => void;
+};
+
 const NAME_INPUT_BLUR_DELAY_MS = 100;
 
-// Losing focus confirms only an unsent name triggered by the user moving focus
-// away (never a blur caused by disabling the input while a request is in flight).
-const confirmAfterBlur = (
-  input: HTMLInputElement,
-  stageRef: { current: NameInputStage },
-  confirm: () => void,
-) => {
-  if (input.disabled || stageRef.current !== 'editing') return;
+// Manages a single inline name-input lifecycle (rename or create) with a
+// per-session token and cancelable blur timer so switching targets, project
+// changes, or unmount never let a stale blur timer submit or cancel another edit.
+function createNameInputChannel(): NameInputChannel {
+  const state: NameInputChannelState = {
+    stage: 'closed',
+    value: '',
+    token: 0,
+    blurTimer: null,
+  };
 
-  setTimeout(() => {
-    if (stageRef.current === 'editing') confirm();
-  }, NAME_INPUT_BLUR_DELAY_MS);
-};
+  const clearBlurTimer = () => {
+    if (state.blurTimer !== null) {
+      clearTimeout(state.blurTimer);
+      state.blurTimer = null;
+    }
+  };
+
+  return {
+    open(initialValue: string) {
+      clearBlurTimer();
+      state.token += 1;
+      state.stage = 'editing';
+      state.value = initialValue;
+    },
+    close() {
+      clearBlurTimer();
+      state.token += 1;
+      state.stage = 'closed';
+      state.value = '';
+    },
+    updateValue(value: string) {
+      if (state.stage === 'refused') {
+        state.stage = 'editing';
+      }
+      state.value = value;
+    },
+    // Losing focus confirms only an unsent edit session triggered by the user
+    // moving focus away (never a disabled-input blur or a superseded session).
+    scheduleBlurConfirm(input: HTMLInputElement, confirm: () => void) {
+      if (input.disabled || state.stage !== 'editing') return;
+      clearBlurTimer();
+      const scheduledToken = state.token;
+      state.blurTimer = setTimeout(() => {
+        state.blurTimer = null;
+        if (state.token === scheduledToken && state.stage === 'editing') {
+          confirm();
+        }
+      }, NAME_INPUT_BLUR_DELAY_MS);
+    },
+    markRefused() {
+      clearBlurTimer();
+      if (state.stage === 'editing') {
+        state.stage = 'refused';
+      }
+    },
+    beginSend() {
+      if (state.stage === 'sending' || state.stage === 'closed') return null;
+      clearBlurTimer();
+      state.stage = 'sending';
+      return state.token;
+    },
+    finishSendFailure(token: number, submittedValue: string) {
+      if (state.token === token && state.stage === 'sending') {
+        state.stage = state.value === submittedValue ? 'refused' : 'editing';
+      }
+    },
+    isCurrent(token: number) {
+      return state.token === token;
+    },
+    canConfirm() {
+      return state.stage !== 'sending' && state.stage !== 'closed';
+    },
+    dispose() {
+      clearBlurTimer();
+      state.token += 1;
+      state.stage = 'closed';
+    },
+  };
+}
 
 export type ToastMessage = {
   message: string;
@@ -104,13 +200,35 @@ export function useFileTreeOperations({
   const [newItemType, setNewItemType] = useState<'file' | 'directory'>('file');
   const [newItemName, setNewItemName] = useState('');
   const [operationLoading, setOperationLoading] = useState(false);
-  // Track create/rename stages independently so switching inputs never cancels
-  // a just-blurred confirmation, and track live input values so a late refusal
-  // only marks the exact name that was sent as refused.
-  const renameStageRef = useRef<NameInputStage>('closed');
-  const createStageRef = useRef<NameInputStage>('closed');
-  const renameValueRef = useRef('');
-  const newItemNameRef = useRef('');
+  // Track create/rename lifecycles independently so switching between channels
+  // never cancels a just-blurred confirmation, while same-channel switches,
+  // project changes, and unmount cancel stale blur timers via session tokens.
+  const renameChannelRef = useRef<NameInputChannel>(createNameInputChannel());
+  const createChannelRef = useRef<NameInputChannel>(createNameInputChannel());
+
+  const projectId = selectedProject?.projectId ?? null;
+  const prevProjectIdRef = useRef<string | null>(projectId);
+
+  useEffect(() => {
+    if (prevProjectIdRef.current === projectId) return;
+    prevProjectIdRef.current = projectId;
+    renameChannelRef.current.close();
+    createChannelRef.current.close();
+    setRenamingItem(null);
+    setRenameValue('');
+    setIsCreating(false);
+    setNewItemParent('');
+    setNewItemName('');
+  }, [projectId]);
+
+  useEffect(() => {
+    const renameChannel = renameChannelRef.current;
+    const createChannel = createChannelRef.current;
+    return () => {
+      renameChannel.dispose();
+      createChannel.dispose();
+    };
+  }, []);
 
   // Validation
   const validateFilename = useCallback((name: string): string | null => {
@@ -129,71 +247,92 @@ export function useFileTreeOperations({
     return null;
   }, [t]);
 
+  const runNameSubmit = useCallback(async ({
+    channel,
+    value,
+    request,
+    successMessage,
+    fallbackError,
+    onClose,
+  }: NameSubmitArgs) => {
+    if (!channel.canConfirm()) return;
+
+    const error = validateFilename(value);
+    if (error) {
+      channel.markRefused();
+      showToast(error, 'error');
+      return;
+    }
+
+    const sessionToken = channel.beginSend();
+    if (sessionToken === null) return;
+
+    setOperationLoading(true);
+    try {
+      const response = await request();
+
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.error || fallbackError);
+      }
+
+      showToast(successMessage, 'success');
+      onRefresh();
+      if (channel.isCurrent(sessionToken)) {
+        onClose();
+      }
+    } catch (err) {
+      channel.finishSendFailure(sessionToken, value);
+      showToast((err as Error).message, 'error');
+    } finally {
+      setOperationLoading(false);
+    }
+  }, [validateFilename, showToast, onRefresh]);
+
   // Rename operations
   const handleStartRename = useCallback((item: FileTreeNode) => {
-    // Leave createStageRef untouched so a pending blurred create still commits.
-    renameStageRef.current = 'editing';
-    renameValueRef.current = item.name;
+    // Leave createChannel untouched so a pending blurred create still commits.
+    renameChannelRef.current.open(item.name);
     setRenamingItem(item);
     setRenameValue(item.name);
     setIsCreating(false);
   }, []);
 
   const handleCancelRename = useCallback(() => {
-    renameStageRef.current = 'closed';
+    renameChannelRef.current.close();
     setRenamingItem(null);
     setRenameValue('');
   }, []);
 
   const changeRenameValue = useCallback((value: string) => {
-    if (renameStageRef.current === 'refused') renameStageRef.current = 'editing';
-    renameValueRef.current = value;
+    renameChannelRef.current.updateValue(value);
     setRenameValue(value);
   }, []);
 
   const handleConfirmRename = useCallback(async () => {
     if (!renamingItem || !selectedProject) return;
-    if (renameStageRef.current === 'sending' || renameStageRef.current === 'closed') return;
-
-    const error = validateFilename(renameValue);
-    if (error) {
-      showToast(error, 'error');
-      return;
-    }
+    if (!renameChannelRef.current.canConfirm()) return;
 
     if (renameValue === renamingItem.name) {
       handleCancelRename();
       return;
     }
 
-    renameStageRef.current = 'sending';
-    setOperationLoading(true);
-    try {
-      const response = await api.renameFile(selectedProject.projectId, {
+    await runNameSubmit({
+      channel: renameChannelRef.current,
+      value: renameValue,
+      request: () => api.renameFile(selectedProject.projectId, {
         oldPath: renamingItem.path,
         newName: renameValue,
-      });
-
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.error || 'Failed to rename');
-      }
-
-      showToast(t('fileTree.toast.renamed', 'Renamed successfully'), 'success');
-      onRefresh();
-      handleCancelRename();
-    } catch (err) {
-      if (renameStageRef.current === 'sending') {
-        renameStageRef.current = renameValueRef.current === renameValue ? 'refused' : 'editing';
-      }
-      showToast((err as Error).message, 'error');
-    } finally {
-      setOperationLoading(false);
-    }
-  }, [renamingItem, renameValue, selectedProject, validateFilename, showToast, t, onRefresh, handleCancelRename]);
+      }),
+      successMessage: t('fileTree.toast.renamed', 'Renamed successfully'),
+      fallbackError: 'Failed to rename',
+      onClose: handleCancelRename,
+    });
+  }, [renamingItem, renameValue, selectedProject, handleCancelRename, runNameSubmit, t]);
 
   const handleRenameInputBlur = useCallback((event: FocusEvent<HTMLInputElement>) => {
-    confirmAfterBlur(event.currentTarget, renameStageRef, handleConfirmRename);
+    renameChannelRef.current.scheduleBlurConfirm(event.currentTarget, handleConfirmRename);
   }, [handleConfirmRename]);
 
   // Delete operations
@@ -239,9 +378,8 @@ export function useFileTreeOperations({
   // Create operations
   const handleStartCreate = useCallback((parentPath: string, type: 'file' | 'directory') => {
     const defaultName = type === 'file' ? 'untitled.txt' : 'new-folder';
-    // Leave renameStageRef untouched so a pending blurred rename still commits.
-    createStageRef.current = 'editing';
-    newItemNameRef.current = defaultName;
+    // Leave renameChannel untouched so a pending blurred rename still commits.
+    createChannelRef.current.open(defaultName);
     setNewItemParent(parentPath || '');
     setNewItemType(type);
     setNewItemName(defaultName);
@@ -250,62 +388,38 @@ export function useFileTreeOperations({
   }, []);
 
   const handleCancelCreate = useCallback(() => {
-    createStageRef.current = 'closed';
+    createChannelRef.current.close();
     setIsCreating(false);
     setNewItemParent('');
     setNewItemName('');
   }, []);
 
   const changeNewItemName = useCallback((name: string) => {
-    if (createStageRef.current === 'refused') createStageRef.current = 'editing';
-    newItemNameRef.current = name;
+    createChannelRef.current.updateValue(name);
     setNewItemName(name);
   }, []);
 
   const handleConfirmCreate = useCallback(async () => {
     if (!selectedProject) return;
-    if (createStageRef.current === 'sending' || createStageRef.current === 'closed') return;
 
-    const error = validateFilename(newItemName);
-    if (error) {
-      showToast(error, 'error');
-      return;
-    }
-
-    createStageRef.current = 'sending';
-    setOperationLoading(true);
-    try {
-      const response = await api.createFile(selectedProject.projectId, {
+    await runNameSubmit({
+      channel: createChannelRef.current,
+      value: newItemName,
+      request: () => api.createFile(selectedProject.projectId, {
         path: newItemParent,
         type: newItemType,
         name: newItemName,
-      });
-
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.error || 'Failed to create');
-      }
-
-      showToast(
-        newItemType === 'file'
-          ? t('fileTree.toast.fileCreated', 'File created successfully')
-          : t('fileTree.toast.folderCreated', 'Folder created successfully'),
-        'success'
-      );
-      onRefresh();
-      handleCancelCreate();
-    } catch (err) {
-      if (createStageRef.current === 'sending') {
-        createStageRef.current = newItemNameRef.current === newItemName ? 'refused' : 'editing';
-      }
-      showToast((err as Error).message, 'error');
-    } finally {
-      setOperationLoading(false);
-    }
-  }, [selectedProject, newItemParent, newItemType, newItemName, validateFilename, showToast, t, onRefresh, handleCancelCreate]);
+      }),
+      successMessage: newItemType === 'file'
+        ? t('fileTree.toast.fileCreated', 'File created successfully')
+        : t('fileTree.toast.folderCreated', 'Folder created successfully'),
+      fallbackError: 'Failed to create',
+      onClose: handleCancelCreate,
+    });
+  }, [selectedProject, newItemParent, newItemType, newItemName, handleCancelCreate, runNameSubmit, t]);
 
   const handleCreateInputBlur = useCallback((event: FocusEvent<HTMLInputElement>) => {
-    confirmAfterBlur(event.currentTarget, createStageRef, handleConfirmCreate);
+    createChannelRef.current.scheduleBlurConfirm(event.currentTarget, handleConfirmCreate);
   }, [handleConfirmCreate]);
 
   // Copy path to clipboard. The shared helper falls back to `execCommand('copy')` when the

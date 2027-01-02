@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StandaloneShell } from '@/modules/standalone-shell';
+import { Shell } from '@/modules/shell';
 import { useShellRuntime } from '@/modules/shell/hooks/useShellRuntime';
 import { TERMINAL_INIT_DELAY_MS } from '@/shared/constants';
 import { ThemeProvider } from '@/shared/context/ThemeContext';
@@ -109,6 +110,15 @@ const projectA: Project = {
   displayName: 'cloudcli',
   path: '/tmp/cloudcli',
   fullPath: '/tmp/cloudcli',
+};
+
+const projectB: Project = {
+  id: 'proj-b',
+  projectId: 'proj-b',
+  name: 'other-repo',
+  displayName: 'other-repo',
+  path: '/tmp/other-repo',
+  fullPath: '/tmp/other-repo',
 };
 
 function makeSession(id: string): ProjectSession {
@@ -426,8 +436,8 @@ describe('Stage A interactive shell launch and lifecycle', () => {
 
     // Shows the initial terminal-connect confirmation state rather than reconnect copy
     const initialButton = screen.getByRole('button', { name: /connect terminal/i });
-    expect(initialButton.querySelector('svg.lucide-terminal')).not.toBeNull();
-    expect(initialButton.querySelector('svg.lucide-rotate-ccw')).toBeNull();
+    expect(initialButton.getAttribute('title')).toMatch(/connect to terminal/i);
+    expect(screen.queryByRole('button', { name: /shell\.actions\.connect|continue in shell/i })).toBeNull();
 
     // Clicking starts connecting; if the first attempt fails before opening, it returns to the initial state
     act(() => {
@@ -441,7 +451,7 @@ describe('Stage A interactive shell launch and lifecycle', () => {
     });
 
     const retryInitialButton = screen.getByRole('button', { name: /connect terminal/i });
-    expect(retryInitialButton.querySelector('svg.lucide-terminal')).not.toBeNull();
+    expect(retryInitialButton.getAttribute('title')).toMatch(/connect to terminal/i);
 
     // Clicking again and succeeding establishes the interactive shell
     act(() => {
@@ -455,15 +465,15 @@ describe('Stage A interactive shell launch and lifecycle', () => {
     });
     expect(screen.queryByRole('button', { name: /connect terminal/i })).toBeNull();
 
-    // After disconnecting a live session, the overlay switches to the reconnect state (Continue in Shell + RotateCcw)
+    // After disconnecting a live session, the overlay switches to the reconnect state
     const disconnectButton = screen.getByRole('button', { name: /disconnect/i });
     act(() => {
       fireEvent.click(disconnectButton);
     });
 
     const reconnectButton = screen.getByRole('button', { name: /shell\.actions\.connect|continue in shell/i });
-    expect(reconnectButton.querySelector('svg.lucide-rotate-ccw')).not.toBeNull();
-    expect(reconnectButton.querySelector('svg.lucide-terminal')).toBeNull();
+    expect(reconnectButton.getAttribute('title')).toMatch(/shell\.actions\.connectTitle|connect to shell/i);
+    expect(screen.queryByRole('button', { name: /connect terminal/i })).toBeNull();
 
     // Clicking reconnect reuses the existing PTY (forceRestart=false)
     act(() => {
@@ -479,5 +489,39 @@ describe('Stage A interactive shell launch and lifecycle', () => {
       .map((raw) => JSON.parse(raw) as Record<string, unknown>)
       .find((frame) => frame.type === 'init');
     expect(reconnectInit?.forceRestart).toBe(false);
+  });
+
+  it('resets initial connect state when switching project on a mounted connected Shell', () => {
+    const view = render(
+      <ThemeProvider>
+        <Shell selectedProject={projectA} mode="interactive" autoConnect={false} />
+      </ThemeProvider>,
+    );
+
+    const connectA = screen.getByRole('button', { name: /connect terminal/i });
+    act(() => {
+      fireEvent.click(connectA);
+    });
+    expect(FakeSocket.instances.length).toBe(1);
+    const socketA = FakeSocket.instances[0]!;
+    act(() => {
+      socketA.onopen?.();
+      vi.advanceTimersByTime(TERMINAL_INIT_DELAY_MS);
+    });
+    expect(screen.queryByRole('button', { name: /connect terminal/i })).toBeNull();
+
+    // Switch directly to projectB while projectA's socket is still connected.
+    // The new target must show the initial Connect Terminal state, not stale reconnect copy.
+    view.rerender(
+      <ThemeProvider>
+        <Shell selectedProject={projectB} mode="interactive" autoConnect={false} />
+      </ThemeProvider>,
+    );
+
+    expect(socketA.closed).toBe(true);
+    expect(FakeSocket.instances.length).toBe(1);
+    const connectB = screen.getByRole('button', { name: /connect terminal/i });
+    expect(connectB.getAttribute('title')).toMatch(/connect to terminal/i);
+    expect(screen.queryByRole('button', { name: /shell\.actions\.connect|continue in shell/i })).toBeNull();
   });
 });

@@ -7,11 +7,12 @@ import { beforeEach, test, vi } from 'vitest';
 import type { Project, RecentConversationListItem, ServerEvent, SessionUpsertedEvent } from '@/shared/types';
 
 const recentConversationsResponse = vi.fn();
+const archivedProjectsResponse = vi.fn();
 
 vi.mock('@/shared/api', () => ({
   api: {
     recentConversations: () => recentConversationsResponse(),
-    archivedProjects: () => Promise.resolve({ ok: true, json: async () => ({ data: { projects: [] } }) }),
+    archivedProjects: () => archivedProjectsResponse(),
     getArchivedSessions: () => Promise.resolve({ ok: true, json: async () => ({ data: { sessions: [] } }) }),
   },
 }));
@@ -127,6 +128,11 @@ const openConversationsTab = async (
 
 beforeEach(() => {
   localStorage.clear();
+  archivedProjectsResponse.mockReset();
+  archivedProjectsResponse.mockResolvedValue({
+    ok: true,
+    json: async () => ({ data: { projects: [] } }),
+  });
   recentConversationsResponse.mockReset();
   recentConversationsResponse.mockResolvedValue({
     ok: true,
@@ -310,4 +316,101 @@ test('unsubscribes when leaving the conversations tab', async () => {
   });
 
   assert.equal(bus.listenerCount(), 0);
+});
+
+test('composes multiple batched WS deltas in the same tick without losing updates or drifting total', async () => {
+  const bus = createEventBus();
+  const { result } = await openConversationsTab(bus);
+
+  act(() => {
+    bus.emit(buildUpsertEvent({
+      sessionId: 'session-3',
+      session: {
+        summary: 'Third chat',
+        lastActivity: '2026-09-22T11:00:00.000Z',
+      },
+    }));
+    bus.emit(buildUpsertEvent({
+      sessionId: 'session-4',
+      session: {
+        summary: 'Fourth chat',
+        lastActivity: '2026-09-22T12:00:00.000Z',
+      },
+    }));
+  });
+
+  assert.deepEqual(
+    result.current.recentConversations.map((row) => row.sessionId),
+    ['session-4', 'session-3', 'session-2', 'session-1'],
+  );
+  assert.equal(result.current.recentConversationsTotal, 4);
+
+  act(() => {
+    bus.emit(buildUpsertEvent({
+      sessionId: 'session-5',
+      session: {
+        summary: 'Fifth chat',
+        lastActivity: '2026-09-22T13:00:00.000Z',
+      },
+    }));
+    bus.emit({
+      kind: 'session_removed',
+      sessionIds: ['session-2'],
+      timestamp: '2026-09-22T13:00:01.000Z',
+    });
+  });
+
+  assert.deepEqual(
+    result.current.recentConversations.map((row) => row.sessionId),
+    ['session-5', 'session-4', 'session-3', 'session-1'],
+  );
+  assert.equal(result.current.recentConversationsTotal, 4);
+});
+
+test('ignores session_upserted events belonging to archived projects', async () => {
+  archivedProjectsResponse.mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      data: {
+        projects: [
+          {
+            projectId: 'project-archived',
+            displayName: 'archived-repo',
+            path: '/archived-repo',
+            fullPath: '/archived-repo',
+            archivedAt: '2026-09-20T00:00:00.000Z',
+          },
+        ],
+      },
+    }),
+  });
+
+  const bus = createEventBus();
+  const { result } = await openConversationsTab(bus);
+  await waitFor(() => {
+    assert.equal(result.current.archivedProjects.length, 1);
+  });
+
+  act(() => {
+    bus.emit(buildUpsertEvent({
+      sessionId: 'session-archived-1',
+      project: {
+        projectId: 'project-archived',
+        path: '/archived-repo',
+        fullPath: '/archived-repo',
+        displayName: 'archived-repo',
+        isStarred: false,
+      },
+      session: {
+        summary: 'Should stay hidden',
+        lastActivity: '2026-09-22T14:00:00.000Z',
+      },
+    }));
+  });
+
+  assert.deepEqual(
+    result.current.recentConversations.map((row) => row.sessionId),
+    ['session-2', 'session-1'],
+  );
+  assert.equal(result.current.recentConversationsTotal, 2);
 });

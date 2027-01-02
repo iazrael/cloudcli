@@ -776,14 +776,22 @@ function reconcileTailAppendUnkeyedStream(
     // (Antigravity) must keep matching only the final row exactly so a prefix
     // or repeated sentence does not split the open stream.
     if (row.startsStreamedText) {
-      const matched = latestTurn.some(
-        (candidate) =>
-          candidate.kind === 'text'
-          && candidate.role === 'assistant'
-          && candidate.provider === row.provider
-          && (candidate.content || '').trim().startsWith(liveBody),
-      );
-      return matched ? { verdict: 'retire' } : { verdict: 'retain' };
+      // Only check trailing top-level assistant text rows after the last non-text row
+      // (tool_use, tool_result, thinking, etc.) so a post-tool step whose opening prefix
+      // matches an earlier pre-tool paragraph is not falsely retired.
+      for (let i = latestTurn.length - 1; i >= 0; i -= 1) {
+        const candidate = latestTurn[i];
+        if (candidate.parentToolUseId || candidate.kind !== 'text' || candidate.role !== 'assistant') {
+          break;
+        }
+        if (
+          candidate.provider === row.provider
+          && (candidate.content || '').trim().startsWith(liveBody)
+        ) {
+          return { verdict: 'retire' };
+        }
+      }
+      return { verdict: 'retain' };
     }
     const last = latestTurn[latestTurn.length - 1];
     if (

@@ -111,6 +111,7 @@ export default function ApiKeysSection({
                     <Button
                       size="sm"
                       variant="ghost"
+                      disabled={isToggling}
                       aria-label={t('common:buttons.delete')}
                       onClick={() => onDeleteApiKey(key.id)}
                     >

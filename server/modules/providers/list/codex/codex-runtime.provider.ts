@@ -74,6 +74,8 @@ import {
 import { createBackgroundTasksStatusMessage, createTaskStatusMessage } from '@/modules/providers/shared/background-work/task-status.js';
 import { codexSessionTitleService } from '@/modules/providers/services/codex-session-title.service.js';
 import { buildCodexUsageSnapshot } from '@/modules/providers/services/codex-usage.js';
+import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
+import { hasConnection, sessionTurnFailuresDb } from '@/modules/database/index.js';
 import { notifyRunFailed, notifyRunStopped } from '@/modules/notifications/index.js';
 import {
   appendFilesInputTag,
@@ -440,6 +442,43 @@ function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, limit: numbe
     if (oldest === undefined) break;
     map.delete(oldest);
   }
+}
+
+function clearCodexCompactionTracking(sessionKey: string | null | undefined): void {
+  if (!sessionKey) {
+    return;
+  }
+  codexLastUsedTokens.delete(sessionKey);
+  codexRunningCompactions.delete(sessionKey);
+}
+
+function clearStoredCodexTurnFailure(appSessionId: string | null | undefined): void {
+  if (!appSessionId || !hasConnection()) {
+    return;
+  }
+  try {
+    sessionTurnFailuresDb.deleteTurnFailure(appSessionId);
+  } catch (error) {
+    console.warn('[Codex] Failed to clear stored turn failure:', error instanceof Error ? error.message : String(error));
+  }
+  sessionHistoryCache.invalidate(appSessionId);
+}
+
+function persistStoredCodexTurnFailure(appSessionId: string | null | undefined, errorText: string): void {
+  if (!appSessionId || !errorText.trim() || !hasConnection()) {
+    return;
+  }
+  try {
+    sessionTurnFailuresDb.recordTurnFailure({
+      sessionId: appSessionId,
+      provider: 'codex',
+      errorText: errorText.trim(),
+      failedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    console.warn('[Codex] Failed to persist stored turn failure:', error instanceof Error ? error.message : String(error));
+  }
+  sessionHistoryCache.invalidate(appSessionId);
 }
 
 function recordCodexTokenUsage(sessionKey: string | null | undefined, usedTokens: number): void {
@@ -1594,6 +1633,7 @@ async function queryCodex(
 
     switch (method) {
       case 'turn/started': {
+        clearStoredCodexTurnFailure(appSessionId);
         const turn = readObjectRecord(params.turn);
         const turnId = typeof turn?.id === 'string' ? turn.id : null;
         if (turnId) {
@@ -1691,6 +1731,11 @@ async function queryCodex(
               sessionName: sessionSummary,
               error: terminalFailure,
             });
+            if (appSessionId) {
+              sessionHistoryCache.invalidate(appSessionId);
+            }
+          } else {
+            persistStoredCodexTurnFailure(appSessionId, terminalFailure?.message ?? message);
           }
         }
         if (turn?.status === 'interrupted' && currentSession()?.status !== 'aborted') {
@@ -1716,6 +1761,11 @@ async function queryCodex(
               sessionName: sessionSummary,
               error: terminalFailure,
             });
+            if (appSessionId) {
+              sessionHistoryCache.invalidate(appSessionId);
+            }
+          } else {
+            persistStoredCodexTurnFailure(appSessionId, terminalFailure?.message ?? message);
           }
         }
         settle();
@@ -1948,6 +1998,7 @@ async function queryCodex(
           settleCodexSessionAgents(residentKey, publishSessionMessage);
           cancelSessionApprovals(residentKey, 'The conversation process closed before this was answered.');
           sessionApprovalSubjects.delete(residentKey);
+          clearCodexCompactionTracking(residentKey);
         },
         isBusy: () => codexBackgroundWork.hasSession(residentKey),
       });
@@ -2154,14 +2205,21 @@ async function queryCodex(
         sessionId: capturedSessionId || sessionId || null,
         exitCode: 1,
       }));
-      if (!terminalFailure && !suppressNotifications) {
-        notifyRunFailed({
-          userId: normalizedUserId,
-          provider: 'codex',
-          sessionId: appSessionId || capturedSessionId || null,
-          sessionName: sessionSummary,
-          error,
-        });
+      if (!terminalFailure) {
+        if (!suppressNotifications) {
+          notifyRunFailed({
+            userId: normalizedUserId,
+            provider: 'codex',
+            sessionId: appSessionId || capturedSessionId || null,
+            sessionName: sessionSummary,
+            error,
+          });
+          if (appSessionId) {
+            sessionHistoryCache.invalidate(appSessionId);
+          }
+        } else {
+          persistStoredCodexTurnFailure(appSessionId, runError.message);
+        }
       }
     } else if (!acceptanceUnknown) {
       terminalStatus = 'interrupted';
@@ -2170,6 +2228,15 @@ async function queryCodex(
   } finally {
     cancelOpenApprovals('The run ended before this was answered.');
     settleAgentsWhenProcessIsGone();
+    if (sessionId) {
+      codexRunningCompactions.delete(sessionId);
+    }
+    if (capturedSessionId) {
+      codexRunningCompactions.delete(capturedSessionId);
+      if (!appSessionId) {
+        clearCodexCompactionTracking(capturedSessionId);
+      }
+    }
     const session = currentSession();
     if (session) {
       session.status = session.status === 'aborted' ? 'aborted' : 'completed';
@@ -2200,6 +2267,9 @@ async function queryCodex(
   }
 
   const finalStatus = resolveCodexTerminalStatus(terminalStatus, Boolean(terminalFailure));
+  if (finalStatus === 'completed' && !terminalFailure && currentSession()?.status !== 'aborted') {
+    clearStoredCodexTurnFailure(appSessionId);
+  }
   if (finalStatus === 'completed' && !terminalFailure && !toolOutputParam
     && currentSession()?.status !== 'aborted' && appSessionId && capturedSessionId) {
     void codexSessionTitleService.enqueue({
@@ -2271,6 +2341,10 @@ async function abortCodexSession(sessionId: string): Promise<boolean> {
   // already ran cannot be taken back, and the user must not see a success
   // before that is known; the manager reports the unknown case itself.
   await session.stop();
+  clearCodexCompactionTracking(sessionId);
+  if (session.threadId) {
+    clearCodexCompactionTracking(session.threadId);
+  }
 
   return true;
 }
@@ -2414,6 +2488,7 @@ export const codexRuntime = {
    */
   releaseSession(sessionId: string): void {
     releaseCodexResidentSessionResources(sessionId);
+    clearCodexCompactionTracking(sessionId);
   },
   /**
    * Opens the conversation's admission again.
@@ -2546,6 +2621,10 @@ const completedSessionCleanupTimer = setInterval(() => {
         // A run settles its own agents when its turn ends; this only drops
         // entries a run that never reached its end left behind.
         codexBackgroundWork.clearSession(id);
+        clearCodexCompactionTracking(id);
+        if (session.threadId) {
+          clearCodexCompactionTracking(session.threadId);
+        }
       }
     }
   }

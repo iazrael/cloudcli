@@ -39,7 +39,7 @@ import { AppError, isBotConsolidationCompactionNoise } from '@/shared/utils.js';
 
 import { appendBotActivity } from './bot-activity.store.js';
 import { observeMemoryCandidate, removeMemoryCandidates } from './bot-memory-candidates.store.js';
-import { evaluateLongTermMemoryAdmission } from './bot-memory-gate.js';
+import { evaluateLongTermMemoryAdmission, isBotMemoryExpired } from './bot-memory-gate.js';
 import { recordBotMetric } from './bot-telemetry.service.js';
 import type { BotAgentPromptRunner } from './bot-agent-extractor.service.js';
 import { createAgentConsolidationExtractor } from './bot-agent-extractor.service.js';
@@ -954,6 +954,9 @@ export function createBotAutoConsolidator(
           return { preempted: true, reason: 'preempted_during_fact_persist' };
         }
         const fact = durableFacts[idx]!;
+        if (isBotMemoryExpired(fact.validUntilMs, batch.effectiveTimestamp.getTime()) || isBotMemoryExpired(fact.validUntilMs)) {
+          continue;
+        }
         const factContent = truncateInline(fact.content, 480);
         const factImportance = Math.min(5, Math.max(4, fact.importance ?? 4));
         const admission = evaluateLongTermMemoryAdmission({
@@ -998,7 +1001,10 @@ export function createBotAutoConsolidator(
             },
             batch.effectiveTimestamp.getTime(),
           );
-          if (observed.shouldAutoPromote && (observed.candidate.validUntilMs === undefined || observed.candidate.validUntilMs > Date.now())) {
+          if (!observed) {
+            continue;
+          }
+          if (observed.shouldAutoPromote && !isBotMemoryExpired(observed.candidate.validUntilMs)) {
             try {
               await memoryManager.retain({
                 botId: freshBot.botId,
@@ -1056,9 +1062,7 @@ export function createBotAutoConsolidator(
             principal: 'system:consolidator',
             trustLevel: fact.trustLevel ?? 'inferred',
             ...(fact.slotKey ? { slotKey: fact.slotKey } : {}),
-            ...(fact.validUntilMs !== undefined && fact.validUntilMs > Date.now()
-              ? { validUntilMs: fact.validUntilMs }
-              : {}),
+            ...(fact.validUntilMs !== undefined ? { validUntilMs: fact.validUntilMs } : {}),
             ...(fact.supersedesRecordId ? { supersedesRecordId: fact.supersedesRecordId } : {}),
             rejectNearDuplicates: true,
             personaText: freshPersonaText,

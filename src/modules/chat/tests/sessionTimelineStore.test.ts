@@ -3259,3 +3259,54 @@ test('tail_append retires a partial open stream_delta whose persisted reply star
     ['text:Look at it', 'text:Let me check the file.'],
   );
 });
+
+test('tail_append does not retire a post-tool startsStreamedText stream matching a pre-tool prefix', async () => {
+  let serverMessages = [
+    msg(1, { id: 'u1', role: 'user', content: 'Check both files' }),
+    msg(2, { id: 'a1', role: 'assistant', content: 'Let me check the first file.' }),
+    msg(3, { id: 't1', kind: 'tool_use', role: 'assistant', toolId: 'tool-1', toolName: 'Read', content: '' }),
+    msg(4, { id: 'tr1', kind: 'tool_result', role: 'assistant', toolId: 'tool-1', content: 'file-1 contents' }),
+  ];
+
+  const store = new SessionTimelineStore({
+    fetchPage: async () => ({
+      messages: serverMessages,
+      total: serverMessages.length,
+      hasMore: false,
+    }),
+  });
+  store.setActiveSession(SESSION_ID);
+
+  // Step 2 begins streaming with the same opening prefix as pre-tool step 1.
+  emit(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'Let me check ', startsStreamedText: true });
+  await tickThrottle();
+
+  await store.fetchFromServer(SESSION_ID, { limit: 20, offset: 0 });
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => `${row.kind}:${row.content}`),
+    [
+      'text:Check both files',
+      'text:Let me check the first file.',
+      'tool_use:',
+      'tool_result:file-1 contents',
+      'stream_delta:Let me check ',
+    ],
+  );
+
+  // Once step 2's assistant reply persists after the tool result, the open stream retires.
+  serverMessages = [
+    ...serverMessages,
+    msg(5, { id: 'a2', role: 'assistant', content: 'Let me check the second file.' }),
+  ];
+  await store.fetchFromServer(SESSION_ID, { limit: 20, offset: 0 });
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => `${row.kind}:${row.content}`),
+    [
+      'text:Check both files',
+      'text:Let me check the first file.',
+      'tool_use:',
+      'tool_result:file-1 contents',
+      'text:Let me check the second file.',
+    ],
+  );
+});

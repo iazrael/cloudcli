@@ -97,6 +97,38 @@ function formatAgendaTime(epochMs: number, timezone: string): string {
   }
 }
 
+type MemoryMetaBadgesProps = {
+  slotKey?: string;
+  validUntilMs?: number;
+};
+
+function MemoryMetaBadges({ slotKey, validUntilMs }: MemoryMetaBadgesProps) {
+  const { t } = useTranslation('bots');
+  if (!slotKey && validUntilMs === undefined) {
+    return null;
+  }
+  return (
+    <>
+      {slotKey && (
+        <span
+          className="rounded bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-700 dark:text-sky-300"
+          title={t('drawer.slotKeyTitle', { key: slotKey })}
+        >
+          {t('drawer.slotKeyBadge', { key: slotKey })}
+        </span>
+      )}
+      {validUntilMs !== undefined && (
+        <span
+          className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] tabular-nums text-amber-700 dark:text-amber-300"
+          title={formatMemoryTimestamp(validUntilMs)}
+        >
+          {t('drawer.validUntilBadge', { date: formatMemoryDate(validUntilMs) })}
+        </span>
+      )}
+    </>
+  );
+}
+
 /**
  * Used by ChatInterface to dock the Bot's read-only Workbench Agenda monitor and
  * semantic long-term memory panel alongside the active conversation (collapsible inline side
@@ -969,22 +1001,7 @@ export function BotMemoryPanel({
                               <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
                                 {t('drawer.candidateSeenBadge', { count: cand.seenCount })}
                               </span>
-                              {cand.slotKey && (
-                                <span
-                                  className="rounded bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-700 dark:text-sky-300"
-                                  title={t('drawer.slotKeyTitle', { key: cand.slotKey })}
-                                >
-                                  {t('drawer.slotKeyBadge', { key: cand.slotKey })}
-                                </span>
-                              )}
-                              {cand.validUntilMs !== undefined && (
-                                <span
-                                  className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] tabular-nums text-amber-700 dark:text-amber-300"
-                                  title={formatMemoryTimestamp(cand.validUntilMs)}
-                                >
-                                  {t('drawer.validUntilBadge', { date: formatMemoryDate(cand.validUntilMs) })}
-                                </span>
-                              )}
+                              <MemoryMetaBadges slotKey={cand.slotKey} validUntilMs={cand.validUntilMs} />
                             </div>
                             <span className="text-[10px] tabular-nums text-muted-foreground">
                               {formatMemoryTimestamp(cand.lastSeenAtMs)}
@@ -1206,14 +1223,6 @@ export function BotMemoryPanel({
                               {t(`drawer.source_${record.sourceType}`)}
                             </span>
                           )}
-                          {record.slotKey && (
-                            <span
-                              className="rounded bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-700 dark:text-sky-300"
-                              title={t('drawer.slotKeyTitle', { key: record.slotKey })}
-                            >
-                              {t('drawer.slotKeyBadge', { key: record.slotKey })}
-                            </span>
-                          )}
                           <span className="text-[10px] text-muted-foreground">
                             {t('drawer.importance', { value: record.importance })}
                           </span>
@@ -1232,14 +1241,10 @@ export function BotMemoryPanel({
                                 : t('drawer.recallZeroBadge')}
                             </span>
                           )}
-                          {record.validUntilMs !== undefined && !record.expired && (
-                            <span
-                              className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] tabular-nums text-amber-700 dark:text-amber-300"
-                              title={formatMemoryTimestamp(record.validUntilMs)}
-                            >
-                              {t('drawer.validUntilBadge', { date: formatMemoryDate(record.validUntilMs) })}
-                            </span>
-                          )}
+                          <MemoryMetaBadges
+                            slotKey={record.slotKey}
+                            validUntilMs={record.expired ? undefined : record.validUntilMs}
+                          />
                           {record.expired && (
                             <span
                               className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-red-700 dark:bg-red-900/40 dark:text-red-300"

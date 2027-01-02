@@ -50,8 +50,9 @@ export const resolveClaudeUserSettingsPath = (): string => {
 /**
  * The administrator-managed settings file, at the fixed path the CLI uses per OS.
  *
- * Consumers: `claude-settings-permissions.service.ts` (permissions panel) and
- * `claude-model-restrictions.service.ts` (model picker).
+ * Consumers: `claude-settings-permissions.service.ts` (permissions panel),
+ * `claude-model-restrictions.service.ts` (model picker), and
+ * `claude-configured-model.provider.ts` (configured default model).
  */
 export const managedClaudeSettingsPath = (): string => {
   if (process.platform === 'darwin') {

@@ -467,6 +467,25 @@ export type ProviderSessionModel = {
   source: ProviderSessionModelSource;
 };
 
+// ---------------------------
+//----------------- CLAUDE MODEL RESTRICTIONS ------------
+/**
+ * The model restrictions the Claude CLI applies from its settings files.
+ *
+ * `available` is the allowlist (`availableModels`); `undefined` means there is
+ * none, an empty list means only the default model may be used. `match` is
+ * `availableModelsMatch`. `denied` is `deniedModels`.
+ *
+ * Consumers: `claude-model-restrictions.service.ts`, `claude-models.provider.ts`,
+ * and `claude-model-restrictions.test.ts`.
+ */
+export type ClaudeModelRestrictions = {
+  available?: string[];
+  match: 'prefix' | 'exact';
+  denied: string[];
+};
+// ---------------------------
+
 /**
  * Announces that a runtime's new provider session id *replaces* the session the
  * run started on, rather than being that session's first mapping.

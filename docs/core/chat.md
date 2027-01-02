@@ -3,7 +3,7 @@
 > **核心文档**：改动 `server/modules/websocket/**` 或 `src/modules/chat/**` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
-一个值得先记住的模型：**同一段对话有两条路**。实时事件从 WebSocket 下来，持久化历史从 REST 上去；前端 `SessionTimelineStore` 采用**三区互斥的回合级单权威模型**（持久化历史 `serverMessages` + 仅限当前在途/待结算回合的 `liveOverlay` + 永不落盘的本地 `ephemeralNotices`），同一回合在任意时刻只由一个数据源拥有渲染权，回合结束且持久化追平后整批原子切权清零，杜绝两路混排重复与孤儿实时行滞留。Claude 聊天回合通过 `streamsText` 开启部分消息流式推送（每 50ms 批刷 `stream_delta`）：重连或重试重启消息时带 `startsStreamedText`，定稿整段 `text` 带 `replacesStreamedText`，客户端据此原地重置或丢弃 `__streaming_<sessionId>` 行后再落入定稿正文（不影响 `full_turn` 归属锚点），在 `tail_append` 降级路径下已落盘正文的前缀也会回收未关闭的流式行。
+一个值得先记住的模型：**同一段对话有两条路**。实时事件从 WebSocket 下来，持久化历史从 REST 上去；前端 `SessionTimelineStore` 采用**三区互斥的回合级单权威模型**（持久化历史 `serverMessages` + 仅限当前在途/待结算回合的 `liveOverlay` + 永不落盘的本地 `ephemeralNotices`），同一回合在任意时刻只由一个数据源拥有渲染权，回合结束且持久化追平后整批原子切权清零，杜绝两路混排重复与孤儿实时行滞留。Claude 聊天回合通过 `streamsText` 开启部分消息流式推送（每 50ms 批刷 `stream_delta`）：重连或重试重启消息时带 `startsStreamedText`，定稿整段 `text` 带 `replacesStreamedText`，客户端据此原地重置或丢弃 `__streaming_<sessionId>` 行后再落入定稿正文（不影响 `full_turn` 归属锚点），在 `tail_append` 降级路径下已落盘正文（仅扫描本轮末尾非工具之后的助手文本行）的前缀也会回收未关闭的流式行。
 
 深度细节（帧表、握手、滚动、工具视图的逐文件分析）在上游自带文档 `docs/architecture/`（英文，6 篇）。**注意**：其中《04 message store》《05 scrolling》写作早于本 fork 的重构，消息存储与滚动以本文为准。
 
@@ -220,7 +220,7 @@ flowchart TD
 
 ## 落盘同步（run 之外的第二条持久化路）
 
-run 结束 → `sessions-watcher.service.ts`（chokidar，watch 根由各引擎 `getSessionWatchTarget()` 声明）→ `session-synchronizer.service.ts` `synchronizeFile` → `sessionsDb` upsert → `session-upserted-broadcast.service.ts` 推 `session_upserted`（侧边栏增量，归 projects 状态管，不归 chat；会话摘要带 `isPinned`，增量插入的行也能排到置顶组）。会话离开活跃列表（归档：自动归档手动/定时、单会话归档；强制删除）由同一服务推 `session_removed`（批量 `sessionIds` 一帧，前端按 id 从 projects 树剔除，幂等）。历史读取走 `GET /api/providers/sessions/:sessionId/messages`（尾偏移分页：`offset: 0` 是最新一页），读密集缓存见 `session-history-cache.service.ts`。
+run 结束 → `sessions-watcher.service.ts`（chokidar，watch 根由各引擎 `getSessionWatchTarget()` 声明）→ `session-synchronizer.service.ts` `synchronizeFile` → `sessionsDb` upsert → `session-upserted-broadcast.service.ts` 推 `session_upserted`（侧边栏增量，归 projects 状态管，不归 chat；会话摘要带 `isPinned`，增量插入的行也能排到置顶组，并跳过已归档项目下的会话）。会话离开活跃列表（归档：自动归档手动/定时、单会话归档；强制删除）由同一服务推 `session_removed`（批量 `sessionIds` 一帧，前端按 id 从 projects 树剔除，幂等）。历史读取走 `GET /api/providers/sessions/:sessionId/messages`（尾偏移分页：`offset: 0` 是最新一页），读密集缓存见 `session-history-cache.service.ts`。
 
 后台聊天完成时，`showCompletionTitleIndicator` 在浏览器标题前添加 `[Done]`。工作区的基础标题更新与提醒共用共享工具；自动名称晚于完成通知到达时保留标记，用户返回后按通知期限清除，切换会话则清除上一会话的标记。
 

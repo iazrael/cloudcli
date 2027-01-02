@@ -18,16 +18,20 @@
  * usage — the boundary search skips all of them.
  */
 
-import {
-  LATEX_DISPLAY_CLOSE_PATTERN,
-  LATEX_DISPLAY_OPEN_PATTERN,
-} from '@/shared/latexDelimiters';
-
 /** An opening or closing code fence, per CommonMark: up to 3 spaces of indent. */
 const FENCE_PATTERN = /^ {0,3}(`{3,}|~{3,})/;
 
 /** A `$$` display-math delimiter. remark-math is configured for block math only. */
 const MATH_DELIMITER_PATTERN = /^ {0,3}\$\$/;
+
+/**
+ * The line that opens a `\[ … \]` display block, matching the block
+ * `normalizeLatexDelimiters` turns into a `$$` fence so the splitter never cuts inside one.
+ */
+const LATEX_DISPLAY_OPEN_PATTERN = /^ {0,3}\\\[/;
+
+/** The `\]` that closes a `\[ … \]` display block anywhere on the line. */
+const LATEX_DISPLAY_CLOSE_PATTERN = /\\\]/;
 
 /**
  * Block starters whose meaning depends on the surrounding lines, checked on both

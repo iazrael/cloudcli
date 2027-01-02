@@ -19,7 +19,7 @@ import { createFakeSubmitEvent } from '@/modules/chat/hooks/useChatComposerState
 import { readTokenUsageTotals } from '@/modules/chat/composer/tokenUsage';
 import type { LLMProvider, SessionActivity, ScheduledMessage,AsyncQuestion,BackgroundSendChoice,BackgroundSendPrompt,PendingPermissionRequest,PendingSteer,PermissionMode,ComposerAttachmentBlock,ComposerAttachmentItem,ComposerAttachmentQueue,ProviderModelOption,ActiveBackgroundTask, VoiceButtonMode, VoiceTurnTarget } from '@/shared/types';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
-import { cn, getIsPWA, resizeComposerTextarea } from '@/shared/utils';
+import { cn, getIsPWA, isIosDevice, resizeComposerTextarea } from '@/shared/utils';
 import { recordViewportSample } from '@/shared/diagnostics/viewportDiagnostics';
 import { PromptInput, PromptInputHeader, PromptInputBody, PromptInputTextarea, PromptInputFooter, PromptInputTools, PromptInputButton, PromptInputSubmit } from '@/modules/chat/composer/PromptInputFork';
 import CommandMenu from '@/modules/chat/composer/CommandMenu';
@@ -217,12 +217,6 @@ type ChatComposerProps = {
 const NO_PENDING_STEERS: PendingSteer[] = [];
 // Same, for the composer's pending-question bar.
 const NO_OPEN_ASYNC_QUESTIONS: OpenAsyncQuestion[] = [];
-
-function isIosStandalonePwa(): boolean {
-  if (typeof navigator === 'undefined' || !getIsPWA()) return false;
-  if (/iPad|iPhone|iPod/i.test(navigator.userAgent || '')) return true;
-  return navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1;
-}
 
 function ChatComposer({
   pendingPermissionRequests,
@@ -623,7 +617,7 @@ function ChatComposer({
     return () => window.clearTimeout(timer);
   }, [input, voiceBusy, voiceExitGhost]);
 
-  const isIosPwa = isIosStandalonePwa();
+  const isIosPwa = getIsPWA() && isIosDevice();
   const voiceErrorText = useMemo(() => {
     if (!voice.error || isSoftEmptyVoiceError) return null;
     if (voice.error === 'capture_stalled') {

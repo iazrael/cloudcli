@@ -42,9 +42,9 @@
 | `.bot/dream-state.json` / `.bot/dream-proposal.json` / `.bot/dream-backups/` | 梦境运行指纹与脏度门控、待确认高危变更提案、落盘前滚动保留 5 份的回滚备份 |
 | `.bot/activity.jsonl` | 滚动保留最近 200 条的后台动态（梦境、增量整理、自主复查、自动标题、冷归档，附 `usage` 明细），查询时归并绑定 `scheduled_job_runs` |
 | `.bot/ledger.jsonl` | 追加式事件原件（幂等 `opId`、`supersedesRecordId` 替换、单值 `slotKey` 自动覆盖、`validUntilMs` 显式有效期、来源分级、`fsync` 落盘与尾行恢复；按 `opId` 纯追加撤销；删 Bot 保留 `.bot/` 后新建可继承） |
-| `.bot/memory-candidates.json` | 长期记忆候选观察池（上限 50 条、14 天 TTL，支持透传 `slotKey`/`validUntilMs`；常规推断先入池观察，跨会话复现 2 次自动晋升，或经梦境提炼/人工确认晋升） |
+| `.bot/memory-candidates.json` | 长期记忆候选观察池（上限 50 条、14 天 TTL，支持透传 `slotKey`/`validUntilMs` 并直接拒绝已过期的 `validUntilMs`；常规推断先入池观察，跨会话复现 2 次自动晋升，或经梦境提炼/人工确认晋升） |
 | `.bot/memory-stats.json` | 独立于派生索引的召回活跃度统计（每条账本 `recordId` 的命中次数与最后命中时间，微批落盘，重建 `index.db` 不丢失，并反哺在线召回打分与梦境评估） |
-| `.bot/index.db` | schema v5 唯一派生 SQLite 索引（账本视图含 `slot_key`/`valid_until_ms` + Markdown 切片，CJK 2/3-gram FTS5 与可选向量余弦 RRF 重排，召回与默认列表自动过滤已过期记录） |
+| `.bot/index.db` | schema v5 唯一派生 SQLite 索引（账本视图含 `slot_key`/`valid_until_ms` + Markdown 切片，CJK 2/3-gram FTS5 与可选向量余弦 RRF 重排，账本/镜像 Markdown 分块/外部记忆源召回与默认列表统一过滤已过期记录） |
 | `.bot/consolidation-cursors.json` | 按 `sessionId` 持久化的后台整理增量游标与重试检查点 |
 
 - `.bot/`（子目录工作区写入 `/<rel>/.bot/`）自动加入真实 Git 仓的 `.git/info/exclude`（兼容 linked worktree）。
@@ -65,7 +65,7 @@
 ### 来源分级与一键撤销
 
 - `BotMemoryLedgerRecord` 与 `.bot/index.db`（schema v5）记录 `sourceType`、`principal`、`trustLevel`、`slotKey`、`validUntilMs` 与 `lastOpId`。
-- `POST /api/bots/:botId/memory/ops/:opId/undo` 执行纯追加补偿事件：撤销 `upsert` → `invalidate`；撤销替换 → 单事件作废新值并恢复旧值；撤销 `invalidate` → 分配新 `recordId` 恢复。
+- `POST /api/bots/:botId/memory/ops/:opId/undo` 执行纯追加补偿事件：撤销 `upsert` → `invalidate`；撤销替换 → 单事件作废新值并恢复旧值（若旧值已过期则保留过期时间且不回写 `.bot/MEMORY.md` 复活为永久记忆）；撤销 `invalidate` → 分配新 `recordId` 恢复；手改 `.bot/MEMORY.md` 触发替换或冷对账时继承原记录的 `slotKey` 与 `validUntilMs`。
 
 ### 混合索引与向量检索（默认关闭）
 

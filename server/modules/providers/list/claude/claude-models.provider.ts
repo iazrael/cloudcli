@@ -3,12 +3,10 @@ import os from 'node:os';
 import { query, type ModelInfo, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import { sessionsDb } from '@/modules/database/index.js';
-import {
-  claudeModelRestrictionsService,
-  type ClaudeModelRestrictions,
-} from '@/modules/providers/services/claude-model-restrictions.service.js';
+import { claudeModelRestrictionsService } from '@/modules/providers/services/claude-model-restrictions.service.js';
 import type { IProviderModels } from '@/shared/interfaces.js';
 import type {
+  ClaudeModelRestrictions,
   ProviderCurrentActiveModel,
   ProviderModelOption,
   ProviderModelsDefinition,

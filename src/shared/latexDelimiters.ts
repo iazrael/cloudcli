@@ -42,17 +42,6 @@ const LATEX_OPENER_PATTERN = /\\[([]/;
 /** A blank line, which would end the paragraph a `$$…$$` inline run lives in. */
 const BLANK_LINE_PATTERN = /\n[ \t]*\n/;
 
-/**
- * Used by streamingMarkdown's boundary search: the line that opens a `\[ … \]`
- * display block, i.e. exactly the block normalizeLatexDelimiters turns into a
- * `$$` fence. The splitter must not cut inside one, or the two halves normalize
- * independently and each renders a stray bracket.
- */
-export const LATEX_DISPLAY_OPEN_PATTERN = /^ {0,3}\\\[/;
-
-/** Used by streamingMarkdown: the `\]` that closes such a block, anywhere on the line. */
-export const LATEX_DISPLAY_CLOSE_PATTERN = /\\\]/;
-
 type LatexDelimiter = {
   index: number;
   /** The bracket after the backslash, which says whether this opens or closes. */
@@ -221,7 +210,7 @@ function buildDollarMathMask(text: string, codeMask: Uint8Array): Uint8Array | n
       return mathMask;
     }
     const close = nextDollarRun(text, open + 2, codeMask);
-    const isDisplayBlock = startsLine(text, open);
+    const isDisplayBlock = startsLine(text, open) && restOfLineIsBlank(text, open + 2);
     if (close < 0 && !isDisplayBlock) {
       return mathMask;
     }
@@ -236,11 +225,20 @@ function buildDollarMathMask(text: string, codeMask: Uint8Array): Uint8Array | n
   }
 }
 
-/** The next `$$` outside code at or after `from`, or -1. */
+/** True when an odd number of backslashes immediately precede `index`. */
+function isEscaped(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let cursor = index - 1; cursor >= 0 && text[cursor] === '\\'; cursor -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+/** The next unescaped `$$` outside code at or after `from`, or -1. */
 function nextDollarRun(text: string, from: number, codeMask: Uint8Array): number {
   let index = text.indexOf('$$', from);
-  while (index >= 0 && codeMask[index]) {
-    index = text.indexOf('$$', index + 2);
+  while (index >= 0 && (codeMask[index] || codeMask[index + 1] || isEscaped(text, index))) {
+    index = text.indexOf('$$', index + 1);
   }
   return index;
 }

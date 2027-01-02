@@ -1288,14 +1288,15 @@ export const sessionsService = {
     const messages: NormalizedMessage[] = [];
     let base = 0;
     for (const part of parts) {
+      const partRows: NormalizedMessage[] = [];
       for (let i = Math.max(0, start - base); i < Math.min(part.size, end - base); i++) {
-        const row = part.at(i);
-        if (row.subagent) {
-          const [enriched] = await attachSubagentTimelines(provider, [row], part.source);
-          messages.push(enriched);
-        } else {
-          messages.push(row);
-        }
+        partRows.push(part.at(i));
+      }
+      if (partRows.length > 0) {
+        const enriched = partRows.some((row) => row.subagent)
+          ? await attachSubagentTimelines(provider, partRows, part.source)
+          : partRows;
+        messages.push(...enriched);
       }
       base += part.size;
     }

@@ -42,6 +42,20 @@ export const getIsPWA = (): boolean => {
   );
 };
 
+/**
+ * Detects iOS and iPadOS devices, including iPad desktop-mode Safari (`MacIntel` with touch points).
+ * Used by chat's `useVoiceInput` and `ChatComposer` for iOS WebKit audio and PWA permission handling.
+ */
+export const isIosDevice = (): boolean => {
+  if (typeof navigator === 'undefined') {
+    return false;
+  }
+  if (/iPad|iPhone|iPod/i.test(navigator.userAgent || '')) {
+    return true;
+  }
+  return navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1;
+};
+
 //----------------- STORED OUTPUT REFERENCES ------------
 /** Chat output previews and export builders recognize only content-addressed display assets. */
 export function collectStoredOutputAssets(content: string): string[] {
@@ -152,6 +166,12 @@ const NOTIFICATION_SOUND_ENABLED_STORAGE_KEY = 'notificationSoundEnabled';
 
 /** Idle delay after scheduling the 290ms two-tone chime before closing the AudioContext so iOS PWAs never suspend with a live audio session. */
 const NOTIFICATION_AUDIO_IDLE_CLOSE_MS = 600;
+
+/**
+ * Upper bound for waiting on `AudioContext.resume()` so a hung resume never leaks an open audio handle.
+ * Must stay above `SPOKEN_NAME_LATE_LIMIT_MS` (2000ms) so delayed-resume speech suppression still observes the wait.
+ */
+const NOTIFICATION_AUDIO_RESUME_TIMEOUT_MS = 2500;
 
 /** Lazily created and reused within a short burst, then closed once idle. */
 let audioContext: AudioContext | null = null;
@@ -278,6 +298,48 @@ const playTone = (
   oscillator.stop(startsAt + duration + 0.02);
 };
 
+/** Races `context.resume()` against a bounded timeout and cleans up the timer on settlement. */
+const resumeNotificationAudioContext = (context: AudioContext): Promise<boolean> =>
+  new Promise<boolean>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolve(false);
+    }, NOTIFICATION_AUDIO_RESUME_TIMEOUT_MS);
+
+    let resumePromise: Promise<void>;
+    try {
+      resumePromise = Promise.resolve(context.resume());
+    } catch (error) {
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+      return;
+    }
+
+    resumePromise.then(
+      () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve(true);
+      },
+      (error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+
 /**
  * Plays the two-tone notification chime, honouring the user's preference unless `force`
  * is set (settings previews pass `force` so the user can hear the sound while it is off).
@@ -289,6 +351,9 @@ export const playNotificationSound = async ({ force = false } = {}): Promise<voi
   if (!force && !isNotificationSoundEnabled()) {
     return;
   }
+  if (!force && typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+    return;
+  }
 
   const context = getAudioContext();
   if (!context) {
@@ -297,10 +362,28 @@ export const playNotificationSound = async ({ force = false } = {}): Promise<voi
 
   clearNotificationAudioCloseTimer();
   try {
-    if (context.state === 'suspended') {
-      await context.resume();
+    const initialState = context.state as string;
+    if (initialState === 'suspended' || initialState === 'interrupted') {
+      const resumed = await resumeNotificationAudioContext(context);
+      if (!resumed) {
+        if (audioContext === context) {
+          closeNotificationAudioContext();
+        }
+        return;
+      }
     }
-    if (audioContext !== context || (context.state as string) === 'closed' || voiceCaptureActive) {
+    if (audioContext !== context) {
+      return;
+    }
+    if (voiceCaptureActive) {
+      closeNotificationAudioContext();
+      return;
+    }
+    if (
+      (context.state as string) !== 'running'
+      || (!force && typeof document !== 'undefined' && document.visibilityState !== 'visible')
+    ) {
+      closeNotificationAudioContext();
       return;
     }
 

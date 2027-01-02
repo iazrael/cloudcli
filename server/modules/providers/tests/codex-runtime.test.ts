@@ -2266,6 +2266,14 @@ test('live compaction attaches pre/post tokens from thread/tokenUsage/updated', 
   assert.equal(followUpRows[1]?.uuid, 'compaction-1');
   assert.equal(followUpRows[1]?.preTokens, 58782);
   assert.equal(followUpRows[1]?.postTokens, undefined);
+
+  // Releasing the session drops cached compaction token tracking so a later run starts clean.
+  codexRuntime.releaseSession(sessionId);
+  const afterReleaseMessages: any[] = [];
+  await codexRuntime.run('/compact', { sessionId, cwd: process.cwd() }, { isWebSocketWriter: true, send: (message) => afterReleaseMessages.push(message) }, runtimeContext(true));
+  const afterReleaseRows = afterReleaseMessages.filter((message) => message.type === 'compaction');
+  assert.equal(afterReleaseRows.length, 2);
+  assert.equal(afterReleaseRows[1]?.preTokens, undefined);
 });
 
 test('spawn acknowledgement tracks the child until its own turn ends', async (t) => {

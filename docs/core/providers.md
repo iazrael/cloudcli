@@ -137,9 +137,9 @@ Codex app-server（0.159.2+）在协议层面支持脱离父回合的工具结�
 
 运行时向 SDK 透传宿主环境，默认设置 `CLAUDE_CODE_ARTIFACT=1`，宿主显式值优先。后台等待上限继续由运行时设置；Artifact 工具沿用现有工具权限和引擎配置，环境默认值不替代工具可用性的实际核验。
 
-当用户选择模型 `default` 时，运行时和旁问 fork 经 `claude-configured-model.provider.ts` 读取用户配置的模型（优先级与 CLI 一致：项目 `.claude/settings.local.json` > `.claude/settings.json` > 继承环境变量 `ANTHROPIC_MODEL` > 用户 `settings.json`，且仅在设置值为非 `'default'` 时生效），避免显式 `--model default` 跳过网关自定义模型配置；其他明确选择的模型保持原样。
+当用户选择模型 `default` 时，运行时和旁问 fork 经 `claude-configured-model.provider.ts` 读取配置的默认模型（配置文件顺位：`remote-settings.json` > 系统 `managed-settings.json` > 项目 `.claude/settings.local.json` > `.claude/settings.json` > 用户 `settings.json`；字段优先级与 CLI 一致：任意配置中的 `env.ANTHROPIC_MODEL` > 继承环境变量 `ANTHROPIC_MODEL` > 任意配置中的 `model`，且仅在解析值为非 `'default'` 时生效），避免显式 `--model default` 跳过网关自定义模型配置；其他明确选择的模型保持原样。
 
-模型目录与自定义模型列表经 `claude-settings-file.service.ts` 与 `claude-model-restrictions.service.ts` 读取 Claude CLI 的 `availableModels`、`availableModelsMatch` 与 `deniedModels`（仅 `remote-settings.json`、系统 `managed-settings.json` 与用户 `settings.json`；默认只取最高优先级含策略的托管源，`managedSourcesBehavior: "merge"` 时合并），并经 `IProviderModels.readModelFilter` 同步过滤用户自定义模型（受限模型新增/改名时返回 `403 MODEL_RESTRICTED`，已存记录保留待限制解除后恢复展示）。
+模型目录与自定义模型列表经 `claude-settings-file.service.ts` 与 `claude-model-restrictions.service.ts` 读取 Claude CLI 的 `availableModels`、`availableModelsMatch` 与 `deniedModels`（仅 `remote-settings.json`、系统 `managed-settings.json` 与用户 `settings.json`；默认只取最高优先级含策略的托管源，`managedSourcesBehavior: "merge"` 时合并；模型名解析同时兼容 Claude 4+ 与 Claude 3.x ID 格式），并经 `IProviderModels.readModelFilter` 同步过滤用户自定义模型（受限模型新增/改名时返回 `403 MODEL_RESTRICTED`，已存记录保留待限制解除后恢复展示）。
 
 工具结果中的内联图片优先由 `compactProviderPayload` 转为 `/api/assets/images/inline-*` 引用；其余编码载荷（如非图片 base64、`source.data`、`file.base64`、含 media type 的块内 `data` 以及任意长 `data:` URL）在 `omitEncodedData` 与 `truncateNestedOutput` 中统一替换为 `[<mediaType|encoded> data omitted: <KB> KB]` 短注释，避免直播流和历史卡片传输 base64 原文。
 
@@ -149,7 +149,7 @@ Claude JSONL 同时保存真实对话和模型请求诊断快照。例如，`api
 
 `server/shared/utils.ts` 的 `isClaudeConversationRecord` 只认顶层 `type` 与 `message.role` 相符的 `user`、`assistant` 记录。主历史、普通消息归一化、工具结果配对、后台通知、子代理活动和搜索共用这个判定。诊断快照不能生成消息身份、消耗压缩摘要标记，也不能改写工具结果或子代理状态。判定不要求 UUID，合法实时事件仍由各自明确的类型分支处理。
 
-`ClaudeSessionsProvider` 的历史读取器另行保留 `last-prompt`、`progress`、`system`、`attachment` 和 `queue-operation`，分别供恢复分支、压缩边界和后台通知使用。`system/local_command`（如 `/usage`）同样归一化为 `isLocalCommandStdout` 助手文本行并与直播合成行共用 `${baseId}_0` 身份。JSONL 读取（`readJsonlRecords`、`buildLookupMap`、`extractFirstValidJsonlData`、Codex 历史/子代理与会话搜索）统一经 `readNewlineDelimitedLines` 仅按 `\n`/`\r\n` 切行，保留 U+2028/U+2029。整个转录不能只筛成普通对话。用户真实发送两次相同正文时，两条记录都保留；输入边界不按正文去重。
+`ClaudeSessionsProvider` 的历史读取器另行保留 `last-prompt`、`progress`、`system`、`attachment` 和 `queue-operation`，分别供恢复分支、压缩边界和后台通知使用。`system/local_command`（如 `/usage`）同样归一化为 `isLocalCommandStdout` 助手文本行并与直播合成行共用 `${baseId}_0` 身份。JSONL 读取（`readJsonlRecords`、`buildLookupMap`、`extractFirstValidJsonlData`、Codex 历史/子代理、Antigravity 转录与会话搜索）统一经 `readNewlineDelimitedLines` 仅按 `\n`/`\r\n`/独立 `\r` 切行，保留 U+2028/U+2029。整个转录不能只筛成普通对话。用户真实发送两次相同正文时，两条记录都保留；输入边界不按正文去重。
 
 ### 历史增量读取
 
@@ -157,7 +157,7 @@ Claude JSONL 同时保存真实对话和模型请求诊断快照。例如，`api
 
 - 缓存的行由所有读取方共用，改写前必须先复制（`copyLaunchRow`）。
 - `sessionHistoryCache` 在文件变化后先经 `takeCurrentHistory` 释放旧缓存再加载新副本，避免长会话刷新时两份完整历史同时驻留内存。
-- `FetchHistoryOptions.deferSubagentTimelines` 与 `IProviderSessions.attachSubagentTimelines` 将子代理时间线读取推迟到分页之后：`sessionsService` 缓存整份不含子代理时间线的历史，仅对实际返回的当前页（含 `/clear` 旧段中落在本页的卡片）按需挂载子代理步骤，避免打开单页时遍历会话的全部子代理转录。
+- `FetchHistoryOptions.deferSubagentTimelines` 与 `IProviderSessions.attachSubagentTimelines` 将子代理时间线读取推迟到分页之后：`sessionsService` 缓存整份不含子代理时间线的历史，仅对实际返回的当前页（含 `/clear` 旧段中落在本页的卡片）按分段批量挂载子代理步骤，避免打开单页时遍历会话的全部子代理转录或重复查库。
 - 缓存只保留压缩后的内容。`compactProviderPayload` 把图片换成文件引用，包括 `toolUseResult.file.base64` 里的第二份；截短的文字经 `detachFromSource` 复制，否则 V8 的切片会让原文一直留在内存里。
 - 子代理只保留最近 `MAX_TRANSMITTED_SUBAGENT_ACTIVITIES` 条活动和总数。
 - `readJsonlIncrementally` 续读前核对文件标识、大小、修改时间和已读过的字节，任一不符就从头读。文件没变时直接返回上次的状态。已读部分不超过 16 MB 时每次增长都全量比对摘要（只读不解析）；更大的文件持续增长时每 30 秒全量比对一次，其间只比对末尾 256 字节。

@@ -132,3 +132,16 @@ test('discard reverts staged edits/deletions, unstages new files, and refuses co
     assert.deepEqual(await changes(), []);
   });
 });
+
+test('discard unstages newly added files in a freshly initialized repository with unborn HEAD', async () => {
+  await withGitApi(async ({ write, read, git, post, changes }) => {
+    await write('src/first.txt', 'hello unborn head\n');
+    await git('add', 'src/first.txt');
+    await write('src/first.txt', 'hello unborn head modified\n');
+
+    const res = await post('/discard', { file: 'src/first.txt' });
+    assert.equal(res.status, 200);
+    assert.equal(await read('src/first.txt'), 'hello unborn head modified\n');
+    assert.deepEqual(await changes(), ['?? src/first.txt']);
+  });
+});

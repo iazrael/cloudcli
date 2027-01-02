@@ -165,6 +165,7 @@ export default function FileTreeNode(props: FileTreeNodeProps) {
           onChange={(e) => setRenameValue(e.target.value)}
           onKeyDown={(e) => {
             e.stopPropagation();
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter') handleConfirmRename();
             if (e.key === 'Escape') handleCancelRename();
           }}

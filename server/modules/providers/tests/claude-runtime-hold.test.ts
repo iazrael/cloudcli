@@ -32,6 +32,9 @@ const SESSION_ID = 'app-hold-session';
 // with nothing outstanding lets its process go at `result`, as it did before
 // residency. That section turns residency on test by test.
 process.env.CLOUDCLI_CLAUDE_RESIDENT_IDLE_MS = '0';
+// Isolate from host ~/.claude/settings.json and ANTHROPIC_MODEL so default-model tests are deterministic.
+process.env.CLAUDE_CONFIG_DIR = path.join(os.tmpdir(), 'cloudcli-test-isolated-claude-config');
+delete process.env.ANTHROPIC_MODEL;
 const NATIVE_ID = 'native-hold-session';
 
 type Scripted = {

@@ -21,6 +21,7 @@ export {
   getCodexHome,
   AppError,
   readObjectRecord,
+  readPositiveNumber,
   awaitWithAbort,
   buildCodexTitleIsolationConfig,
   CODEX_TASK_MCP_NAME,

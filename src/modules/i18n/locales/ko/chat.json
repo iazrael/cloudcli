@@ -130,6 +130,8 @@
     "stopSpeaking": "중지",
     "loading": "로딩 중…",
     "errors": {
+      "denied": "마이크 권한이 거부되었습니다. 브라우저 또는 시스템 설정에서 마이크 접근을 허용한 뒤 다시 시도하세요. 이미 허용된 경우 '다시 시도' 또는 '페이지 새로고침'을 누르세요.",
+      "denied_ios_pwa": "마이크에 접근할 수 없습니다. 이미 마이크 접근을 허용한 경우(예: 백그라운드에서 돌아온 뒤) 페이지를 새로고침해도 복구되지 않습니다. 앱 전환기에서 위로 스와이프하여 앱을 닫은 뒤 다시 여세요.",
       "draft_invalid": "입력 초안을 음성 메시지와 함께 보낼 수 없었습니다. 내용은 유지되었으니 확인 후 다시 시도하세요.",
       "draft_too_long": "입력 초안이 너무 길어 음성 메시지와 함께 보낼 수 없습니다. 내용은 입력창에 유지되었습니다."
     },
@@ -244,6 +246,8 @@
       "disconnectTitle": "Shell 연결 끊기",
       "restart": "재시작",
       "restartTitle": "Shell 재시작 (먼저 연결 끊기)",
+      "openTerminal": "터미널 연결",
+      "openTerminalTitle": "터미널에 연결",
       "connect": "Shell에서 계속",
       "connectTitle": "Shell에 연결",
       "bypass": "우회",
@@ -256,7 +260,17 @@
     "resumeSession": "세션 재개: {{displayName}}...",
     "runCommand": "{{projectName}}에서 {{command}} 실행",
     "startCli": "{{projectName}}에서 Claude CLI 시작",
-    "defaultCommand": "명령어"
+    "defaultCommand": "명령어",
+    "copyOverlay": {
+      "title": "터미널 출력 복사",
+      "lineSummary": "{{loaded}}/{{total}}줄",
+      "copySelection": "선택 항목 복사",
+      "copyAll": "모두 복사",
+      "copied": "복사됨",
+      "copyFailed": "복사 실패",
+      "done": "닫기",
+      "loadMore": "이전 줄 더 불러오기 (위에 {{count}}줄)"
+    }
   },
   "claudeStatus": {
     "actions": {

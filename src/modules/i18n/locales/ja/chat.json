@@ -168,6 +168,8 @@
     "stopSpeaking": "停止",
     "loading": "読み込み中…",
     "errors": {
+      "denied": "マイクの権限が拒否されました。ブラウザまたはシステム設定でマイクへのアクセスを許可してから再試行してください。すでに許可している場合は「再試行」または「ページを更新」をタップしてください。",
+      "denied_ios_pwa": "マイクにアクセスできませんでした。すでにマイクのアクセスを許可している場合（バックグラウンドから戻った後など）、ページを更新しても回復しません。アプリスイッチャーから上にスワイプしてアプリを閉じ、再度開いてください。",
       "draft_invalid": "入力下書きを音声メッセージと一緒に送信できませんでした。内容は保持されています。確認して再試行してください。",
       "draft_too_long": "入力下書きが長すぎるため音声メッセージと一緒に送信できません。内容は入力欄に残っています。"
     },
@@ -312,6 +314,8 @@
       "disconnectTitle": "シェルから切断",
       "restart": "再起動",
       "restartTitle": "シェルを再起動（先に切断してください）",
+      "openTerminal": "ターミナルに接続",
+      "openTerminalTitle": "ターミナルに接続",
       "connect": "シェルで続行",
       "connectTitle": "シェルに接続",
       "bypass": "バイパス",
@@ -324,7 +328,17 @@
     "resumeSession": "セッションを再開: {{displayName}}...",
     "runCommand": "{{projectName}}で{{command}}を実行",
     "startCli": "{{projectName}}でClaude CLIを起動しています",
-    "defaultCommand": "コマンド"
+    "defaultCommand": "コマンド",
+    "copyOverlay": {
+      "title": "ターミナル出力をコピー",
+      "lineSummary": "{{loaded}}/{{total}} 行",
+      "copySelection": "選択範囲をコピー",
+      "copyAll": "すべてコピー",
+      "copied": "コピーしました",
+      "copyFailed": "コピーに失敗しました",
+      "done": "閉じる",
+      "loadMore": "以前の行を読み込む（上に {{count}} 行）"
+    }
   },
   "claudeStatus": {
     "actions": {

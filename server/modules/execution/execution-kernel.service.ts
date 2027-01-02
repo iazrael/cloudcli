@@ -219,6 +219,33 @@ type ActiveExecution = {
   timeoutTimer: NodeJS.Timeout | null;
 };
 
+// Only substantive worker progress or approval state transitions renew the idle timer;
+// periodic status / activity_state / token_budget heartbeats must not mask a hung run.
+const PROGRESS_EVENT_KINDS = new Set<string>([
+  'stream_delta',
+  'stream_end',
+  'text',
+  'thinking',
+  'tool_use',
+  'tool_result',
+  'assistant',
+  'permission_request',
+  'permission_resolved',
+  'permission_cancelled',
+  'task_notification',
+  'task_status',
+  'session_created',
+  'turn_complete',
+  'complete',
+  'error',
+]);
+
+function clearActiveTimeout(active: ActiveExecution): void {
+  if (!active.timeoutTimer) return;
+  clearTimeout(active.timeoutTimer);
+  active.timeoutTimer = null;
+}
+
 type ManualChatLease = {
   cwd: string;
   permissionMode: WorkerPermissionMode;
@@ -750,12 +777,6 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     };
     activeExecutions.set(taskId, active);
 
-    const clearIdleTimer = () => {
-      if (!active.timeoutTimer) return;
-      clearTimeout(active.timeoutTimer);
-      active.timeoutTimer = null;
-    };
-
     const finalize = async (result: {
       state: ExecutionTaskState;
       stopConfirmed: boolean;
@@ -763,7 +784,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     }) => {
       if (active.settled) return;
       active.settled = true;
-      clearIdleTimer();
+      clearActiveTimeout(active);
       activeExecutions.delete(taskId);
 
       const task = executionsDb.getTaskById(taskId);
@@ -786,7 +807,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       const timeoutSec = task.timeout_sec ?? getExecutionSettings().taskTimeoutSec;
       const idleTimeoutMs = timeoutSec * 1000;
       const armIdleTimer = () => {
-        clearIdleTimer();
+        clearActiveTimeout(active);
         // Pause while waiting for user approval, already timed out, or once cancellation/settlement starts.
         if (active.settled || active.cancelRequested || active.timedOut || active.approvals.size > 0 || !active.cancelRun || idleTimeoutMs <= 0) {
           return;
@@ -972,8 +993,8 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
           nextState = active.approvals.size > 0 ? 'waiting_approval' : 'running';
         }
         if (active.approvals.size > 0) {
-          clearIdleTimer();
-        } else {
+          clearActiveTimeout(active);
+        } else if (typeof kind === 'string' && PROGRESS_EVENT_KINDS.has(kind)) {
           armIdleTimer();
         }
         if (kind === 'stream_end') {
@@ -1726,10 +1747,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     const active = activeExecutions.get(task.task_id);
     if (active && active.runId === task.current_run_id) {
       active.cancelRequested = true;
-      if (active.timeoutTimer) {
-        clearTimeout(active.timeoutTimer);
-        active.timeoutTimer = null;
-      }
+      clearActiveTimeout(active);
       approvals.get(task.task_id)?.decide(false);
       if (active.postCreateHandle) {
         const handle = active.postCreateHandle;
@@ -2031,10 +2049,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       const running = [...activeExecutions.values()];
       await Promise.allSettled(running.map(async (active) => {
         active.cancelRequested = true;
-        if (active.timeoutTimer) {
-          clearTimeout(active.timeoutTimer);
-          active.timeoutTimer = null;
-        }
+        clearActiveTimeout(active);
         if (active.postCreateHandle) {
           await active.postCreateHandle.cancel();
         } else if (active.cancelRun) {

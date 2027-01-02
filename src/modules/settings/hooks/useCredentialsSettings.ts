@@ -1,22 +1,54 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Dispatch, SetStateAction } from 'react';
 
 import { api } from '@/shared/api';
 import { useConfirmDialog } from '@/shared/ui';
 import type { ApiKeyItem, CreatedApiKey, GithubCredentialItem } from '@/shared/types';
 import { copyTextToClipboard } from '@/shared/utils';
 
+type RawApiKeyItem = Omit<ApiKeyItem, 'id' | 'is_active'> & {
+  id: string | number;
+  is_active: boolean | number;
+};
+
+type RawGithubCredentialItem = Omit<GithubCredentialItem, 'id' | 'is_active'> & {
+  id: string | number;
+  is_active: boolean | number;
+};
+
 type ApiKeysResponse = {
-  apiKeys?: ApiKeyItem[];
+  apiKeys?: RawApiKeyItem[];
   success?: boolean;
   error?: string;
   apiKey?: CreatedApiKey;
 };
 
 type GithubCredentialsResponse = {
-  credentials?: GithubCredentialItem[];
+  credentials?: RawGithubCredentialItem[];
   success?: boolean;
   error?: string;
 };
+
+type ToggleCredentialArgs = {
+  id: string;
+  inFlightRef: { current: Set<string> };
+  setInFlightIds: Dispatch<SetStateAction<string[]>>;
+  request: () => Promise<Response>;
+  errorLabel: string;
+  fallbackError: string;
+};
+
+const normalizeApiKey = (item: RawApiKeyItem): ApiKeyItem => ({
+  ...item,
+  id: String(item.id),
+  is_active: Boolean(item.is_active),
+});
+
+const normalizeGithubCredential = (item: RawGithubCredentialItem): GithubCredentialItem => ({
+  ...item,
+  id: String(item.id),
+  is_active: Boolean(item.is_active),
+});
 
 type UseCredentialsSettingsArgs = {
   confirmDeleteApiKeyText: string;
@@ -53,8 +85,15 @@ export function useCredentialsSettings({
   // so each row's switch disables while saving without blocking other rows.
   const [togglingApiKeyIds, setTogglingApiKeyIds] = useState<string[]>([]);
   const [togglingGithubCredentialIds, setTogglingGithubCredentialIds] = useState<string[]>([]);
+  // Synchronous re-entry guards paired with the React state above so rapid same-tick
+  // clicks cannot dispatch duplicate toggle requests before the disabled state renders.
+  const togglingApiKeyIdsRef = useRef<Set<string>>(new Set());
+  const togglingGithubCredentialIdsRef = useRef<Set<string>>(new Set());
+  // Monotonically increasing fetch counter so slower earlier refreshes never overwrite newer data.
+  const fetchSeqRef = useRef(0);
 
   const fetchData = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     try {
       const [apiKeysResponse, credentialsResponse] = await Promise.all([
         api.settings.apiKeys(),
@@ -66,14 +105,55 @@ export function useCredentialsSettings({
         credentialsResponse.json() as Promise<GithubCredentialsResponse>,
       ]);
 
-      setApiKeys(apiKeysPayload.apiKeys || []);
-      setGithubCredentials(credentialsPayload.credentials || []);
+      if (seq !== fetchSeqRef.current) {
+        return;
+      }
+
+      setApiKeys((apiKeysPayload.apiKeys || []).map(normalizeApiKey));
+      setGithubCredentials((credentialsPayload.credentials || []).map(normalizeGithubCredential));
     } catch (error) {
-      console.error('Error fetching settings:', error);
+      if (seq === fetchSeqRef.current) {
+        console.error('Error fetching settings:', error);
+      }
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
+
+  const runToggle = useCallback(async ({
+    id,
+    inFlightRef,
+    setInFlightIds,
+    request,
+    errorLabel,
+    fallbackError,
+  }: ToggleCredentialArgs) => {
+    const normalizedId = String(id);
+    if (inFlightRef.current.has(normalizedId)) {
+      return;
+    }
+
+    inFlightRef.current.add(normalizedId);
+    setInFlightIds((prev) => (prev.includes(normalizedId) ? prev : [...prev, normalizedId]));
+    try {
+      const response = await request();
+
+      if (!response.ok) {
+        const payload = await response.json() as { error?: string };
+        console.error(errorLabel, getApiError(payload, fallbackError));
+        return;
+      }
+
+      await fetchData();
+    } catch (error) {
+      console.error(errorLabel, error);
+    } finally {
+      inFlightRef.current.delete(normalizedId);
+      setInFlightIds((prev) => prev.filter((item) => item !== normalizedId));
+    }
+  }, [fetchData]);
 
   const createApiKey = useCallback(async () => {
     if (!newKeyName.trim()) {
@@ -121,28 +201,15 @@ export function useCredentialsSettings({
   }, [confirm, confirmDeleteApiKeyText, fetchData]);
 
   const toggleApiKey = useCallback(async (keyId: string, isActive: boolean) => {
-    const id = String(keyId);
-    if (togglingApiKeyIds.includes(id)) {
-      return;
-    }
-
-    setTogglingApiKeyIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
-    try {
-      const response = await api.settings.toggleApiKey(keyId, !isActive);
-
-      if (!response.ok) {
-        const payload = await response.json() as ApiKeysResponse;
-        console.error('Error toggling API key:', getApiError(payload, 'Failed to toggle API key'));
-        return;
-      }
-
-      await fetchData();
-    } catch (error) {
-      console.error('Error toggling API key:', error);
-    } finally {
-      setTogglingApiKeyIds((prev) => prev.filter((item) => item !== id));
-    }
-  }, [fetchData, togglingApiKeyIds]);
+    await runToggle({
+      id: keyId,
+      inFlightRef: togglingApiKeyIdsRef,
+      setInFlightIds: setTogglingApiKeyIds,
+      request: () => api.settings.toggleApiKey(keyId, !isActive),
+      errorLabel: 'Error toggling API key:',
+      fallbackError: 'Failed to toggle API key',
+    });
+  }, [runToggle]);
 
   const createGithubCredential = useCallback(async () => {
     if (!newGithubName.trim() || !newGithubToken.trim()) {
@@ -195,28 +262,15 @@ export function useCredentialsSettings({
   }, [confirm, confirmDeleteGithubCredentialText, fetchData]);
 
   const toggleGithubCredential = useCallback(async (credentialId: string, isActive: boolean) => {
-    const id = String(credentialId);
-    if (togglingGithubCredentialIds.includes(id)) {
-      return;
-    }
-
-    setTogglingGithubCredentialIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
-    try {
-      const response = await api.settings.toggleCredential(credentialId, !isActive);
-
-      if (!response.ok) {
-        const payload = await response.json() as GithubCredentialsResponse;
-        console.error('Error toggling GitHub credential:', getApiError(payload, 'Failed to toggle GitHub credential'));
-        return;
-      }
-
-      await fetchData();
-    } catch (error) {
-      console.error('Error toggling GitHub credential:', error);
-    } finally {
-      setTogglingGithubCredentialIds((prev) => prev.filter((item) => item !== id));
-    }
-  }, [fetchData, togglingGithubCredentialIds]);
+    await runToggle({
+      id: credentialId,
+      inFlightRef: togglingGithubCredentialIdsRef,
+      setInFlightIds: setTogglingGithubCredentialIds,
+      request: () => api.settings.toggleCredential(credentialId, !isActive),
+      errorLabel: 'Error toggling GitHub credential:',
+      fallbackError: 'Failed to toggle GitHub credential',
+    });
+  }, [runToggle]);
 
   const copyToClipboard = useCallback(async (text: string, id: string) => {
     try {

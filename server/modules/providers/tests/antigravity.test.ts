@@ -2307,3 +2307,32 @@ test('batched Antigravity calls keep FIFO receipts through repeated steps and ba
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('readCanonicalAntigravityTranscript preserves rows containing U+2028 and U+2029', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-unicode-sep-'));
+  const restore = withEnvValue('CLOUDCLI_ANTIGRAVITY_DATA_DIR', root);
+  try {
+    const id = 'unicode-sep-session';
+    const dir = path.join(root, 'brain', id, '.system_generated', 'logs');
+    await fs.mkdir(dir, { recursive: true });
+    const textWithSeparators = 'line one\u2028line two\u2029paragraph three';
+    await fs.writeFile(
+      path.join(dir, 'transcript.jsonl'),
+      `${JSON.stringify({
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        created_at: '2026-01-01T00:00:00Z',
+        content: `<USER_REQUEST>\n${textWithSeparators}\n</USER_REQUEST>`,
+      })}\n`,
+      'utf8',
+    );
+    const rows = await readCanonicalAntigravityTranscript(id);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.entry.content, `<USER_REQUEST>\n${textWithSeparators}\n</USER_REQUEST>`);
+  } finally {
+    restore();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

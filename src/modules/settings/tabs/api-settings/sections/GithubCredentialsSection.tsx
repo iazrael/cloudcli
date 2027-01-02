@@ -144,6 +144,7 @@ export default function GithubCredentialsSection({
                     <Button
                       size="sm"
                       variant="ghost"
+                      disabled={isToggling}
                       aria-label={t('common:buttons.delete')}
                       onClick={() => onDeleteGithubCredential(credential.id)}
                     >

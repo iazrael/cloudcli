@@ -22,7 +22,11 @@ import type {
 } from '@/shared/types.js';
 import { getErrorCode } from '@/shared/utils.js';
 
-import { normalizeBotMemorySlotKey, parseBotMemoryValidUntilMs } from './bot-memory-gate.js';
+import {
+  isBotMemoryExpired,
+  normalizeBotMemorySlotKey,
+  parseBotMemoryValidUntilMs,
+} from './bot-memory-gate.js';
 import { ensureGitExcludeForBotDir } from './bot-workspace.store.js';
 
 const BOT_DIR_NAME = '.bot';
@@ -227,7 +231,7 @@ function readRawCandidates(projectPath: string, nowMs: number): {
       prunedExpired = true;
       continue;
     }
-    if (clean.expiresAtMs <= nowMs || (clean.validUntilMs !== undefined && clean.validUntilMs <= nowMs)) {
+    if (clean.expiresAtMs <= nowMs || isBotMemoryExpired(clean.validUntilMs, nowMs)) {
       prunedExpired = true;
       continue;
     }
@@ -318,7 +322,7 @@ export function observeMemoryCandidate(
   candidate: BotMemoryCandidateRecord;
   merged: boolean;
   shouldAutoPromote: boolean;
-} {
+} | null {
   const content = input.content.trim().slice(0, MAX_CANDIDATE_CONTENT_CHARS);
   const ttlMs = Math.max(60_000, input.ttlMs ?? DEFAULT_MEMORY_CANDIDATE_TTL_MS);
   const sessionId = input.sourceSessionId?.trim() || undefined;
@@ -334,9 +338,10 @@ export function observeMemoryCandidate(
   const normalizedSlotKey = normalizeBotMemorySlotKey(input.slotKey);
   const slotKey = typeof normalizedSlotKey === 'string' ? normalizedSlotKey : undefined;
   const parsedValidUntilMs = parseBotMemoryValidUntilMs(input.validUntilMs);
-  const validUntilMs = typeof parsedValidUntilMs === 'number' && parsedValidUntilMs > nowMs
-    ? parsedValidUntilMs
-    : undefined;
+  if (typeof parsedValidUntilMs === 'number' && isBotMemoryExpired(parsedValidUntilMs, nowMs)) {
+    return null;
+  }
+  const validUntilMs = typeof parsedValidUntilMs === 'number' ? parsedValidUntilMs : undefined;
 
   const effectiveExpiresAtMs = validUntilMs !== undefined
     ? Math.min(nowMs + ttlMs, validUntilMs)

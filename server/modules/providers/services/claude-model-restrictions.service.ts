@@ -5,23 +5,8 @@ import {
   readClaudeSettingsFile,
   resolveClaudeUserSettingsPath,
 } from '@/modules/providers/services/claude-settings-file.service.js';
-import type { AnyRecord, ProviderModelOption } from '@/shared/types.js';
+import type { AnyRecord, ClaudeModelRestrictions, ProviderModelOption } from '@/shared/types.js';
 import { readStringArray } from '@/shared/utils.js';
-
-/**
- * The model restrictions the Claude CLI applies from its settings files.
- *
- * `available` is the allowlist (`availableModels`); `undefined` means there is
- * none, an empty list means only the default model may be used. `match` is
- * `availableModelsMatch`. `denied` is `deniedModels`.
- *
- * Consumers: `claude-models.provider.ts` and `claude-model-restrictions.test.ts`.
- */
-export type ClaudeModelRestrictions = {
-  available?: string[];
-  match: 'prefix' | 'exact';
-  denied: string[];
-};
 
 /** The settings files to read; tests point these at temporary files. */
 type ClaudeModelRestrictionPaths = {
@@ -41,6 +26,13 @@ const CLAUDE_MODEL_NAME_PATTERN = new RegExp(
   `(?:^|\\.)(?:claude-)?(${CLAUDE_MODEL_FAMILIES.join('|')})(?:-(\\d[\\w.:-]*))?$`,
 );
 
+// Claude 3.x naming puts the version before the family:
+// "claude-3-5-sonnet-20241022", "claude-3-7-sonnet-20250219",
+// "claude-3-opus-20240229", and "us.anthropic.claude-3-5-haiku-20241022-v1:0".
+const CLAUDE_3_MODEL_NAME_PATTERN = new RegExp(
+  `(?:^|\\.)claude-(\\d+(?:-\\d+)*)-(${CLAUDE_MODEL_FAMILIES.join('|')})(?:-([\\w.:-]+))?$`,
+);
+
 /**
  * Reads the family and version out of a model name, or `null` when the name is
  * not one this code can place: a custom gateway name, or an entry with a path
@@ -53,7 +45,17 @@ const parseClaudeModelName = (name: string): ClaudeModelName | null => {
   }
 
   const match = CLAUDE_MODEL_NAME_PATTERN.exec(normalized);
-  return match ? { family: match[1], version: match[2] ?? '' } : null;
+  if (match) {
+    return { family: match[1], version: match[2] ?? '' };
+  }
+
+  const legacyMatch = CLAUDE_3_MODEL_NAME_PATTERN.exec(normalized);
+  if (legacyMatch) {
+    const version = legacyMatch[3] ? `${legacyMatch[1]}-${legacyMatch[3]}` : legacyMatch[1];
+    return { family: legacyMatch[2], version };
+  }
+
+  return null;
 };
 
 /**

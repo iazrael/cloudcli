@@ -325,6 +325,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
               onChange={(e) => operations.setNewItemName(e.target.value)}
               onKeyDown={(e) => {
                 e.stopPropagation();
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter') operations.handleConfirmCreate();
                 if (e.key === 'Escape') operations.handleCancelCreate();
               }}

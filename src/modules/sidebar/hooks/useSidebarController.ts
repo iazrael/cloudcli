@@ -8,7 +8,7 @@ import { useBotsList } from '@/shared/hooks/useBotsList';
 import { subscribeToUserPreferences } from '@/shared/userSettings';
 import { usePaletteOps } from '@/modules/command-palette';
 import { useOptionalSessionPins } from '@/modules/sidebar/context/SessionPinsContext';
-import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationProjectResult, ConversationSearchResults, LLMProvider, Project, ProjectSession, ProjectSortOrder, RecentConversationListItem, SearchProgress, ActiveSidebarRename, PendingSidebarDeletion, ServerEvent, SessionRemovedEvent, SessionTitleSearchResult, SessionUpsertedEvent, SessionWithProvider, SidebarBotsListState, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
+import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationProjectResult, ConversationSearchResults, LLMProvider, Project, ProjectSession, ProjectSortOrder, RecentConversationListItem, SearchProgress, ActiveSidebarRename, PendingSidebarDeletion, ServerEvent, SessionTitleSearchResult, SessionUpsertedEvent, SessionWithProvider, SidebarBotsListState, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
 import {
   filterProjects,
   getAllSessions,
@@ -93,14 +93,19 @@ const sortRecentConversationsDesc = (
   );
 };
 
-const applySessionUpsertToRecentConversations = (
-  previous: RecentConversationListItem[],
-  upsert: SessionUpsertedEvent,
-): { conversations: RecentConversationListItem[]; inserted: boolean; changed: boolean } => {
+const collectSessionAliasIds = (upsert: SessionUpsertedEvent): Set<string> => {
   const aliasIds = new Set<string>([upsert.sessionId]);
   if (typeof upsert.providerSessionId === 'string' && upsert.providerSessionId) {
     aliasIds.add(upsert.providerSessionId);
   }
+  return aliasIds;
+};
+
+const applySessionUpsertToRecentConversations = (
+  previous: RecentConversationListItem[],
+  upsert: SessionUpsertedEvent,
+): { conversations: RecentConversationListItem[]; inserted: boolean; changed: boolean } => {
+  const aliasIds = collectSessionAliasIds(upsert);
 
   const existing = previous.find((item) => aliasIds.has(item.sessionId)) ?? null;
 
@@ -325,6 +330,12 @@ export function useSidebarController({
   recentConversationsHasMoreRef.current = recentConversationsHasMore;
   const projectsRef = useRef<Project[]>(projects);
   projectsRef.current = projects;
+  // Mirrors archived project ids for the WS session_upserted handler without
+  // resubscribing whenever archived projects finish loading.
+  const archivedProjectIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    archivedProjectIdsRef.current = new Set(archivedProjects.map((project) => project.projectId));
+  }, [archivedProjects]);
   const eventSourceRef = useRef<EventSource | null>(null);
   const starToggleSequenceByProjectRef = useRef<Map<string, number>>(new Map());
   const migrationStartedRef = useRef(false);
@@ -468,6 +479,7 @@ export function useSidebarController({
         ? archivedSessionsPayload.data.sessions.filter((session) => !session.projectId || !archivedProjectIds.has(session.projectId))
         : [];
 
+      archivedProjectIdsRef.current = archivedProjectIds;
       setArchivedProjects(nextProjects);
       setArchivedSessions(nextStandaloneSessions);
     } catch (error) {
@@ -505,19 +517,22 @@ export function useSidebarController({
         return;
       }
 
-      setRecentConversations((previous) => {
-        if (!append) {
-          return conversations;
-        }
-
-        const existingIds = new Set(previous.map((conversation) => conversation.sessionId));
-        return [
-          ...previous,
-          ...conversations.filter((conversation) => !existingIds.has(conversation.sessionId)),
-        ];
-      });
+      const previous = recentConversationsRef.current;
+      const nextConversations = !append
+        ? conversations
+        : (() => {
+          const existingIds = new Set(previous.map((conversation) => conversation.sessionId));
+          return [
+            ...previous,
+            ...conversations.filter((conversation) => !existingIds.has(conversation.sessionId)),
+          ];
+        })();
+      const nextHasMore = Boolean(payload.data?.hasMore);
+      recentConversationsRef.current = nextConversations;
+      recentConversationsHasMoreRef.current = nextHasMore;
+      setRecentConversations(nextConversations);
       setRecentConversationsTotal(Number(payload.data?.total ?? conversations.length));
-      setRecentConversationsHasMore(Boolean(payload.data?.hasMore));
+      setRecentConversationsHasMore(nextHasMore);
     } catch (error) {
       if (requestSequence !== recentConversationsSeqRef.current) {
         return;
@@ -602,9 +617,8 @@ export function useSidebarController({
       }
 
       if (event.kind === 'session_removed') {
-        const removal = event as SessionRemovedEvent;
-        const removedIds = Array.isArray(removal.sessionIds)
-          ? new Set(removal.sessionIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
+        const removedIds = Array.isArray(event.sessionIds)
+          ? new Set(event.sessionIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
           : null;
         if (!removedIds || removedIds.size === 0) {
           return;
@@ -617,8 +631,13 @@ export function useSidebarController({
           return;
         }
 
+        recentConversationsRef.current = next;
         setRecentConversations(next);
-        setRecentConversationsTotal((previous) => Math.max(next.length, previous - removedCount));
+        setRecentConversationsTotal((previous) => (
+          recentConversationsHasMoreRef.current
+            ? Math.max(next.length, previous - removedCount)
+            : next.length
+        ));
         return;
       }
 
@@ -626,26 +645,28 @@ export function useSidebarController({
         return;
       }
 
-      const upsert = event as SessionUpsertedEvent;
-      if (!upsert.sessionId || !upsert.session) {
+      if (!event.sessionId || !event.session) {
+        return;
+      }
+
+      const upsertProjectId = event.project?.projectId ?? null;
+      if (upsertProjectId && archivedProjectIdsRef.current.has(upsertProjectId)) {
         return;
       }
 
       const current = recentConversationsRef.current;
-      const { conversations: next, inserted, changed } = applySessionUpsertToRecentConversations(current, upsert);
+      const { conversations: next, inserted, changed } = applySessionUpsertToRecentConversations(current, event);
       if (!changed) {
         return;
       }
 
+      recentConversationsRef.current = next;
       setRecentConversations(next);
       if (inserted) {
         if (!recentConversationsHasMoreRef.current) {
           setRecentConversationsTotal(next.length);
         } else {
-          const aliasIds = new Set<string>([upsert.sessionId]);
-          if (typeof upsert.providerSessionId === 'string' && upsert.providerSessionId) {
-            aliasIds.add(upsert.providerSessionId);
-          }
+          const aliasIds = collectSessionAliasIds(event);
           const alreadyLoadedInProjects = projectsRef.current.some((project) =>
             (project.sessions ?? []).some((session) => aliasIds.has(String(session.id))),
           );

@@ -5,7 +5,7 @@ import { api } from '@/shared/api';
 import { AUTH_SESSION_EXPIRED_EVENT, AUTH_TOKEN_REFRESHED_EVENT, getAuthTokenAccountScope } from '@/shared/authToken';
 import { AUTH_ACCOUNT_CHANGED_EVENT, VOICE_WAVE_HISTORY_SIZE } from '@/shared/constants';
 import { recordVoiceDiagnostic } from '@/shared/diagnostics/voiceDiagnostics';
-import { closeNotificationAudioContext, IS_PLATFORM, setVoiceCaptureActive } from '@/shared/utils';
+import { closeNotificationAudioContext, IS_PLATFORM, isIosDevice, setVoiceCaptureActive } from '@/shared/utils';
 import { getChatDraftSessionGeneration, subscribeToChatDrafts } from '@/shared/chatDrafts';
 import { clearVoiceReceipts, forgetVoiceReceipt, readVoiceReceipt, rememberVoiceReceipt } from '@/shared/voiceReceipts';
 import type { VoiceInputState, VoiceStartTrigger, VoiceTurnTarget } from '@/shared/types';
@@ -193,12 +193,6 @@ function splitSubtitles(turn: Turn): { finalText: string; partialText: string } 
     finalText: finalPrefix,
     partialText: full.slice(finalPrefix.length),
   };
-}
-
-function isIosDevice(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  if (/iPad|iPhone|iPod/i.test(navigator.userAgent || '')) return true;
-  return navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1;
 }
 
 function readUserActivation(): 'active' | 'been_active' | 'inactive' | 'unsupported' {
@@ -646,13 +640,11 @@ export function useVoiceInput(
       if (document.visibilityState !== 'visible') {
         interrupt();
         closeSharedContext();
-        closeNotificationAudioContext();
       }
     };
     const pageHide = () => {
       interrupt();
       closeSharedContext();
-      closeNotificationAudioContext();
     };
     const generation = getChatDraftSessionGeneration();
     const unsubscribe = subscribeToChatDrafts(() => {

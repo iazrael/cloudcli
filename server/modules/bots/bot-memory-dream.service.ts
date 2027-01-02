@@ -70,6 +70,7 @@ import {
 } from './bot-memory-candidates.store.js';
 import {
   checkLongTermMemoryHygiene,
+  isBotMemoryExpired,
   isCosmeticSingleRecordRewrite,
 } from './bot-memory-gate.js';
 import { readMemoryUsageStats } from './bot-memory-stats.store.js';
@@ -1231,7 +1232,7 @@ export function createBotMemoryDreamService(
         const cand = candidateById.get(candId);
         if (!cand) continue;
         const hygiene = checkLongTermMemoryHygiene(cand.content);
-        if (!hygiene.ok || (cand.validUntilMs !== undefined && cand.validUntilMs <= Date.now())) {
+        if (!hygiene.ok || isBotMemoryExpired(cand.validUntilMs)) {
           removeMemoryCandidates(bot.projectPath, [candId]);
           stats.candidatesDismissed = (stats.candidatesDismissed ?? 0) + 1;
           continue;

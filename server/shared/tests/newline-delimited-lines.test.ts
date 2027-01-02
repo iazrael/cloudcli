@@ -5,7 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { buildLookupMap, extractFirstValidJsonlData, readNewlineDelimitedLines } from '@/shared/utils.js';
+import {
+  buildLookupMap,
+  extractFirstValidJsonlData,
+  readNewlineDelimitedLines,
+  readPositiveNumber,
+} from '@/shared/utils.js';
 
 const LINE_SEPARATOR = '\u2028';
 const PARAGRAPH_SEPARATOR = '\u2029';
@@ -78,4 +83,43 @@ test('session indexer helpers preserve rows containing U+2028', async () => {
     const lookup = await buildLookupMap(filePath, 'sessionId', 'cwd');
     assert.equal(lookup.get('session-1'), '/workspace/demo');
   });
+});
+
+test('readJsonlRows skips unreadable files and rethrows unexpected runtime errors', async () => {
+  const missingPath = path.join(os.tmpdir(), 'no-such-dir-jsonl-rows', 'rows.jsonl');
+  assert.equal((await buildLookupMap(missingPath, 'id', 'value')).size, 0);
+  assert.equal(await extractFirstValidJsonlData(missingPath, (row) => row), null);
+
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'jsonl-rows-dir-'));
+  try {
+    assert.equal((await buildLookupMap(dir, 'id', 'value')).size, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+
+  await withTempFile('{"id":"1","value":"ok"}\n', async (filePath) => {
+    const originalParse = JSON.parse;
+    JSON.parse = () => {
+      throw new TypeError('unexpected JSON.parse failure');
+    };
+    try {
+      await assert.rejects(
+        buildLookupMap(filePath, 'id', 'value'),
+        { name: 'TypeError', message: 'unexpected JSON.parse failure' },
+      );
+    } finally {
+      JSON.parse = originalParse;
+    }
+  });
+});
+
+test('readPositiveNumber accepts finite positive numbers and rejects zero, negatives, and non-numbers', () => {
+  assert.equal(readPositiveNumber(1), 1);
+  assert.equal(readPositiveNumber(42.5), 42.5);
+  assert.equal(readPositiveNumber(0), undefined);
+  assert.equal(readPositiveNumber(-5), undefined);
+  assert.equal(readPositiveNumber(Number.NaN), undefined);
+  assert.equal(readPositiveNumber(Number.POSITIVE_INFINITY), undefined);
+  assert.equal(readPositiveNumber('42'), undefined);
+  assert.equal(readPositiveNumber(null), undefined);
 });

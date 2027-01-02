@@ -12,6 +12,7 @@ import {
   normalizeProviderTimestamp,
   readObjectRecord,
   readOptionalString,
+  readPositiveNumber,
 } from '@/shared/utils.js';
 
 const PROVIDER = 'zcode';
@@ -406,17 +407,6 @@ function normalizeZCodeSubagentLifecycleEvent(
     outputFile: readOptionalString(payload.outputFile),
   });
 }
-
-/**
- * Turns ZCode real-time session events into normalized chat records.
- *
- * Consumer: ZCodeSessionsProvider delegates its public live-event interface
- * here. The module owns all per-session reasoning and tool-input state, while
- * callers only submit an event or reset a terminal session.
- */
-const readPositiveNumber = (value: unknown): number | undefined => (
-  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
-);
 
 /**
  * The compaction row of one compaction operation, as the shared row every

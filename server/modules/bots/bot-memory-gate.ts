@@ -14,6 +14,7 @@ import type {
   BotMemorySourceType,
   BotMemoryTrustLevel,
 } from '@/shared/types.js';
+import { AppError } from '@/shared/utils.js';
 
 type BotMemoryGateDecision = {
   action: 'allow' | 'stage' | 'reject';
@@ -59,7 +60,7 @@ const IDENTIFIER_OR_PATH_PATTERN = /[A-Za-z0-9_./:-]{3,}/g;
 
 /**
  * Valid normalized format for single-value memory slot keys (e.g. `pref:language`, `env:primary_db`).
- * Consumed by `bot-ledger.store.ts`, `bot-memory-gate.ts`, `bot-memory-manager.service.ts`, and tests.
+ * Consumed by `bot-ledger.store.ts` and `bot-memory-gate.ts`.
  */
 export const BOT_MEMORY_SLOT_KEY_PATTERN = /^[a-z0-9][a-z0-9:._-]{1,63}$/;
 
@@ -127,6 +128,65 @@ export function parseBotMemoryValidUntilMs(raw: unknown): number | null | undefi
   }
   const parsed = Date.parse(trimmed);
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
+}
+
+/**
+ * Returns whether an optional memory expiration timestamp has elapsed at `nowMs`.
+ * Consumed by `bots.service.ts`, `bot-memory-manager.service.ts`, `bot-memory-candidates.store.ts`,
+ * `bot-auto-consolidator.service.ts`, `bot-memory-dream.service.ts`, `bot-memory-gate.ts`, and tests.
+ */
+export function isBotMemoryExpired(
+  validUntilMs: number | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  return validUntilMs !== undefined && validUntilMs <= nowMs;
+}
+
+/**
+ * Validates and normalizes optional `slotKey` and `validUntilMs` lifecycle fields, throwing
+ * a 400 `INVALID_BOT_MEMORY_INPUT` `AppError` on malformed values (or non-future expiry when
+ * `requireFutureValidUntil` is enabled).
+ * Consumed by `bots.service.ts`, `bot-memory-manager.service.ts`, and tests.
+ */
+export function parseValidatedBotMemoryLifecycleInput(input: {
+  slotKey?: unknown;
+  validUntilMs?: unknown;
+  requireFutureValidUntil?: boolean;
+  nowMs?: number;
+}): {
+  slotKey?: string;
+  validUntilMs?: number;
+} {
+  const normalizedSlotKey = normalizeBotMemorySlotKey(input.slotKey);
+  if (normalizedSlotKey === null) {
+    throw new AppError(
+      'slotKey must be 2..64 lowercase ASCII characters matching ^[a-z0-9][a-z0-9:._-]{1,63}$ (e.g. pref:language).',
+      {
+        code: 'INVALID_BOT_MEMORY_INPUT',
+        statusCode: 400,
+      },
+    );
+  }
+  const parsedValidUntilMs = parseBotMemoryValidUntilMs(input.validUntilMs);
+  if (parsedValidUntilMs === null) {
+    throw new AppError(
+      'validUntilMs must be a valid future timestamp or ISO-8601 date/datetime string.',
+      {
+        code: 'INVALID_BOT_MEMORY_INPUT',
+        statusCode: 400,
+      },
+    );
+  }
+  if (input.requireFutureValidUntil && isBotMemoryExpired(parsedValidUntilMs, input.nowMs)) {
+    throw new AppError('validUntilMs must be in the future.', {
+      code: 'INVALID_BOT_MEMORY_INPUT',
+      statusCode: 400,
+    });
+  }
+  return {
+    ...(normalizedSlotKey !== undefined ? { slotKey: normalizedSlotKey } : {}),
+    ...(parsedValidUntilMs !== undefined ? { validUntilMs: parsedValidUntilMs } : {}),
+  };
 }
 
 function extractSortedSignatureTokens(text: string, pattern: RegExp): string {

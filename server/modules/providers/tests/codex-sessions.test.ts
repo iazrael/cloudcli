@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
+import { closeConnection, initializeDatabase, sessionTurnFailuresDb, sessionsDb } from '@/modules/database/index.js';
 import { CodexSessionSynchronizer } from '@/modules/providers/list/codex/codex-session-synchronizer.provider.js';
 import { AppError } from '@/shared/utils.js';
 import { codexBackgroundWork } from '@/modules/providers/list/codex/codex-background-work.js';
@@ -1728,6 +1728,147 @@ test('Codex history attaches pre/post tokens and duration to compaction rows', {
       assert.equal(compactions[1]?.id, 'cmp-bare');
       assert.deepEqual(compactions[1]?.compact, { phase: 'done' });
       assert.equal(compactions[1]?.content, 'Compacted');
+    });
+  } finally {
+    restoreHomeDir();
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('Codex compaction ignores invalid/rate-limit-only token_count instead of reusing pre-compaction tokens', { concurrency: false }, async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-compaction-invalid-token-count-'));
+  const workspacePath = await createWorkspaceFixture();
+  const restoreHomeDir = patchHomeDir(tempRoot);
+
+  try {
+    const providerSessionId = 'codex-compaction-invalid-tc-1';
+    const transcriptPath = await writeCodexTranscript(tempRoot, providerSessionId, workspacePath);
+
+    await writeFile(transcriptPath, `${[
+      JSON.stringify({ type: 'session_meta', payload: { id: providerSessionId, cwd: workspacePath } }),
+      JSON.stringify({
+        timestamp: '2027-01-01T00:22:00.000Z',
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: {
+            last_token_usage: { input_tokens: 210000, output_tokens: 10000, total_tokens: 220000 },
+            model_context_window: 258400,
+          },
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2027-01-01T00:23:01.000Z',
+        type: 'compacted',
+        payload: {
+          message: '',
+          latest_token_usage_record: {
+            usage: { input_tokens: 210000, output_tokens: 10000, total_tokens: 220000 },
+          },
+        },
+      }),
+      // Rate-limit-only / invalid token_count carries no valid usage snapshot.
+      JSON.stringify({
+        timestamp: '2027-01-01T00:23:01.010Z',
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: { rate_limits: { primary: { used_percent: 42 } } },
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2027-01-01T00:23:01.020Z',
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: { type: 'ContextCompaction', id: 'cmp-no-post-tokens' },
+        },
+      }),
+    ].join('\n')}\n`, 'utf8');
+
+    await withIsolatedDatabase(async () => {
+      sessionsDb.createAppSession('app-codex-invalid-tc', 'codex', workspacePath);
+      sessionsDb.assignProviderSessionId('app-codex-invalid-tc', providerSessionId);
+      await new CodexSessionSynchronizer().synchronize();
+
+      const history = await new CodexSessionsProvider().fetchHistory('app-codex-invalid-tc');
+      const compaction = history.messages.find((message) => message.compact);
+      assert.equal(compaction?.id, 'cmp-no-post-tokens');
+      assert.equal(compaction?.compact?.preTokens, 220000);
+      assert.equal(compaction?.compact?.postTokens, undefined);
+    });
+  } finally {
+    restoreHomeDir();
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('Codex history replays persisted session_turn_failures when rollout omitted error, without duplicating or reviving stale ones', { concurrency: false }, async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-stored-turn-failure-'));
+  const workspacePath = await createWorkspaceFixture();
+  const restoreHomeDir = patchHomeDir(tempRoot);
+
+  try {
+    const providerSessionId = 'codex-stored-failure-1';
+    const transcriptPath = await writeCodexTranscript(tempRoot, providerSessionId, workspacePath);
+
+    await writeFile(transcriptPath, `${[
+      JSON.stringify({ type: 'session_meta', payload: { id: providerSessionId, cwd: workspacePath } }),
+      JSON.stringify({
+        timestamp: '2027-01-01T01:00:00.000Z',
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: { type: 'UserMessage', id: 'item-u1', content: [{ type: 'text', text: 'run task' }] },
+        },
+      }),
+    ].join('\n')}\n`, 'utf8');
+
+    await withIsolatedDatabase(async () => {
+      sessionsDb.createAppSession('app-codex-stored-failure', 'codex', workspacePath);
+      sessionsDb.assignProviderSessionId('app-codex-stored-failure', providerSessionId);
+      await new CodexSessionSynchronizer().synchronize();
+
+      // 1. Persisted failure newer than the last rollout row is appended on reload.
+      sessionTurnFailuresDb.recordTurnFailure({
+        sessionId: 'app-codex-stored-failure',
+        provider: 'codex',
+        errorText: 'Usage limit exceeded during turn.',
+        failedAt: '2027-01-01T01:00:05.000Z',
+      });
+      const withOverlay = await new CodexSessionsProvider().fetchHistory('app-codex-stored-failure');
+      const errorsAfterOverlay = withOverlay.messages.filter((message) => message.kind === 'error');
+      assert.equal(errorsAfterOverlay.length, 1);
+      assert.equal(errorsAfterOverlay[0]?.content, 'Usage limit exceeded during turn.');
+
+      // 2. When a newer rollout message arrives after failedAt, the stale failure is not appended.
+      await appendFile(transcriptPath, `${JSON.stringify({
+        timestamp: '2027-01-01T01:05:00.000Z',
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: { type: 'AgentMessage', id: 'item-a2', content: [{ type: 'Text', text: 'Recovered answer.' }] },
+        },
+      })}\n`, 'utf8');
+      const afterRecovery = await new CodexSessionsProvider().fetchHistory('app-codex-stored-failure');
+      assert.equal(afterRecovery.messages.filter((message) => message.kind === 'error').length, 0);
+
+      // 3. When the rollout already ends with an error row, the stored failure is not duplicated.
+      await appendFile(transcriptPath, `${JSON.stringify({
+        timestamp: '2027-01-01T01:06:00.000Z',
+        type: 'event_msg',
+        payload: { type: 'task_complete', turn_id: 'turn-err', error: { message: 'Rollout recorded error.' } },
+      })}\n`, 'utf8');
+      sessionTurnFailuresDb.recordTurnFailure({
+        sessionId: 'app-codex-stored-failure',
+        provider: 'codex',
+        errorText: 'Rollout recorded error.',
+        failedAt: '2027-01-01T01:06:01.000Z',
+      });
+      const withRolloutError = await new CodexSessionsProvider().fetchHistory('app-codex-stored-failure');
+      const finalErrors = withRolloutError.messages.filter((message) => message.kind === 'error');
+      assert.equal(finalErrors.length, 1);
+      assert.equal(finalErrors[0]?.content, 'Rollout recorded error.');
     });
   } finally {
     restoreHomeDir();

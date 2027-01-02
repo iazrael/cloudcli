@@ -32,8 +32,8 @@ import {
 } from './bot-memory-candidates.store.js';
 import {
   evaluateLongTermMemoryAdmission,
-  normalizeBotMemorySlotKey,
-  parseBotMemoryValidUntilMs,
+  isBotMemoryExpired,
+  parseValidatedBotMemoryLifecycleInput,
 } from './bot-memory-gate.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import {
@@ -853,7 +853,7 @@ export const botsService = {
         statusCode: 404,
       });
     }
-    if (candidate.validUntilMs !== undefined && candidate.validUntilMs <= Date.now()) {
+    if (isBotMemoryExpired(candidate.validUntilMs)) {
       removeMemoryCandidates(existing.project_path, [candidate.id]);
       throw new AppError(`Memory candidate has expired: ${candidateId}`, {
         code: 'MEMORY_CANDIDATE_EXPIRED',
@@ -940,29 +940,11 @@ export const botsService = {
       });
     }
 
-    const normalizedSlotKey = normalizeBotMemorySlotKey(input.slotKey);
-    if (normalizedSlotKey === null) {
-      throw new AppError(
-        'slotKey must be 2..64 lowercase ASCII characters matching ^[a-z0-9][a-z0-9:._-]{1,63}$ (e.g. pref:language).',
-        {
-          code: 'INVALID_BOT_MEMORY_INPUT',
-          statusCode: 400,
-        },
-      );
-    }
-    const parsedValidUntilMs = parseBotMemoryValidUntilMs(input.validUntilMs);
-    if (parsedValidUntilMs === null) {
-      throw new AppError('validUntil must be a valid future timestamp or ISO-8601 date/datetime string.', {
-        code: 'INVALID_BOT_MEMORY_INPUT',
-        statusCode: 400,
-      });
-    }
-    if (parsedValidUntilMs !== undefined && parsedValidUntilMs <= Date.now()) {
-      throw new AppError('validUntil must be in the future.', {
-        code: 'INVALID_BOT_MEMORY_INPUT',
-        statusCode: 400,
-      });
-    }
+    const { slotKey: normalizedSlotKey, validUntilMs: parsedValidUntilMs } = parseValidatedBotMemoryLifecycleInput({
+      slotKey: input.slotKey,
+      validUntilMs: input.validUntilMs,
+      requireFutureValidUntil: true,
+    });
 
     const importance = input.importance ?? 4;
     const personaText = botsService.getMemoryPersona(bot);
@@ -1035,7 +1017,13 @@ export const botsService = {
         slotKey: normalizedSlotKey,
         validUntilMs: parsedValidUntilMs,
       });
-      if (observed.shouldAutoPromote && (observed.candidate.validUntilMs === undefined || observed.candidate.validUntilMs > Date.now())) {
+      if (!observed) {
+        throw new AppError('validUntilMs must be in the future.', {
+          code: 'INVALID_BOT_MEMORY_INPUT',
+          statusCode: 400,
+        });
+      }
+      if (observed.shouldAutoPromote && !isBotMemoryExpired(observed.candidate.validUntilMs)) {
         try {
           const retained = await memoryManager.retain({
             botId: input.botId,
