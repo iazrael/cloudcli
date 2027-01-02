@@ -70,6 +70,7 @@
 | 微信本人扫码登录 | `/bots/:botId/weixin/login`（启动、轮询、PIN 提交、取消与显式确认） |
 
 - **运维指标（`im-metrics.service.ts`，纯本地零外传）**：热路径 O(1) 写入 60 槽分钟环形缓冲（精确 1h 窗口）与固定容量延迟环形数组（`queueWaitMs`/`turnDurationMs` 近 1h 最多 512、近 24h 最多 1024 样本，计算 `p50Ms`/`p95Ms`/`maxMs`/`sampleCount`）；15s `.unref()` 定时器节流 flush 增量至 `im_metrics_hourly`（查询前与 `stop()` 主动 flush，按日清理 7 天前数据，DB 异常 fail-open 仅打节流告警）。`GET /api/im-channels/health` 按 `listVisibleByPrincipal` 过滤可见连接、`byBot`、实时积压、1h/24h 计数与延迟样本，避免多用户越权泄漏。
+- **主动议程通知投递（`sendProactiveBotNotice`）**：由 `server/index.ts` 注入 `botsRuntime` 供工作台议程通知调用（零反向依赖）。仅向当前在线、已启用且通过 `principal_user_id === userId` 与 `dm:<workspace>:<channel>:<externalUserId>` 归属校验的本人 1:1 私聊投递（绝不推向共享群聊/频道）；微信私聊依赖近期入站 `contextToken`，缺失或失效时返回失败并不阻断 Web/Desktop 推送。
 - Bot 或项目失活通过 `setBotDeactivationHook` 与 `setSessionInvalidationHook` 自动停用连接并取消未启动任务。
 
 ## IM 会话工具（`/mcp/im`）

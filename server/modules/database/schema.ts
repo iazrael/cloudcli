@@ -643,6 +643,13 @@ CREATE TABLE IF NOT EXISTS bot_agenda_settings (
   quiet_start TEXT NOT NULL DEFAULT '22:00',
   quiet_end TEXT NOT NULL DEFAULT '08:00',
   max_daily_checks INTEGER NOT NULL DEFAULT 12,
+  action_enabled INTEGER NOT NULL DEFAULT 1,
+  max_daily_actions INTEGER NOT NULL DEFAULT 6,
+  daily_action_runs INTEGER NOT NULL DEFAULT 0,
+  notify_enabled INTEGER NOT NULL DEFAULT 1,
+  notify_im INTEGER NOT NULL DEFAULT 1,
+  waiting_remind_interval_hours INTEGER NOT NULL DEFAULT 8,
+  waiting_max_reminders INTEGER NOT NULL DEFAULT 2,
   dream_enabled INTEGER NOT NULL DEFAULT 0,
   dream_window_start TEXT NOT NULL DEFAULT '04:00',
   dream_window_end TEXT NOT NULL DEFAULT '06:00',
@@ -673,6 +680,13 @@ CREATE TABLE IF NOT EXISTS bot_agenda_items (
   failure_count INTEGER NOT NULL DEFAULT 0,
   last_error TEXT NOT NULL DEFAULT '',
   lease_until INTEGER NOT NULL DEFAULT 0,
+  remind_count INTEGER NOT NULL DEFAULT 0,
+  last_reminded_at INTEGER,
+  action_count INTEGER NOT NULL DEFAULT 0,
+  max_actions INTEGER NOT NULL DEFAULT 3,
+  active_action_session_id TEXT,
+  last_action_at INTEGER,
+  pending_action_json TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   resolved_at INTEGER
@@ -681,7 +695,7 @@ CREATE INDEX IF NOT EXISTS idx_bot_agenda_items_bot_status
   ON bot_agenda_items(bot_id, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_bot_agenda_items_due
   ON bot_agenda_items(next_check_at)
-  WHERE status = 'active' AND next_check_at IS NOT NULL;
+  WHERE status IN ('active', 'waiting_user') AND next_check_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS bot_agenda_events (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   item_id TEXT NOT NULL REFERENCES bot_agenda_items(id) ON DELETE CASCADE,
@@ -717,7 +731,7 @@ WHEN NEW.is_active = 0 BEGIN
 END;
 CREATE TRIGGER IF NOT EXISTS pause_disabled_bot_agenda AFTER UPDATE OF enabled ON bot_agenda_settings
 WHEN NEW.enabled = 0 BEGIN
-  UPDATE bot_agenda_items SET lease_until = 0 WHERE bot_id = NEW.bot_id;
+  UPDATE bot_agenda_items SET lease_until = 0, pending_action_json = NULL WHERE bot_id = NEW.bot_id;
   UPDATE bot_agenda_events SET retry_at = NULL, delivery = 'cancelled'
     WHERE bot_id = NEW.bot_id AND retry_at IS NOT NULL;
 END;

@@ -103,7 +103,7 @@ docs/
 | 进行中的会话工作与重启中断记录 | `session_work` 表 | 工作结束即删；服务启动时仍未结束的行记为中断，历史在该处显示提示（见 providers.md「服务重启中断提示」）；随会话级联删除 |
 | 语音回合回执 | `voice_turn_receipts` 表（`auth.db`） | 保存短期语音请求回执（身份、会话、状态、`runId` 和时间），不含音频或转写正文，用于重启核对与防重发 |
 | 执行编排索引与发件箱 | `execution_batches` / `execution_tasks` / `execution_runs` / `execution_cancellation_tombstones` / `execution_callbacks`（`auth.db`） + 事件流 `~/.cloudcli/executions/<runId>/events.jsonl` | 详见 [execution.md](./execution.md) |
-| Bot 工作台议程、自主复查与单 Bot 梦境配置 | `auth.db` 的 `bot_agenda_settings`（含单 Bot 免打扰、每日上限、定时梦境窗口与模型配置及归档停用触发器）、`bot_agenda_items`、`bot_agenda_events` | 详见 [bots.md](./bots.md) |
+| Bot 工作台议程、自主复查与单 Bot 梦境配置 | `auth.db` 的 `bot_agenda_settings`（含单 Bot 免打扰、每日复查/推进上限、自动推进开关、通知与 IM 推送开关、待拍板提醒间隔与次数、定时梦境窗口与模型配置及归档停用触发器）、`bot_agenda_items`（含提醒计数、推进计数、挂起推进队列与在途主会话指针）、`bot_agenda_events` | 详见 [bots.md](./bots.md) |
 | Bot 本地使用遥测（日聚合） | `auth.db` 的 `bot_telemetry_daily`（90 天滚动清理，纯数字计数与耗时） | 100% 本地零外传，详见 [bots.md](./bots.md) |
 | 多实例 Bot 控制面与工作区记忆 | `bots` / `bot_profile_proposals` + `sessions.{bot_id,bot_l0_snapshot}` + `scheduled_jobs.bot_id` + `scheduled_job_runs.launched_at` + 工作区 `.bot/`（含 `.bot/AGENTS.md`、`.bot/MEMORY.md`、`.bot/STATE.md` 等） | 严格「一工作目录一专属 Bot」，记忆收归工作区，详见 [bots.md](./bots.md) |
 | Bot IM 通道状态与凭据 | `im.db`（`IM_DATABASE_PATH` 或 `DATABASE_PATH` 同目录）+ `im-credentials.json`（`0600`） | 物理隔离于 `auth.db`，带独立运行时锁与 `CLOUDCLI_ENABLE_IM` / `CLOUDCLI_DISABLE_IM` 守卫，详见 [im-channels.md](./im-channels.md) |

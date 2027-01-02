@@ -1577,3 +1577,101 @@ test('Weixin flushes committed prose on tool barriers with throttling, max cap, 
     }),
   });
 });
+
+test('sendProactiveBotNotice delivers only to verified 1:1 DMs owned by userId and handles missing Weixin context gracefully', async () => {
+  const pkg = await loadWeixinPackage();
+  const sentMessages: Array<{ channelId: string; text: string; sendId: string }> = [];
+  let postError: Error | null = null;
+  await withImTestHarness(async ({ imModule: m, userId, botId }) => {
+    const saved = m.credentials.saveWeixinCredentials({
+      accountId: 'acct-proactive',
+      ownerId: 'owner-u1',
+      token: 'tok-proactive',
+      baseUrl: 'https://ilinkai.weixin.qq.com',
+    });
+    const conn = m.db.createVerifiedOwnerConnection({
+      platform: 'weixin',
+      botId,
+      displayName: 'wx-proactive',
+      workspaceId: 'acct-proactive',
+      externalUserId: 'owner-u1',
+      principalUserId: userId,
+      ...saved,
+    });
+    await m.connectionManager.startConnection(conn.connection_id);
+
+    // No DM conversation yet -> 0 attempts.
+    const beforeDm = await m.sendProactiveBotNotice({
+      botId,
+      userId,
+      text: '待拍板测试',
+      dedupeKey: 'agenda:test:0',
+    });
+    assert.deepEqual(beforeDm, { attempted: 0, sent: 0 });
+
+    const dmChannelId = 'weixin:' + Buffer.from('acct-proactive').toString('base64url') + ':' + Buffer.from('owner-u1').toString('base64url');
+    const bot = botsService.getBotById(botId)!;
+    sessionsDb.createAppSession('sess-dm-proactive', 'zcode', bot.projectPath, 'DM');
+    sessionsDb.setSessionBotId('sess-dm-proactive', botId);
+    m.db.createConversation({
+      connectionId: conn.connection_id,
+      workspaceId: 'acct-proactive',
+      channelId: dmChannelId,
+      conversationKind: 'dm',
+      canonicalThreadKey: `dm:acct-proactive:${dmChannelId}:owner-u1`,
+      botId,
+      sessionId: 'sess-dm-proactive',
+    });
+
+    // Different userId must never receive notices on another owner's DM.
+    const wrongUser = await m.sendProactiveBotNotice({
+      botId,
+      userId: userId + 999,
+      text: '越权测试',
+      dedupeKey: 'agenda:test:unauth',
+    });
+    assert.deepEqual(wrongUser, { attempted: 0, sent: 0 });
+    assert.equal(sentMessages.length, 0);
+
+    // Authorized owner receives the proactive notice on their verified DM.
+    const ok = await m.sendProactiveBotNotice({
+      botId,
+      userId,
+      text: '【阿菲 · 待拍板】修复 slot_key [#12345678]',
+      dedupeKey: 'agenda:test:1',
+    });
+    assert.deepEqual(ok, { attempted: 1, sent: 1 });
+    assert.equal(sentMessages.length, 1);
+    assert.equal(sentMessages[0]?.channelId, dmChannelId);
+    assert.match(sentMessages[0]?.text ?? '', /slot_key/);
+
+    // Missing Weixin context_token fails cleanly without throwing.
+    const ctxErr = new Error('No valid conversation context');
+    ctxErr.name = 'ValidationError';
+    postError = ctxErr;
+    const degraded = await m.sendProactiveBotNotice({
+      botId,
+      userId,
+      text: '【阿菲 · 待拍板】上下文过期测试',
+      dedupeKey: 'agenda:test:2',
+    });
+    assert.deepEqual(degraded, { attempted: 1, sent: 0 });
+  }, {
+    loadWeixin: async () => ({
+      ...pkg,
+      createWeixinAdapter(options) {
+        return {
+          name: 'weixin',
+          userName: 'weixin-bot',
+          initialize: async () => { options.onConnectionState({ status: 'connected' }); },
+          disconnect: async () => {},
+          postText: async (channelId: string, text: string, opts: { sendId: string }) => {
+            if (postError) throw postError;
+            sentMessages.push({ channelId, text, sendId: opts.sendId });
+            return { id: 'wx-proactive-1' };
+          },
+        } as unknown as ReturnType<typeof pkg.createWeixinAdapter>;
+      },
+    }),
+  });
+});

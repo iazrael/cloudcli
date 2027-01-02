@@ -385,6 +385,12 @@ export function BotMemoryPanel({
         version: 1,
         failureCount: 0,
         lastError: '',
+        remindCount: 0,
+        lastRemindedAt: null,
+        actionCount: 0,
+        maxActions: 3,
+        activeActionSessionId: null,
+        lastActionAt: null,
         createdAt: 0,
         updatedAt: 0,
         resolvedAt: null,
@@ -408,6 +414,12 @@ export function BotMemoryPanel({
         version: 1,
         failureCount: 0,
         lastError: '',
+        remindCount: 0,
+        lastRemindedAt: null,
+        actionCount: 0,
+        maxActions: 3,
+        activeActionSessionId: null,
+        lastActionAt: null,
         createdAt: 0,
         updatedAt: 0,
         resolvedAt: null,
@@ -494,6 +506,46 @@ export function BotMemoryPanel({
             <span>
               {t('agenda.nextCheckAt', { time: formatAgendaTime(item.nextCheckAt, timezone) })}
             </span>
+          </div>
+        )}
+
+        {!isClosed && (
+          (isWaiting && (item.remindCount > 0 || (agendaBoard?.settings.waitingMaxReminders === 0)))
+          || item.actionCount > 0
+          || (item.activeActionSessionId && onNavigateToSession)
+        ) && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+            {isWaiting && agendaBoard && agendaBoard.settings.waitingMaxReminders > 0 && item.remindCount > 0 && (
+              <span className="rounded-full bg-muted/70 px-1.5 py-0.5 tabular-nums">
+                {t('agenda.remindedProgress', {
+                  used: item.remindCount,
+                  max: agendaBoard.settings.waitingMaxReminders,
+                })}
+              </span>
+            )}
+            {isWaiting && agendaBoard && item.remindCount >= agendaBoard.settings.waitingMaxReminders && (
+              <span className="rounded-full bg-muted/70 px-1.5 py-0.5">
+                {t('agenda.silentCheckingBadge')}
+              </span>
+            )}
+            {item.actionCount > 0 && (
+              <span className="rounded-full bg-primary/10 px-1.5 py-0.5 tabular-nums text-primary">
+                {t('agenda.actionCountBadge', {
+                  used: item.actionCount,
+                  max: item.maxActions,
+                })}
+              </span>
+            )}
+            {item.activeActionSessionId && onNavigateToSession && (
+              <button
+                type="button"
+                onClick={() => handleJumpToSession(item.activeActionSessionId as string)}
+                className="inline-flex items-center gap-0.5 font-medium text-primary hover:underline"
+              >
+                <span>{t('agenda.actionSessionJump')}</span>
+                <ExternalLink className="h-2.5 w-2.5" />
+              </button>
+            )}
           </div>
         )}
 

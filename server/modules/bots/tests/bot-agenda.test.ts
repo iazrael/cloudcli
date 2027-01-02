@@ -17,9 +17,11 @@ import {
 import {
   formatBotAgendaPromptSection,
   getBotAgendaBoard,
+  getBotAutomationSettings,
   manageBotAgendaFromMcp,
   pollAgendaChecks,
   updateBotAgendaSettings,
+  updateBotAutomationSettings,
   withAgendaUnreadCounts,
 } from '../bot-agenda.service.js';
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
@@ -428,6 +430,410 @@ test('editing the workbench never resolves goals omitted from its summary', asyn
     const board = getBotAgendaBoard(botId);
     assert.deepEqual(board.resolvedItems.map((item) => item.title), ['goal-1']);
     assert.equal(board.activeItems.find((item) => item.title === 'goal-13')?.nextCheckAt, now + 13 * 60_000);
+  });
+});
+
+test('two-stage sentinel dispatch launches a main Bot action session with default permissions, consolidates completion notices, and enforces per-item/daily caps', async () => {
+  await withAgendaEnv(async ({ projectPath, userId }) => {
+    const memory = createBotMemoryManager({ externalProviders: [] });
+    const registry = createBotRunRegistry();
+    const bot = botsService.createBot({
+      projectPath,
+      slug: 'proactive',
+      name: '主动助手',
+      defaultProvider: 'zcode',
+      permissionMode: 'acceptEdits',
+    });
+
+    sessionsDb.createAppSession('sess-chat', 'zcode', projectPath, 'Chat');
+    sessionsDb.setSessionBotId('sess-chat', bot.botId);
+
+    const now = Date.parse('2026-12-25T02:00:00Z'); // 10:00 Asia/Shanghai
+    const defaults = getBotAutomationSettings(bot.botId, { userId, now });
+    assert.equal(defaults.actionEnabled, true);
+    assert.equal(defaults.maxDailyActions, 6);
+    assert.equal(defaults.notifyEnabled, true);
+    assert.equal(defaults.notifyIm, true);
+    assert.equal(defaults.waitingRemindIntervalHours, 8);
+    assert.equal(defaults.waitingMaxReminders, 2);
+
+    updateBotAgendaSettings(bot.botId, userId, { enabled: true, timezone: 'Asia/Shanghai' }, now);
+
+    const created = await manageBotAgendaFromMcp(
+      { botId: bot.botId, sessionId: 'sess-chat' },
+      {
+        action: 'upsert',
+        title: '修复 CI 构建失败',
+        status: 'active',
+        detail: '等待构建完成后检查日志',
+        nextCheckAt: new Date(now + 60_000).toISOString(),
+        checkIntervalMinutes: 60,
+      },
+      { memoryManager: memory, now },
+    );
+    const itemId = (created as { item: { id: string } | null }).item!.id;
+
+    let checkSeq = 0;
+    let actionSeq = 0;
+    const actionSessionsCreated: string[] = [];
+    const webNotices: Array<{ uid: number; text?: string }> = [];
+    const imNotices: Array<{ botId: string; userId: number; text: string; dedupeKey: string }> = [];
+
+    // Sentinel checks item -> calls `dispatch` -> after check lock releases, main action session runs & resolves completed.
+    await pollAgendaChecks({
+      registry,
+      isBotAllowed: () => true,
+      now: now + 60_000,
+      createCheckSession: (botId) => {
+        checkSeq += 1;
+        const sid = `sess-check-${checkSeq}`;
+        sessionsDb.createAppSession(sid, 'zcode', projectPath, 'Check');
+        sessionsDb.setSessionBotId(sid, botId);
+        return { sessionId: sid, provider: 'zcode' };
+      },
+      createActionSession: (botId, item) => {
+        actionSeq += 1;
+        const sid = `sess-action-${actionSeq}`;
+        sessionsDb.createAppSession(sid, 'zcode', projectPath, `[自动推进] ${item.title}`);
+        sessionsDb.setSessionBotId(sid, botId);
+        sessionsDb.setSessionPermissionMode(sid, bot.permissionMode);
+        actionSessionsCreated.push(sid);
+        return { sessionId: sid, provider: 'zcode' };
+      },
+      runTurn: async (turnInput) => {
+        assert.match(turnInput.content, /action: "dispatch"/);
+        const queued = await manageBotAgendaFromMcp(
+          { botId: bot.botId, sessionId: turnInput.sessionId },
+          {
+            action: 'dispatch',
+            id: itemId,
+            reason: '检测到测试报错，需要主会话按默认权限修复',
+            suggestedPlan: '1. 定位失败用例 2. 修复并验证',
+          },
+          { memoryManager: memory, now: now + 60_000 },
+        );
+        assert.equal((queued as { status: string }).status, 'queued');
+        return { started: true, error: null, terminalStatus: 'completed' };
+      },
+      runActionTurn: async (turnInput) => {
+        assert.equal(turnInput.sessionId, 'sess-action-1');
+        assert.match(turnInput.content, /系统自动推进任务/);
+        assert.match(turnInput.content, /定位失败用例/);
+        // Main action session (and any non-check session) must be forbidden from calling `dispatch`.
+        await assert.rejects(
+          () =>
+            manageBotAgendaFromMcp(
+              { botId: bot.botId, sessionId: turnInput.sessionId },
+              { action: 'dispatch', id: itemId, reason: 'loop' },
+              { memoryManager: memory, now: now + 60_000 },
+            ),
+          /dispatch 仅允许在自主复查回合内调用/,
+        );
+        await assert.rejects(
+          () =>
+            manageBotAgendaFromMcp(
+              { botId: bot.botId, sessionId: 'sess-chat' },
+              { action: 'dispatch', id: itemId, reason: 'im-or-interactive-escalation' },
+              { memoryManager: memory, now: now + 60_000 },
+            ),
+          /dispatch 仅允许在自主复查回合内调用/,
+        );
+        await manageBotAgendaFromMcp(
+          { botId: bot.botId, sessionId: turnInput.sessionId },
+          {
+            action: 'resolve',
+            id: itemId,
+            outcome: 'completed',
+            resolutionNote: '已修复构建失败并验证通过',
+          },
+          { memoryManager: memory, now: now + 60_000 },
+        );
+        return { started: true, error: null, terminalStatus: 'completed' };
+      },
+      deliverNotice: async (uid, text) => {
+        webNotices.push({ uid, text });
+        return 'accepted';
+      },
+      deliverImNotice: async (input) => {
+        imNotices.push(input);
+        return { attempted: 1, sent: 1 };
+      },
+    });
+
+    assert.deepEqual(actionSessionsCreated, ['sess-action-1']);
+    assert.equal(registry.isBotRunning(bot.botId), false);
+    const boardAfterAction = getBotAgendaBoard(bot.botId, { userId, now: now + 80_000 });
+    assert.equal(boardAfterAction.activeItems.length, 0);
+    assert.equal(boardAfterAction.resolvedItems[0]?.status, 'completed');
+    assert.equal(boardAfterAction.resolvedItems[0]?.actionCount, 1);
+    assert.equal(boardAfterAction.settings.dailyActionRuns, 1);
+    // Completion from action session notifies both Web and IM automatically.
+    assert.equal(webNotices.length, 1);
+    assert.match(webNotices[0]?.text ?? '', /已修复构建失败并验证通过/);
+    assert.equal(imNotices.length, 1);
+    assert.match(imNotices[0]?.text ?? '', /主动助手/);
+
+    // Per-item action cap (default 3) escalates to waiting_user with notice instead of looping forever.
+    const cappedCreated = await manageBotAgendaFromMcp(
+      { botId: bot.botId, sessionId: 'sess-chat' },
+      {
+        action: 'upsert',
+        title: '反复失败的任务',
+        status: 'active',
+        nextCheckAt: new Date(now + 120_000).toISOString(),
+      },
+      { memoryManager: memory, now: now + 80_000 },
+    );
+    const cappedId = (cappedCreated as { item: { id: string } | null }).item!.id;
+    getConnection().prepare('UPDATE bot_agenda_items SET action_count = 3 WHERE id = ?').run(cappedId);
+    const capResp = await manageBotAgendaFromMcp(
+      { botId: bot.botId, sessionId: 'sess-check-1' },
+      { action: 'dispatch', id: cappedId, reason: '再次重试' },
+      { memoryManager: memory, now: now + 120_000 },
+    );
+    assert.equal((capResp as { status: string }).status, 'action_limit_reached');
+    const cappedBoard = getBotAgendaBoard(bot.botId, { userId, now: now + 120_000 });
+    assert.equal(cappedBoard.waitingItems.find((entry) => entry.id === cappedId)?.status, 'waiting_user');
+
+    memory.close();
+  });
+});
+
+test('waiting_user defaults to notify=true, re-checks after 8h and re-reminds up to maxReminders before switching to silent checks, and respects notifyEnabled=false', async () => {
+  await withAgendaEnv(async ({ projectPath, userId }) => {
+    const memory = createBotMemoryManager({ externalProviders: [] });
+    const registry = createBotRunRegistry();
+    const bot = botsService.createBot({
+      projectPath,
+      slug: 'reminder-bot',
+      name: '提醒助手',
+    });
+
+    sessionsDb.createAppSession('sess-patrol', 'zcode', projectPath, 'Patrol');
+    sessionsDb.setSessionBotId('sess-patrol', bot.botId);
+
+    const t0 = Date.parse('2026-12-25T01:00:00Z'); // 09:00 Asia/Shanghai
+    updateBotAutomationSettings(bot.botId, userId, {
+      agendaEnabled: true,
+      timezone: 'Asia/Shanghai',
+      quietStart: '22:00',
+      quietEnd: '08:00',
+      notifyEnabled: true,
+      notifyIm: true,
+      waitingRemindIntervalHours: 8,
+      waitingMaxReminders: 2,
+    }, t0);
+
+    // Ordinary patrol creates waiting_user WITHOUT passing `notify` -> defaults to notify=true and schedules 8h follow-up check.
+    const created = await manageBotAgendaFromMcp(
+      { botId: bot.botId, sessionId: 'sess-patrol' },
+      {
+        action: 'upsert',
+        title: '修复 index.db slot_key 升级报错',
+        status: 'waiting_user',
+        detail: '已定位根因，请拍板方案 A 或 B',
+      },
+      { memoryManager: memory, now: t0 },
+    );
+    const waitItem = (created as { item: { id: string; nextCheckAt: number | null } | null }).item!;
+    assert.equal(waitItem.nextCheckAt, t0 + 8 * 3_600_000);
+
+    const webNotices: string[] = [];
+    const imNotices: string[] = [];
+    let checkTurns = 0;
+    const poll = (nowMs: number, onCheck?: (sessionId: string) => Promise<void>) =>
+      pollAgendaChecks({
+        registry,
+        isBotAllowed: () => true,
+        now: nowMs,
+        createCheckSession: (botId) => {
+          const sid = 'sess-wait-check';
+          if (!sessionsDb.getSessionById(sid)) {
+            sessionsDb.createAppSession(sid, 'zcode', projectPath, 'Check');
+            sessionsDb.setSessionBotId(sid, botId);
+          }
+          return { sessionId: sid, provider: 'zcode' };
+        },
+        runTurn: async (turnInput) => {
+          checkTurns += 1;
+          await onCheck?.(turnInput.sessionId);
+          return { started: true, error: null, terminalStatus: 'completed' };
+        },
+        deliverNotice: async (_uid, text) => {
+          webNotices.push(text ?? '');
+          return 'accepted';
+        },
+        deliverImNotice: async (input) => {
+          imNotices.push(input.text);
+          return { attempted: 1, sent: 1 };
+        },
+      });
+
+    // T0 + 30s (09:00:30): real scheduler tick delivers initial waiting_user notice (reminder 1/2)
+    // and aligns `next_check_at` forward to `t0 + 30s + 8h` so the 2nd reminder never drifts to 16h.
+    const tDeliver1 = t0 + 30_000;
+    await poll(tDeliver1);
+    assert.equal(checkTurns, 0);
+    assert.equal(webNotices.length, 1);
+    assert.equal(imNotices.length, 1);
+    const afterFirst = getBotAgendaBoard(bot.botId, { now: tDeliver1 }).waitingItems[0]!;
+    assert.equal(afterFirst.remindCount, 1);
+    assert.equal(afterFirst.nextCheckAt, tDeliver1 + 8 * 3_600_000);
+
+    // T0 + 30s + 8h (17:00:30): sentinel checks first; issue still unresolved -> sends 2nd (final) reminder (2/2).
+    const t8 = tDeliver1 + 8 * 3_600_000;
+    await poll(t8);
+    assert.equal(checkTurns, 1);
+    assert.equal(webNotices.length, 2);
+    assert.equal(imNotices.length, 2);
+    assert.match(webNotices[1] ?? '', /再次提醒/);
+    const afterSecond = getBotAgendaBoard(bot.botId, { now: t8 }).waitingItems[0]!;
+    assert.equal(afterSecond.remindCount, 2);
+    assert.equal(afterSecond.nextCheckAt, t8 + 8 * 3_600_000);
+
+    // T0 + 24h (09:00 next day): already reminded 2/2 -> silent check only, zero new notifications!
+    const t24 = t0 + 24 * 3_600_000;
+    await poll(t24);
+    assert.equal(checkTurns, 2);
+    assert.equal(webNotices.length, 2);
+    assert.equal(imNotices.length, 2);
+    const afterSilent = getBotAgendaBoard(bot.botId, { now: t24 }).waitingItems[0]!;
+    assert.equal(afterSilent.remindCount, 2);
+    assert.match(afterSilent.events[0]?.summary ?? '', /继续静默复查/);
+
+    // Turning off notifyEnabled keeps waiting_user checks strictly silent (no waiting_reminder loops or unread growth).
+    updateBotAutomationSettings(bot.botId, userId, { notifyEnabled: false }, t24 + 1_000);
+    const mutedCreated = await manageBotAgendaFromMcp(
+      { botId: bot.botId, sessionId: 'sess-patrol' },
+      {
+        action: 'upsert',
+        title: '静音模式下的待拍板项',
+        status: 'waiting_user',
+        detail: '需要人工关注但不弹提醒',
+      },
+      { memoryManager: memory, now: t24 + 2_000 },
+    );
+    const mutedId = (mutedCreated as { item: { id: string } | null }).item!.id;
+    await poll(t24 + 3_000);
+    assert.equal(webNotices.length, 2);
+    const t32 = t24 + 8 * 3_600_000 + 5_000;
+    await poll(t32, async (sid) => {
+      await manageBotAgendaFromMcp(
+        { botId: bot.botId, sessionId: sid },
+        {
+          action: 'resolve',
+          id: waitItem.id,
+          outcome: 'completed',
+          resolutionNote: '实测已升级修复，自动结项',
+        },
+        { memoryManager: memory, now: t32 },
+      );
+    });
+    assert.equal(checkTurns, 3);
+    assert.equal(getBotAgendaBoard(bot.botId, { now: t32 }).waitingItems.map((entry) => entry.id).includes(waitItem.id), false);
+    assert.equal(getBotAgendaBoard(bot.botId, { now: t32 }).resolvedItems[0]?.status, 'completed');
+    const mutedItemAfter = getBotAgendaBoard(bot.botId, { now: t32 }).waitingItems.find((entry) => entry.id === mutedId)!;
+    assert.equal(mutedItemAfter.events[0]?.kind, 'checked');
+    assert.equal(webNotices.length, 2);
+    assert.equal(imNotices.length, 2);
+
+    memory.close();
+  });
+});
+
+test('disabling actionEnabled unblocks queued items and action failures apply 5/15/60m backoff before escalating to waiting_user', async () => {
+  await withAgendaEnv(async ({ projectPath, userId }) => {
+    const memory = createBotMemoryManager({ externalProviders: [] });
+    const registry = createBotRunRegistry();
+    const bot = botsService.createBot({
+      projectPath,
+      slug: 'backoff-bot',
+      name: '退避助手',
+      defaultProvider: 'zcode',
+      permissionMode: 'acceptEdits',
+    });
+
+    sessionsDb.createAppSession('sess-main', 'zcode', projectPath, 'Main');
+    sessionsDb.setSessionBotId('sess-main', bot.botId);
+    sessionsDb.createAppSession('sess-check-fixed', 'zcode', projectPath, 'Check');
+    sessionsDb.setSessionBotId('sess-check-fixed', bot.botId);
+
+    const now = Date.parse('2026-12-25T02:00:00Z');
+    updateBotAgendaSettings(bot.botId, userId, { enabled: true, timezone: 'Asia/Shanghai' }, now);
+    getConnection()
+      .prepare('UPDATE bot_agenda_settings SET check_session_id = ? WHERE bot_id = ?')
+      .run('sess-check-fixed', bot.botId);
+
+    const created = await manageBotAgendaFromMcp(
+      { botId: bot.botId, sessionId: 'sess-main' },
+      {
+        action: 'upsert',
+        title: '自动推进退避测试',
+        status: 'active',
+        nextCheckAt: new Date(now + 60_000).toISOString(),
+      },
+      { memoryManager: memory, now },
+    );
+    const itemId = (created as { item: { id: string } | null }).item!.id;
+
+    // 1. Queue dispatch from sentinel, then disable actionEnabled -> pending_action_json must clear so item is not wedged.
+    const queued = await manageBotAgendaFromMcp(
+      { botId: bot.botId, sessionId: 'sess-check-fixed' },
+      { action: 'dispatch', id: itemId, reason: '准备推进' },
+      { memoryManager: memory, now: now + 60_000 },
+    );
+    assert.equal((queued as { status: string }).status, 'queued');
+    updateBotAutomationSettings(bot.botId, userId, { actionEnabled: false }, now + 61_000);
+    const pendingAfterDisable = getConnection()
+      .prepare('SELECT pending_action_json FROM bot_agenda_items WHERE id = ?')
+      .get(itemId) as { pending_action_json: string | null };
+    assert.equal(pendingAfterDisable.pending_action_json, null);
+
+    // 2. Re-enable actionEnabled and simulate 4 consecutive action turn failures:
+    // backoff must progress 5m -> 15m -> 60m -> escalate to waiting_user (failure_count must NOT reset on re-dispatch).
+    updateBotAutomationSettings(bot.botId, userId, { actionEnabled: true, maxDailyActions: 10 }, now + 62_000);
+    getConnection().prepare('UPDATE bot_agenda_items SET max_actions = 10 WHERE id = ?').run(itemId);
+
+    let clock = now + 120_000;
+    let actionSeq = 0;
+    for (const expectedBackoffMin of [5, 15, 60, null]) {
+      await pollAgendaChecks({
+        registry,
+        isBotAllowed: () => true,
+        now: clock,
+        createCheckSession: () => ({ sessionId: 'sess-check-fixed', provider: 'zcode' }),
+        createActionSession: (bId) => {
+          actionSeq += 1;
+          const sid = `sess-act-fail-${actionSeq}`;
+          sessionsDb.createAppSession(sid, 'zcode', projectPath, 'Act');
+          sessionsDb.setSessionBotId(sid, bId);
+          return { sessionId: sid, provider: 'zcode' };
+        },
+        runTurn: async (turnInput) => {
+          await manageBotAgendaFromMcp(
+            { botId: bot.botId, sessionId: turnInput.sessionId },
+            { action: 'dispatch', id: itemId, reason: `attempt-${actionSeq + 1}` },
+            { memoryManager: memory, now: clock },
+          );
+          return { started: true, error: null, terminalStatus: 'completed' };
+        },
+        runActionTurn: async () => ({ started: false, error: '执行失败' }),
+        deliverNotice: async () => 'accepted',
+      });
+
+      const board = getBotAgendaBoard(bot.botId, { now: clock });
+      const item = [...board.activeItems, ...board.waitingItems].find((entry) => entry.id === itemId)!;
+      if (expectedBackoffMin !== null) {
+        assert.equal(item.status, 'active');
+        assert.equal(item.nextCheckAt, clock + expectedBackoffMin * 60_000);
+        clock = item.nextCheckAt!;
+      } else {
+        assert.equal(item.status, 'waiting_user');
+        assert.match(item.lastError, /自动推进连续失败/);
+      }
+    }
+
+    memory.close();
   });
 });
 

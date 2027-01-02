@@ -39,6 +39,7 @@ import type {
     BotSessionTurnPreparation,
 } from '@/modules/websocket/index.js';
 import type {
+    BotAgendaImNoticeSender,
     BotRecord,
     BotTitleGenerator,
     BotWorkspaceWatcher,
@@ -297,6 +298,7 @@ export type BotsRuntime = {
     prepareSessionTurn: BotSessionTurnHook;
     createVerifiedBotSession(input: CreateVerifiedBotSessionInput): { sessionId: string; provider: LLMProvider };
     scheduledJobBotHook: ScheduledJobBotHook;
+    setImNoticeSender(sender: BotAgendaImNoticeSender | null): void;
     onScheduledJobRotated(event: ScheduledJobRotationEvent): Promise<void>;
     onBotDeactivated(
         botId: string,
@@ -809,6 +811,8 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         }
     };
 
+    let imNoticeSender: BotAgendaImNoticeSender | null = null;
+
     const scheduledJobBotHook: ScheduledJobBotHook = {
         pollAgendaChecks(runtime) {
             void pollAgendaChecks({
@@ -823,6 +827,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 },
                 abortSessionRun: dependencies.abortSessionRun,
                 runtime,
+                ...(imNoticeSender ? { deliverImNotice: imNoticeSender } : {}),
                 createCheckSession: (botId, previousSessionId, targetEngine) => {
                     const currentBot = botsService.getBotById(botId);
                     const prev = previousSessionId ? sessionsDb.getSessionById(previousSessionId) : null;
@@ -841,6 +846,29 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                         permissionMode: resolveAgendaCheckPermissionMode(provider),
                         sessionName: `${currentBot?.name ?? 'Bot'} · 自动复查`,
                     });
+                },
+                createActionSession: (botId, item) => {
+                    const currentBot = botsService.getBotById(botId);
+                    if (!currentBot || currentBot.status !== 'active') {
+                        throw new AppError('当前 Bot 不存在或已归档。', {
+                            code: 'BOT_INACTIVE',
+                            statusCode: 403,
+                        });
+                    }
+                    const cleanTitle = item.title.replace(/\s+/g, ' ').trim();
+                    const shortTitle = cleanTitle.length > 36 ? `${cleanTitle.slice(0, 35)}…` : cleanTitle;
+                    const created = createVerifiedBotSession({
+                        botId,
+                        provider: currentBot.defaultProvider,
+                        model: currentBot.defaultModel,
+                        effort: currentBot.defaultEffort,
+                        permissionMode: currentBot.permissionMode,
+                        sessionName: `[自动推进] ${shortTitle}`,
+                    });
+                    void broadcastSessionUpserted(created.sessionId, { metadataOnly: true }).catch((error: unknown) => {
+                        console.warn('[BotsRuntime] Failed to broadcast autonomous action session:', error);
+                    });
+                    return created;
                 },
             }).catch((error: unknown) => {
                 console.error('[BotAgenda] Autonomous check polling failed:', error);
@@ -1123,6 +1151,9 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         prepareSessionTurn,
         createVerifiedBotSession,
         scheduledJobBotHook,
+        setImNoticeSender(sender: BotAgendaImNoticeSender | null) {
+            imNoticeSender = sender;
+        },
         onScheduledJobRotated,
         onBotDeactivated,
         onSessionInvalidated,

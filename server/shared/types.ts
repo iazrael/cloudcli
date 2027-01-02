@@ -2533,6 +2533,20 @@ export type BotTitleGenerator = {
 };
 
 /**
+ * Proactive outbound IM notification callback wired at the server composition root
+ * (`server/index.ts`) from `im-channels` into `bots` without creating a reverse static import.
+ *
+ * Implementations must verify active connection state and `principal_user_id === userId`
+ * ownership before posting to any external platform.
+ */
+export type BotAgendaImNoticeSender = (input: {
+  botId: string;
+  userId: number;
+  text: string;
+  dedupeKey: string;
+}) => Promise<{ attempted: number; sent: number; skippedReason?: string }>;
+
+/**
  * Append-only ledger event operation kind.
  *
  * - `upsert`: records a new memory entry and optionally supersedes an older entry atomically.
@@ -3656,6 +3670,8 @@ export type BotTelemetryMetricKey =
   | 'agenda.item_created'
   | 'agenda.item_completed'
   | 'agenda.item_dropped'
+  | 'agenda.action_run'
+  | 'agenda.action_error'
   | 'agenda.check_run'
   | 'agenda.check_finding_waiting_user'
   | 'agenda.check_finding_completed'

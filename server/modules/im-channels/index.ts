@@ -8,7 +8,7 @@ import type express from 'express';
 
 import type { BotsRuntime } from '@/modules/bots/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
-import type { ImModuleHealthStatus } from '@/shared/types.js';
+import type { BotAgendaImNoticeSender, ImModuleHealthStatus } from '@/shared/types.js';
 
 import { createImChannelsRouter } from './im-channels.routes.js';
 import { createImCommandRouter } from './im-command-router.service.js';
@@ -177,6 +177,83 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
       dispatcher.recoverAfterRestart();
       // server/index.ts starts network transports only once HTTP is listening.
       return { ok: true };
+    },
+
+    async sendProactiveBotNotice(
+      input: Parameters<BotAgendaImNoticeSender>[0],
+    ): ReturnType<BotAgendaImNoticeSender> {
+      if (!db.isHealthy()) {
+        return { attempted: 0, sent: 0, skippedReason: 'im_unavailable' };
+      }
+      const cleanText = input.text.trim();
+      if (!cleanText) {
+        return { attempted: 0, sent: 0, skippedReason: 'empty_text' };
+      }
+      const activeIds = new Set(connectionManager.listActiveConnectionIds());
+      if (activeIds.size === 0) {
+        return { attempted: 0, sent: 0, skippedReason: 'no_active_connections' };
+      }
+      const connections = db
+        .listConnectionsByBotId(input.botId)
+        .filter((conn) => conn.enabled === 1 && activeIds.has(conn.connection_id));
+      if (connections.length === 0) {
+        return { attempted: 0, sent: 0, skippedReason: 'no_bot_connections' };
+      }
+
+      let attempted = 0;
+      let sent = 0;
+      for (const conn of connections) {
+        const validBindings = db
+          .listBindingsByConnectionId(conn.connection_id)
+          .filter((binding) => binding.enabled === 1 && binding.principal_user_id === input.userId);
+        if (validBindings.length === 0) {
+          continue;
+        }
+        const conversations = db.listConversationsByConnectionId(conn.connection_id);
+        // Only deliver proactive agenda notices to verified 1:1 DMs owned by `input.userId`
+        // within the binding's exact workspace to prevent cross-workspace or group leaks.
+        const targetDm = conversations.find((conv) => (
+          conv.status === 'active'
+          && conv.bot_id === input.botId
+          && conv.conversation_kind === 'dm'
+          && validBindings.some(
+            (binding) => (
+              binding.workspace_id === conv.workspace_id
+              && conv.canonical_thread_key === `dm:${binding.workspace_id}:${conv.channel_id}:${binding.external_user_id}`
+            ),
+          )
+        ));
+        if (!targetDm) {
+          continue;
+        }
+
+        attempted += 1;
+        const sendId = `${input.dedupeKey}:${conn.connection_id}`.slice(0, 128);
+        try {
+          const result = await connectionManager.postMessage(conn.connection_id, {
+            channelId: targetDm.channel_id,
+            threadTs: null,
+            markdown: cleanText,
+            sendId,
+          });
+          if (result.ok) {
+            sent += 1;
+          } else {
+            console.warn('[ImChannels] Proactive agenda notice delivery failed:', {
+              connectionId: conn.connection_id,
+              platform: conn.platform,
+              error: result.error,
+            });
+          }
+        } catch (error) {
+          console.warn('[ImChannels] Proactive agenda notice threw:', {
+            connectionId: conn.connection_id,
+            platform: conn.platform,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      return { attempted, sent };
     },
 
     async onBotDeactivated(

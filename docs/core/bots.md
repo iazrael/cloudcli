@@ -23,7 +23,7 @@
 | --- | --- |
 | `bots` | Bot 元数据（`bot_id`、`project_path`、`slug`、`name`、`default_provider`/`model`/`effort`、`permission_mode`、`soul_prompt`、`working_state_json`、`status`） |
 | `bot_profile_proposals` | 人设提案记录（`proposal_id`、来源会话、人设哈希、`applied_at`、`notified`）；带 `proposalId` 更新时同事务落库，重复确认不重写，缺记录显示 `unknown` |
-| `bot_agenda_settings` / `bot_agenda_items` / `bot_agenda_events` | 工作台议程、自主复查（免打扰、每日上限、`agenda_model_mode`/自定义模型）与单 Bot 定时梦境配置；项目归档或 Bot 失活时触发器停用巡检与梦境并释放租约、取消待发重试 |
+| `bot_agenda_settings` / `bot_agenda_items` / `bot_agenda_events` | 工作台议程、自主复查（免打扰、每日复查/推进上限、自动推进开关、通知与 IM 推送开关、待拍板复提醒间隔与次数、`agenda_model_mode`/自定义模型）与单 Bot 定时梦境配置；项目归档或 Bot 失活时触发器停用巡检与梦境并释放租约、取消待发重试与挂起推进 |
 | `sessions.{bot_id, bot_l0_snapshot}` | 会话绑定与冻结的静态交互指引快照 |
 | `scheduled_jobs.bot_id` / `scheduled_job_runs.launched_at` | Bot 定时任务归属与启动许可盖戳 |
 | `app_config`（`bot_memory_embedding_settings` / `bot_consolidation_settings`） | 全局 Embedding 检索与默认后台引擎配置（含按行为 `overrides`：`consolidation` / `dream` / `agenda_check` / `title_generation`） |
@@ -98,7 +98,7 @@
 
 | 受管 MCP 工具（严格入参，禁传 `botId`/令牌） | 能力与边界 |
 | --- | --- |
-| `bot_agenda` | 维护工作台议程与自主复查项（禁改复查总开关） |
+| `bot_agenda` | 维护工作台议程（`list`/`upsert`/`resolve`/`dispatch`；`waiting_user` 默认开启提醒，`dispatch` 排队触发主会话按 Bot 默认权限自动推进；禁改复查总开关） |
 | `bot_state_get` / `bot_state_patch` | 读写 `auth.db` 工作台摘要（`2048B` 上限，支持 CAS；单向导出 `.bot/STATE.md`） |
 | `bot_memory_recall` | 按需检索 `semantic` 记忆与外部知识库 |
 | `bot_memory_read` | 只读分段读取 `.bot/MEMORY.md`、`.bot/knowledge/<slug>.md`、`memory-archive` 及外部知识库文档（如 `qmd://` 或自定义 URI） |
@@ -118,13 +118,16 @@
 
 ## 工作台议程、自主复查、标题与后台整理
 
-### 议程与自主复查
+### 议程、自主复查与两段式自动推进
 
-- 自主复查默认关闭，可在工作台顶栏或 Bot 配置页按 Bot 开关并配置免打扰时段（默认 `22:00–08:00`）、每日上限（默认 `12`，范围 `1–48`）与复查模型（`agenda_model_mode`：`follow_global` / `bot_default` / `custom`，默认 `follow_global`）。
+- 自主复查默认关闭，可在工作台顶栏或 Bot 配置页按 Bot 开关并配置：免打扰时段（默认 `22:00–08:00`）、每日复查上限（默认 `12`，范围 `1–48`）、允许自动推进（`action_enabled`，默认开启）、每日推进上限（`max_daily_actions`，默认 `6`，范围 `1–24`）、议程通知总开关（`notify_enabled`，默认开启）、同步推 IM（`notify_im`，默认开启）、待拍板复提醒间隔（`waiting_remind_interval_hours`，默认 `8` 小时，范围 `1–72`）、最多提醒次数（`waiting_max_reminders`，默认 `2` 次，范围 `0–5`）与复查模型（`agenda_model_mode`：`follow_global` / `bot_default` / `custom`，默认 `follow_global`）。
 - `resolve` 支持 `completed`、`dropped` 与 `dismissed`（误建/串任务清理，不留记忆）；`dropped` 不再无条件写长期记忆，而是通过工作台上下文自动注入近 14 天已否决待办防复发，仅在显式提供且通过卫生校验的 `decisionFact` 时才写入长期决策记忆。
-- 到期项合并至专用复用会话（7 天轮转；切 `provider` 时立即归档轮换，同 `provider` 改 `model`/`effort` 时同步更新复用会话），经 `runDetachedChatTurn` 降权为真只读（`plan` 或 Codex `read-only` 沙盒）并启用 `autoDenyPermissionRequests: true`。
-- 提示词将议程 JSON 隔离于随机 `nonce` 的 `<agenda_items_data>` 边界内；运行中关闭开关会主动 `abortSessionRun`，不计失败次数并记 `preempted`。
-- 支持忙时退让、5/15/60 分钟退避熔断与免打扰通知重试，结论与配额触顶记入 `.bot/activity.jsonl`。
+- **两段式执行（轻量哨兵 + 主脑正常会话）**：
+  - 第一段（只读哨兵）：到期项（含 `active` 与 `waiting_user`）合并至专用复用会话（7 天轮转；切 `provider` 时立即归档轮换，同 `provider` 改 `model`/`effort` 时同步更新复用会话），经 `runDetachedChatTurn` 降权为真只读（`plan` 或 Codex `read-only` 沙盒）并启用 `autoDenyPermissionRequests: true`。
+  - 第二段（主脑推进）：哨兵发现需动手推进时调用 `bot_agenda({ action: "dispatch", id, reason, suggestedPlan })` 写入待派发队列并先释放哨兵租约；随后 `drainPendingAgendaActions` 独立领取单飞租约，按该 Bot 默认引擎、默认模型、默认推理强度与默认权限（`bot.permissionMode`）新开正常 Bot 会话（标题 `[自动推进] <议程标题>`）执行。主脑会话开启 `suppressNotifications: true` 仅抑制泛泛的 `run.stopped`/`run.failed`（保留审批卡通知），结果汇报统一收口至议程通知。设单事项最多 3 次与单 Bot 每日上限防循环，并禁止主脑递归 `dispatch`。
+- **待拍板提醒与多通道推送**：新建或首次切入 `waiting_user` 默认 `notify=true` 并自动排定 `waiting_remind_interval_hours` 后复查；待拍板到期后先由哨兵核实（若已解决直接自动 `completed` 结项不催办），仍在待拍板则按间隔再提醒至上限次（默认 2 次），达到上限后自动转入静默复查不再打扰。通知关闭（`notify_enabled=0`）时后台照常静默检查与推进；开启时在非免打扰时段同步投递 Desktop/Web Push 及经 `server/index.ts` 注入的 IM 主动通知（见 [im-channels.md](./im-channels.md)）。
+- 提示词将议程 JSON 隔离于随机 `nonce` 的 `<agenda_items_data>` / `<agenda_action_data>` 边界内；运行中关闭开关会主动 `abortSessionRun`，不计失败次数并记 `preempted`。
+- 支持忙时退让、5/15/60 分钟退避熔断与免打扰通知重试，复查与主脑推进结论、耗时与配额触顶记入 `.bot/activity.jsonl`。
 
 ### 自动标题（`BotTitleGenerator`）
 

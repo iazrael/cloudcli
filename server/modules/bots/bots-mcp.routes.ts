@@ -158,7 +158,7 @@ function registerBotMcpTools(
     'bot_agenda',
     {
       title: '管理工作台议程',
-      description: '读取与维护当前 Bot 唯一的工作台议程（支持 Web 对话、IM 对话、定时巡检与自动复查回合）。list 查看当前待拍板（waiting_user）、进行/观察中（active）与近期已结项记录；upsert 新建或按 id 更新事项标题、状态、实测证据（detail）、复查标准（checkCriteria）及下次自动复查时间（nextCheckAt，ISO 带时区偏移）；resolve 按 id 结项（outcome 为 completed 完成、dropped 不再跟进，或 dismissed 误建/串任务清理；dropped 默认仅在工作台 14 天防复发列表中保留，不会自动污染长期记忆，仅当确有跨会话长期规则时才额外传 decisionFact）。自主复查总开关仅限用户在工作台界面切换。' + authNote,
+      description: '读取与维护当前 Bot 唯一的工作台议程（支持 Web 对话、IM 对话、定时巡检、自动复查与自动推进回合）。list 查看当前待拍板（waiting_user）、进行/观察中（active）与近期已结项记录；upsert 新建或按 id 更新事项标题、状态、实测证据（detail）、复查标准（checkCriteria）、下次复查时间（nextCheckAt，ISO 带时区偏移）与是否通知（notify：新建或首次切入 waiting_user 默认为 true，静默时显式传 false）；dispatch 仅限自主复查回合调用，用于将可推进事项交由主会话按 Bot 默认权限新开会话执行（传 id、reason、suggestedPlan）；resolve 按 id 结项（outcome 为 completed 完成、dropped 不再跟进，或 dismissed 误建/串任务清理；dropped 默认仅在工作台 14 天防复发列表中保留，不会自动污染长期记忆，仅当确有跨会话长期规则时才额外传 decisionFact）。自主复查总开关仅限用户在工作台界面切换。' + authNote,
       inputSchema: botAgendaMcpInputSchema,
       annotations: {
         title: '管理工作台议程',

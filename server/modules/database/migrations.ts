@@ -1103,9 +1103,29 @@ export const runMigrations = (db: Database) => {
     addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'agenda_provider', 'TEXT');
     addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'agenda_model', 'TEXT');
     addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'agenda_effort', 'TEXT');
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'action_enabled', 'INTEGER NOT NULL DEFAULT 1');
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'max_daily_actions', 'INTEGER NOT NULL DEFAULT 6');
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'daily_action_runs', 'INTEGER NOT NULL DEFAULT 0');
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'notify_enabled', 'INTEGER NOT NULL DEFAULT 1');
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'notify_im', 'INTEGER NOT NULL DEFAULT 1');
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'waiting_remind_interval_hours', 'INTEGER NOT NULL DEFAULT 8');
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'waiting_max_reminders', 'INTEGER NOT NULL DEFAULT 2');
+    const agendaItemCols = getTableInfo(db, 'bot_agenda_items').map(({ name }) => name);
+    addColumnToTableIfNotExists(db, 'bot_agenda_items', agendaItemCols, 'remind_count', 'INTEGER NOT NULL DEFAULT 0');
+    addColumnToTableIfNotExists(db, 'bot_agenda_items', agendaItemCols, 'last_reminded_at', 'INTEGER');
+    addColumnToTableIfNotExists(db, 'bot_agenda_items', agendaItemCols, 'action_count', 'INTEGER NOT NULL DEFAULT 0');
+    addColumnToTableIfNotExists(db, 'bot_agenda_items', agendaItemCols, 'max_actions', 'INTEGER NOT NULL DEFAULT 3');
+    addColumnToTableIfNotExists(db, 'bot_agenda_items', agendaItemCols, 'active_action_session_id', 'TEXT');
+    addColumnToTableIfNotExists(db, 'bot_agenda_items', agendaItemCols, 'last_action_at', 'INTEGER');
+    addColumnToTableIfNotExists(db, 'bot_agenda_items', agendaItemCols, 'pending_action_json', 'TEXT');
     db.exec(`
+      DROP INDEX IF EXISTS idx_bot_agenda_items_due;
+      CREATE INDEX IF NOT EXISTS idx_bot_agenda_items_due
+        ON bot_agenda_items(next_check_at)
+        WHERE status IN ('active', 'waiting_user') AND next_check_at IS NOT NULL;
       DROP TRIGGER IF EXISTS suspend_project_agenda;
       DROP TRIGGER IF EXISTS suspend_bot_agenda;
+      DROP TRIGGER IF EXISTS pause_disabled_bot_agenda;
       CREATE TRIGGER IF NOT EXISTS suspend_project_agenda AFTER UPDATE OF isArchived ON projects
       WHEN NEW.isArchived = 1 BEGIN
         UPDATE bot_agenda_settings SET enabled = 0, dream_enabled = 0
@@ -1114,6 +1134,12 @@ export const runMigrations = (db: Database) => {
       CREATE TRIGGER IF NOT EXISTS suspend_bot_agenda AFTER UPDATE OF status ON bots
       WHEN NEW.status <> 'active' BEGIN
         UPDATE bot_agenda_settings SET enabled = 0, dream_enabled = 0 WHERE bot_id = NEW.bot_id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS pause_disabled_bot_agenda AFTER UPDATE OF enabled ON bot_agenda_settings
+      WHEN NEW.enabled = 0 BEGIN
+        UPDATE bot_agenda_items SET lease_until = 0, pending_action_json = NULL WHERE bot_id = NEW.bot_id;
+        UPDATE bot_agenda_events SET retry_at = NULL, delivery = 'cancelled'
+          WHERE bot_id = NEW.bot_id AND retry_at IS NOT NULL;
       END;
     `);
     migrateLegacyFollowupsAndWorkbenchToAgenda(db);

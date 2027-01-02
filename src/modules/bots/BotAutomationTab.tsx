@@ -66,6 +66,18 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
 
   // Draft toggle for autonomous workbench agenda checks.
   const [agendaEnabled, setAgendaEnabled] = useState(false);
+  // Draft toggle allowing read-only checks to dispatch main Bot sessions under default permissions.
+  const [actionEnabled, setActionEnabled] = useState(true);
+  // Draft daily cap (`1–24`) on auto-dispatched main Bot sessions stored as string for numeric editing.
+  const [maxDailyActionsDraft, setMaxDailyActionsDraft] = useState('6');
+  // Draft master toggle for workbench agenda notifications (Web/Desktop + IM).
+  const [notifyEnabled, setNotifyEnabled] = useState(true);
+  // Draft toggle for forwarding agenda notifications to verified Slack / WeChat DMs.
+  const [notifyIm, setNotifyIm] = useState(true);
+  // Draft interval in hours (`1–72`) between waiting-user check/reminder cycles.
+  const [waitingRemindIntervalHoursDraft, setWaitingRemindIntervalHoursDraft] = useState('8');
+  // Draft maximum number of waiting-user reminders (`0–5`) before switching to silent checks.
+  const [waitingMaxRemindersDraft, setWaitingMaxRemindersDraft] = useState('2');
   // Draft quiet-hours start HH:MM (suppresses autonomous check notifications).
   const [quietStart, setQuietStart] = useState('22:00');
   // Draft quiet-hours end HH:MM.
@@ -103,6 +115,12 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
     setDreamModel(view.dreamModel ?? '');
     setDreamEffort(view.dreamEffort ?? '');
     setAgendaEnabled(view.agendaEnabled);
+    setActionEnabled(view.actionEnabled);
+    setMaxDailyActionsDraft(String(view.maxDailyActions));
+    setNotifyEnabled(view.notifyEnabled);
+    setNotifyIm(view.notifyIm);
+    setWaitingRemindIntervalHoursDraft(String(view.waitingRemindIntervalHours));
+    setWaitingMaxRemindersDraft(String(view.waitingMaxReminders));
     setQuietStart(view.quietStart);
     setQuietEnd(view.quietEnd);
     setMaxDailyChecksDraft(String(view.maxDailyChecks));
@@ -200,9 +218,25 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
       setNotice({ kind: 'error', text: t('automation.invalidQuietWindow') });
       return;
     }
-    const maxDailyChecks = Number(maxDailyChecksDraft);
+    const parseStrictInt = (raw: string) => (raw.trim() === '' ? Number.NaN : Number(raw));
+    const maxDailyChecks = parseStrictInt(maxDailyChecksDraft);
     if (!Number.isInteger(maxDailyChecks) || maxDailyChecks < 1 || maxDailyChecks > 48) {
       setNotice({ kind: 'error', text: t('automation.invalidMaxDailyChecks') });
+      return;
+    }
+    const maxDailyActions = parseStrictInt(maxDailyActionsDraft);
+    if (!Number.isInteger(maxDailyActions) || maxDailyActions < 1 || maxDailyActions > 24) {
+      setNotice({ kind: 'error', text: t('automation.invalidMaxDailyActions') });
+      return;
+    }
+    const waitingRemindIntervalHours = parseStrictInt(waitingRemindIntervalHoursDraft);
+    if (!Number.isInteger(waitingRemindIntervalHours) || waitingRemindIntervalHours < 1 || waitingRemindIntervalHours > 72) {
+      setNotice({ kind: 'error', text: t('automation.invalidWaitingRemindInterval') });
+      return;
+    }
+    const waitingMaxReminders = parseStrictInt(waitingMaxRemindersDraft);
+    if (!Number.isInteger(waitingMaxReminders) || waitingMaxReminders < 0 || waitingMaxReminders > 5) {
+      setNotice({ kind: 'error', text: t('automation.invalidWaitingMaxReminders') });
       return;
     }
 
@@ -211,6 +245,12 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
     try {
       const response = await api.bots.updateAutomationSettings(bot.botId, {
         agendaEnabled,
+        actionEnabled,
+        maxDailyActions,
+        notifyEnabled,
+        notifyIm,
+        waitingRemindIntervalHours,
+        waitingMaxReminders,
         quietStart,
         quietEnd,
         maxDailyChecks,
@@ -375,35 +415,170 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
             </div>
 
             {!isDream && (
-              <div className="flex items-center justify-between gap-3 border-t border-border/50 pt-3">
-                <div className="flex min-w-0 items-center gap-2">
-                  <label
-                    htmlFor="bot-auto-max-checks"
-                    className="truncate text-xs font-medium text-foreground"
-                  >
-                    {t('automation.maxDailyChecksLabel')}
-                  </label>
-                  <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] tabular-nums text-muted-foreground">
-                    {t('automation.dailyUsageBadge', {
-                      used: serverView.dailyRuns,
-                      limit: serverView.maxDailyChecks,
-                    })}
-                  </span>
+              <>
+                <div className="flex items-center justify-between gap-3 border-t border-border/50 pt-3">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <label
+                      htmlFor="bot-auto-max-checks"
+                      className="truncate text-xs font-medium text-foreground"
+                    >
+                      {t('automation.maxDailyChecksLabel')}
+                    </label>
+                    <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] tabular-nums text-muted-foreground">
+                      {t('automation.dailyUsageBadge', {
+                        used: serverView.dailyRuns,
+                        limit: serverView.maxDailyChecks,
+                      })}
+                    </span>
+                  </div>
+                  <input
+                    id="bot-auto-max-checks"
+                    type="number"
+                    min={1}
+                    max={48}
+                    value={maxDailyChecksDraft}
+                    disabled={isReadOnly || saving}
+                    onChange={(event) => {
+                      setMaxDailyChecksDraft(event.target.value);
+                      setNotice(null);
+                    }}
+                    className="box-border h-8 w-16 shrink-0 rounded-lg border border-border bg-background px-2 text-center text-xs font-medium tabular-nums text-foreground outline-none [appearance:textfield] focus:border-primary disabled:opacity-60 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                  />
                 </div>
-                <input
-                  id="bot-auto-max-checks"
-                  type="number"
-                  min={1}
-                  max={48}
-                  value={maxDailyChecksDraft}
-                  disabled={isReadOnly || saving}
-                  onChange={(event) => {
-                    setMaxDailyChecksDraft(event.target.value);
-                    setNotice(null);
-                  }}
-                  className="box-border h-8 w-16 shrink-0 rounded-lg border border-border bg-background px-2 text-center text-xs font-medium tabular-nums text-foreground outline-none [appearance:textfield] focus:border-primary disabled:opacity-60 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-                />
-              </div>
+
+                {/* Auto-dispatch main Bot action session */}
+                <div className="space-y-2.5 border-t border-border/50 pt-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground">
+                      <span className="truncate">{t('automation.actionEnableLabel')}</span>
+                      <HelpTip content={t('automation.actionEnableHint')} />
+                    </div>
+                    <BotSettingsSwitch
+                      ariaLabel={t('automation.actionEnableLabel')}
+                      checked={actionEnabled}
+                      disabled={isReadOnly || saving}
+                      onChange={(next) => {
+                        setActionEnabled(next);
+                        setNotice(null);
+                      }}
+                    />
+                  </div>
+                  {actionEnabled && (
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <label
+                          htmlFor="bot-auto-max-actions"
+                          className="truncate text-xs text-muted-foreground"
+                        >
+                          {t('automation.maxDailyActionsLabel')}
+                        </label>
+                        <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] tabular-nums text-muted-foreground">
+                          {t('automation.dailyActionUsageBadge', {
+                            used: serverView.dailyActionRuns,
+                            limit: serverView.maxDailyActions,
+                          })}
+                        </span>
+                      </div>
+                      <input
+                        id="bot-auto-max-actions"
+                        type="number"
+                        min={1}
+                        max={24}
+                        value={maxDailyActionsDraft}
+                        disabled={isReadOnly || saving}
+                        onChange={(event) => {
+                          setMaxDailyActionsDraft(event.target.value);
+                          setNotice(null);
+                        }}
+                        className="box-border h-8 w-16 shrink-0 rounded-lg border border-border bg-background px-2 text-center text-xs font-medium tabular-nums text-foreground outline-none [appearance:textfield] focus:border-primary disabled:opacity-60 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Agenda notification & waiting reminder cadence */}
+                <div className="space-y-2.5 border-t border-border/50 pt-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground">
+                      <span className="truncate">{t('automation.notifyEnableLabel')}</span>
+                      <HelpTip content={t('automation.notifyEnableHint')} />
+                    </div>
+                    <BotSettingsSwitch
+                      ariaLabel={t('automation.notifyEnableLabel')}
+                      checked={notifyEnabled}
+                      disabled={isReadOnly || saving}
+                      onChange={(next) => {
+                        setNotifyEnabled(next);
+                        setNotice(null);
+                      }}
+                    />
+                  </div>
+                  {notifyEnabled && (
+                    <>
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                          <span className="truncate">{t('automation.notifyImLabel')}</span>
+                          <HelpTip content={t('automation.notifyImHint')} />
+                        </div>
+                        <BotSettingsSwitch
+                          ariaLabel={t('automation.notifyImLabel')}
+                          checked={notifyIm}
+                          disabled={isReadOnly || saving}
+                          onChange={(next) => {
+                            setNotifyIm(next);
+                            setNotice(null);
+                          }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <label
+                          htmlFor="bot-auto-waiting-interval"
+                          className="truncate text-xs text-muted-foreground"
+                        >
+                          {t('automation.waitingRemindIntervalLabel')}
+                        </label>
+                        <input
+                          id="bot-auto-waiting-interval"
+                          type="number"
+                          min={1}
+                          max={72}
+                          value={waitingRemindIntervalHoursDraft}
+                          disabled={isReadOnly || saving}
+                          onChange={(event) => {
+                            setWaitingRemindIntervalHoursDraft(event.target.value);
+                            setNotice(null);
+                          }}
+                          className="box-border h-8 w-16 shrink-0 rounded-lg border border-border bg-background px-2 text-center text-xs font-medium tabular-nums text-foreground outline-none [appearance:textfield] focus:border-primary disabled:opacity-60 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                          <label
+                            htmlFor="bot-auto-waiting-max-reminders"
+                            className="truncate"
+                          >
+                            {t('automation.waitingMaxRemindersLabel')}
+                          </label>
+                          <HelpTip content={t('automation.waitingMaxRemindersHint')} />
+                        </div>
+                        <input
+                          id="bot-auto-waiting-max-reminders"
+                          type="number"
+                          min={0}
+                          max={5}
+                          value={waitingMaxRemindersDraft}
+                          disabled={isReadOnly || saving}
+                          onChange={(event) => {
+                            setWaitingMaxRemindersDraft(event.target.value);
+                            setNotice(null);
+                          }}
+                          className="box-border h-8 w-16 shrink-0 rounded-lg border border-border bg-background px-2 text-center text-xs font-medium tabular-nums text-foreground outline-none [appearance:textfield] focus:border-primary disabled:opacity-60 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+              </>
             )}
             <div className="space-y-2 border-t border-border/50 pt-3">
               <span className="block text-[11px] font-medium text-muted-foreground">

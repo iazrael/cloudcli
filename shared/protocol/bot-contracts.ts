@@ -214,6 +214,13 @@ export type BotAutomationSettingsView = {
   quietEnd: string;
   maxDailyChecks: number;
   dailyRuns: number;
+  actionEnabled: boolean;
+  maxDailyActions: number;
+  dailyActionRuns: number;
+  notifyEnabled: boolean;
+  notifyIm: boolean;
+  waitingRemindIntervalHours: number;
+  waitingMaxReminders: number;
   lastCheckAt: number | null;
   agendaModelMode: BotAgendaModelMode;
   agendaProvider: BotCoordinatorProvider | null;
