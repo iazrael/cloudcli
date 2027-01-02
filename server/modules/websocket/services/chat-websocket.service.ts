@@ -5,9 +5,10 @@ import { randomUUID } from 'node:crypto';
 import type { WebSocket } from 'ws';
 
 
+import { BUILT_IN_SLASH_COMMANDS, commandsService } from '@/modules/commands/index.js';
 import { botsDb, projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { isProjectForceDeleting } from '@/modules/projects/index.js';
-import { MAX_CONCURRENT_SIDE_QUESTIONS_PER_SESSION, providerCapabilitiesService, providerModelsService, sessionsService, sideQuestionsService } from '@/modules/providers/index.js';
+import { MAX_CONCURRENT_SIDE_QUESTIONS_PER_SESSION, providerCapabilitiesService, providerModelsService, providerSkillsService, sessionsService, sideQuestionsService } from '@/modules/providers/index.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 import { getGlobalImageAssetsDir, isImageAttachmentDescriptor, normalizeAttachmentDescriptors, type ChatAttachmentDescriptor } from '@/shared/image-attachments.js';
@@ -706,33 +707,40 @@ function readVoiceTarget(
   checkBusy: boolean,
 ): { allowed: true; target: InteractiveVoiceTurnTarget } | { allowed: false; reason: string } {
   if (!Number.isSafeInteger(userId) || userId <= 0 || !userDb.getUserById(userId)) {
-    return { allowed: false, reason: 'Authentication expired.' };
+    return { allowed: false, reason: 'authorization_expired' };
   }
   const resolved = findSendTarget({ sessionId }, dependencies, 'chat.send');
-  if (!('target' in resolved)) return { allowed: false, reason: resolved.reason };
+  if (!('target' in resolved)) {
+    return {
+      allowed: false,
+      reason: resolved.code === 'PROVIDER_RETIRED' ? 'provider_retired' : 'target_rejected',
+    };
+  }
   const { session, provider } = resolved.target;
   const projectPath = session.project_path;
   const project = projectPath && projectsDb.getProjectPath(projectPath);
   if (session.isArchived || !projectPath || !project || project.isArchived || isProjectForceDeleting(projectPath)) {
-    return { allowed: false, reason: 'The conversation or its project is no longer available.' };
+    return { allowed: false, reason: 'target_rejected' };
   }
   if (session.bot_id) {
     const bot = botsDb.getById(session.bot_id);
     if (!bot || bot.status !== 'active' || !botSessionTurnHook) {
-      return { allowed: false, reason: 'The target Bot is not available.' };
+      return { allowed: false, reason: 'target_rejected' };
     }
     const botProject = projectsDb.getProjectPath(bot.project_path);
     if (!botProject || botProject.isArchived || isProjectForceDeleting(bot.project_path)) {
-      return { allowed: false, reason: 'The target Bot project is not available.' };
+      return { allowed: false, reason: 'target_rejected' };
     }
   }
+  if (hasUnansweredQuestion(chatRunRegistry.getRun(sessionId)?.events ?? [])) {
+    return { allowed: false, reason: 'unanswered_questions' };
+  }
   if (dependencies.runtime.getPendingApprovalsForSession(sessionId).length > 0
-    || hasUnansweredQuestion(chatRunRegistry.getRun(sessionId)?.events ?? [])
     || sideQuestionsService.countRunning(sessionId) > 0
     || (checkBusy && (chatRunRegistry.getRun(sessionId)?.status === 'running'
       || dependencies.runtime.hasBackgroundWork(sessionId)
       || dependencies.runtime.hasSessionWork?.(sessionId)))) {
-    return { allowed: false, reason: 'The conversation is busy or waiting for a response.' };
+    return { allowed: false, reason: 'session_busy' };
   }
   return {
     allowed: true,
@@ -774,19 +782,19 @@ export async function validateInteractiveVoiceTurn(
   const resolved = readVoiceTarget(input.userId, input.sessionId, dependencies, true);
   if (!resolved.allowed) return resolved;
   const historyStamp = voiceQuestionHistoryStamp(input.sessionId);
-  if (historyStamp === null) return { allowed: false, reason: 'Conversation history is unavailable.' };
+  if (historyStamp === null) return { allowed: false, reason: 'target_rejected' };
   if (resolved.target.provider === 'codex' && (resolved.target.providerSessionId || sessionsDb.getClearedContextSegments(input.sessionId).length > 0)) {
     try {
       if (await hasUnansweredPersistedQuestion(input.sessionId)) {
-        return { allowed: false, reason: 'The conversation has unanswered questions.' };
+        return { allowed: false, reason: 'unanswered_questions' };
       }
     } catch {
-      return { allowed: false, reason: 'Conversation history is unavailable.' };
+      return { allowed: false, reason: 'target_rejected' };
     }
     const afterRead = readVoiceTarget(input.userId, input.sessionId, dependencies, true);
     if (!afterRead.allowed || !matchesVoiceTarget(resolved.target, afterRead.target)
       || historyStamp !== voiceQuestionHistoryStamp(input.sessionId)) {
-      return { allowed: false, reason: 'Conversation history changed during validation.' };
+      return { allowed: false, reason: 'target_changed' };
     }
   }
   const record = readObjectRecord(input.options) ?? {};
@@ -794,13 +802,13 @@ export async function validateInteractiveVoiceTurn(
   for (const key of ['model', 'effort', 'permissionMode', 'sessionSummary'] as const) {
     if (record[key] === undefined || record[key] === null) continue;
     if (typeof record[key] !== 'string' || record[key].length > 512) {
-      return { allowed: false, reason: 'Invalid voice send options.' };
+      return { allowed: false, reason: 'target_rejected' };
     }
     options[key] = record[key];
   }
   if (typeof options.permissionMode === 'string' &&
       !providerCapabilitiesService.getProviderCapabilities(resolved.target.provider).permissionModes.includes(options.permissionMode)) {
-    return { allowed: false, reason: 'Invalid permission mode.' };
+    return { allowed: false, reason: 'target_rejected' };
   }
   const tools = readObjectRecord(record.toolsSettings);
   if (tools) {
@@ -809,7 +817,7 @@ export async function validateInteractiveVoiceTurn(
       if (tools[key] === undefined) continue;
       const list = tools[key];
       if (!Array.isArray(list) || list.length > 256 || list.some((item) => typeof item !== 'string' || item.length > 512)) {
-        return { allowed: false, reason: 'Invalid tool settings.' };
+        return { allowed: false, reason: 'target_rejected' };
       }
       permitted[key] = [...list];
     }
@@ -818,7 +826,7 @@ export async function validateInteractiveVoiceTurn(
   }
   if (record.attachments !== undefined) {
     if (!Array.isArray(record.attachments) || record.attachments.length > 20) {
-      return { allowed: false, reason: 'Invalid voice attachments.' };
+      return { allowed: false, reason: 'target_rejected' };
     }
     const verified = filterAttachmentsToUploadStore(record.attachments);
     if (verified.length > 0) {
@@ -833,6 +841,62 @@ function matchesVoiceTarget(a: InteractiveVoiceTurnTarget, b: InteractiveVoiceTu
   return a.projectPath === b.projectPath && a.projectId === b.projectId
     && a.worktreePath === b.worktreePath && a.botId === b.botId && a.provider === b.provider
     && a.providerSessionId === b.providerSessionId;
+}
+
+const BUILT_IN_VOICE_COMMAND_SET: ReadonlySet<string> = new Set(
+  BUILT_IN_SLASH_COMMANDS.map((command) => command.name.toLowerCase()),
+);
+
+/**
+ * Checks whether a trimmed voice submission begins with a known command for
+ * CloudCLI or the session's provider (built-in commands, engine-native slash
+ * commands, discovered skills, or custom Markdown commands). Ordinary text
+ * starting with `/` (such as absolute file paths) passes through untouched.
+ */
+async function isKnownVoiceCommand(
+  normalized: string,
+  target: { provider: LLMProvider; workspacePath: string },
+): Promise<boolean> {
+  const firstWhitespace = normalized.search(/\s/);
+  const firstToken = (firstWhitespace > 0 ? normalized.slice(0, firstWhitespace) : normalized).toLowerCase();
+  const isSlashToken = firstToken.startsWith('/');
+  const isCodexSkillToken = target.provider === 'codex' && firstToken.startsWith('$');
+  if (!isSlashToken && !isCodexSkillToken) {
+    return false;
+  }
+
+  if (isSlashToken) {
+    if (BUILT_IN_VOICE_COMMAND_SET.has(firstToken)) {
+      return true;
+    }
+    if (providerCapabilitiesService.getProviderNativeSlashCommands(target.provider).includes(firstToken)) {
+      return true;
+    }
+  }
+
+  try {
+    const skills = await providerSkillsService.listProviderSkills(target.provider, {
+      workspacePath: target.workspacePath,
+    });
+    if (skills.some((skill) => skill.command.toLowerCase() === firstToken)) {
+      return true;
+    }
+  } catch (error) {
+    console.warn('[Voice] Failed to list provider skills during command check:', error);
+  }
+
+  if (isSlashToken) {
+    try {
+      const customCommands = await commandsService.listCustomCommands(target.workspacePath);
+      if (customCommands.some((command) => command.name.toLowerCase() === firstToken)) {
+        return true;
+      }
+    } catch (error) {
+      console.warn('[Voice] Failed to list custom commands during command check:', error);
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -853,15 +917,22 @@ export async function submitInteractiveVoiceTurn(
 ): Promise<{ accepted: boolean; runId?: string; reason?: string; uncertain?: boolean }> {
   const validated = await validateInteractiveVoiceTurn(input, dependencies);
   if (!validated.allowed) return { accepted: false, reason: validated.reason };
-  if (!matchesVoiceTarget(input.target, validated.target)) return { accepted: false, reason: 'The conversation destination changed.' };
+  if (!matchesVoiceTarget(input.target, validated.target)) return { accepted: false, reason: 'target_changed' };
   // Validation reads the normalized text; the submitted message keeps the composer's
   // original spacing so a merged draft's first-line indentation survives.
   const content = input.content;
   const normalized = content.trim();
-  // Slash-prefixed input can invoke provider commands. A transcript is not a
-  // control frame: reject this ambiguous case rather than silently executing it.
-  if (!normalized || normalized.length > 32_768 || normalized.startsWith('/')) {
-    return { accepted: false, reason: 'Voice must contain plain message text.' };
+  if (!normalized) {
+    return { accepted: false, reason: 'empty_audio' };
+  }
+  if (normalized.length > 32_768) {
+    return { accepted: false, reason: 'message_too_long' };
+  }
+  // Reject only real CloudCLI / provider commands and skills rather than every
+  // leading `/`, so drafts beginning with absolute file paths still send normally.
+  const workspacePath = validated.target.worktreePath || validated.target.projectPath;
+  if (await isKnownVoiceCommand(normalized, { provider: validated.target.provider, workspacePath })) {
+    return { accepted: false, reason: 'command_not_supported' };
   }
 
   return new Promise((resolve) => {
@@ -901,14 +972,14 @@ export async function submitInteractiveVoiceTurn(
           const current = readVoiceTarget(input.userId, input.sessionId, dependencies, false);
           if (done || !runId || !current.allowed || !matchesVoiceTarget(input.target, current.target)
             || validated.historyStamp !== voiceQuestionHistoryStamp(input.sessionId)) {
-            return { allowed: false, reason: 'The original voice destination is no longer available.' };
+            return { allowed: false, reason: !current.allowed ? current.reason : 'target_changed' };
           }
           try {
             launchClaimed = input.onBeforeEngineLaunch({ runId, appSessionId: input.sessionId });
           } catch {
-            return { allowed: false, reason: 'Could not durably claim the voice turn.' };
+            return { allowed: false, reason: 'target_rejected' };
           }
-          return launchClaimed ? { allowed: true } : { allowed: false, reason: 'Voice submission already claimed.' };
+          return launchClaimed ? { allowed: true } : { allowed: false, reason: 'voice_busy' };
         },
         // Claude has an explicit SDK input-consumed callback; other runtimes
         // expose gateway acceptance only, so never claim durable engine delivery.
@@ -918,11 +989,12 @@ export async function submitInteractiveVoiceTurn(
       },
     ).then((result) => {
       clearTimeout(timer);
+      const rejectedReason = result.busy ? 'session_busy' : result.error ?? 'target_rejected';
       settle({ accepted: false, ...(runId ? { runId } : {}), uncertain: launchClaimed,
-        reason: launchClaimed ? 'Voice submission could not be confirmed.' : result.error ?? 'Voice submission rejected.' });
+        reason: launchClaimed ? 'check_history' : rejectedReason });
     }, () => {
       clearTimeout(timer);
-      settle({ accepted: false, ...(runId ? { runId } : {}), uncertain: launchClaimed, reason: 'Voice submission could not be confirmed.' });
+      settle({ accepted: false, ...(runId ? { runId } : {}), uncertain: launchClaimed, reason: 'check_history' });
     });
   });
 }

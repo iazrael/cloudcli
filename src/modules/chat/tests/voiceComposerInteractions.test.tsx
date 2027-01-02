@@ -603,6 +603,14 @@ describe('ChatComposer voice draft migration, persistence, and send gating', () 
     rerender(<ChatComposer {...props} providerLabel="e2" />);
     expect(screen.getByRole('alert').textContent).toBe('voice.errors.interrupted');
 
+    voiceFixture.error = 'command_not_supported';
+    rerender(<ChatComposer {...props} providerLabel="e2a" />);
+    expect(screen.getByRole('alert').textContent).toBe('voice.errors.command_not_supported');
+
+    voiceFixture.error = 'target_rejected';
+    rerender(<ChatComposer {...props} providerLabel="e2a2" />);
+    expect(screen.getByRole('alert').textContent).toBe('voice.errors.target_rejected');
+
     voiceFixture.error = 'capture_stalled';
     rerender(<ChatComposer {...props} providerLabel="e2b" />);
     expect(screen.getByRole('alert').textContent).toBe('voice.captureStalled:capture_stalled');
@@ -950,6 +958,15 @@ describe('Voice locale coverage for common error codes and hints', () => {
     'microphone',
     'audio_context_failed',
     'empty',
+    'draft_invalid',
+    'draft_too_long',
+    'command_not_supported',
+    'message_too_long',
+    'session_busy',
+    'unanswered_questions',
+    'target_changed',
+    'provider_retired',
+    'target_rejected',
     'connect_timeout',
     'connection',
     'audio_timeout',

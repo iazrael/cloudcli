@@ -77,6 +77,16 @@ export const providerCapabilitiesService = {
     return DERIVED_CAPABILITIES[provider];
   },
 
+  /**
+   * Returns the normalized lowercase slash commands recognized natively by the
+   * given provider (static native CLI commands plus capability-derived `/compact`
+   * and `/btw`). Consumed by WebSocket interactive voice validation.
+   */
+  getProviderNativeSlashCommands(provider: LLMProvider): readonly string[] {
+    assertProviderNotRetired(provider);
+    return DERIVED_NATIVE_SLASH_COMMANDS[provider];
+  },
+
   listAllProviderCapabilities(): ProviderCapabilities[] {
     return Object.values(DERIVED_CAPABILITIES);
   },
@@ -88,3 +98,21 @@ const DERIVED_CAPABILITIES: Record<ActiveLLMProvider, ProviderCapabilities> = Ob
     deriveCapabilities(provider.id, provider),
   ]),
 ) as Record<ActiveLLMProvider, ProviderCapabilities>;
+
+function deriveNativeSlashCommands(providerId: LLMProvider): readonly string[] {
+  assertProviderNotRetired(providerId);
+  const caps = DERIVED_CAPABILITIES[providerId];
+  const commands = new Set<string>(
+    PROVIDER_CATALOG[providerId].nativeSlashCommands.map((cmd) => cmd.toLowerCase()),
+  );
+  if (caps.supportsCompaction) commands.add('/compact');
+  if (caps.supportsSideQuestions) commands.add('/btw');
+  return [...commands].sort();
+}
+
+const DERIVED_NATIVE_SLASH_COMMANDS: Record<ActiveLLMProvider, readonly string[]> = Object.fromEntries(
+  providerRegistry.listProviders().map((provider) => [
+    provider.id,
+    deriveNativeSlashCommands(provider.id),
+  ]),
+) as unknown as Record<ActiveLLMProvider, readonly string[]>;

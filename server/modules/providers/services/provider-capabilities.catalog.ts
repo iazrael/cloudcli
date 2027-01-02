@@ -66,6 +66,13 @@ export type ProviderCatalogEntry = {
    * and OpenCode runtimes turn it into their engines' compaction calls.
    */
   supportsCompaction: boolean;
+  /**
+   * Native slash commands the provider CLI/runtime interprets directly from
+   * prompt text (beyond CloudCLI built-ins, capability-derived `/compact` and
+   * `/btw`, and dynamically discovered skills). Used by interactive voice
+   * validation to block real commands without rejecting ordinary `/` paths.
+   */
+  nativeSlashCommands: readonly string[];
 };
 
 export const PROVIDER_CATALOG = {
@@ -80,6 +87,15 @@ export const PROVIDER_CATALOG = {
     effortLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'],
     supportsCompaction: true,
     supportsNativeScheduling: true,
+    nativeSlashCommands: [
+      '/add-dir', '/agents', '/bug', '/clear', '/compact', '/config', '/context',
+      '/copy', '/cost', '/doctor', '/effort', '/exit', '/export', '/fast', '/help',
+      '/hooks', '/ide', '/init', '/insights', '/install-github-app', '/login',
+      '/logout', '/loop', '/mcp', '/memory', '/model', '/models', '/permissions',
+      '/plan', '/pr-comments', '/release-notes', '/rename', '/resume', '/review',
+      '/rewind', '/schedule', '/security-review', '/stats', '/status',
+      '/terminal-setup', '/todos', '/usage', '/vim', '/voice',
+    ],
   },
   codex: {
     permissionModes: ['default', 'acceptEdits', 'bypassPermissions'],
@@ -92,6 +108,7 @@ export const PROVIDER_CATALOG = {
     effortLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
     supportsCompaction: true,
     supportsNativeScheduling: false,
+    nativeSlashCommands: [],
   },
   opencode: {
     // Mapped by the runtime onto the service: the read-only `plan` agent
@@ -110,6 +127,10 @@ export const PROVIDER_CATALOG = {
     effortLevels: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'thinking'],
     supportsCompaction: true,
     supportsNativeScheduling: false,
+    nativeSlashCommands: [
+      '/clear', '/compact', '/export', '/help', '/init', '/models', '/new',
+      '/redo', '/sessions', '/share', '/undo',
+    ],
   },
   zcode: {
     // Mapped by the runtime onto ZCode's session/setMode modes: build
@@ -129,6 +150,7 @@ export const PROVIDER_CATALOG = {
     effortLevels: ['low', 'high', 'max'],
     supportsCompaction: true,
     supportsNativeScheduling: false,
+    nativeSlashCommands: ['/clear', '/compact', '/help', '/models'],
   },
   antigravity: {
     permissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
@@ -141,5 +163,9 @@ export const PROVIDER_CATALOG = {
     effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
     supportsCompaction: true,
     supportsNativeScheduling: false,
+    nativeSlashCommands: [
+      '/boost', '/browser', '/compact', '/goal', '/grill-me', '/learn',
+      '/plan', '/schedule', '/swarm', '/teamwork',
+    ],
   },
 } as const satisfies Readonly<Record<ActiveLLMProvider, ProviderCatalogEntry>>;

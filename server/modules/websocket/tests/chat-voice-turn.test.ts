@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm, writeFile, appendFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile, appendFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -135,13 +135,16 @@ test('launch claim denial, archived session, deactivated user and slash transcri
     assert.equal(denied.uncertain, false);
     const slash = await submitInteractiveVoiceTurn({ ...common, content: '/clear' }, deps);
     assert.equal(slash.accepted, false);
+    assert.equal(slash.reason, 'command_not_supported');
     sessionsDb.updateSessionIsArchived(sessionId, true);
     const archived = await submitInteractiveVoiceTurn({ ...common, content: 'hello' }, deps);
     assert.equal(archived.accepted, false);
+    assert.equal(archived.reason, 'target_rejected');
     sessionsDb.updateSessionIsArchived(sessionId, false);
     getConnection().prepare('UPDATE users SET is_active = 0 WHERE id = ?').run(userId);
     const expired = await submitInteractiveVoiceTurn({ ...common, content: 'hello' }, deps);
     assert.equal(expired.accepted, false);
+    assert.equal(expired.reason, 'authorization_expired');
     assert.equal(runCalls, 0);
   });
 });
@@ -164,11 +167,94 @@ test('the submitted message keeps composer spacing while validation reads the tr
       userId, sessionId, content: '   /clear', ...validate, onBeforeEngineLaunch: () => true,
     }, deps);
     assert.equal(paddedSlash.accepted, false);
+    assert.equal(paddedSlash.reason, 'command_not_supported');
     // Pure-whitespace content is still rejected as empty.
     const blank = await submitInteractiveVoiceTurn({
       userId, sessionId, content: '   \n  ', ...validate, onBeforeEngineLaunch: () => true,
     }, deps);
     assert.equal(blank.accepted, false);
+    assert.equal(blank.reason, 'empty_audio');
+  });
+});
+
+test('voice allows drafts starting with absolute file paths and rejects only known commands and skills per provider', async () => {
+  await fixture(async (userId, directory) => {
+    const launched: Array<{ provider: string; command: string }> = [];
+    const deps = {
+      runtime: gateway(async (provider, command) => {
+        launched.push({ provider, command });
+      }),
+    };
+    const agySession = 'voice-agy-session';
+    const codexSession = 'voice-codex-cmd-session';
+    sessionsDb.createAppSession(agySession, 'antigravity', directory);
+    sessionsDb.createAppSession(codexSession, 'codex', directory);
+
+    // Register a workspace skill and a custom Markdown command in this temp project.
+    const skillDir = path.join(directory, '.agents', 'skills', 'voice-skill-guard');
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(path.join(skillDir, 'SKILL.md'), '---\nname: voice-skill-guard\ndescription: test\n---\n');
+    const customCmdDir = path.join(directory, '.claude', 'commands');
+    await mkdir(customCmdDir, { recursive: true });
+    await writeFile(path.join(customCmdDir, 'voice-custom-guard.md'), '# Custom guard\n');
+
+    const agyValid = await validateInteractiveVoiceTurn({ userId, sessionId: agySession }, deps);
+    assert.ok(agyValid.allowed);
+    const codexValid = await validateInteractiveVoiceTurn({ userId, sessionId: codexSession }, deps);
+    assert.ok(codexValid.allowed);
+
+    const waitForSession = async (id: string) => {
+      for (let count = 0; count < 200; count++) {
+        if (chatRunRegistry.getRun(id)?.status !== 'running') return;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      assert.fail(`Run for ${id} did not settle`);
+    };
+
+    // Absolute file path followed by dictated text is ordinary message content, not a slash command.
+    const pathPrompt = '/Volumes/Extenal/VideoWorkspaces/第12期/策划/导演分镜.md \n这里的分镜文案我怎么看不到？';
+    const pathAccepted = await submitInteractiveVoiceTurn({
+      userId, sessionId: agySession, content: pathPrompt, ...agyValid, onBeforeEngineLaunch: () => true,
+    }, deps);
+    assert.equal(pathAccepted.accepted, true);
+    await waitForSession(agySession);
+    assert.equal(launched.at(-1)?.command, pathPrompt);
+
+    // Provider-specific native commands: /goal is native on Antigravity, but ordinary text on Codex.
+    const agyGoal = await submitInteractiveVoiceTurn({
+      userId, sessionId: agySession, content: '/goal 跑完测试', ...agyValid, onBeforeEngineLaunch: () => true,
+    }, deps);
+    assert.equal(agyGoal.accepted, false);
+    assert.equal(agyGoal.reason, 'command_not_supported');
+
+    const codexGoal = await submitInteractiveVoiceTurn({
+      userId, sessionId: codexSession, content: '/goal 跑完测试', ...codexValid, onBeforeEngineLaunch: () => true,
+    }, deps);
+    assert.equal(codexGoal.accepted, true);
+    await waitForSession(codexSession);
+
+    // Engine capability commands (/compact, /btw), discovered skills, and custom commands are all blocked.
+    for (const blocked of ['/compact 保留要点', '/btw 这是什么', '/voice-skill-guard', '/voice-custom-guard']) {
+      const rejected = await submitInteractiveVoiceTurn({
+        userId, sessionId: agySession, content: blocked, ...agyValid, onBeforeEngineLaunch: () => true,
+      }, deps);
+      assert.equal(rejected.accepted, false, blocked);
+      assert.equal(rejected.reason, 'command_not_supported', blocked);
+    }
+
+    // Codex skills use the `$` prefix and are also blocked when discovered in the workspace.
+    const codexSkill = await submitInteractiveVoiceTurn({
+      userId, sessionId: codexSession, content: '$voice-skill-guard run', ...codexValid, onBeforeEngineLaunch: () => true,
+    }, deps);
+    assert.equal(codexSkill.accepted, false);
+    assert.equal(codexSkill.reason, 'command_not_supported');
+
+    // Oversized combined content returns a dedicated protocol code instead of target_rejected.
+    const oversized = await submitInteractiveVoiceTurn({
+      userId, sessionId: agySession, content: 'a'.repeat(32_769), ...agyValid, onBeforeEngineLaunch: () => true,
+    }, deps);
+    assert.equal(oversized.accepted, false);
+    assert.equal(oversized.reason, 'message_too_long');
   });
 });
 

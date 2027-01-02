@@ -5,7 +5,7 @@ import express from "express";
 
 import { ACTIVE_LLM_PROVIDERS, isRetiredProvider, PROVIDER_RETIRED_MESSAGE } from "@/shared/index.js";
 
-import { createCommandsService } from "./commands.service.js";
+import { BUILT_IN_SLASH_COMMANDS, createCommandsService } from "./commands.service.js";
 import type { CommandsService } from "./commands.service.js";
 
 type CommandsRouterDependencies = {
@@ -52,8 +52,6 @@ const commandsService = dependencies.commandsService ?? createCommandsService({
   homeDirectory: dependencies.homeDirectory,
 });
 const APP_ROOT = dependencies.appRoot;
-const providerModelsService = dependencies.models;
-const providerTokenUsageService = dependencies.tokenUsage;
 const process = dependencies.runtime;
 const router = express.Router();
 
@@ -123,52 +121,9 @@ const executeModelsCommand = async (args, context, modelsService) => {
 };
 
 /**
- * Built-in commands that are always available
+ * Built-in commands that are always available (shared with voice command validation).
  */
-const builtInCommands = [
-  {
-    name: "/help",
-    description: "Show help documentation for Claude Code",
-    namespace: "builtin",
-    metadata: { type: "builtin" },
-  },
-  {
-    name: "/models",
-    description: "View available models for the current provider",
-    namespace: "builtin",
-    metadata: { type: "builtin" },
-  },
-  {
-    name: "/clear",
-    description: "Clear this session's context and keep its history",
-    namespace: "builtin",
-    metadata: { type: "builtin" },
-  },
-  {
-    name: "/cost",
-    description: "Display token usage information",
-    namespace: "builtin",
-    metadata: { type: "builtin" },
-  },
-  {
-    name: "/memory",
-    description: "Open CLAUDE.md memory file for editing",
-    namespace: "builtin",
-    metadata: { type: "builtin" },
-  },
-  {
-    name: "/config",
-    description: "Open settings and configuration",
-    namespace: "builtin",
-    metadata: { type: "builtin" },
-  },
-  {
-    name: "/status",
-    description: "Show system status and version information",
-    namespace: "builtin",
-    metadata: { type: "builtin" },
-  },
-];
+const builtInCommands = BUILT_IN_SLASH_COMMANDS;
 
 /**
  * Built-in command handlers
@@ -222,12 +177,12 @@ Custom commands can be created in:
     };
   },
 
-  "/models": (args, context) => executeModelsCommand(args, context, providerModelsService),
+  "/models": (args, context) => executeModelsCommand(args, context, dependencies.models),
 
   "/cost": async (args, context) => {
     let tokenUsage = context?.tokenUsage || {};
     const provider = readModelProvider(context?.provider);
-    const model = await resolveCommandModel(providerModelsService, provider, context);
+    const model = await resolveCommandModel(dependencies.models, provider, context);
     const hasContextUsage = Boolean(
       tokenUsage.used
       || tokenUsage.totalUsed
@@ -266,10 +221,10 @@ Custom commands can be created in:
     if (
       (!hasContextUsage || !hasContextBreakdown || !hasCumulativeUsage)
       && context?.sessionId
-      && providerTokenUsageService
+      && dependencies.tokenUsage
     ) {
       try {
-        const persisted = await providerTokenUsageService.getSessionTokenUsage(context.sessionId);
+        const persisted = await dependencies.tokenUsage.getSessionTokenUsage(context.sessionId);
         if (persisted && (persisted.used > 0 || persisted.inputTokens > 0 || persisted.outputTokens > 0)) {
           // Live telemetry can be newer than the persisted snapshot in some
           // fields and silent in others. Start from whichever side knows the
@@ -408,7 +363,7 @@ Custom commands can be created in:
         : `${uptimeMinutes}m`;
 
     const statusProvider = readModelProvider(context?.provider);
-    const model = await resolveCommandModel(providerModelsService, statusProvider, context);
+    const model = await resolveCommandModel(dependencies.models, statusProvider, context);
     const memoryUsage = process.memoryUsage();
 
     return {

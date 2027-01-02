@@ -20,9 +20,14 @@ export const commandsRoutes = createCommandsRouter({
   homeDirectory: os.homedir,
   commandsService,
   appRoot: findApplicationRoot(getModuleDirectory(import.meta.url)),
-  models: providerModelsService,
+  // Lazy getters avoid eager ESM TDZ reads when websocket imports commands before providers finishes loading.
+  get models() {
+    return providerModelsService;
+  },
   getSessionProvider: id => sessionsDb.getSessionById(id)?.provider,
-  tokenUsage: providerTokenUsageService,
+  get tokenUsage() {
+    return providerTokenUsageService;
+  },
   runtime: {
     uptime: process.uptime,
     memoryUsage: process.memoryUsage,

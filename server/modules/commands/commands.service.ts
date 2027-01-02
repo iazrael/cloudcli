@@ -15,6 +15,62 @@ import path from 'node:path';
 import { parseFrontMatter } from '@/shared/frontmatter.js';
 import { AppError } from '@/shared/utils.js';
 
+export type BuiltInSlashCommand = {
+  name: string;
+  description: string;
+  namespace: 'builtin';
+  metadata: { type: 'builtin' };
+};
+
+/**
+ * CloudCLI's built-in slash commands shared across the Commands routes (listing & help)
+ * and the WebSocket chat service (rejecting interactive voice turns that would execute a command).
+ */
+export const BUILT_IN_SLASH_COMMANDS: readonly BuiltInSlashCommand[] = [
+  {
+    name: '/help',
+    description: 'Show help documentation for Claude Code',
+    namespace: 'builtin',
+    metadata: { type: 'builtin' },
+  },
+  {
+    name: '/models',
+    description: 'View available models for the current provider',
+    namespace: 'builtin',
+    metadata: { type: 'builtin' },
+  },
+  {
+    name: '/clear',
+    description: "Clear this session's context and keep its history",
+    namespace: 'builtin',
+    metadata: { type: 'builtin' },
+  },
+  {
+    name: '/cost',
+    description: 'Display token usage information',
+    namespace: 'builtin',
+    metadata: { type: 'builtin' },
+  },
+  {
+    name: '/memory',
+    description: 'Open CLAUDE.md memory file for editing',
+    namespace: 'builtin',
+    metadata: { type: 'builtin' },
+  },
+  {
+    name: '/config',
+    description: 'Open settings and configuration',
+    namespace: 'builtin',
+    metadata: { type: 'builtin' },
+  },
+  {
+    name: '/status',
+    description: 'Show system status and version information',
+    namespace: 'builtin',
+    metadata: { type: 'builtin' },
+  },
+];
+
 export type CustomCommandEntry = {
   name: string;
   path: string;
