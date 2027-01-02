@@ -50,6 +50,8 @@ import type {
 import { wrapWithBotContextEnvelope } from '@/shared/bot-context-envelope.js';
 import { AppError, isPlaceholderSessionTitle, readOptionalString } from '@/shared/utils.js';
 
+import { BOT_PERMISSION_RANK as PERMISSION_MODE_RANK, resolveImPermissionCeiling as resolveImLimit } from '../../../shared/protocol/im-contracts.js';
+
 import { appendBotActivity } from './bot-activity.store.js';
 import { pollAgendaChecks, touchBotAgendaNotifyUser } from './bot-agenda.service.js';
 import type { BotAuthService } from './bot-auth.service.js';
@@ -79,18 +81,14 @@ import { buildBotSessionMcpServer } from './bots-mcp-forward.js';
 import { createBotMcpRouter } from './bots-mcp.routes.js';
 import { botsService, setBotActivationHook } from './bots.service.js';
 
-const IM_MAX_PERMISSION_CEILING = 'acceptEdits';
+/** Shared by IM dispatch, /status and Bot session creation to apply the target engine's capabilities. */
+export function resolveImPermissionCeiling(botMode: string, requested?: string | null, provider?: LLMProvider): string {
+    return resolveImLimit(botMode, requested, provider && providerCapabilitiesService.getProviderCapabilities(provider).permissionModes);
+}
+
 const EPISODE_PRUNE_INITIAL_DELAY_MS = 30_000;
 const EPISODE_PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const EPISODE_RETENTION_DAYS = 30;
-
-const PERMISSION_MODE_RANK: Readonly<Record<string, number>> = {
-    plan: -1,
-    default: 0,
-    acceptEdits: 1,
-    auto: 2,
-    bypassPermissions: 3,
-};
 
 function resolveAgendaCheckPermissionMode(provider: LLMProvider): string {
     const capabilities = providerCapabilitiesService.getProviderCapabilities(provider);
@@ -191,32 +189,6 @@ function clampPermissionModeToBotCeiling(
         return normalizedCeiling;
     }
     return trimmed;
-}
-
-/**
- * Resolves the effective remote permission ceiling for IM turns by capping the
- * connection's remote ceiling at `acceptEdits` and intersecting it with the
- * Bot's configured permission mode. Guarantees IM can never elevate to
- * `bypassPermissions` or `auto`, and never promotes `plan` up to `acceptEdits`.
- *
- * Consumers: `bots-runtime.service.ts` and `server/modules/im-channels/im-conversation-router.service.ts`.
- */
-export function resolveImPermissionCeiling(
-    botPermissionMode: string,
-    requestedCeiling?: string | null,
-): string {
-    const maxRank = PERMISSION_MODE_RANK[IM_MAX_PERMISSION_CEILING];
-    const requestedRank = requestedCeiling ? PERMISSION_MODE_RANK[requestedCeiling] : undefined;
-    const cappedRequest =
-        requestedCeiling && requestedRank !== undefined && requestedRank <= maxRank
-            ? requestedCeiling
-            : IM_MAX_PERMISSION_CEILING;
-    const cappedRank = PERMISSION_MODE_RANK[cappedRequest];
-    const botRank = PERMISSION_MODE_RANK[botPermissionMode];
-    // Fail closed for unknown Bot permission modes instead of promoting them.
-    const safeBotMode = botRank !== undefined ? botPermissionMode : 'default';
-    const safeBotRank = PERMISSION_MODE_RANK[safeBotMode];
-    return safeBotRank < cappedRank ? safeBotMode : cappedRequest;
 }
 
 function verifyBotActiveForRun(botId: string): { allowed: true; bot: BotRecord } | { allowed: false; reason: string; code?: 'PROVIDER_RETIRED' } {
@@ -591,6 +563,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 performedAsyncContextAssembly = true;
             }
 
+            let currentBotMode = bot.permissionMode;
             if (performedAsyncContextAssembly) {
                 // Re-verify Bot/project status after async memory assembly so an archive or
                 // project deletion during recall aborts cleanly before engine takeover.
@@ -605,6 +578,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                         error: postWakeupVerification.reason,
                     };
                 }
+                currentBotMode = postWakeupVerification.bot.permissionMode;
             }
 
             if (shouldFreezeL0Snapshot && botSystemPrompt) {
@@ -643,8 +617,8 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             }
 
             // Interactive turns honour the user's live composer selection directly so switching
-            // to bypassPermissions in the UI takes effect immediately; IM turns are always
-            // capped at `acceptEdits` via `resolveImPermissionCeiling`; autonomous agenda checks
+            // to bypassPermissions in the UI takes effect immediately; IM turns use the lower
+            // of the connection and current Bot permissions; autonomous agenda checks
             // are unconditionally forced to read-only; other unattended wakeups stay clamped to
             // the Bot's ceiling.
             let effectivePermissionMode: string;
@@ -654,7 +628,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             } else if (input.source === 'interactive') {
                 effectivePermissionMode = resolveInteractivePermissionMode(input.provider, input.permissionMode, bot.permissionMode);
             } else if (input.source === 'im') {
-                const imCeiling = resolveImPermissionCeiling(bot.permissionMode, input.permissionCeiling);
+                const imCeiling = resolveImPermissionCeiling(currentBotMode, input.permissionCeiling, input.provider);
                 effectivePermissionMode = clampPermissionModeToBotCeiling(
                     input.provider,
                     input.permissionMode ?? imCeiling,
@@ -761,7 +735,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         const resolvedModel = input.model !== undefined ? input.model : (bot.defaultModel ?? null);
         const resolvedEffort = input.effort !== undefined ? input.effort : (bot.defaultEffort ?? null);
         const effectiveCeiling = input.permissionCeiling
-            ? resolveImPermissionCeiling(bot.permissionMode, input.permissionCeiling)
+            ? resolveImPermissionCeiling(bot.permissionMode, input.permissionCeiling, provider)
             : bot.permissionMode;
         const resolvedPermissionMode = clampPermissionModeToBotCeiling(
             provider,

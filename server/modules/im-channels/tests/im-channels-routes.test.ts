@@ -457,11 +457,17 @@ test('Slack enforces installation_owner_only, rejects missing/invalid principal,
     assert.equal((await reqJson(`/bots/${bot.botId}/connections`, 'POST', String(otherId), draftPayload)).status, 403);
     assert.equal((await reqJson('/test-draft', 'POST', String(otherId), draftPayload)).status, 403);
 
-    // Owner creates connection (default remotePermissionMode='acceptEdits')
+    // Owner creates connection (inherits Bot permissions)
     const createdRes = await reqJson(`/bots/${bot.botId}/connections`, 'POST', String(ownerId), draftPayload);
     assert.equal(createdRes.status, 201);
     const created = ((await createdRes.json()) as { connection: { connectionId: string; remotePermissionMode: string } }).connection;
-    assert.equal(created.remotePermissionMode, 'acceptEdits');
+    assert.equal(created.remotePermissionMode, 'bot_default');
+    for (const mode of ['plan', 'bypassPermissions', 'bot_default']) {
+      const saved = await reqJson(`/connections/${created.connectionId}`, 'PATCH', String(ownerId), { remotePermissionMode: mode });
+      assert.equal(saved.status, 200);
+      assert.equal((await saved.json() as { connection: { remotePermissionMode: string } }).connection.remotePermissionMode, mode);
+    }
+    assert.equal((await reqJson(`/connections/${created.connectionId}`, 'PATCH', String(ownerId), { remotePermissionMode: 'unknown' })).status, 400);
 
     // Non-owner sees empty list & 404 on connection-scoped routes
     const otherList = ((await (await reqJson(`/bots/${bot.botId}/connections`, 'GET', String(otherId))).json()) as { connections: unknown[] });

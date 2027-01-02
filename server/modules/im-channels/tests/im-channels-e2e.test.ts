@@ -353,7 +353,7 @@ test('DM end-to-end reuses same session, preserves DM thread reply_thread_ts, cl
     assert.equal(statusDefault.accepted, true);
     await waitUntil(() => postedMessages.some((m) => m.markdown.includes('权限模式：`default`')));
 
-    // 6) Slack leading-space slash command ` /new` rebinds DM to a brand-new verified Bot session capped at <= acceptEdits
+    // 6) Slack leading-space slash command ` /new` rebinds DM to a brand-new verified Bot session with the connection ceiling
     const newCmd = await sendInbound({ text: '  /new', eventId: 'Ev-new' });
     assert.equal(newCmd.accepted, true);
     assert.equal(newCmd.reason, 'control_new');
@@ -361,6 +361,40 @@ test('DM end-to-end reuses same session, preserves DM thread reply_thread_ts, cl
     assert.equal(convs.length, 1);
     assert.notEqual(convs[0].session_id, firstSessionId);
     assert.equal(sessionsDb.getSessionById(convs[0].session_id)?.permission_mode, 'default');
+  });
+});
+
+test('IM inheritance follows Bot changes on the same session without changing its Web permission', async () => {
+  await withImTestHarness(async ({ imModule, connectionId, botId, sendInbound, runtimeCalls, postedMessages }) => {
+    imModule.db.updateConnection(connectionId, { remotePermissionMode: 'bot_default', bumpConfigVersion: true });
+    await sendInbound({ text: 'first', eventId: 'Ev-inherit' });
+    await waitUntil(() => postedMessages.length >= 1);
+    const sessionId = runtimeCalls[0].sessionId;
+    assert.equal(runtimeCalls[0].options.permissionMode, 'bypassPermissions');
+    assert.equal(sessionsDb.getSessionById(sessionId)?.permission_mode, 'bypassPermissions');
+    sessionsDb.setSessionPermissionMode(sessionId, 'default');
+    botsService.updateBot(botId, { permissionMode: 'plan' });
+    await sendInbound({ text: 'second', eventId: 'Ev-lower' });
+    await waitUntil(() => postedMessages.length >= 2);
+    assert.equal(runtimeCalls[1].sessionId, sessionId);
+    assert.equal(runtimeCalls[1].options.permissionMode, 'plan');
+    assert.equal(sessionsDb.getSessionById(sessionId)?.permission_mode, 'default');
+  });
+});
+
+test('a Bot downgrade after IM preparation revokes the pending engine launch', async () => {
+  await withImTestHarness(async ({ imModule, connectionId, botId, sendInbound, runtimeCalls, botsRuntime }) => {
+    imModule.db.updateConnection(connectionId, { remotePermissionMode: 'bot_default', bumpConfigVersion: true });
+    setBotSessionTurnHook(async (input) => {
+      const prepared = await botsRuntime.prepareSessionTurn(input);
+      assert.ok(prepared.allowed && prepared.permissionMode === 'bypassPermissions');
+      botsService.updateBot(botId, { permissionMode: 'plan' });
+      return prepared;
+    });
+    const event = await sendInbound({ text: 'pending', eventId: 'Ev-pending' });
+    await waitUntil(() => ['cancelled', 'completed'].includes(imModule.db.getInboxById(event.inboxId!)?.status ?? ''));
+    assert.equal(runtimeCalls.length, 0);
+    assert.equal(imModule.db.getInboxById(event.inboxId!)?.status, 'cancelled');
   });
 });
 
@@ -709,6 +743,7 @@ test('Weixin startup failure is isolated from Slack; ambiguous sends stay blocke
   await withImTestHarness(async ({imModule:m,userId,botId,connectionId}) => {
     const saved = m.credentials.saveWeixinCredentials({accountId:'acct',ownerId:'owner',token:'test-secret',baseUrl:'https://ilinkai.weixin.qq.com'});
     const conn = m.db.createVerifiedOwnerConnection({platform:'weixin',botId,displayName:'wx',workspaceId:'acct',externalUserId:'owner',principalUserId:userId,...saved});
+    assert.equal(conn.remote_permission_mode, 'bot_default');
     assert.equal(m.db.listBindingsByConnectionId(conn.connection_id).length,1);
     const warn = t.mock.method(console, 'warn');
     await m.connectionManager.startConnection(conn.connection_id);

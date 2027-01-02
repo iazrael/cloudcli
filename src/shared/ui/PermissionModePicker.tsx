@@ -92,6 +92,7 @@ const UNKNOWN_MODE_APPEARANCE: PermissionModeAppearance = {
  * surface uses the exact same icon and safety color ramp for each mode.
  */
 export function getPermissionModeAppearance(mode: PermissionMode | string): PermissionModeAppearance {
+  if (mode === 'bot_default') return { ...MODE_APPEARANCE.auto, fallbackLabel: 'Follow Bot' };
   return MODE_APPEARANCE[mode as PermissionMode] ?? UNKNOWN_MODE_APPEARANCE;
 }
 

@@ -312,6 +312,6 @@ Git 面板按操作语义刷新：fetch 同步本地状态、远程状态和分�
 `ReasoningEffortControl` 根据模型支持的选项生成档位。排序、标签、颜色、默认提示和执行模式说明由 `src/shared/ui/reasoningEffortMeta.ts` 统一解释。显示文案与传给 Provider 的原始值分开，聊天、Bot 和定时任务共享这套映射。
 
 
-`ReasoningEffortControl` 支持点选、拖动、方向键及 Home、End。换模型后不支持原档位时回到默认，执行模式单独显示。权限模式使用 `PermissionModePicker`，默认呈现当前项，展开后才列出可选项。图标和颜色来自共享的 `getPermissionModeAppearance`，可选模式仍由具体场景提供。
+`ReasoningEffortControl` 支持点选、拖动、方向键及 Home、End。换模型后不支持原档位时回到默认，执行模式单独显示。权限模式使用 `PermissionModePicker`，默认呈现当前项，展开后才列出可选项。[IM 连接](im-channels.md) 复用该组件，提供「跟随 Bot」和不高于 Bot 权限的固定档位，继承或受限时显示实际权限。图标和颜色来自共享的 `getPermissionModeAppearance`，可选模式仍由具体场景提供。
 
 Bot 协调引擎的模型选择遵循共用工具文件约定（`src/shared/utils.ts`），不为个别设置页另开 lint 模块边界。

@@ -276,9 +276,10 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
     fireEvent.change(screen.getByLabelText('im.appTokenLabel'), { target: { value: 'xapp-111111-5678' } });
 
     // Test draft -> auto-fills Workspace ID
-    expect(screen.getByText('im.permissionAcceptEditsHint')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'im.permissionAcceptEdits' }).className).not.toContain('truncate');
-    expect(screen.getByRole('button', { name: 'im.permissionDefault' }).className).not.toContain('truncate');
+    expect(screen.getByText('im.permissionFollowBot')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'im.permissionCeilingLabel' }));
+    expect(screen.queryByText('permissions.bypassPermissions')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'im.permissionCeilingLabel' }));
     expect(screen.getByText('im.codexAcceptEditsWarning')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'im.testConnection' }));
     await waitFor(() => {
@@ -292,7 +293,7 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
       expect(createSpy).toHaveBeenCalledTimes(1);
       expect(createSpy).toHaveBeenCalledWith(
         MOCK_BOT.botId,
-        expect.objectContaining({ remotePermissionMode: 'acceptEdits' }),
+        expect.objectContaining({ remotePermissionMode: 'bot_default' }),
       );
       expect(screen.getByText('Team Slack DM')).toBeTruthy();
     });
@@ -714,16 +715,16 @@ describe('owner WeChat QR flow from Bot IM settings', () => {
     render(<BotImChannelsTab bot={{ ...MOCK_BOT, permissionMode: 'bypassPermissions' }} />);
     await waitFor(() => {
       expect(screen.getByText('im.bypassCeilingNotice')).toBeTruthy();
-      expect(screen.getByText('im.permissionAcceptEditsHint')).toBeTruthy();
+      expect(screen.getByText('permissions.acceptEdits')).toBeTruthy();
       expect(screen.getByText('im.codexAcceptEditsWarning')).toBeTruthy();
     });
 
-    const defaultPermBtn = screen.getByRole('button', { name: 'im.permissionDefault' });
-    expect(defaultPermBtn.className).not.toContain('truncate');
-    fireEvent.click(defaultPermBtn);
+    fireEvent.click(screen.getByRole('button', { name: 'im.permissionCeilingLabel' }));
+    expect(screen.getByText('permissions.bypassPermissions')).toBeTruthy();
+    fireEvent.click(screen.getByText('permissions.default'));
     await waitFor(() => {
       expect(updateSpy).toHaveBeenCalledWith('conn-perm', { remotePermissionMode: 'default' });
-      expect(screen.getByText('im.permissionDefaultHint')).toBeTruthy();
+      expect(screen.getByText('permissions.default')).toBeTruthy();
     });
   });
 

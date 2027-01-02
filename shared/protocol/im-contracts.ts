@@ -6,8 +6,33 @@ export type ImPlatform = 'slack' | 'weixin';
 /** Live lifecycle status of one configured IM channel connection. */
 export type ImConnectionStatus = 'unconfigured' | 'disconnected' | 'connecting' | 'connected' | 'error' | 'disabled';
 
-/** Remote permission ceiling allowed for IM-triggered Bot turns (V1 strictly excludes `bypassPermissions`). */
-export type ImRemotePermissionMode = 'default' | 'acceptEdits';
+/** Connection choices shared by IM validation and the Bot permission picker. */
+export const IM_REMOTE_PERMISSION_MODES = ['bot_default', 'plan', 'default', 'acceptEdits', 'bypassPermissions'] as const;
+export type ImRemotePermissionMode = typeof IM_REMOTE_PERMISSION_MODES[number];
+
+/** Bot runtime and IM settings use the same ordering, including provider-specific auto mode. */
+export const BOT_PERMISSION_RANK: Readonly<Record<string, number>> = {
+  plan: -1,
+  default: 0,
+  acceptEdits: 1,
+  auto: 2,
+  bypassPermissions: 3,
+};
+
+/** Resolve the current IM limit for execution, /status and settings. Fixed limits always cap future Bot upgrades. */
+export function resolveImPermissionCeiling(
+  botMode: string,
+  requested?: string | null,
+  supportedModes?: readonly string[],
+): string {
+  const bot = typeof BOT_PERMISSION_RANK[botMode] === 'number' ? botMode : 'default';
+  // Missing or invalid values keep the legacy limit, never implicit full access.
+  const limit = requested === 'bot_default'
+    ? bot
+    : IM_REMOTE_PERMISSION_MODES.find((mode) => mode === requested) ?? 'acceptEdits';
+  const effective = BOT_PERMISSION_RANK[bot] < BOT_PERMISSION_RANK[limit] ? bot : limit;
+  return supportedModes && !supportedModes.includes(effective) ? 'default' : effective;
+}
 
 /** Model selection mode for an individual IM channel connection. */
 export type ImConnectionModelMode = 'bot_default' | 'custom';

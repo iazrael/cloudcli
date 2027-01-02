@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Info, Loader2, MessageSquare, RefreshCw, ShieldCheck, Sparkles, Trash2, UserPlus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { IM_REMOTE_PERMISSION_MODES, resolveImPermissionCeiling } from '@shared/protocol/im-contracts';
 import { BotSettingsSwitch } from '@/modules/bots/BotSettingsPrimitives';
 import { readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 import { WeixinLoginCard } from '@/modules/bots/WeixinLoginCard';
@@ -9,6 +10,7 @@ import { useProviderAuthStatus } from '@/modules/provider-auth';
 import { api } from '@/shared/api';
 import { BOT_COORDINATOR_PROVIDERS, DEFAULT_EFFORT_VALUE } from '@/shared/constants';
 import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog';
+import { PROVIDER_FALLBACK_CATALOG } from '@/shared/providerCatalogFallback';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import type {
   BotCoordinatorProvider,
@@ -24,7 +26,7 @@ import type {
   ImRemotePermissionMode,
   LLMProvider,
 } from '@/shared/types';
-import { Button, formatAnyEffortLabel, HelpTip, ImPlatformIcon, Input, LLMProviderLogo, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
+import { Button, formatAnyEffortLabel, HelpTip, ImPlatformIcon, Input, LLMProviderLogo, PermissionModePicker, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
 import { cn, coordinatorModelDisplay, resolveCoordinatorProvider, selectCoordinatorModel } from '@/shared/utils';
 
 type BotImChannelsTabProps = {
@@ -43,6 +45,51 @@ type ConnectionDetailsMap = Record<
     failedOutboxItems: ImOutboxIssueRecord[];
   }
 >;
+
+function ImPermissionPicker({ botMode, provider, value, disabled, busy, onChange }: {
+  botMode: string;
+  provider: BotCoordinatorProvider;
+  value: ImRemotePermissionMode;
+  disabled: boolean;
+  busy?: boolean;
+  onChange: (mode: ImRemotePermissionMode) => void;
+}) {
+  const { t } = useTranslation('bots');
+  const supported = PROVIDER_FALLBACK_CATALOG[provider].permissionModes;
+  const resolveMode = (mode: ImRemotePermissionMode) => resolveImPermissionCeiling(botMode, mode, supported);
+  const effective = resolveMode(value);
+  const modes = IM_REMOTE_PERMISSION_MODES.filter((mode) =>
+    mode === 'bot_default' || resolveMode(mode) === mode,
+  );
+  const label = t('im.permissionCeilingLabel');
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+        <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+        <span>{label}</span>
+        {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
+      </div>
+      <PermissionModePicker
+        value={value}
+        modes={modes}
+        disabled={disabled}
+        ariaLabel={label}
+        heading={label}
+        onChange={onChange}
+        getLabel={(mode) => mode === 'bot_default' ? t('im.permissionFollowBot') : t(`permissions.${mode}`)}
+        getDescription={(mode) => mode === 'bot_default' || (mode === value && mode !== effective)
+          ? t('im.effectivePermission', { mode: t(`permissions.${resolveMode(mode)}`, { defaultValue: botMode }) })
+          : t(`permissions.${mode}Short`)}
+      />
+      {provider === 'codex' && effective === 'acceptEdits' && (
+        <div className="flex items-start gap-1.5 rounded-md border border-amber-300/70 bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span>{t('im.codexAcceptEditsWarning')}</span>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /**
  * Used by `BotFormModal` (edit mode "IM Channels" tab) to configure per-Bot
@@ -93,8 +140,8 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
   const [draftCustomModel, setDraftCustomModel] = useState<string>(bot.defaultModel ?? '');
   // Draft custom reasoning effort when `draftModelMode === 'custom'` in the create form.
   const [draftCustomEffort, setDraftCustomEffort] = useState<string>(bot.defaultEffort ?? '');
-  // Draft remote permission ceiling for a new Slack connection (capped at 'acceptEdits').
-  const [draftPermissionMode, setDraftPermissionMode] = useState<ImRemotePermissionMode>('acceptEdits');
+  // Draft remote permission ceiling for a new Slack connection.
+  const [draftPermissionMode, setDraftPermissionMode] = useState<ImRemotePermissionMode>('bot_default');
   // Identifies which target ('draft' or an existing `connectionId`) currently owns the open `UnifiedModelPicker`.
   const [pickerTarget, setPickerTarget] = useState<string | null>(null);
   // True while submitting a new connection.
@@ -274,7 +321,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
       setDraftCustomProvider(bot.defaultProvider);
       setDraftCustomModel(bot.defaultModel ?? '');
       setDraftCustomEffort(bot.defaultEffort ?? '');
-      setDraftPermissionMode('acceptEdits');
+      setDraftPermissionMode('bot_default');
       setShowCreateForm(false);
       await loadAll();
     } catch (err) {
@@ -782,51 +829,14 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
             )}
           </div>
 
-          {/* Remote permission ceiling selector for new Slack connection */}
-          <div className="space-y-2 rounded-lg border border-border/60 bg-background/70 p-3">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-              <ShieldCheck className="h-3.5 w-3.5 text-primary" />
-              <span>{t('im.permissionCeilingLabel')}</span>
-            </div>
-            <div className="grid grid-cols-2 gap-1 rounded-lg border border-border/75 bg-muted/40 p-1">
-              {(
-                [
-                  { value: 'acceptEdits', label: t('im.permissionAcceptEdits') },
-                  { value: 'default', label: t('im.permissionDefault') },
-                ] as const
-              ).map((option) => {
-                const selected = draftPermissionMode === option.value;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    disabled={saving}
-                    aria-pressed={selected}
-                    onClick={() => setDraftPermissionMode(option.value)}
-                    className={cn(
-                      'rounded-md px-2 py-1.5 text-center text-xs font-medium transition-colors disabled:opacity-60',
-                      selected
-                        ? 'bg-background text-primary shadow-xs ring-1 ring-border/70'
-                        : 'text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    {option.label}
-                  </button>
-                );
-              })}
-            </div>
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
-              {draftPermissionMode === 'acceptEdits'
-                ? t('im.permissionAcceptEditsHint')
-                : t('im.permissionDefaultHint')}
-            </p>
-            {(draftModelMode === 'custom' ? draftCustomProvider : bot.defaultProvider) === 'codex'
-              && draftPermissionMode === 'acceptEdits' && (
-                <div className="flex items-start gap-1.5 rounded-md border border-amber-300/70 bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                  <span>{t('im.codexAcceptEditsWarning')}</span>
-                </div>
-              )}
+          <div className="rounded-lg border border-border/60 bg-background/70 p-3">
+            <ImPermissionPicker
+              botMode={bot.permissionMode}
+              provider={draftModelMode === 'custom' ? draftCustomProvider : bot.defaultProvider}
+              value={draftPermissionMode}
+              disabled={saving || isReadOnly}
+              onChange={setDraftPermissionMode}
+            />
           </div>
 
           <div className="rounded-lg border border-border/60 bg-background/60">
@@ -1237,55 +1247,17 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                   )}
                 </div>
 
-                <div className="space-y-2 border-t border-border/60 pt-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                      <ShieldCheck className="h-3.5 w-3.5 text-primary" />
-                      <span>{t('im.permissionCeilingLabel')}</span>
-                    </div>
-                    {permissionBusy && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1 rounded-lg border border-border/75 bg-muted/40 p-1">
-                    {(
-                      [
-                        { value: 'acceptEdits', label: t('im.permissionAcceptEdits') },
-                        { value: 'default', label: t('im.permissionDefault') },
-                      ] as const
-                    ).map((option) => {
-                      const selected = conn.remotePermissionMode === option.value;
-                      return (
-                        <button
-                          key={option.value}
-                          type="button"
-                          disabled={isReadOnly || permissionBusy}
-                          aria-pressed={selected}
-                          onClick={() => {
-                            if (selected) return;
-                            void handleUpdateConnectionPermission(conn.connectionId, option.value);
-                          }}
-                          className={cn(
-                            'rounded-md px-2 py-1.5 text-center text-xs font-medium transition-colors disabled:opacity-60',
-                            selected
-                              ? 'bg-background text-primary shadow-xs ring-1 ring-border/70'
-                              : 'text-muted-foreground hover:text-foreground',
-                          )}
-                        >
-                          {option.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    {conn.remotePermissionMode === 'acceptEdits'
-                      ? t('im.permissionAcceptEditsHint')
-                      : t('im.permissionDefaultHint')}
-                  </p>
-                  {effectiveConnProvider === 'codex' && conn.remotePermissionMode === 'acceptEdits' && (
-                    <div className="flex items-start gap-1.5 rounded-md border border-amber-300/70 bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                      <span>{t('im.codexAcceptEditsWarning')}</span>
-                    </div>
-                  )}
+                <div className="border-t border-border/60 pt-2.5">
+                  <ImPermissionPicker
+                    botMode={bot.permissionMode}
+                    provider={effectiveConnProvider}
+                    value={conn.remotePermissionMode}
+                    disabled={isReadOnly || permissionBusy}
+                    busy={permissionBusy}
+                    onChange={(mode) => {
+                      if (mode !== conn.remotePermissionMode) void handleUpdateConnectionPermission(conn.connectionId, mode);
+                    }}
+                  />
                 </div>
 
                 <div className="space-y-2 border-t border-border/60 pt-2.5">

@@ -462,9 +462,10 @@ export function createImConversationRouter(dependencies: {
           const effectivePermissionMode = resolveImPermissionCeiling(
             bot.permissionMode,
             connection.remote_permission_mode,
+            effectiveProvider,
           );
           const permissionSuffix = effectivePermissionMode !== bot.permissionMode
-            ? `（已受 IM 上限 \`${connection.remote_permission_mode}\` 限制，Bot 配置为 \`${bot.permissionMode}\`）`
+            ? `（连接设置 \`${connection.remote_permission_mode}\`，Bot 配置为 \`${bot.permissionMode}\`）`
             : '';
           const text = [
             `**${bot.name}** 状态：`,

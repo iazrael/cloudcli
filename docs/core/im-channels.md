@@ -18,7 +18,7 @@
 | 表名 | 用途 |
 | --- | --- |
 | `im_schema_migrations` | 记录当前 schema 版本（`v9`） |
-| `im_connections` | 连接配置、`remote_permission_mode`（默认 `'acceptEdits'`）、安全代次 `config_version`、单渠道模型覆盖（`model_mode` 与 `custom_*`）、连/断线时间戳（`last_connected_at`、`last_disconnected_at`） |
+| `im_connections` | 连接配置、`remote_permission_mode`（新连接默认 `'bot_default'`）、安全代次 `config_version`、单渠道模型覆盖（`model_mode` 与 `custom_*`）、连/断线时间戳（`last_connected_at`、`last_disconnected_at`） |
 | `im_identity_bindings` | 外部平台身份与本地用户/Bot 绑定 |
 | `im_conversations` | 频道/线程到 CloudCLI 会话槽位映射 |
 | `im_inbox` | 入站队列、防抖 `dispatch_after`、屏障 `coalesce_barrier`、`attachment_count`、合批字段与 `status`（含 `queued`/`awaiting_instruction`/`merged`/`superseded` 等）；含活跃快照部分索引 `idx_im_inbox_active_snapshot` |
@@ -44,7 +44,7 @@
 
 - **所有者边界**：Slack 与微信统一采用 `installation_owner_only`，仅首位且仍启用的安装所有者可创建、探测、查看、修改、绑定与删除连接（禁用 `IS_PLATFORM` 与默认用户回退，首位失活不移交权限；归档 Bot 仍允许停用/删除连接与解绑）。
 - **默认拒绝与出站围栏**：默认拒绝白名单；每次投递无条件复核活跃项目、绑定、`config_version`、频道/线程与未归档会话归属；控制回复 `ctrl_` 按自身身份复核，缺身份旧回复取消投递。
-- **权限上限与审批脱敏**：经 `resolveImPermissionCeiling` 与 Bot `permissionMode` 取交集，默认且最高为 `acceptEdits`（绝不透传 `bypassPermissions`/`auto`，不将 `plan` 升权）；审批摘要经 `maskCredentialLikeText` 打码常见凭据后截断至 160 字（无法识别未知凭据写法）。
+- **权限上限与审批脱敏**：微信扫码和 Slack 新连接默认跟随 Bot，已有连接保留原值。连接可固定为 `plan`、`default`、`acceptEdits` 或 `bypassPermissions`。建会话、每轮执行和 `/status` 通过 `resolveImPermissionCeiling` 取当前 Bot 权限和连接上限中较低的一档。渠道引擎不支持该档时使用 `default`。消息准备期间若实际权限变化，启动前取消该消息，需重新发送。跟随免审批 Bot 的 IM 消息可免审批执行命令。审批摘要经 `maskCredentialLikeText` 打码常见凭据后截断至 160 字（无法识别未知凭据写法）。
 - **状态守卫与调度**：收件箱转换统一走 CAS（终态不可逆、`/stop` 后禁复活或补插出件，`recoverAfterRestart` 覆盖 `running + engine_launched=0` 窗口）；按 `engine_launched` 区分 `DISPATCH_ERROR`/`MID_RUN_ERROR` 并原子入队 `terminal_notice`。
 - **公平与投递耐久**：同 Bot 跨会话按 `excludeConversations` 公平调度（单会话严格 FIFO）；先落库再 ACK；Outbox 按连接单飞投递，429 独立退避（30 分钟窗口兜底）；`final:*` 永久失败时同事务取消后续段并发单条 `delivery_incomplete_notice`（不可达错误除外）；7/30 天保留期脱敏与重启对账。
 

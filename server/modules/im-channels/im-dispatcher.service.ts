@@ -21,7 +21,7 @@
 import { assertProviderNotRetired, isRetiredProvider, PROVIDER_RETIRED_MESSAGE } from '@/shared/index.js';
 import { randomUUID } from 'node:crypto';
 
-import { botsService } from '@/modules/bots/index.js';
+import { botsService, resolveImPermissionCeiling } from '@/modules/bots/index.js';
 import type { BotsRuntime } from '@/modules/bots/index.js';
 import { projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
@@ -1253,6 +1253,9 @@ export function createImDispatcher(dependencies: {
       }
       const targetModel = resolveImConnectionModelTarget(verifiedBot, connection);
 
+      // Bound this turn to the permissions observed before asynchronous preparation.
+      const initialMode = resolveImPermissionCeiling(verifiedBot.permissionMode, connection.remote_permission_mode, targetModel.provider);
+
       // The provider may have changed since acceptance. Check the canonical command
       // before rotating the session, without expanding unrelated Markdown commands.
       if (claimed.allow_slash_passthrough === 1) {
@@ -1686,7 +1689,7 @@ export function createImDispatcher(dependencies: {
             content: claimed.prompt_text ?? '',
             sessionMcpServers: [tools.descriptor],
             options: {
-              permissionMode: connection.remote_permission_mode,
+              permissionMode: initialMode,
               ...(targetModel.model ? { model: targetModel.model } : {}),
               ...(targetModel.effort ? { effort: targetModel.effort } : {}),
               ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
@@ -1721,6 +1724,12 @@ export function createImDispatcher(dependencies: {
               const recheck = verifyExecutionPreconditions(claimed!);
               if (!recheck.ok) {
                 return { allowed: false, reason: recheck.reason };
+              }
+              const latestMode = resolveImPermissionCeiling(
+                recheck.bot.permissionMode, recheck.connection.remote_permission_mode, targetModel.provider,
+              );
+              if (latestMode !== initialMode) {
+                return { allowed: false, reason: 'Bot permissions changed before launch. Please resend.' };
               }
               if (
                 claimed!.coalesce_barrier === 0

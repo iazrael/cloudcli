@@ -12,7 +12,7 @@
 - **一工作目录一专属 Bot**：`bots.project_path UNIQUE`（按真实目录查重）。归档后仍占用原目录；永久删除后才可重新绑定，前端目录选择器置灰已绑定目录。
 - **控制面与记忆分层**：`auth.db` 仅存控制面元数据与工作台状态，长期记忆与索引全落在工作区 `<projectPath>/.bot/`，不在 `~/.cloudcli/` 存副本。
 - **工作台单一真相源**：`auth.db`（`bot_agenda_items` 与 `bots.working_state_json`）是工作台唯一可写真相源；`.bot/STATE.md` 仅为单向只读导出快照，手改不反向入库。
-- **权限默认安全**：默认权限档为 `acceptEdits`，`bypassPermissions` 须按 Bot 显式授权并提示 Worker 权限传导风险。
+- **权限默认安全**：默认权限档为 `acceptEdits`，`bypassPermissions` 须按 Bot 显式授权并提示 Worker 权限传导风险。新建 [IM 连接](im-channels.md) 默认继承 Bot 权限，可单独调低。
 - **引擎清单单一来源**：`shared/protocol/capabilities.ts` 的 `BOT_COORDINATOR_PROVIDERS`（`zcode` / `claude` / `codex` / `antigravity` / `opencode`），前后端共用。
 
 ## 数据分布与工作区布局

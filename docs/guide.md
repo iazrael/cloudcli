@@ -60,7 +60,7 @@ Continue working with a workspace bot from Slack using the same workspace and lo
 
 **Coalescing, phase-aware interruption & approval masking**: consecutive plain messages go through a 3-second debounce (up to 8 seconds max wait) before batching; commands bypass batching and flush earlier queued text. Before a turn enters tool/approval/progress/artifact execution, a new message silently supersedes the old thinking turn; once in execution, new messages stay queued with a single lightweight notice. File-only messages without instructions wait in `awaiting_instruction` (one reminder after 5 minutes, 7-day TTL). Remote approval notices mask common credential-shaped patterns before truncating summaries to 160 characters (not a substitute for avoiding secrets in commands).
 
-> When running from a Git checkout, set `CLOUDCLI_ENABLE_IM=1` to auto-connect IM channels (set `CLOUDCLI_DISABLE_IM=1` to force-disable auto-connect in any install mode). Start with `default` as the remote permission ceiling; Codex `acceptEdits` allows commands inside the workspace without per-command prompts.
+> When running from a Git checkout, set `CLOUDCLI_ENABLE_IM=1` to auto-connect IM channels (set `CLOUDCLI_DISABLE_IM=1` to force-disable auto-connect in any install mode). New connections inherit Bot permissions. Existing connections keep their settings. You can lower the remote permission ceiling per connection in the Bot’s IM settings. If the Bot skips approvals, messages on connections that follow it can run commands without approval. Codex `acceptEdits` allows commands inside the workspace without per-command prompts.
 
 ## Scheduled Tasks
 

@@ -211,7 +211,7 @@ CREATE TABLE IF NOT EXISTS im_connections (
   credential_mask TEXT NOT NULL,
   group_mode TEXT NOT NULL DEFAULT 'disabled',
   allowed_channel_ids_json TEXT NOT NULL DEFAULT '[]',
-  remote_permission_mode TEXT NOT NULL DEFAULT 'acceptEdits',
+  remote_permission_mode TEXT NOT NULL DEFAULT 'bot_default',
   model_mode TEXT NOT NULL DEFAULT 'bot_default',
   custom_provider TEXT,
   custom_model TEXT,
@@ -863,7 +863,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
           input.credentialMask,
           input.groupMode ?? 'disabled',
           JSON.stringify(input.allowedChannelIds ?? []),
-          input.remotePermissionMode ?? 'acceptEdits',
+          input.remotePermissionMode ?? 'bot_default',
           normalizeImModelMode(input.modelMode),
           normalizeOptionalCoordinatorProvider(input.customProvider),
           input.customModel?.trim() || null,
@@ -907,7 +907,6 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
           enabled: true,
           credentialRef: input.credentialRef,
           credentialMask: input.credentialMask,
-          remotePermissionMode: 'acceptEdits',
         });
         this.createBinding({
           connectionId: row.connection_id,

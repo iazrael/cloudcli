@@ -7,6 +7,7 @@ import { sessionsDb, userDb } from '@/modules/database/index.js';
 import { AppError, IS_PLATFORM, normalizeOptionalCoordinatorProvider } from '@/shared/utils.js';
 import type { ImConnectionModelMode, ImConversationRecord, LLMProvider } from '@/shared/types.js';
 
+import { IM_REMOTE_PERMISSION_MODES } from '../../../shared/protocol/im-contracts.js';
 import { BOT_COORDINATOR_PROVIDERS } from '../../../shared/protocol/capabilities.js';
 
 import type { ImConnectionManager } from './im-connection-manager.service.js';
@@ -36,7 +37,7 @@ export const createConnectionSchema = z.object({
   appToken: z.string().trim().min(1).max(512),
   signingSecret: z.string().trim().max(256).optional(),
   enabled: z.boolean().optional(),
-  remotePermissionMode: z.enum(['default', 'acceptEdits']).default('acceptEdits'),
+  remotePermissionMode: z.enum(IM_REMOTE_PERMISSION_MODES).default('bot_default'),
   modelMode: z.enum(['bot_default', 'custom']).default('bot_default'),
   customProvider: activeCoordinator.nullable().optional(),
   customModel: z.string().trim().max(200).nullable().optional(),
@@ -55,7 +56,7 @@ export const updateConnectionSchema = z.object({
   appToken: z.string().trim().min(1).max(512).optional(),
   signingSecret: z.string().trim().max(256).optional(),
   enabled: z.boolean().optional(),
-  remotePermissionMode: z.enum(['default', 'acceptEdits']).optional(),
+  remotePermissionMode: z.enum(IM_REMOTE_PERMISSION_MODES).optional(),
   modelMode: z.enum(['bot_default', 'custom']).optional(),
   customProvider: activeCoordinator.nullable().optional(),
   customModel: z.string().trim().max(200).nullable().optional(),
