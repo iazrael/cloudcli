@@ -127,7 +127,7 @@ test('each mode picker exposes only its provider modes, in order, and writes bac
     const details = pane.querySelector('details');
     assert.ok(details);
     assert.deepEqual(Array.from(details.querySelectorAll('strong'), (node) => node.textContent), modes.map(mode => text(`modes.${mode}.title`) + ':'));
-    assert.equal(Boolean(details.querySelector('.opacity-75')), provider !== 'antigravity');
+    assert.equal(details.querySelector('.opacity-75')?.textContent, text('technicalInfo.overrideNote'));
     for (const [index, mode] of modes.entries()) {
       fireEvent.click(within(pane).getByRole('button', { name: text('permissionMode') }));
       const choices = within(screen.getByRole('menu')).getAllByRole('menuitemradio');

@@ -35,8 +35,8 @@ test('every mode leads the accessible name, a mode with no translation by its id
   // A provider may report a mode this menu has no name for; it is named by its id.
   const unknownMode = 'dontAsk' as PermissionMode;
   const expected: Array<[PermissionMode, string]> = [
-    ['default', 'Default Mode'],
-    ['auto', 'Auto Mode'],
+    ['default', 'Default'],
+    ['auto', 'Auto'],
     ['acceptEdits', 'Accept Edits'],
     ['bypassPermissions', 'Bypass Permissions'],
     ['plan', 'Plan Mode'],
@@ -137,14 +137,14 @@ test('the mode is named where the composer has room, and only the icon is left w
   // 678px is the composer at 1024px with the sidebar open.
   layOutComposer(678);
   const { getByRole } = renderInFooter('default');
-  const trigger = getByRole('button', { name: /^Default Mode: / });
-  assert.equal(trigger.textContent, 'Default Mode');
+  const trigger = getByRole('button', { name: /^Default: / });
+  assert.equal(trigger.textContent, 'Default');
 
   // The code editor docked beside the chat at 1280px leaves 330px. Even on its
   // own row the named trigger would push the send button out of the composer.
   resizeComposer({ room: 330 });
   assert.equal(trigger.textContent, '');
-  assert.ok(getByRole('button', { name: /^Default Mode: / }), 'the accessible name still says which mode');
+  assert.ok(getByRole('button', { name: /^Default: / }), 'the accessible name still says which mode');
 
   // Docked at 1440px everything fits on one row, with 7px to spare: the name
   // would move the controls onto a second row, so it stays hidden.
@@ -152,7 +152,7 @@ test('the mode is named where the composer has room, and only the icon is left w
   assert.equal(trigger.textContent, '');
 
   resizeComposer({ room: 678 });
-  assert.equal(trigger.textContent, 'Default Mode');
+  assert.equal(trigger.textContent, 'Default');
 });
 
 test('plan mode keeps its name wherever it fits inside the composer', () => {
@@ -181,12 +181,12 @@ test('typing the first character neither takes the name away nor brings it in', 
   // it stays as long as it fits.
   layOutComposer(580, 174);
   const roomy = renderInFooter('default');
-  assert.equal(roomy.getByRole('button').textContent, 'Default Mode');
+  assert.equal(roomy.getByRole('button').textContent, 'Default');
   resizeComposer({ tools: 210 });
-  assert.equal(roomy.getByRole('button').textContent, 'Default Mode');
+  assert.equal(roomy.getByRole('button').textContent, 'Default');
   roomy.unmount();
 
-  layOutComposer(540, 174);
+  layOutComposer(510, 174);
   const tight = renderInFooter('default');
   assert.equal(tight.getByRole('button').textContent, '');
   resizeComposer({ tools: 210 });

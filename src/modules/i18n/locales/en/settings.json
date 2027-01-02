@@ -836,11 +836,11 @@
       "modes": {
         "default": {
           "title": "Default",
-          "description": "Commands run automatically inside the workspace sandbox; actions that need to go beyond it will ask for your approval first."
+          "description": "Commands run automatically inside the workspace sandbox; actions that need to go beyond it or access the network ask for your approval first."
         },
         "acceptEdits": {
           "title": "Accept Edits",
-          "description": "All commands run automatically within the workspace. Full auto mode with sandboxed execution."
+          "description": "All file changes and commands inside the workspace sandbox run automatically without approval prompts."
         },
         "plan": {
           "title": "Plan Mode",
@@ -848,15 +848,16 @@
         },
         "bypassPermissions": {
           "title": "Bypass Permissions",
-          "description": "Full system access with no restrictions. All commands run automatically with full disk and network access. Use with caution."
+          "description": "Disables sandbox restrictions and skips all approvals. Every command runs automatically with full disk and network access. Use with caution."
         }
       },
       "technicalDetails": "Technical details",
       "technicalInfo": {
-        "default": "sandboxMode=workspace-write, approvalPolicy=on-request. Commands run inside the workspace sandbox; escalations beyond it will request your approval.",
-        "acceptEdits": "sandboxMode=workspace-write, approvalPolicy=never. All commands auto-execute within project directory.",
-        "bypassPermissions": "sandboxMode=danger-full-access, approvalPolicy=never. Full system access, use only in trusted environments.",
-        "overrideNote": "You can override this per-session using the mode button in the chat interface."
+        "default": "sandboxMode=workspace-write, approvalPolicy=on-request (networkAccess=false). Runs inside the workspace sandbox and prompts before escalating.",
+        "acceptEdits": "sandboxMode=workspace-write, approvalPolicy=never (networkAccess=false). Auto-runs all edits and commands inside the workspace sandbox.",
+        "plan": "collaborationMode=plan, sandboxMode=read-only, approvalPolicy=on-request (networkAccess=false). Explores and proposes a plan without modifying files.",
+        "bypassPermissions": "sandboxMode=danger-full-access, approvalPolicy=never (networkAccess=true). Unrestricted system access; use only in trusted environments.",
+        "overrideNote": "You can override this per session from the permission picker in the chat composer."
       }
     },
     "antigravity": {
@@ -865,32 +866,33 @@
       "modes": {
         "default": {
           "title": "Default",
-          "description": "Standard interactive permission mode. Prompts before executing write tools or mutating system state."
+          "description": "Standard interactive mode. Asks for approval before running write tools or changing system state."
         },
         "auto": {
           "title": "Auto",
-          "description": "Automatically approves edits and safe commands; asks before irreversible actions (ACP auto mode)."
+          "description": "Automatically approves file edits and safe commands; asks before risky or irreversible actions."
         },
         "acceptEdits": {
           "title": "Accept Edits",
-          "description": "Automatically accepts and applies proposed file edits (--mode accept-edits)."
+          "description": "Automatically accepts and applies file edits; other sensitive actions still ask for approval."
         },
         "plan": {
           "title": "Plan Mode",
-          "description": "Read-only analysis and planning mode. Generates structured plans without editing files (--mode plan)."
+          "description": "Read-only analysis and planning. Produces structured plans without modifying any files."
         },
         "bypassPermissions": {
           "title": "Bypass Permissions",
-          "description": "Full system access with no restrictions. All commands and tool actions run automatically (--dangerously-skip-permissions). Use with caution."
+          "description": "Skips all approval prompts. Every command and tool action runs automatically. Use with caution."
         }
       },
       "technicalDetails": "Technical details",
       "technicalInfo": {
-        "default": "Interactive mode: prompts for sensitive actions and file modifications.",
-        "auto": "Maps to ACP auto mode. Auto-approves edits and safe commands, asking before irreversible actions; falls back to Default if the CLI does not offer Auto.",
-        "acceptEdits": "Maps to agy --mode accept-edits. Auto-accepts file edits within workspace.",
-        "plan": "Maps to agy --mode plan. Read-only planning without modifications.",
-        "bypassPermissions": "Maps to agy --dangerously-skip-permissions. Full bypass of approval prompts."
+        "default": "Sets ACP mode to default via session/set_mode: prompts before writes and sensitive actions.",
+        "auto": "Sets ACP mode to auto via session/set_mode: auto-approves edits and safe commands, asking before irreversible actions; falls back to default if the CLI does not offer auto.",
+        "acceptEdits": "Sets ACP mode to accept-edits via session/set_mode: auto-accepts workspace file edits while other sensitive actions still prompt.",
+        "plan": "Sets ACP mode to plan via session/set_mode: read-only planning without modifying files.",
+        "bypassPermissions": "Launches the resident session with agy acp --dangerously-skip-permissions, bypassing all approval prompts.",
+        "overrideNote": "You can override this per session from the permission picker in the chat composer."
       }
     },
     "zcode": {
@@ -899,28 +901,28 @@
       "modes": {
         "default": {
           "title": "Default",
-          "description": "Standard interactive mode (build). Prompts before executing write tools or mutating system state."
+          "description": "Standard interactive mode. Asks for approval before running write tools or changing system state."
         },
         "acceptEdits": {
           "title": "Accept Edits",
-          "description": "Automatically accepts and applies proposed file edits (maps to the engine's edit mode)."
+          "description": "Automatically accepts and applies file edits; other sensitive actions still ask for approval."
         },
         "plan": {
           "title": "Plan Mode",
-          "description": "Read-only analysis and planning mode. Generates structured plans without editing files."
+          "description": "Read-only analysis and planning. Produces structured plans without modifying any files."
         },
         "bypassPermissions": {
           "title": "Bypass Permissions",
-          "description": "Full system access with no restrictions. All commands and tool actions run automatically (maps to the engine's yolo mode). Use with caution."
+          "description": "Skips all approval prompts. Every command and tool action runs automatically. Use with caution."
         }
       },
       "technicalDetails": "Technical details",
       "technicalInfo": {
-        "default": "Maps to the engine's build mode: interactive prompts for sensitive actions.",
-        "acceptEdits": "Maps to the engine's edit mode: file edits are auto-accepted.",
-        "plan": "Maps to the engine's plan mode: read-only planning without modifications.",
-        "bypassPermissions": "Maps to the engine's yolo mode: everything runs without approval prompts.",
-        "overrideNote": "The per-session permission selector in the chat composer overrides this default for the current turn."
+        "default": "Maps to ZCode's build mode via session/setMode: prompts before writes and sensitive actions.",
+        "acceptEdits": "Maps to ZCode's edit mode via session/setMode: auto-accepts file edits.",
+        "plan": "Maps to ZCode's plan mode via session/setMode: read-only planning without modifications.",
+        "bypassPermissions": "Maps to ZCode's yolo mode via session/setMode: runs all actions without approval prompts.",
+        "overrideNote": "You can override this per session from the permission picker in the chat composer."
       }
     },
     "opencode": {
@@ -929,28 +931,28 @@
       "modes": {
         "default": {
           "title": "Default",
-          "description": "Every file change and every command asks for your approval first."
+          "description": "Asks for approval before every file change and command; read-only tools run freely."
         },
         "acceptEdits": {
           "title": "Accept Edits",
-          "description": "File changes are applied without asking; commands still ask first."
+          "description": "Applies file changes without asking; commands still ask for approval first."
         },
         "plan": {
           "title": "Plan Mode",
-          "description": "Read-only planning: OpenCode only proposes the steps and asks before running anything."
+          "description": "Read-only planning: proposes steps and asks for approval before making any changes."
         },
         "bypassPermissions": {
           "title": "Bypass Permissions",
-          "description": "Nothing asks for approval. Every command and file change runs automatically. Use with caution."
+          "description": "Skips all approval prompts. Every command and file change runs automatically. Use with caution."
         }
       },
       "technicalDetails": "Technical details",
       "technicalInfo": {
-        "default": "Adds an ask rule for shell, edit, write and patch; read-only tools stay allowed.",
-        "acceptEdits": "Ask rule on shell only; edit, write and patch run without approval.",
-        "plan": "Switches the session to the read-only plan agent and asks for every mutating action.",
-        "bypassPermissions": "No permission rules; the engine's default build agent allows every tool.",
-        "overrideNote": "The permission picker beside the chat input overrides this default for one session."
+        "default": "Uses the build agent with ask rules on shell, edit, write, and patch; read-only tools stay allowed.",
+        "acceptEdits": "Uses the build agent with an ask rule on shell only; edit, write, and patch run without approval.",
+        "plan": "Switches the session to the read-only plan agent and sets ask rules on shell, edit, write, and patch.",
+        "bypassPermissions": "Uses the default build agent with no permission rules, allowing every tool.",
+        "overrideNote": "You can override this per session from the permission picker in the chat composer."
       }
     },
     "claude": {
@@ -963,7 +965,7 @@
         },
         "auto": {
           "title": "Auto",
-          "description": "A built-in classifier approves or denies each tool call automatically — hands-off, but unsafe calls are still denied."
+          "description": "A built-in classifier approves or denies each tool call automatically — hands-off, while risky calls can still be denied."
         },
         "acceptEdits": {
           "title": "Accept Edits",
@@ -971,7 +973,7 @@
         },
         "bypassPermissions": {
           "title": "Bypass Permissions",
-          "description": "All tools run without approval prompts. Use with caution."
+          "description": "Skips all approval prompts. All tools run automatically. Use with caution."
         },
         "plan": {
           "title": "Plan Mode",
@@ -980,12 +982,12 @@
       },
       "technicalDetails": "Technical details",
       "technicalInfo": {
-        "default": "Leaves the SDK permission mode unset: Claude prompts before tools run unless allow-listed.",
-        "auto": "Maps to the SDK's auto mode: a classifier resolves approval inside the SDK, so interactive prompts (AskUserQuestion, plan approval) are skipped.",
-        "acceptEdits": "Maps to the SDK's acceptEdits mode: file edits are auto-accepted, other tools still prompt.",
-        "bypassPermissions": "Maps to the SDK's bypassPermissions mode: everything runs without approval prompts.",
-        "plan": "Maps to the SDK's plan mode: read-only tools (Read, WebFetch, ...) plus the plan toolset run; writes are blocked.",
-        "overrideNote": "The per-session permission selector in the chat composer overrides this default."
+        "default": "Explicitly passes SDK permissionMode=\"default\" (ignoring CLI defaultMode): prompts before tools run unless allow-listed.",
+        "auto": "Passes SDK permissionMode=\"auto\": a classifier resolves approval inside the SDK, so interactive prompts (AskUserQuestion, plan approval) are skipped.",
+        "acceptEdits": "Passes SDK permissionMode=\"acceptEdits\": file edits are auto-accepted, other tools still prompt.",
+        "bypassPermissions": "Passes SDK permissionMode=\"bypassPermissions\": everything runs without approval prompts.",
+        "plan": "Passes SDK permissionMode=\"plan\" and enables the plan toolset: read-only and planning tools run; writes are blocked.",
+        "overrideNote": "You can override this per session from the permission picker in the chat composer."
       }
     },
     "actions": {

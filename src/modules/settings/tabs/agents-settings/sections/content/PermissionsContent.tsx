@@ -319,9 +319,7 @@ function ModePermissions<Mode extends PermissionMode>({
             {modes.map((mode) => (
               <p key={mode}><strong>{label(mode)}:</strong> {t(`${prefix}.technicalInfo.${mode}`)}</p>
             ))}
-            {agent !== 'antigravity' && (
-              <p className="text-xs opacity-75">{t(`${prefix}.technicalInfo.overrideNote`)}</p>
-            )}
+            <p className="text-xs opacity-75">{t(`${prefix}.technicalInfo.overrideNote`)}</p>
           </div>
         </details>
       </div>

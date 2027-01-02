@@ -46,7 +46,7 @@ const MODE_APPEARANCE: Record<PermissionMode, PermissionModeAppearance> = {
   },
   default: {
     icon: ShieldCheck,
-    fallbackLabel: 'Default Mode',
+    fallbackLabel: 'Default',
     composerTrigger: 'border-sky-300/60 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:border-sky-600/40 dark:bg-sky-900/20 dark:text-sky-300 dark:hover:bg-sky-900/30',
     iconBadge: 'border-sky-300/60 bg-sky-500/10 text-sky-600 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-400',
     cardTrigger: 'border-sky-300/60 bg-sky-500/[0.03] hover:bg-sky-500/[0.06] dark:border-sky-500/35 dark:bg-sky-500/[0.07]',
@@ -62,7 +62,7 @@ const MODE_APPEARANCE: Record<PermissionMode, PermissionModeAppearance> = {
   },
   auto: {
     icon: Bot,
-    fallbackLabel: 'Auto Mode',
+    fallbackLabel: 'Auto',
     composerTrigger: 'border-blue-300/60 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-600/40 dark:bg-blue-900/15 dark:text-blue-300 dark:hover:bg-blue-900/25',
     iconBadge: 'border-blue-300/60 bg-blue-500/10 text-blue-600 dark:border-blue-500/40 dark:bg-blue-500/15 dark:text-blue-400',
     cardTrigger: 'border-blue-300/60 bg-blue-500/[0.03] hover:bg-blue-500/[0.06] dark:border-blue-500/35 dark:bg-blue-500/[0.07]',

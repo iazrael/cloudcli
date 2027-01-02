@@ -62,7 +62,7 @@
     "sessionInterruptedRetried": "會話中斷，已自動重試",
     "serverRestarted": "伺服器重新啟動，進行中的回覆或背景任務已中斷。傳送訊息即可繼續。",
     "serverRestartedUncertain": "伺服器重新啟動，背景工作可能已中斷。傳送訊息即可繼續。",
-    "antigravityAutoUnavailable": "目前環境的 Antigravity CLI 未提供自動模式，本次對話改為請求核准。"
+    "antigravityAutoUnavailable": "目前環境的 Antigravity CLI 未提供自動授權，本次對話改為請求核准。"
   },
   "tools": {
     "settings": "工具設定",
@@ -141,20 +141,20 @@
   "codex": {
     "permissionMode": "權限模式",
     "modes": {
-      "default": "預設模式",
-      "auto": "自動模式",
-      "acceptEdits": "編輯模式",
-      "bypassPermissions": "無限制模式",
+      "default": "預設",
+      "auto": "自動授權",
+      "acceptEdits": "接受編輯",
+      "bypassPermissions": "略過授權",
       "plan": "計畫模式"
     },
     "descriptions": {
-      "default": "按各家引擎自身的權限規則，需要批准的操作會先徵求你的同意。",
-      "auto": "由模型分類器針對每次工具呼叫決定核准或拒絕。免手動操作，但比 Bypass 安全——仍可能發生拒絕。",
-      "acceptEdits": "檔案編輯自動套用、不再逐次詢問；其他操作仍按引擎自身的權限規則處理。",
-      "bypassPermissions": "完全的系統存取，無限制。所有指令自動執行，具有完整的磁碟和網路存取權限。請謹慎使用。",
-      "plan": "計畫模式 - 不執行任何指令"
+      "default": "需要確認的檔案修改或指令會先徵求你的同意。",
+      "auto": "自動核准常見操作，高風險或不可逆動作會攔截或徵求確認。",
+      "acceptEdits": "檔案編輯直接套用；其他操作仍依目前引擎的規則處理。",
+      "bypassPermissions": "略過所有核准提示，自動執行全部檔案修改與指令。請謹慎使用。",
+      "plan": "唯讀分析並擬定計畫，不修改檔案，也不執行改動指令。"
     },
-    "technicalDetails": "技術細節"
+    "technicalDetails": "技術詳情"
   },
   "voice": {
     "cancelShort": "取消",

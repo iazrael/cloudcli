@@ -121,7 +121,7 @@
     "sessionInterruptedRetried": "会话中断，已自动重试",
     "serverRestarted": "服务重启，正在进行的回复或后台任务已中断。发送消息即可继续。",
     "serverRestartedUncertain": "服务重启，后台工作可能已中断。发送消息即可继续。",
-    "antigravityAutoUnavailable": "当前环境的 Antigravity CLI 未提供自动模式，本次对话改为请求审批。"
+    "antigravityAutoUnavailable": "当前环境的 Antigravity CLI 未提供自动授权，本次对话改为请求审批。"
   },
   "tools": {
     "settings": "工具设置",
@@ -206,20 +206,20 @@
   "codex": {
     "permissionMode": "权限模式",
     "modes": {
-      "default": "默认模式",
-      "auto": "自动模式",
-      "acceptEdits": "编辑模式",
-      "bypassPermissions": "无限制模式",
+      "default": "默认",
+      "auto": "自动授权",
+      "acceptEdits": "接受编辑",
+      "bypassPermissions": "跳过授权",
       "plan": "计划模式"
     },
     "descriptions": {
-      "default": "按各家引擎自身的权限规则，需要批准的操作会先征求你的同意。",
-      "auto": "由模型分类器针对每次工具调用决定批准或拒绝。无需手动操作，但比无限制模式更安全——仍可能被拒绝。",
-      "acceptEdits": "文件编辑自动应用、不再逐次询问；其他操作仍按引擎自身的权限规则处理。",
-      "bypassPermissions": "完全的系统访问，无限制。所有命令自动运行，具有完整的磁盘和网络访问权限。请谨慎使用。",
-      "plan": "计划模式 - 不执行任何命令"
+      "default": "需要确认的文件修改或命令会先征求你的同意。",
+      "auto": "自动批准常见操作，高风险或不可逆动作会拦截或征求确认。",
+      "acceptEdits": "文件编辑直接应用；其他操作仍按当前引擎的规则处理。",
+      "bypassPermissions": "跳过所有审批提示，自动执行全部文件修改与命令。请谨慎使用。",
+      "plan": "只读分析并制定方案，不修改文件，也不执行改动命令。"
     },
-    "technicalDetails": "技术细节"
+    "technicalDetails": "技术详情"
   },
   "voice": {
     "cancelShort": "取消",

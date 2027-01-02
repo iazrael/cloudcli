@@ -773,27 +773,162 @@
     },
     "codex": {
       "permissionMode": "權限模式",
-      "description": "控制 Codex 如何處理檔案修改和指令執行",
+      "description": "控制 Codex 如何處理檔案修改和指令執行；新對話預設從此模式開始。",
       "modes": {
         "default": {
           "title": "預設",
-          "description": "指令在工作區沙箱內自動執行；需要越出沙箱的操作會先徵求你的批准。"
+          "description": "工作區沙箱內的操作自動執行；需要越出沙箱或連網的操作會先徵求你的同意。"
         },
         "acceptEdits": {
           "title": "接受編輯",
-          "description": "所有指令在工作區內自動執行。具有沙箱執行的全自動模式。"
+          "description": "工作區沙箱內的檔案修改與指令全部自動執行，不跳出核准提示。"
+        },
+        "plan": {
+          "title": "計畫模式",
+          "description": "唯讀規劃：Codex 先探索並提出方案，不直接改動儲存庫檔案。"
         },
         "bypassPermissions": {
-          "title": "略過權限",
-          "description": "完全系統存取，無任何限制。所有指令自動執行，具有完整的磁碟和網路存取權限。請謹慎使用。"
+          "title": "略過授權",
+          "description": "解除沙箱限制並略過全部核准，所有指令自動執行且擁有完整磁碟與網路存取權限。請謹慎使用。"
         }
       },
       "technicalDetails": "技術詳情",
       "technicalInfo": {
-        "default": "sandboxMode=workspace-write, approvalPolicy=on-request。指令在工作區沙箱內自動執行，越出沙箱的操作會請求你的批准。",
-        "acceptEdits": "sandboxMode=workspace-write, approvalPolicy=never。所有指令在專案目錄內自動執行。",
-        "bypassPermissions": "sandboxMode=danger-full-access, approvalPolicy=never。完全系統存取權限，僅在可信環境中使用。",
-        "overrideNote": "您可以使用聊天介面中的模式按鈕按工作階段覆蓋此設定。"
+        "default": "sandboxMode=workspace-write，approvalPolicy=on-request（無網路存取）。沙箱內自動執行，越出沙箱的操作會請求核准。",
+        "acceptEdits": "sandboxMode=workspace-write，approvalPolicy=never（無網路存取）。工作區沙箱內的修改與指令全部自動執行。",
+        "plan": "collaborationMode=plan，sandboxMode=read-only，approvalPolicy=on-request（無網路存取）。唯讀分析並擬定方案，不修改儲存庫檔案。",
+        "bypassPermissions": "sandboxMode=danger-full-access，approvalPolicy=never（允許網路存取）。完全系統存取權限，僅在可信環境中使用。",
+        "overrideNote": "聊天輸入框旁的權限選擇器可依對話暫時覆蓋此預設值。"
+      }
+    },
+    "antigravity": {
+      "permissionMode": "權限模式",
+      "description": "控制 Antigravity 如何處理檔案編輯、計畫擬定與指令執行；新對話預設從此模式開始。",
+      "modes": {
+        "default": {
+          "title": "預設",
+          "description": "標準互動模式。在執行寫入工具或修改系統狀態前先徵求你的同意。"
+        },
+        "auto": {
+          "title": "自動授權",
+          "description": "自動核准檔案修改與安全指令，高風險或不可逆操作前再請求確認。"
+        },
+        "acceptEdits": {
+          "title": "接受編輯",
+          "description": "自動接受並套用檔案修改，其他敏感操作仍會先徵求你的同意。"
+        },
+        "plan": {
+          "title": "計畫模式",
+          "description": "唯讀分析與規劃，產出結構化方案而不修改任何檔案。"
+        },
+        "bypassPermissions": {
+          "title": "略過授權",
+          "description": "略過全部核准提示，所有指令與工具操作全自動執行。請謹慎使用。"
+        }
+      },
+      "technicalDetails": "技術詳情",
+      "technicalInfo": {
+        "default": "透過 ACP session/set_mode 設為 default：寫入和敏感操作前進行互動確認。",
+        "auto": "透過 ACP session/set_mode 設為 auto：自動核准編輯與安全指令，不可逆操作前詢問；若目前 CLI 未提供 auto，則自動退回 default。",
+        "acceptEdits": "透過 ACP session/set_mode 設為 accept-edits：自動套用工作區內的檔案修改，其餘敏感操作仍須確認。",
+        "plan": "透過 ACP session/set_mode 設為 plan：唯讀分析並輸出計畫，不修改檔案。",
+        "bypassPermissions": "以 agy acp --dangerously-skip-permissions 啟動工作階段程序，略過全部核准提示。",
+        "overrideNote": "聊天輸入框旁的權限選擇器可依對話暫時覆蓋此預設值。"
+      }
+    },
+    "zcode": {
+      "permissionMode": "權限模式",
+      "description": "控制 ZCode 如何處理檔案編輯、計畫擬定與指令執行；新對話預設從此模式開始。",
+      "modes": {
+        "default": {
+          "title": "預設",
+          "description": "標準互動模式。在執行寫入工具或修改系統狀態前先徵求你的同意。"
+        },
+        "acceptEdits": {
+          "title": "接受編輯",
+          "description": "自動接受並套用檔案修改，其他敏感操作仍會先徵求你的同意。"
+        },
+        "plan": {
+          "title": "計畫模式",
+          "description": "唯讀分析與規劃，產出結構化方案而不修改任何檔案。"
+        },
+        "bypassPermissions": {
+          "title": "略過授權",
+          "description": "略過全部核准提示，所有指令與工具操作全自動執行。請謹慎使用。"
+        }
+      },
+      "technicalDetails": "技術詳情",
+      "technicalInfo": {
+        "default": "透過 session/setMode 對應至引擎的 build 模式：對寫入與敏感操作進行互動確認。",
+        "acceptEdits": "透過 session/setMode 對應至引擎的 edit 模式：自動接受檔案修改。",
+        "plan": "透過 session/setMode 對應至引擎的 plan 模式：唯讀分析並輸出計畫。",
+        "bypassPermissions": "透過 session/setMode 對應至引擎的 yolo 模式：所有操作略過權限確認。",
+        "overrideNote": "聊天輸入框旁的權限選擇器可依對話暫時覆蓋此預設值。"
+      }
+    },
+    "opencode": {
+      "permissionMode": "權限模式",
+      "description": "控制 OpenCode 哪些操作需要先經你同意；新對話預設從此模式開始。",
+      "modes": {
+        "default": {
+          "title": "預設",
+          "description": "每次改動檔案或執行指令都會先徵求你的同意；唯讀操作直接放行。"
+        },
+        "acceptEdits": {
+          "title": "接受編輯",
+          "description": "檔案修改直接套用，不再詢問；執行指令前仍先徵求你的同意。"
+        },
+        "plan": {
+          "title": "計畫模式",
+          "description": "唯讀規劃：只分析並提出方案，需要動手修改時會先經你同意。"
+        },
+        "bypassPermissions": {
+          "title": "略過授權",
+          "description": "略過全部核准提示，所有檔案改動與指令自動執行。請謹慎使用。"
+        }
+      },
+      "technicalDetails": "技術詳情",
+      "technicalInfo": {
+        "default": "使用 build 代理，並為 shell、edit、write、patch 設定 ask 規則；唯讀工具一律放行。",
+        "acceptEdits": "使用 build 代理，僅對 shell 設定 ask 規則；edit、write、patch 直接放行。",
+        "plan": "切換至唯讀的 plan 代理，並對 shell、edit、write、patch 設定 ask 規則。",
+        "bypassPermissions": "使用預設 build 代理且不設權限規則，所有工具直接放行。",
+        "overrideNote": "聊天輸入框旁的權限選擇器可依對話暫時覆蓋此預設值。"
+      }
+    },
+    "claude": {
+      "permissionMode": "權限模式",
+      "description": "控制 Claude 執行工具前如何請求核准；新對話預設從此模式開始。",
+      "modes": {
+        "default": {
+          "title": "預設",
+          "description": "執行指令與編輯檔案前先徵求你的同意（允許清單內的工具除外）。"
+        },
+        "auto": {
+          "title": "自動授權",
+          "description": "由內建分類器自動核准或拒絕每次工具呼叫——免手動確認，但高風險呼叫仍會被拒絕。"
+        },
+        "acceptEdits": {
+          "title": "接受編輯",
+          "description": "自動接受檔案編輯；其他工具仍會先徵求你的同意。"
+        },
+        "bypassPermissions": {
+          "title": "略過授權",
+          "description": "略過全部核准提示，所有工具直接自動執行。請謹慎使用。"
+        },
+        "plan": {
+          "title": "計畫模式",
+          "description": "唯讀分析與規劃，不修改檔案與系統狀態。"
+        }
+      },
+      "technicalDetails": "技術詳情",
+      "technicalInfo": {
+        "default": "明確傳入 SDK permissionMode=\"default\"（不受 CLI 預設模式影響）：允許清單之外的工具執行前先請求核准。",
+        "auto": "傳入 SDK permissionMode=\"auto\"：由分類器在 SDK 內裁定放行，AskUserQuestion、計畫核准等互動提示會被略過。",
+        "acceptEdits": "傳入 SDK permissionMode=\"acceptEdits\"：檔案編輯自動接受，其他工具仍會提示。",
+        "bypassPermissions": "傳入 SDK permissionMode=\"bypassPermissions\"：所有操作直接執行，不再提示。",
+        "plan": "傳入 SDK permissionMode=\"plan\" 並自動啟用計畫工具組：唯讀工具與規劃工具可用，禁止寫入。",
+        "overrideNote": "聊天輸入框旁的權限選擇器可依對話暫時覆蓋此預設值。"
       }
     },
     "actions": {

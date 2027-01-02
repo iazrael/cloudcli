@@ -141,18 +141,18 @@
   "codex": {
     "permissionMode": "Permission Mode",
     "modes": {
-      "default": "Default Mode",
-      "auto": "Auto Mode",
+      "default": "Default",
+      "auto": "Auto",
       "acceptEdits": "Accept Edits",
       "bypassPermissions": "Bypass Permissions",
       "plan": "Plan Mode"
     },
     "descriptions": {
-      "default": "Asks for approval before actions that need it, following the provider's own permission rules.",
-      "auto": "A model classifier decides per tool call whether to approve or deny. Hands-off, but safer than Bypass — denials still happen.",
-      "acceptEdits": "File edits are applied without asking; other actions still follow the provider's own permission rules.",
-      "bypassPermissions": "Full system access with no restrictions. All commands run automatically with full disk and network access. Use with caution.",
-      "plan": "Planning mode - no commands are executed"
+      "default": "Asks for approval before actions that require confirmation.",
+      "auto": "Automatically approves routine actions; risky or irreversible ones are blocked or ask first.",
+      "acceptEdits": "Applies file edits automatically; other actions follow the provider's rules.",
+      "bypassPermissions": "Runs all edits and commands without asking for approval. Use with caution.",
+      "plan": "Read-only analysis and planning without editing files or making changes."
     },
     "technicalDetails": "Technical details"
   },

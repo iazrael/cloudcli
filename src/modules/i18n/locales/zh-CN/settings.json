@@ -862,121 +862,123 @@
       "modes": {
         "default": {
           "title": "默认",
-          "description": "命令在工作区沙箱内自动运行；需要越出沙箱的操作会先征求你的批准。"
+          "description": "工作区沙箱内的操作自动运行；需要越出沙箱或联网的操作会先征求你的同意。"
         },
         "acceptEdits": {
           "title": "接受编辑",
-          "description": "所有命令在工作区内自动运行。具有沙箱执行的全自动模式。"
+          "description": "工作区沙箱内的文件修改和命令全部自动执行，不弹审批提示。"
         },
         "plan": {
           "title": "计划模式",
           "description": "只读规划：Codex 先探索并给出方案，不直接改动仓库文件。"
         },
         "bypassPermissions": {
-          "title": "绕过权限",
-          "description": "完全系统访问，无任何限制。所有命令自动运行，具有完整的磁盘和网络访问权限。请谨慎使用。"
+          "title": "跳过授权",
+          "description": "取消沙箱限制并跳过全部审批，所有命令自动运行且拥有完整磁盘与网络访问权限。请谨慎使用。"
         }
       },
       "technicalDetails": "技术详情",
       "technicalInfo": {
-        "default": "sandboxMode=workspace-write, approvalPolicy=on-request。命令在工作区沙箱内自动执行，越出沙箱的操作会请求你的批准。",
-        "acceptEdits": "sandboxMode=workspace-write, approvalPolicy=never。所有命令在项目目录内自动执行。",
-        "bypassPermissions": "sandboxMode=danger-full-access, approvalPolicy=never。完全系统访问权限，仅在可信环境中使用。",
-        "overrideNote": "您可以使用聊天界面中的模式按钮按会话覆盖此设置。"
+        "default": "sandboxMode=workspace-write，approvalPolicy=on-request（无网络访问）。沙箱内自动执行，越出沙箱的操作会请求审批。",
+        "acceptEdits": "sandboxMode=workspace-write，approvalPolicy=never（无网络访问）。工作区沙箱内的修改与命令全部自动执行。",
+        "plan": "collaborationMode=plan，sandboxMode=read-only，approvalPolicy=on-request（无网络访问）。只读分析并制定方案，不修改仓库文件。",
+        "bypassPermissions": "sandboxMode=danger-full-access，approvalPolicy=never（允许网络访问）。完全系统访问权限，仅在可信环境中使用。",
+        "overrideNote": "聊天输入框旁的权限选择器可按会话临时覆盖此默认值。"
       }
     },
     "antigravity": {
       "permissionMode": "权限模式",
-      "description": "控制 Antigravity 如何处理文件编辑、计划生成及工具命令执行；新会话默认从此模式开始。",
+      "description": "控制 Antigravity 如何处理文件编辑、计划生成及命令执行；新会话默认从此模式开始。",
       "modes": {
         "default": {
-          "title": "默认模式",
-          "description": "标准交互式权限模式。在执行写入工具或修改系统状态前会进行确认。"
+          "title": "默认",
+          "description": "标准交互模式。在执行写入工具或修改系统状态前先征求你的同意。"
         },
         "auto": {
-          "title": "自动模式",
-          "description": "自动批准文件修改与安全命令，不可逆操作前再请求确认（对应 ACP auto 模式）。"
+          "title": "自动授权",
+          "description": "自动批准文件修改与安全命令，高风险或不可逆操作前再请求确认。"
         },
         "acceptEdits": {
           "title": "接受编辑",
-          "description": "自动接受并应用建议的文件修改（对应 --mode accept-edits）。"
+          "description": "自动接受并应用文件修改，其他敏感操作仍会先征求你的同意。"
         },
         "plan": {
           "title": "计划模式",
-          "description": "只读分析与计划模式。生成结构化计划而不修改任何文件（对应 --mode plan）。"
+          "description": "只读分析与规划，输出结构化方案而不修改任何文件。"
         },
         "bypassPermissions": {
-          "title": "跳过权限（危险）",
-          "description": "完全系统访问，无任何限制。所有命令和工具操作全自动运行（对应 --dangerously-skip-permissions），请谨慎使用。"
+          "title": "跳过授权",
+          "description": "跳过全部审批提示，所有命令与工具操作全自动运行。请谨慎使用。"
         }
       },
       "technicalDetails": "技术详情",
       "technicalInfo": {
-        "default": "交互确认模式：对文件写入和敏感操作进行交互确认。",
-        "auto": "映射到 ACP auto 模式，自动批准编辑与安全命令，不可逆操作前询问；若当前 CLI 不支持则回落为默认模式。",
-        "acceptEdits": "映射到 agy --mode accept-edits，自动接受工作区内的文件修改。",
-        "plan": "映射到 agy --mode plan，只读分析并输出计划。",
-        "bypassPermissions": "映射到 agy --dangerously-skip-permissions，完全跳过权限提示。"
+        "default": "通过 ACP session/set_mode 设为 default：写入和敏感操作前进行交互确认。",
+        "auto": "通过 ACP session/set_mode 设为 auto：自动批准编辑与安全命令，不可逆操作前询问；若当前 CLI 未提供 auto，则自动回落为 default。",
+        "acceptEdits": "通过 ACP session/set_mode 设为 accept-edits：自动应用工作区内的文件修改，其余敏感操作仍需确认。",
+        "plan": "通过 ACP session/set_mode 设为 plan：只读分析并输出计划，不修改文件。",
+        "bypassPermissions": "以 agy acp --dangerously-skip-permissions 启动会话进程，跳过全部审批提示。",
+        "overrideNote": "聊天输入框旁的权限选择器可按会话临时覆盖此默认值。"
       }
     },
     "zcode": {
       "permissionMode": "权限模式",
-      "description": "控制 ZCode 如何处理文件编辑、计划生成及工具命令执行；新会话默认从此模式开始。",
+      "description": "控制 ZCode 如何处理文件编辑、计划生成及命令执行；新会话默认从此模式开始。",
       "modes": {
         "default": {
-          "title": "默认模式",
-          "description": "标准交互式模式（build）。在执行写入工具或修改系统状态前会进行确认。"
+          "title": "默认",
+          "description": "标准交互模式。在执行写入工具或修改系统状态前先征求你的同意。"
         },
         "acceptEdits": {
           "title": "接受编辑",
-          "description": "自动接受并应用建议的文件修改（映射到引擎的 edit 模式）。"
+          "description": "自动接受并应用文件修改，其他敏感操作仍会先征求你的同意。"
         },
         "plan": {
           "title": "计划模式",
-          "description": "只读分析与计划模式。生成结构化计划而不修改任何文件。"
+          "description": "只读分析与规划，输出结构化方案而不修改任何文件。"
         },
         "bypassPermissions": {
-          "title": "跳过权限（危险）",
-          "description": "完全系统访问，无任何限制。所有命令和工具操作全自动运行（映射到引擎的 yolo 模式），请谨慎使用。"
+          "title": "跳过授权",
+          "description": "跳过全部审批提示，所有命令与工具操作全自动运行。请谨慎使用。"
         }
       },
       "technicalDetails": "技术详情",
       "technicalInfo": {
-        "default": "映射到引擎的 build 模式：对敏感操作进行交互确认。",
-        "acceptEdits": "映射到引擎的 edit 模式，自动接受文件修改。",
-        "plan": "映射到引擎的 plan 模式，只读分析并输出计划。",
-        "bypassPermissions": "映射到引擎的 yolo 模式，所有操作跳过权限确认。",
-        "overrideNote": "聊天输入框旁的会话权限选择器可为当前回合覆盖此默认值。"
+        "default": "通过 session/setMode 映射到引擎的 build 模式：对写入与敏感操作进行交互确认。",
+        "acceptEdits": "通过 session/setMode 映射到引擎的 edit 模式：自动接受文件修改。",
+        "plan": "通过 session/setMode 映射到引擎的 plan 模式：只读分析并输出计划。",
+        "bypassPermissions": "通过 session/setMode 映射到引擎的 yolo 模式：所有操作跳过权限确认。",
+        "overrideNote": "聊天输入框旁的权限选择器可按会话临时覆盖此默认值。"
       }
     },
     "opencode": {
       "permissionMode": "权限模式",
-      "description": "控制 OpenCode 的哪些操作需要先经你确认；新会话默认从此模式开始。",
+      "description": "控制 OpenCode 的哪些操作需要先经你同意；新会话默认从此模式开始。",
       "modes": {
         "default": {
-          "title": "默认模式",
-          "description": "每次改动文件、执行命令都先问你。"
+          "title": "默认",
+          "description": "每次改动文件或执行命令都会先征求你的同意；只读操作直接放行。"
         },
         "acceptEdits": {
           "title": "接受编辑",
-          "description": "改动文件直接应用，不再询问；执行命令仍然先问你。"
+          "description": "文件修改直接应用，不再询问；执行命令前仍先征求你的同意。"
         },
         "plan": {
           "title": "计划模式",
-          "description": "只读规划：只给出方案，需要动手时会先经你同意。"
+          "description": "只读规划：只分析并给出方案，需要动手修改时会先经你同意。"
         },
         "bypassPermissions": {
-          "title": "跳过权限（危险）",
-          "description": "任何操作都不再询问。命令和文件改动全部自动执行，请谨慎使用。"
+          "title": "跳过授权",
+          "description": "跳过全部审批提示，所有文件改动与命令自动执行。请谨慎使用。"
         }
       },
       "technicalDetails": "技术详情",
       "technicalInfo": {
-        "default": "为 shell、edit、write、patch 四类动作加 ask 规则；只读工具始终放行。",
-        "acceptEdits": "只给 shell 加 ask 规则；edit、write、patch 直接执行。",
-        "plan": "切到只读的 plan 智能体，并对四类改动动作都加 ask 规则。",
-        "bypassPermissions": "不设任何权限规则，走引擎默认的 build 智能体，所有工具放行。",
-        "overrideNote": "聊天输入框旁的权限选择器可按会话覆盖这个默认值。"
+        "default": "使用 build 智能体，并为 shell、edit、write、patch 设置 ask 规则；只读工具始终放行。",
+        "acceptEdits": "使用 build 智能体，仅对 shell 设置 ask 规则；edit、write、patch 直接放行。",
+        "plan": "切换到只读的 plan 智能体，并对 shell、edit、write、patch 设置 ask 规则。",
+        "bypassPermissions": "使用默认 build 智能体且不设权限规则，所有工具直接放行。",
+        "overrideNote": "聊天输入框旁的权限选择器可按会话临时覆盖此默认值。"
       }
     },
     "claude": {
@@ -985,33 +987,33 @@
       "modes": {
         "default": {
           "title": "默认",
-          "description": "执行命令和编辑文件前先请求批准（允许清单内的工具除外）。"
+          "description": "执行命令和编辑文件前先征求你的同意（允许清单内的工具除外）。"
         },
         "auto": {
-          "title": "自动判断",
-          "description": "由内置分类器自动放行或拒绝每次工具调用——无需确认，但不安全的调用仍会被拒绝。"
+          "title": "自动授权",
+          "description": "由内置分类器自动放行或拒绝每次工具调用——无需手动确认，但高风险调用仍会被拒绝。"
         },
         "acceptEdits": {
-          "title": "自动接受编辑",
-          "description": "自动接受文件编辑；其他工具仍需批准。"
+          "title": "接受编辑",
+          "description": "自动接受文件编辑；其他工具仍会先征求你的同意。"
         },
         "bypassPermissions": {
-          "title": "跳过所有权限",
-          "description": "所有工具直接执行，不再弹出批准提示。请谨慎使用。"
+          "title": "跳过授权",
+          "description": "跳过全部审批提示，所有工具直接自动执行。请谨慎使用。"
         },
         "plan": {
           "title": "计划模式",
           "description": "只读分析与规划，不修改文件和系统状态。"
         }
       },
-      "technicalDetails": "技术细节",
+      "technicalDetails": "技术详情",
       "technicalInfo": {
-        "default": "不设置 SDK 权限模式：工具执行前 Claude 会先请求批准（允许清单内的除外）。",
-        "auto": "对应 SDK 的 auto 模式：由分类器在 SDK 内裁定放行，AskUserQuestion、计划批准等交互提示会被跳过。",
-        "acceptEdits": "对应 SDK 的 acceptEdits 模式：文件编辑自动接受，其他工具仍会提示。",
-        "bypassPermissions": "对应 SDK 的 bypassPermissions 模式：所有操作直接执行，不再提示。",
-        "plan": "对应 SDK 的 plan 模式：只读工具（Read、WebFetch 等）与计划工具集可用，写入被禁止。",
-        "overrideNote": "聊天输入框中的会话级权限选择会临时覆盖此默认值。"
+        "default": "显式传入 SDK permissionMode=\"default\"（不受 CLI 默认模式影响）：允许清单之外的工具执行前先请求批准。",
+        "auto": "传入 SDK permissionMode=\"auto\"：由分类器在 SDK 内裁定放行，AskUserQuestion、计划批准等交互提示会被跳过。",
+        "acceptEdits": "传入 SDK permissionMode=\"acceptEdits\"：文件编辑自动接受，其他工具仍会提示。",
+        "bypassPermissions": "传入 SDK permissionMode=\"bypassPermissions\"：所有操作直接执行，不再提示。",
+        "plan": "传入 SDK permissionMode=\"plan\" 并自动启用计划工具集：只读工具与规划工具可用，写入被禁止。",
+        "overrideNote": "聊天输入框旁的权限选择器可按会话临时覆盖此默认值。"
       }
     },
     "actions": {
