@@ -237,7 +237,7 @@ test('autonomous agenda checks enforce true read-only modes across all 5 provide
         });
         assert.equal(prepared.allowed, true);
         if (prepared.allowed) {
-          const expectedMode = provider === 'codex' ? 'default' : 'plan';
+          const expectedMode = 'plan';
           assert.equal(prepared.permissionMode, expectedMode, `${provider} must force ${expectedMode}`);
           assert.equal(sessionsDb.getSessionById(checkSessionId)?.permission_mode, expectedMode);
           prepared.release({ successful: true });
