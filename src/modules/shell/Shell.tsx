@@ -14,12 +14,14 @@ import ShellPasteModal from '@/modules/shell/modals/ShellPasteModal';
 import ShellConnectionOverlay from '@/modules/shell/ShellConnectionOverlay';
 import ShellEmptyState from '@/modules/shell/ShellEmptyState';
 import ShellHeader from '@/modules/shell/ShellHeader';
+import ShellLinkActionBar from '@/modules/shell/ShellLinkActionBar';
 import ShellMinimalView from '@/modules/shell/ShellMinimalView';
 import ShellTouchBar from '@/modules/shell/ShellTouchBar';
 import {
   applyModifiersToTerminalData,
   formatOscClipboardPreview,
 } from '@/modules/shell/utils/shellKeyEncoding';
+import { extractTerminalLinksInRange } from '@/modules/shell/utils/shellTerminalLinks';
 import { EMPTY_SHELL_MODIFIERS } from '@/shared/constants';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import { readSelectedProvider } from '@/shared/selectedProvider';
@@ -73,6 +75,7 @@ function readCopyBufferSnapshot(
     loadedFrom,
     text: lines.join('\n'),
     pages,
+    links: extractTerminalLinksInRange(term, loadedFrom, totalLines),
   };
 }
 
@@ -137,6 +140,8 @@ export default function Shell({
     useState<ShellCopyBufferSnapshot | null>(null);
   // Stores text emitted via OSC 52 in command/login flows so the user can authorize copying with an explicit tap.
   const [oscClipboardCandidate, setOscClipboardCandidate] = useState<string | null>(null);
+  // Holds the resolved HTTP(S) URL tapped inside the terminal on touch devices so the user can open or copy it safely.
+  const [activeLinkCandidate, setActiveLinkCandidate] = useState<string | null>(null);
 
   const modifiersRef = useRef<ShellModifiers>(modifiers);
   const prevKeyboardOpenRef = useRef(false);
@@ -245,6 +250,12 @@ export default function Shell({
     if (copyOverlaySnapshot !== null && prevProjectKey !== projectTargetKey) {
       setCopyOverlaySnapshot(null);
     }
+    if (
+      activeLinkCandidate !== null &&
+      (prevProjectKey !== projectTargetKey || prevMode !== resolvedMode)
+    ) {
+      setActiveLinkCandidate(null);
+    }
   }
 
   const openCopyOverlay = useCallback(() => {
@@ -316,6 +327,12 @@ export default function Shell({
       onLongPressCopy: openCopyOverlay,
       onOscClipboardWrite: (text) => {
         setOscClipboardCandidate(text);
+      },
+      onTapLink: (url) => {
+        setActiveLinkCandidate(url);
+      },
+      onTapTerminalWithoutLink: () => {
+        setActiveLinkCandidate(null);
       },
       onTerminalBlur: (relatedTarget) => {
         if (relatedTarget?.closest('[data-testid="shell-touchbar"]')) {
@@ -456,6 +473,9 @@ export default function Shell({
     if (inTouchFocusWindow?.()) {
       return;
     }
+    if (activeLinkCandidate !== null) {
+      setActiveLinkCandidate(null);
+    }
     if (isTouchCapableEnvironment()) {
       return;
     }
@@ -463,7 +483,7 @@ export default function Shell({
       return;
     }
     terminalRef.current?.focus?.();
-  }, [inTouchFocusWindow, terminalRef]);
+  }, [activeLinkCandidate, inTouchFocusWindow, terminalRef]);
 
   const sessionDisplayName = useMemo(
     () => (selectedSession ? getSessionTitle(selectedSession) : null),
@@ -622,6 +642,13 @@ export default function Shell({
             </button>
           </div>
         </div>
+      )}
+
+      {activeLinkCandidate && (
+        <ShellLinkActionBar
+          url={activeLinkCandidate}
+          onClose={() => setActiveLinkCandidate(null)}
+        />
       )}
 
       {copyOverlaySnapshot && (

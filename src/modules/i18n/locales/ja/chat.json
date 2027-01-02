@@ -337,7 +337,19 @@
       "copied": "コピーしました",
       "copyFailed": "コピーに失敗しました",
       "done": "閉じる",
-      "loadMore": "以前の行を読み込む（上に {{count}} 行）"
+      "loadMore": "以前の行を読み込む（上に {{count}} 行）",
+      "linksHeading": "検出されたリンク（{{count}}）",
+      "showMoreLinks": "他 {{count}} 件を表示",
+      "showLessLinks": "折りたたむ",
+      "copyLink": "コピー"
+    },
+    "linkBar": {
+      "title": "ターミナルリンク",
+      "open": "リンクを開く",
+      "copy": "リンクをコピー",
+      "copied": "コピーしました",
+      "copyFailed": "コピーに失敗しました",
+      "dismiss": "リンクバーを閉じる"
     }
   },
   "claudeStatus": {

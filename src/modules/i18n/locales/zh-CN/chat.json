@@ -456,7 +456,19 @@
       "copied": "已复制",
       "copyFailed": "复制失败",
       "done": "退出",
-      "loadMore": "加载更早输出（上方还有 {{count}} 行）"
+      "loadMore": "加载更早输出（上方还有 {{count}} 行）",
+      "linksHeading": "检测到的链接（{{count}}）",
+      "showMoreLinks": "展开其余 {{count}} 条",
+      "showLessLinks": "收起",
+      "copyLink": "复制"
+    },
+    "linkBar": {
+      "title": "终端链接",
+      "open": "打开链接",
+      "copy": "复制链接",
+      "copied": "已复制",
+      "copyFailed": "复制失败",
+      "dismiss": "关闭链接栏"
     },
     "pasteModal": {
       "title": "确认终端粘贴",

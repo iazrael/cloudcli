@@ -461,7 +461,19 @@
       "copied": "Copied",
       "copyFailed": "Copy Failed",
       "done": "Exit",
-      "loadMore": "Load earlier lines ({{count}} above)"
+      "loadMore": "Load earlier lines ({{count}} above)",
+      "linksHeading": "Links ({{count}})",
+      "showMoreLinks": "+{{count}} more",
+      "showLessLinks": "Show less",
+      "copyLink": "Copy"
+    },
+    "linkBar": {
+      "title": "Terminal Link",
+      "open": "Open Link",
+      "copy": "Copy Link",
+      "copied": "Copied",
+      "copyFailed": "Copy Failed",
+      "dismiss": "Dismiss link bar"
     },
     "pasteModal": {
       "title": "Confirm Terminal Paste",

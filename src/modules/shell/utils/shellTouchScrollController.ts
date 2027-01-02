@@ -33,6 +33,7 @@
 
 import type { Terminal } from '@xterm/xterm';
 
+import { resolveTerminalLinkAtClientPoint } from '@/modules/shell/utils/shellTerminalLinks';
 import { DEFAULT_TERMINAL_FONT_SIZE } from '@/shared/constants';
 import type { ShellTouchScrollController } from '@/shared/types';
 import { isTouchCapableEnvironment } from '@/shared/utils';
@@ -139,6 +140,8 @@ type InstallShellTouchAndScrollOptions = {
   getFontSize: () => number;
   onPinchFontSize: (nextSize: number) => void;
   onLongPressCopy: () => void;
+  onTapLink?: (url: string) => void;
+  onTapTerminalWithoutLink?: () => void;
   onScrollUiChange: (update: ScrollUiSnapshot) => void;
 };
 
@@ -149,6 +152,8 @@ export function installShellTouchAndScrollController({
   getFontSize,
   onPinchFontSize,
   onLongPressCopy,
+  onTapLink,
+  onTapTerminalWithoutLink,
   onScrollUiChange,
 }: InstallShellTouchAndScrollOptions): ShellTouchScrollController {
   const viewportEl = terminalContainer.querySelector<HTMLElement>('.xterm-viewport');
@@ -535,6 +540,20 @@ export function installShellTouchAndScrollController({
       startTarget &&
       terminalContainer.contains(startTarget)
     ) {
+      const tappedUrl = onTapLink
+        ? resolveTerminalLinkAtClientPoint(terminal, changed.clientX, changed.clientY)
+        : null;
+      if (tappedUrl && onTapLink) {
+        if (tapMouseTimer !== null) {
+          clearTimeout(tapMouseTimer);
+          tapMouseTimer = null;
+        }
+        event.preventDefault();
+        onTapLink(tappedUrl);
+        return;
+      }
+
+      onTapTerminalWithoutLink?.();
       lastTouchFocusAt = Date.now();
       terminal.focus?.();
       helperTextarea?.focus({ preventScroll: true });

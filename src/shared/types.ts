@@ -1855,6 +1855,7 @@ export type ShellCopyBufferSnapshot = {
   loadedFrom: number;
   text: string;
   pages: number;
+  links?: string[];
 };
 
 /** Imperative terminal interaction callbacks bridged from Shell into useShellTerminal without re-creating the xterm instance on state changes. */
@@ -1867,6 +1868,8 @@ export type ShellTerminalInteractionHandlers = {
   onNativePaste?: (event: ClipboardEvent) => void;
   onLongPressCopy?: () => void;
   onOscClipboardWrite?: (text: string) => void;
+  onTapLink?: (url: string) => void;
+  onTapTerminalWithoutLink?: () => void;
   onTerminalBlur?: (relatedTarget: HTMLElement | null) => void;
 };
 

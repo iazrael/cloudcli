@@ -269,7 +269,19 @@
       "copied": "복사됨",
       "copyFailed": "복사 실패",
       "done": "닫기",
-      "loadMore": "이전 줄 더 불러오기 (위에 {{count}}줄)"
+      "loadMore": "이전 줄 더 불러오기 (위에 {{count}}줄)",
+      "linksHeading": "감지된 링크 ({{count}})",
+      "showMoreLinks": "{{count}}개 더 보기",
+      "showLessLinks": "접기",
+      "copyLink": "복사"
+    },
+    "linkBar": {
+      "title": "터미널 링크",
+      "open": "링크 열기",
+      "copy": "링크 복사",
+      "copied": "복사됨",
+      "copyFailed": "복사 실패",
+      "dismiss": "링크 바 닫기"
     }
   },
   "claudeStatus": {

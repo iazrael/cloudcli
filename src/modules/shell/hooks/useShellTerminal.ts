@@ -43,6 +43,7 @@ import { Terminal } from '@xterm/xterm';
 import type { ITerminalOptions } from '@xterm/xterm';
 
 import { createSafeOscClipboardProvider } from '@/modules/shell/utils/shellKeyEncoding';
+import { openTerminalLinkSafely } from '@/modules/shell/utils/shellTerminalLinks';
 import {
   clampTerminalFontSize,
   fitSmallTouchTerminalCellGrid,
@@ -375,10 +376,21 @@ export function useShellTerminal({
 
     terminalContainer.classList.add('shell-terminal-surface');
 
-    const nextTerminal = new Terminal({
+    let nextTerminal: Terminal;
+    const handleDesktopTerminalLink = (_event: MouseEvent, uri: string) => {
+      if (nextTerminal?.hasSelection()) {
+        return;
+      }
+      openTerminalLinkSafely(uri);
+    };
+
+    nextTerminal = new Terminal({
       ...TERMINAL_OPTIONS,
       fontSize: fontSizeRef.current,
       ...(isDarkModeRef.current ? DARK_TERMINAL_COLORS : LIGHT_TERMINAL_COLORS),
+      linkHandler: {
+        activate: handleDesktopTerminalLink,
+      },
     });
     terminalRef.current = nextTerminal;
 
@@ -395,7 +407,7 @@ export function useShellTerminal({
     nextTerminal.loadAddon(new ClipboardAddonCtor(undefined, oscProvider));
 
     if (!minimal) {
-      nextTerminal.loadAddon(new WebLinksAddon());
+      nextTerminal.loadAddon(new WebLinksAddon(handleDesktopTerminalLink));
     }
 
     if (!isSmallTouchScreen()) {
@@ -526,6 +538,12 @@ export function useShellTerminal({
       },
       onLongPressCopy: () => {
         interactionHandlersRef?.current?.onLongPressCopy?.();
+      },
+      onTapLink: (url) => {
+        interactionHandlersRef?.current?.onTapLink?.(url);
+      },
+      onTapTerminalWithoutLink: () => {
+        interactionHandlersRef?.current?.onTapTerminalWithoutLink?.();
       },
       onScrollUiChange: ({ showScrollToBottom: nextShow, clearUnread, markUnread }) => {
         setShowScrollToBottom(nextShow);
