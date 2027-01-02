@@ -1,5 +1,5 @@
-import { AlertTriangle, LogIn } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { HelpCircle, LogIn } from 'lucide-react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import ProviderCliVersion from '@/modules/settings/tabs/agents-settings/sections/content/ProviderCliVersion';
@@ -70,15 +70,16 @@ const agentConfig: Record<AgentProvider, AgentVisualConfig> = {
 };
 
 type SubscriptionOverrideNoticeProps = {
+  id: string;
   override: ProviderAuthSubscriptionOverride;
 };
 
 // Issue #568: Claude Code prefers ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN over
-// the `claude /login` subscription and says nothing about it, so a subscriber
-// who also has a key in the server env is billed pay-as-you-go without knowing.
-// The server only reports the override while a usable login is really being
-// bypassed, so this stays out of the way for key-only and login-only setups.
-function SubscriptionOverrideNotice({ override }: SubscriptionOverrideNoticeProps) {
+// the `claude /login` subscription and says nothing about it. Users who
+// intentionally run via settings.json do not want a permanent warning banner,
+// so the explanation stays collapsed behind a help icon next to the auth method
+// and expands on click.
+function SubscriptionOverrideNotice({ id, override }: SubscriptionOverrideNoticeProps) {
   const { t } = useTranslation('settings');
   const source = t(`agents.subscriptionOverride.source.${override.source}`);
   const description = override.subscriptionEmail
@@ -91,18 +92,14 @@ function SubscriptionOverrideNotice({ override }: SubscriptionOverrideNoticeProp
 
   return (
     <div
-      role="alert"
+      id={id}
+      role="note"
       data-testid="provider-auth-subscription-override"
-      className="rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-700 dark:bg-amber-900/30"
+      className="rounded-md border border-border/70 bg-background/75 p-3 text-sm text-muted-foreground"
     >
-      <div className="flex items-start gap-2">
-        <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
-        <div className="space-y-1 text-sm text-amber-900 dark:text-amber-100">
-          <div className="font-medium">{t('agents.subscriptionOverride.title')}</div>
-          <p>{description}</p>
-          <p>{t(`agents.subscriptionOverride.fix.${override.source}`, { variable: override.variable })}</p>
-        </div>
-      </div>
+      <div className="font-medium text-foreground">{t('agents.subscriptionOverride.title')}</div>
+      <p className="mt-1">{description}</p>
+      <p className="mt-1">{t(`agents.subscriptionOverride.fix.${override.source}`, { variable: override.variable })}</p>
     </div>
   );
 }
@@ -203,8 +200,37 @@ function AccountPanel({ agent, authStatus, onLogin }: AccountContentProps) {
     };
   }, [agent, lookup, authStatus]);
 
+  // Tracks whether the user expanded the optional explanation for a bypassed subscription login.
+  const [overrideDetailsOpen, setOverrideDetailsOpen] = useState(false);
+  const overridePanelId = useId();
+  const override = !authStatus.loading ? authStatus.subscriptionOverride : undefined;
+
   const email = localEmail || details?.email;
   const plan = fresh ? observation?.tier : details?.plan;
+
+  const connectedStatusText = (() => {
+    if (authStatus.method === 'api_key') {
+      if (email === 'Configured via settings.json' || override?.source === 'settings_file') {
+        return t('agents.authStatus.configFile');
+      }
+      if (email === 'Auth Token') {
+        return t('agents.authStatus.authToken');
+      }
+      if (email === 'API Key Auth' || !email) {
+        return t('agents.authStatus.apiKey');
+      }
+      return email;
+    }
+    if (authStatus.method === 'environment') {
+      return t('agents.authStatus.environmentToken');
+    }
+    if (email || (agent !== 'antigravity' && agent !== 'codex')) {
+      return t('agents.authStatus.loggedInAs', {
+        email: email || t('agents.authStatus.authenticatedUser'),
+      });
+    }
+    return null;
+  })();
 
   return (
     <div className="space-y-6">
@@ -227,15 +253,29 @@ function AccountPanel({ agent, authStatus, onLogin }: AccountContentProps) {
               <div className={`font-medium ${config.textClass}`}>
                 {t('agents.connectionStatus')}
               </div>
-              <div className={`text-sm ${config.subtextClass}`}>
+              <div className={`mt-0.5 flex flex-wrap items-center gap-1 text-sm ${config.subtextClass}`}>
                 {authStatus.loading ? (
-                  t('agents.authStatus.checkingAuth')
+                  <span>{t('agents.authStatus.checkingAuth')}</span>
                 ) : authStatus.authenticated ? (
-                  (email || (agent !== 'antigravity' && agent !== 'codex')) && t('agents.authStatus.loggedInAs', {
-                    email: email || t('agents.authStatus.authenticatedUser'),
-                  })
+                  <>
+                    {connectedStatusText && <span>{connectedStatusText}</span>}
+                    {override && (
+                      <button
+                        type="button"
+                        data-testid="provider-auth-subscription-override-toggle"
+                        aria-expanded={overrideDetailsOpen}
+                        aria-controls={overridePanelId}
+                        aria-label={t('agents.subscriptionOverride.toggleLabel')}
+                        title={t('agents.subscriptionOverride.title')}
+                        onClick={() => setOverrideDetailsOpen(open => !open)}
+                        className="-my-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full opacity-75 transition-colors hover:bg-black/5 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-white/10"
+                      >
+                        <HelpCircle className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
+                  </>
                 ) : (
-                  t('agents.authStatus.notConnected')
+                  <span>{t('agents.authStatus.notConnected')}</span>
                 )}
               </div>
             </div>
@@ -256,6 +296,10 @@ function AccountPanel({ agent, authStatus, onLogin }: AccountContentProps) {
             </div>
           </div>
 
+          {override && overrideDetailsOpen && (
+            <SubscriptionOverrideNotice id={overridePanelId} override={override} />
+          )}
+
           {plan && (
             <div className="flex items-center justify-between gap-3">
               <span className={`font-medium ${config.textClass}`}>
@@ -274,10 +318,6 @@ function AccountPanel({ agent, authStatus, onLogin }: AccountContentProps) {
             textClass={config.textClass}
             subtextClass={config.subtextClass}
           />
-
-          {!authStatus.loading && authStatus.subscriptionOverride && (
-            <SubscriptionOverrideNotice override={authStatus.subscriptionOverride} />
-          )}
 
           {authStatus.method !== 'api_key' && (
             <div className="border-t border-border/50 pt-4">

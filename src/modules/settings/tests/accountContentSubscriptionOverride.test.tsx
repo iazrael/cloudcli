@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import React from 'react';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 
 import { initI18n } from '@/modules/i18n';
 import AccountContent from '@/modules/settings/tabs/agents-settings/sections/content/AccountContent';
@@ -14,6 +14,7 @@ await initI18n();
 // visible — and only when the server says a valid login really is bypassed.
 
 const NOTICE = 'provider-auth-subscription-override';
+const NOTICE_TOGGLE = 'provider-auth-subscription-override-toggle';
 
 // The panel's CLI version row (#1529) asks the server for the CLI status; it
 // is not what these tests are about, so that request just never answers.
@@ -41,7 +42,7 @@ const renderClaudeAccount = (authStatus: ProviderAuthStatus) =>
   render(<AccountContent agent="claude" authStatus={authStatus} onLogin={() => {}} />);
 
 describe('AccountContent subscription override notice', () => {
-  it('warns which variable is bypassing the login, where it came from, and how to fix it (process env)', () => {
+  it('collapses the override explanation behind a help button and expands/collapses on click (process env)', () => {
     renderClaudeAccount(apiKeyStatus({
       subscriptionOverride: {
         variable: 'ANTHROPIC_API_KEY',
@@ -50,19 +51,32 @@ describe('AccountContent subscription override notice', () => {
       },
     }));
 
+    expect(screen.getByText('API key')).toBeTruthy();
+    expect(screen.queryByText(/Logged in as/)).toBeNull();
+    expect(screen.queryByTestId(NOTICE)).toBeNull();
+
+    const toggle = screen.getByTestId(NOTICE_TOGGLE);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
     const notice = screen.getByTestId(NOTICE);
-    expect(notice.getAttribute('role')).toBe('alert');
+    expect(notice.getAttribute('role')).toBe('note');
     expect(notice.textContent).toContain('Your subscription login is not being used');
     expect(notice.textContent).toContain('ANTHROPIC_API_KEY is set in the server environment');
     expect(notice.textContent).toContain('(someone@example.com)');
     expect(notice.textContent).toContain('unset ANTHROPIC_API_KEY');
     expect(notice.textContent).toContain('restart the server');
-    // The existing status line is untouched.
-    expect(screen.getByText('Logged in as API Key Auth')).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByTestId(NOTICE)).toBeNull();
   });
 
-  it('points at ~/.claude/settings.json when the key lives there, and drops the email when unknown', () => {
+  it('shows config-file wording and points at ~/.claude/settings.json when expanded', () => {
     renderClaudeAccount(apiKeyStatus({
+      email: 'Configured via settings.json',
       subscriptionOverride: {
         variable: 'ANTHROPIC_AUTH_TOKEN',
         source: 'settings_file',
@@ -70,6 +84,11 @@ describe('AccountContent subscription override notice', () => {
       },
     }));
 
+    expect(screen.getByText('Config file (~/.claude/settings.json)')).toBeTruthy();
+    expect(screen.queryByText(/Logged in as/)).toBeNull();
+    expect(screen.queryByTestId(NOTICE)).toBeNull();
+
+    fireEvent.click(screen.getByTestId(NOTICE_TOGGLE));
     const text = screen.getByTestId(NOTICE).textContent ?? '';
     expect(text).toContain('ANTHROPIC_AUTH_TOKEN is set in ~/.claude/settings.json');
     expect(text).toContain('remove ANTHROPIC_AUTH_TOKEN from the "env" block of ~/.claude/settings.json');
@@ -77,26 +96,34 @@ describe('AccountContent subscription override notice', () => {
     expect(text).not.toContain('(');
   });
 
-  it('shows nothing extra for a plain API key login', () => {
-    renderClaudeAccount(apiKeyStatus());
-
+  it('labels non-login auth methods without "Logged in as" and hides the help toggle when no override exists', () => {
+    const { rerender } = renderClaudeAccount(apiKeyStatus({ email: 'Configured via settings.json' }));
+    expect(screen.queryByTestId(NOTICE_TOGGLE)).toBeNull();
     expect(screen.queryByTestId(NOTICE)).toBeNull();
-    expect(screen.getByText('Logged in as API Key Auth')).toBeTruthy();
+    expect(screen.getByText('Config file (~/.claude/settings.json)')).toBeTruthy();
+
+    rerender(<AccountContent agent="claude" authStatus={apiKeyStatus({ email: 'Auth Token' })} onLogin={() => {}} />);
+    expect(screen.getByText('Auth token (environment)')).toBeTruthy();
+
+    rerender(<AccountContent agent="claude" authStatus={apiKeyStatus({ email: 'OAuth Token (long-lived)', method: 'environment' })} onLogin={() => {}} />);
+    expect(screen.getByText('Environment token')).toBeTruthy();
   });
 
   it('shows nothing extra for a plain subscription login', () => {
     renderClaudeAccount(apiKeyStatus({ email: 'someone@example.com', method: 'credentials_file' }));
 
+    expect(screen.queryByTestId(NOTICE_TOGGLE)).toBeNull();
     expect(screen.queryByTestId(NOTICE)).toBeNull();
     expect(screen.getByText('Logged in as someone@example.com')).toBeTruthy();
   });
 
-  it('holds the notice back while the status is still being checked', () => {
+  it('holds the toggle back while the status is still being checked', () => {
     renderClaudeAccount(apiKeyStatus({
       loading: true,
       subscriptionOverride: { variable: 'ANTHROPIC_API_KEY', source: 'process_env', subscriptionEmail: null },
     }));
 
+    expect(screen.queryByTestId(NOTICE_TOGGLE)).toBeNull();
     expect(screen.queryByTestId(NOTICE)).toBeNull();
   });
 });

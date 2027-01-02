@@ -703,6 +703,10 @@
       "disconnected": "Disconnected",
       "checkingAuth": "Checking authentication status...",
       "loggedInAs": "Logged in as {{email}}",
+      "configFile": "Config file (~/.claude/settings.json)",
+      "apiKey": "API key",
+      "authToken": "Auth token (environment)",
+      "environmentToken": "Environment token",
       "authenticatedUser": "authenticated user",
       "currentPlan": "Current plan",
       "antigravity": {
@@ -734,6 +738,7 @@
     },
     "error": "Error: {{error}}",
     "subscriptionOverride": {
+      "toggleLabel": "About configuration priority",
       "title": "Your subscription login is not being used",
       "description": "{{variable}} is set in {{source}}, so Claude Code bills every request to that key as pay-as-you-go API usage instead of using your subscription login.",
       "descriptionWithEmail": "{{variable}} is set in {{source}}, so Claude Code bills every request to that key as pay-as-you-go API usage instead of using your subscription login ({{email}}).",

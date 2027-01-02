@@ -647,6 +647,10 @@
       "disconnected": "已中斷連線",
       "checkingAuth": "正在檢查驗證狀態...",
       "loggedInAs": "登入為 {{email}}",
+      "configFile": "設定檔（~/.claude/settings.json）",
+      "apiKey": "API 金鑰",
+      "authToken": "Auth Token（環境變數）",
+      "environmentToken": "環境變數權杖",
       "authenticatedUser": "已驗證使用者",
       "currentPlan": "目前方案",
       "antigravity": {
@@ -706,7 +710,21 @@
       "button": "登入",
       "reLoginButton": "重新登入"
     },
-    "error": "錯誤：{{error}}"
+    "error": "錯誤：{{error}}",
+    "subscriptionOverride": {
+      "toggleLabel": "查看設定優先級說明",
+      "title": "目前未使用您的訂閱帳戶",
+      "description": "{{source}} 中設定了 {{variable}}，因此 Claude Code 的所有請求都會使用該金鑰按 API 用量計費，而不會使用已登入帳戶的訂閱額度。",
+      "descriptionWithEmail": "{{source}} 中設定了 {{variable}}，因此 Claude Code 的所有請求都會使用該金鑰按 API 用量計費，而不會使用已登入帳戶（{{email}}）的訂閱額度。",
+      "source": {
+        "process_env": "伺服器環境",
+        "settings_file": "~/.claude/settings.json"
+      },
+      "fix": {
+        "process_env": "若要使用訂閱額度，請從伺服器的啟動環境（.env、Shell 設定檔或服務單元檔）中移除 {{variable}}，然後重新啟動伺服器。",
+        "settings_file": "若要使用訂閱額度，請從 ~/.claude/settings.json 的「env」設定中移除 {{variable}}。"
+      }
+    }
   },
   "permissions": {
     "title": "權限設定",

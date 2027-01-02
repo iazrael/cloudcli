@@ -729,6 +729,10 @@
       "disconnected": "已断开",
       "checkingAuth": "正在检查认证状态...",
       "loggedInAs": "登录为 {{email}}",
+      "configFile": "配置文件（~/.claude/settings.json）",
+      "apiKey": "API 密钥",
+      "authToken": "Auth Token（环境变量）",
+      "environmentToken": "环境变量令牌",
       "authenticatedUser": "已认证用户",
       "currentPlan": "当前套餐",
       "antigravity": {
@@ -793,6 +797,7 @@
     },
     "error": "错误：{{error}}",
     "subscriptionOverride": {
+      "toggleLabel": "查看配置优先级说明",
       "title": "当前未使用您的订阅账户",
       "description": "{{source}} 中设置了 {{variable}}，因此 Claude Code 的所有请求都会使用该密钥按 API 用量计费，而不会使用已登录账户的订阅额度。",
       "descriptionWithEmail": "{{source}} 中设置了 {{variable}}，因此 Claude Code 的所有请求都会使用该密钥按 API 用量计费，而不会使用已登录账户（{{email}}）的订阅额度。",
