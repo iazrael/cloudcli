@@ -2810,6 +2810,9 @@ export function createBotMemoryManager(options: {
         return new Set<string>();
       }
       try {
+        if (await workspaceIndex.needsRebuild(target.projectPath)) {
+          return new Set<string>();
+        }
         return await workspaceIndex.getExpiredRecordIds(target.projectPath, candidateIds, nowMs);
       } catch (error) {
         console.warn('[BotMemoryManager] Failed to inspect expired memory IDs (fail-open):', {
@@ -2899,6 +2902,12 @@ export function createBotMemoryManager(options: {
 
     syncWorkspaceIndex(botId: string) {
       return withOptionalWorkspaceQueue(botId, undefined, async (currentTarget) => {
+        // When the derived index is missing or on a legacy schema, rebuild both ledger
+        // records and Markdown chunks atomically instead of stamping an empty-ledger v5 DB.
+        if (await workspaceIndex.needsRebuild(currentTarget.projectPath)) {
+          await syncFromCursorUnlocked(currentTarget);
+          return;
+        }
         await workspaceIndex.syncWorkspace(currentTarget.projectPath);
       });
     },

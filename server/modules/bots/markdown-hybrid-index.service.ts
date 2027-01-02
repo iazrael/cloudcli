@@ -877,6 +877,49 @@ function discoverWorkspaceMarkdownFiles(projectPath: string): DiscoveredMarkdown
   return files;
 }
 
+function hasUserTables(db: Database.Database): boolean {
+  const row = db
+    .prepare(
+      `SELECT 1 AS present
+       FROM sqlite_master
+       WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+       LIMIT 1`,
+    )
+    .get() as { present: number } | undefined;
+  return row !== undefined;
+}
+
+function readSchemaVersionSafe(db: Database.Database): string | null {
+  try {
+    return readMetaValue(db, 'schema_version');
+  } catch {
+    return null;
+  }
+}
+
+function probeExistingSchemaVersion(dbPath: string): string | null {
+  let probeDb: Database.Database | null = null;
+  try {
+    probeDb = new Database(dbPath, { readonly: true, fileMustExist: true });
+    probeDb.pragma('busy_timeout = 5000');
+    return readSchemaVersionSafe(probeDb);
+  } catch (error) {
+    console.warn('[BotWorkspaceIndex] Failed to inspect existing workspace index; scheduling rebuild:', {
+      dbPath,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  } finally {
+    if (probeDb) {
+      try {
+        probeDb.close();
+      } catch (cleanupError) {
+        console.warn('[BotWorkspaceIndex] Failed to close probed workspace index:', cleanupError);
+      }
+    }
+  }
+}
+
 function openWorkspaceIndexDatabase(dbPath: string, options: { wal?: boolean } = {}): Database.Database {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new Database(dbPath);
@@ -890,15 +933,23 @@ function openWorkspaceIndexDatabase(dbPath: string, options: { wal?: boolean } =
     db.pragma('journal_mode = DELETE');
   }
   db.pragma('busy_timeout = 5000');
-  db.exec(WORKSPACE_INDEX_SCHEMA_SQL);
-  db.prepare(
-    `INSERT INTO index_meta (key, value) VALUES ('schema_version', ?)
-     ON CONFLICT(key) DO NOTHING`,
-  ).run(WORKSPACE_INDEX_SCHEMA_VERSION);
-  db.prepare(
-    `INSERT INTO index_meta (key, value) VALUES ('ledger_applied_byte_offset', '0')
-     ON CONFLICT(key) DO NOTHING`,
-  ).run();
+
+  // Skip running v5 DDL against an already-initialized legacy database so CREATE INDEX
+  // statements referencing newly added columns (e.g. `slot_key`) do not throw before
+  // callers detect the schema mismatch and run an atomic `rebuildWorkspace()`.
+  const isLegacySchema = hasUserTables(db)
+    && readSchemaVersionSafe(db) !== WORKSPACE_INDEX_SCHEMA_VERSION;
+  if (!isLegacySchema) {
+    db.exec(WORKSPACE_INDEX_SCHEMA_SQL);
+    db.prepare(
+      `INSERT INTO index_meta (key, value) VALUES ('schema_version', ?)
+       ON CONFLICT(key) DO NOTHING`,
+    ).run(WORKSPACE_INDEX_SCHEMA_VERSION);
+    db.prepare(
+      `INSERT INTO index_meta (key, value) VALUES ('ledger_applied_byte_offset', '0')
+       ON CONFLICT(key) DO NOTHING`,
+    ).run();
+  }
   return db;
 }
 
@@ -1606,9 +1657,8 @@ export function createWorkspaceMarkdownIndex(options: {
       return { indexedFiles: 0, removedFiles: 0, totalChunks: 0, embeddedChunks: 0, rebuilt: false };
     }
 
-    const { db, recreated } = getDb(projectPath);
-    const schemaVersion = readMetaValue(db, 'schema_version');
-    if (schemaVersion !== WORKSPACE_INDEX_SCHEMA_VERSION) {
+    const dbPath = getBotWorkspaceIndexDbPath(normalizeKey(projectPath));
+    if (fs.existsSync(dbPath) && await needsRebuild(projectPath)) {
       const rebuilt = await rebuildWorkspace(projectPath);
       return {
         indexedFiles: rebuilt.indexedFiles,
@@ -1619,6 +1669,7 @@ export function createWorkspaceMarkdownIndex(options: {
       };
     }
 
+    const { db, recreated } = getDb(projectPath);
     const result = await populateDatabaseFromWorkspace(
       db,
       projectPath,
@@ -1751,14 +1802,21 @@ export function createWorkspaceMarkdownIndex(options: {
   };
 
   const needsRebuild = async (projectPath: string): Promise<boolean> => {
-    const dbPath = getBotWorkspaceIndexDbPath(normalizeKey(projectPath));
+    const key = normalizeKey(projectPath);
+    const dbPath = getBotWorkspaceIndexDbPath(key);
+    const existing = openDbs.get(key);
+    if (existing) {
+      if (existing.open && fs.existsSync(dbPath)) {
+        return readSchemaVersionSafe(existing) !== WORKSPACE_INDEX_SCHEMA_VERSION;
+      }
+      closeOne(key);
+    }
     // Missing `.bot/index.db` must trigger a single atomic temp-DB + rename rebuild of both
     // ledger records and workspace Markdown chunks instead of opening a half-populated DB.
     if (!fs.existsSync(dbPath)) {
       return true;
     }
-    const { db } = getDb(projectPath);
-    return readMetaValue(db, 'schema_version') !== WORKSPACE_INDEX_SCHEMA_VERSION;
+    return probeExistingSchemaVersion(dbPath) !== WORKSPACE_INDEX_SCHEMA_VERSION;
   };
 
   const getAppliedOffset = async (projectPath: string): Promise<number> => {

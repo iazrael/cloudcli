@@ -652,6 +652,208 @@ test('unified .bot/index.db detects legacy schema_version=1 and automatically re
   });
 });
 
+function rewriteIndexDbToLegacyV4Schema(indexDbPath: string): void {
+  const rawDb = new Database(indexDbPath);
+  try {
+    rawDb.exec(`
+      DROP INDEX IF EXISTS idx_memory_records_active_slot;
+      CREATE TABLE memory_records_v4 (
+        record_id TEXT PRIMARY KEY NOT NULL,
+        bot_id TEXT NOT NULL,
+        tier TEXT NOT NULL,
+        category TEXT NOT NULL,
+        content TEXT NOT NULL,
+        importance INTEGER NOT NULL,
+        tags_json TEXT NOT NULL,
+        source_session_id TEXT,
+        when_condition TEXT,
+        evidence_note TEXT,
+        last_op_id TEXT,
+        source_type TEXT,
+        principal TEXT,
+        trust_level TEXT,
+        supersedes_record_id TEXT,
+        invalidated INTEGER NOT NULL DEFAULT 0,
+        invalidated_at_ms INTEGER,
+        recorded_at_ms INTEGER NOT NULL,
+        embedding_json TEXT,
+        embedding_dim INTEGER,
+        embedding_model TEXT
+      );
+      INSERT INTO memory_records_v4 (
+        record_id, bot_id, tier, category, content, importance, tags_json,
+        source_session_id, when_condition, evidence_note, last_op_id,
+        source_type, principal, trust_level, supersedes_record_id,
+        invalidated, invalidated_at_ms, recorded_at_ms,
+        embedding_json, embedding_dim, embedding_model
+      )
+      SELECT
+        record_id, bot_id, tier, category, content, importance, tags_json,
+        source_session_id, when_condition, evidence_note, last_op_id,
+        source_type, principal, trust_level, supersedes_record_id,
+        invalidated, invalidated_at_ms, recorded_at_ms,
+        embedding_json, embedding_dim, embedding_model
+      FROM memory_records;
+      DROP TABLE memory_records;
+      ALTER TABLE memory_records_v4 RENAME TO memory_records;
+      CREATE INDEX IF NOT EXISTS idx_memory_records_active_recent
+        ON memory_records(invalidated, recorded_at_ms DESC);
+      CREATE INDEX IF NOT EXISTS idx_memory_records_tier_category
+        ON memory_records(invalidated, tier, category, recorded_at_ms DESC);
+    `);
+    rawDb.prepare("UPDATE index_meta SET value = '4' WHERE key = 'schema_version'").run();
+  } finally {
+    rawDb.close();
+  }
+}
+
+test('real v4 .bot/index.db (missing slot_key/valid_until_ms) upgrades cleanly across recall, getExpiredRecordIds, and syncWorkspaceIndex', async () => {
+  // Scenario A: getExpiredRecordIds + recall + slotKey retain on a real v4 index DB.
+  await withTempWorkspaceDir(async (workspaceDir) => {
+    const botId = 'bot-v4-recall-upgrade';
+    const nowMs = Date.UTC(2027, 0, 1, 9, 0, 0);
+    const resolveProjectPath = (id: string) => (id === botId ? workspaceDir : null);
+    const manager1 = createBotMemoryManager({ resolveProjectPath });
+
+    const kept = await manager1.retain({
+      botId,
+      tier: 'semantic',
+      category: 'decision',
+      content: '发布前必须通过数据库迁移兼容性检查',
+      importance: 5,
+      nowMs,
+    });
+    const stale = await manager1.retain({
+      botId,
+      tier: 'episodic',
+      category: 'observation',
+      content: '旧流程允许跳过迁移兼容性检查',
+      importance: 4,
+      nowMs: nowMs + 1_000,
+    });
+    await manager1.invalidate({
+      botId,
+      targetRecordId: stale.record.recordId,
+      nowMs: nowMs + 2_000,
+    });
+    manager1.close();
+
+    const indexDbPath = getBotWorkspaceIndexDbPath(workspaceDir);
+    rewriteIndexDbToLegacyV4Schema(indexDbPath);
+
+    // Direct low-level reads on the v4 index must not fail with `no such column: slot_key`.
+    const directIndex = createWorkspaceMarkdownIndex();
+    try {
+      assert.equal(await directIndex.needsRebuild(workspaceDir), true);
+      assert.ok((await directIndex.getAppliedOffset(workspaceDir)) > 0);
+      assert.equal(await directIndex.needsRebuild(workspaceDir), true);
+    } finally {
+      directIndex.close();
+    }
+
+    const manager2 = createBotMemoryManager({ resolveProjectPath });
+    try {
+      // Pre-rebuild warm-context expiry check must return empty cleanly without mutating or crashing.
+      const expiredBeforeRebuild = await manager2.getExpiredRecordIds!(
+        botId,
+        [kept.record.recordId],
+        nowMs + 5_000,
+      );
+      assert.deepEqual(Array.from(expiredBeforeRebuild), []);
+
+      // Recall must transparently rebuild v4 -> v5 from ledger without resurrecting invalidated records.
+      const hits = await manager2.recall({
+        botId,
+        query: '数据库迁移兼容性',
+        ledgerOnly: true,
+        nowMs: nowMs + 5_000,
+      });
+      assert.deepEqual(
+        hits.map((hit) => hit.recordId),
+        [kept.record.recordId],
+      );
+
+      // Post-upgrade v5 slotKey write and subsequent syncFromCursor must work without redundant rebuild.
+      await manager2.retain({
+        botId,
+        tier: 'semantic',
+        category: 'preference',
+        content: '默认使用简体中文回复',
+        slotKey: 'pref:language',
+        importance: 4,
+        nowMs: nowMs + 6_000,
+      });
+      const syncResult = await manager2.syncFromCursor(botId);
+      assert.equal(syncResult.rebuilt, false);
+    } finally {
+      manager2.close();
+    }
+
+    const verifiedDb = new Database(indexDbPath, { readonly: true });
+    const meta = verifiedDb.prepare("SELECT value FROM index_meta WHERE key = 'schema_version'").get() as { value: string };
+    verifiedDb.close();
+    assert.equal(meta.value, '5');
+  });
+
+  // Scenario B: syncWorkspaceIndex invoked first on a real v4 index DB must rebuild ledger records too.
+  await withTempWorkspaceDir(async (workspaceDir) => {
+    const botId = 'bot-v4-sync-workspace-first';
+    const nowMs = Date.UTC(2027, 0, 1, 10, 0, 0);
+    const resolveProjectPath = (id: string) => (id === botId ? workspaceDir : null);
+    const manager1 = createBotMemoryManager({ resolveProjectPath });
+
+    const retained = await manager1.retain({
+      botId,
+      tier: 'semantic',
+      category: 'decision',
+      content: '索引重建时必须同时恢复账本记忆',
+      importance: 5,
+      nowMs,
+    });
+    manager1.close();
+
+    const indexDbPath = getBotWorkspaceIndexDbPath(workspaceDir);
+    rewriteIndexDbToLegacyV4Schema(indexDbPath);
+
+    const manager2 = createBotMemoryManager({ resolveProjectPath });
+    try {
+      await manager2.syncWorkspaceIndex(botId);
+
+      // Immediately after syncWorkspaceIndex, ledger recall must already see the retained record.
+      const hits = await manager2.recall({
+        botId,
+        query: '同时恢复账本记忆',
+        ledgerOnly: true,
+        nowMs: nowMs + 5_000,
+      });
+      assert.deepEqual(
+        hits.map((hit) => hit.recordId),
+        [retained.record.recordId],
+      );
+    } finally {
+      manager2.close();
+    }
+
+    // Corrupt index.db file must also be detected by needsRebuild and recovered cleanly.
+    fs.writeFileSync(indexDbPath, 'not-a-valid-sqlite-database', 'utf8');
+    const manager3 = createBotMemoryManager({ resolveProjectPath });
+    try {
+      const hits = await manager3.recall({
+        botId,
+        query: '同时恢复账本记忆',
+        ledgerOnly: true,
+        nowMs: nowMs + 10_000,
+      });
+      assert.deepEqual(
+        hits.map((hit) => hit.recordId),
+        [retained.record.recordId],
+      );
+    } finally {
+      manager3.close();
+    }
+  });
+});
+
 test('corrupted complete ledger lines fail-stop with BOT_LEDGER_CORRUPTED without advancing cursor or resurrecting invalidated records', async () => {
   await withTempWorkspaceDir(async (workspaceDir) => {
     const botId = 'bot-corrupt-line';
