@@ -181,7 +181,7 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     },
   },
   antigravity: {
-    permissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
+    permissionModes: ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'],
     defaultPermissionMode: 'default',
     supportsImages: true,
     supportsFiles: true,
@@ -199,7 +199,7 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     supportsEffort: true,
     // Runtime levels; a custom model may only declare from this list.
     effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
-    supportsMessageEditing: false,
+    supportsMessageEditing: true,
     supportsSessionForking: true,
     supportsCompaction: true,
     supportsNativeScheduling: false,

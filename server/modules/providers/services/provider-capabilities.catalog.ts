@@ -153,7 +153,7 @@ export const PROVIDER_CATALOG = {
     nativeSlashCommands: ['/clear', '/compact', '/help', '/models'],
   },
   antigravity: {
-    permissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
+    permissionModes: ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'],
     defaultPermissionMode: 'default',
     defaultModel: 'default',
     supportsImages: true,

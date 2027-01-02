@@ -427,17 +427,26 @@ async function archiveOrDeleteResolvedSession(
   let removedFromDisk = false;
   if (options.deletedFromDisk) {
     removedFromDisk = await cleanupProviderNativeSession(session);
-    // Every file the conversation has lived in, not just the one the row
-    // points at now: editing a message on a provider that rewinds by
-    // branching moves the session onto a copy and leaves the earlier
-    // transcript behind. Deleting only the current one would leave the
-    // replaced turns on disk, and unreachable through the app.
-    const transcripts = [
-      ...(session.jsonl_path ? [session.jsonl_path] : []),
-      ...sessionsDb.getSupersededTranscriptPaths(resolvedSessionId),
-    ];
-    for (const transcript of transcripts) {
-      removedFromDisk = (await removePathIfExists(transcript)) || removedFromDisk;
+    // Every native conversation and transcript the app session has lived in,
+    // not just the one the row points at now: editing a message or clearing
+    // context moves the session onto a new native id and leaves earlier stores
+    // behind. Cleaning them through the provider's cleanupSession before
+    // clearing `superseded_provider_sessions` prevents SQLite/native
+    // synchronizers from resurrecting deleted pre-edit conversations.
+    for (const superseded of sessionsDb.getSupersededProviderSessions(resolvedSessionId)) {
+      removedFromDisk = (await cleanupProviderNativeSession({
+        session_id: resolvedSessionId,
+        provider: superseded.provider,
+        provider_session_id: superseded.providerSessionId,
+        jsonl_path: superseded.jsonlPath,
+        project_path: session.project_path,
+      })) || removedFromDisk;
+      if (superseded.jsonlPath) {
+        removedFromDisk = (await removePathIfExists(superseded.jsonlPath)) || removedFromDisk;
+      }
+    }
+    if (session.jsonl_path) {
+      removedFromDisk = (await removePathIfExists(session.jsonl_path)) || removedFromDisk;
     }
   }
 

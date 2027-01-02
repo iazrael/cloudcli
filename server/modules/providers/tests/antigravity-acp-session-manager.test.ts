@@ -13,7 +13,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { AntigravityAcpSessionManager, ensureAcpPermissionsPinned } from '../list/antigravity/antigravity-acp-session-manager.js';
+import {
+  AntigravityAcpSessionManager,
+  ensureAcpPermissionsPinned,
+  releaseActiveAntigravityResidentSession,
+} from '../list/antigravity/antigravity-acp-session-manager.js';
 
 const realHome = os.homedir();
 const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mgr-home-'));
@@ -428,6 +432,61 @@ test('botSystemPrompt forwards _meta.antigravity.systemPrompt.append on session/
     const sessionLoad = logged.find((entry) => entry.method === 'session/load');
     assert.equal(sessionNew?.params?._meta?.antigravity?.systemPrompt?.append, 'L0_PERSONA_V1');
     assert.equal(sessionLoad?.params?._meta?.antigravity?.systemPrompt?.append, 'L0_PERSONA_V2');
+  } finally {
+    await manager.destroyAll();
+  }
+});
+
+test('acquire replaces the resident process when resumeProviderSessionId changes, and releaseActiveAntigravityResidentSession rejects busy/pending-card sessions before awaiting exit', async () => {
+  const nativeConversations = path.join(fakeHome, '.gemini', 'antigravity-cli', 'conversations');
+  fs.mkdirSync(nativeConversations, { recursive: true });
+  for (const id of ['conv-old-edit', 'conv-new-edit']) {
+    fs.writeFileSync(path.join(nativeConversations, `${id}.db`), 'stub conversation');
+  }
+
+  let hasPendingCard = false;
+  const manager = new AntigravityAcpSessionManager({
+    onSessionExit: () => {},
+    hasPendingCards: () => hasPendingCard,
+  }, stubPath);
+  process.env.AGY_ACP_MANAGER_MODE = 'load-ok';
+  try {
+    const first = await manager.acquire('app-edit-resident', {
+      cwd: stubDir,
+      resumeProviderSessionId: 'conv-old-edit',
+    });
+    assert.equal(first.sessionId, 'conv-old-edit');
+
+    // Busy turn rejects edit release.
+    await assert.rejects(
+      releaseActiveAntigravityResidentSession('app-edit-resident'),
+      (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'SESSION_BUSY',
+    );
+    manager.release('app-edit-resident', first);
+
+    // Pending card (e.g. unanswered ask_question) also rejects edit release without killing the resident.
+    hasPendingCard = true;
+    await assert.rejects(
+      releaseActiveAntigravityResidentSession('app-edit-resident'),
+      (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'SESSION_BUSY',
+    );
+    assert.equal(first.client.isClosed(), false);
+    hasPendingCard = false;
+
+    // A different resumeProviderSessionId must not reuse the resident handle for the old conversation.
+    const switched = await manager.acquire('app-edit-resident', {
+      cwd: stubDir,
+      resumeProviderSessionId: 'conv-new-edit',
+    });
+    assert.notEqual(switched.client, first.client);
+    assert.equal(switched.sessionId, 'conv-new-edit');
+    assert.equal(switched.continuity, 'resumed');
+    manager.release('app-edit-resident', switched);
+
+    // Idle release waits for the resident process to exit cleanly.
+    await releaseActiveAntigravityResidentSession('app-edit-resident');
+    assert.equal(switched.client.isClosed(), true);
+    assert.equal(manager.size, 0);
   } finally {
     await manager.destroyAll();
   }

@@ -6,7 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { SIDE_QUESTION_CLI_DIR_NAME } from '../list/antigravity/antigravity-acp-session-manager.js';
+import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
+import {
+  AntigravityAcpSessionManager,
+  SIDE_QUESTION_CLI_DIR_NAME,
+} from '../list/antigravity/antigravity-acp-session-manager.js';
+import { sessionsService } from '../services/sessions.service.js';
 import { clearEnginePathCache } from '../list/antigravity/antigravity-engine-path.js';
 import { antigravityFork, askAntigravitySideQuestion } from '../list/antigravity/antigravity-fork.provider.js';
 import { AntigravitySessionsProvider } from '../list/antigravity/antigravity-sessions.provider.js';
@@ -256,6 +261,11 @@ test('Antigravity forks preserve turn boundaries and side questions use strict r
     fs.readFileSync(path.join(dir, SIDE_QUESTION_CLI_DIR_NAME, 'settings.json'), 'utf8'),
   );
   assert.equal(sideSettings.toolPermission, 'strict');
+  assert.deepEqual(sideSettings.permissions, {
+    allow: [],
+    ask: [],
+    deny: ['write_file(*)', 'command(*)', 'unsandboxed(*)', 'mcp(*)', 'read_url(*)', 'execute_url(*)'],
+  });
   assert.ok(sideSettings.trustedWorkspaces.includes(dir));
 
   // Verify permission replies: read_file allowed, write_file denied with reject_once, run_command cancelled.
@@ -328,4 +338,153 @@ test('Antigravity forks preserve turn boundaries and side questions use strict r
     ),
     'side question must spawn with data-dir isolation flags, --cli_dir_name, --sandbox, and --include-default-customizations=false',
   );
+});
+
+test('Antigravity message editing resolves user step anchors and rewinds via native ACP fork', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-edit-'));
+  const engine = path.join(dir, 'agy');
+  const source = randomUUID();
+  const fork1 = randomUUID();
+  const fork2 = randomUUID();
+  const orphanFork = randomUUID();
+  const env = { ...process.env };
+  const previousDbPath = process.env.DATABASE_PATH;
+
+  closeConnection();
+  process.env.DATABASE_PATH = path.join(dir, 'auth.db');
+  await initializeDatabase();
+
+  t.after(() => {
+    closeConnection();
+    process.env = env;
+    if (previousDbPath === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = previousDbPath;
+    clearEnginePathCache();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  Object.assign(process.env, {
+    CLOUDCLI_ANTIGRAVITY_PATH: engine,
+    CLOUDCLI_ANTIGRAVITY_DATA_DIR: dir,
+    TEST_CHILD: fork1,
+    TEST_VERSION: '1.6.7',
+  });
+  fs.mkdirSync(path.join(dir, 'conversations'));
+  fs.writeFileSync(engine, stub, { mode: 0o700 });
+  clearEnginePathCache();
+
+  const writeTranscript = (id: string, entries: Array<Record<string, unknown>>) => {
+    const logs = path.join(dir, 'brain', id, '.system_generated', 'logs');
+    fs.mkdirSync(logs, { recursive: true });
+    fs.writeFileSync(path.join(logs, 'transcript.jsonl'), `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`);
+  };
+
+  fs.writeFileSync(path.join(dir, 'conversations', `${source}.db`), '');
+  writeTranscript(source, [
+    { type: 'USER_INPUT', source: 'USER_EXPLICIT', step_index: 0, content: '<USER_REQUEST>\nfirst prompt\n</USER_REQUEST>' },
+    { type: 'PLANNER_RESPONSE', source: 'MODEL', step_index: 1, content: 'first reply' },
+    // Hidden system-only USER_INPUT must not create a phantom anchor.
+    { type: 'USER_INPUT', source: 'USER_EXPLICIT', step_index: 2, content: '<SYSTEM_MESSAGE>\ninternal\n</SYSTEM_MESSAGE>' },
+    { type: 'USER_INPUT', source: 'USER_EXPLICIT', step_index: 3, content: '<USER_REQUEST>\nsecond prompt\n</USER_REQUEST>' },
+    { type: 'PLANNER_RESPONSE', source: 'MODEL', step_index: 4, content: 'second reply' },
+  ]);
+
+  const appSessionId = 'app-agy-edit-1';
+  sessionsDb.createAppSession(appSessionId, 'antigravity', dir, 'Antigravity Edit Test');
+  sessionsDb.assignProviderSessionId(appSessionId, source);
+
+  const sessions = new AntigravitySessionsProvider();
+
+  // 1. Anchor lookup matches visible user steps and ignores hidden/assistant/invalid steps.
+  assert.deepEqual(await sessions.resolveEditAnchor(appSessionId, 'step-0'), { found: true, resumeThroughId: null });
+  assert.deepEqual(await sessions.resolveEditAnchor(appSessionId, 'step-3'), { found: true, resumeThroughId: 'step-0' });
+  assert.deepEqual(await sessions.resolveEditAnchor(appSessionId, 'step-1'), { found: false, resumeThroughId: null });
+  assert.deepEqual(await sessions.resolveEditAnchor(appSessionId, 'step-2'), { found: false, resumeThroughId: null });
+  assert.deepEqual(await sessions.resolveEditAnchor(appSessionId, 'step-99'), { found: false, resumeThroughId: null });
+  assert.deepEqual(await sessions.resolveEditAnchor(appSessionId, 'not-a-step'), { found: false, resumeThroughId: null });
+
+  // 2. Rewinding to step-0 branches via native ACP fork, supersedes source, and preserves Turn 1 history.
+  await sessions.rewindSession(appSessionId, 'step-0');
+  assert.equal(sessionsDb.isProviderSessionSuperseded(source, 'antigravity'), true);
+  const afterRewind1 = sessionsDb.getSessionById(appSessionId);
+  assert.equal(afterRewind1?.provider_session_id, fork1);
+  assert.equal(afterRewind1?.jsonl_path, null);
+  const historyAfterRewind1 = await sessions.fetchHistory(appSessionId, { providerSessionId: fork1 });
+  assert.deepEqual(historyAfterRewind1.messages.map((m) => m.content), ['first prompt', 'first reply']);
+  assert.equal(historyAfterRewind1.messages[0].transcriptAnchorId, 'step-0');
+
+  // 3. Consecutive edit after a replacement turn lands on fork1's native transcript.
+  writeTranscript(fork1, [
+    { type: 'USER_INPUT', source: 'USER_EXPLICIT', step_index: 3, content: '<USER_REQUEST>\nrevised second\n</USER_REQUEST>' },
+    { type: 'PLANNER_RESPONSE', source: 'MODEL', step_index: 4, content: 'revised reply' },
+  ]);
+  assert.deepEqual(await sessions.resolveEditAnchor(appSessionId, 'step-3'), { found: true, resumeThroughId: 'step-0' });
+  process.env.TEST_CHILD = fork2;
+  await sessions.rewindSession(appSessionId, 'step-0');
+  assert.equal(sessionsDb.isProviderSessionSuperseded(fork1, 'antigravity'), true);
+  assert.equal(sessionsDb.getSessionById(appSessionId)?.provider_session_id, fork2);
+  const historyAfterRewind2 = await sessions.fetchHistory(appSessionId, { providerSessionId: fork2 });
+  assert.deepEqual(historyAfterRewind2.messages.map((m) => m.content), ['first prompt', 'first reply']);
+
+  // 4. Rewind refuses to mutate DB while a resident session has a pending card.
+  let pendingCard = true;
+  const busyManager = new AntigravityAcpSessionManager({
+    onSessionExit: () => {},
+    hasPendingCards: (id) => id === appSessionId && pendingCard,
+  }, engine);
+  try {
+    await assert.rejects(
+      sessions.rewindSession(appSessionId, 'step-0'),
+      (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'SESSION_BUSY',
+    );
+    assert.equal(sessionsDb.getSessionById(appSessionId)?.provider_session_id, fork2);
+    assert.equal(sessionsDb.isProviderSessionSuperseded(fork2, 'antigravity'), false);
+  } finally {
+    pendingCard = false;
+    await busyManager.destroyAll();
+  }
+
+  // 5. Editing the very first prompt (keepThroughId === null) supersedes and detaches.
+  await sessions.rewindSession(appSessionId, null);
+  assert.equal(sessionsDb.isProviderSessionSuperseded(fork2, 'antigravity'), true);
+  assert.equal(sessionsDb.getSessionById(appSessionId)?.provider_session_id, null);
+
+  // 6. Permanently deleting the edited session cleans up every superseded native
+  // Antigravity store so the synchronizer cannot resurrect pre-edit conversations.
+  assert.ok(fs.existsSync(path.join(dir, 'conversations', `${source}.db`)));
+  assert.ok(fs.existsSync(path.join(dir, 'conversations', `${fork1}.db`)));
+  assert.ok(fs.existsSync(path.join(dir, 'conversations', `${fork2}.db`)));
+  const deleted = await sessionsService.deleteOrArchiveSessionById(appSessionId, { force: true, deletedFromDisk: true });
+  assert.equal(deleted.action, 'deleted');
+  assert.equal(deleted.deletedFromDisk, true);
+  assert.equal(fs.existsSync(path.join(dir, 'conversations', `${source}.db`)), false);
+  assert.equal(fs.existsSync(path.join(dir, 'conversations', `${fork1}.db`)), false);
+  assert.equal(fs.existsSync(path.join(dir, 'conversations', `${fork2}.db`)), false);
+
+  // 7. If the session vanishes before rewind commits, the freshly created fork is rolled back.
+  const vanishingSource = randomUUID();
+  fs.writeFileSync(path.join(dir, 'conversations', `${vanishingSource}.db`), '');
+  writeTranscript(vanishingSource, [
+    { type: 'USER_INPUT', source: 'USER_EXPLICIT', step_index: 0, content: '<USER_REQUEST>\nfirst\n</USER_REQUEST>' },
+    { type: 'PLANNER_RESPONSE', source: 'MODEL', step_index: 1, content: 'reply' },
+  ]);
+  const vanishingSessionId = 'app-agy-edit-vanish';
+  sessionsDb.createAppSession(vanishingSessionId, 'antigravity', dir, 'Vanish');
+  sessionsDb.assignProviderSessionId(vanishingSessionId, vanishingSource);
+  process.env.TEST_CHILD = orphanFork;
+  const origGetSession = sessionsDb.getSessionById.bind(sessionsDb);
+  let reads = 0;
+  sessionsDb.getSessionById = ((id: string) => {
+    if (id === vanishingSessionId && ++reads === 2) return undefined;
+    return origGetSession(id);
+  }) as typeof sessionsDb.getSessionById;
+  try {
+    await assert.rejects(sessions.rewindSession(vanishingSessionId, 'step-0'), /was not found/);
+    assert.ok(
+      !fs.existsSync(path.join(dir, 'conversations', `${orphanFork}.db`)),
+      'uncommitted edit fork must be cleaned up when session disappears mid-fork',
+    );
+  } finally {
+    sessionsDb.getSessionById = origGetSession;
+  }
 });

@@ -68,6 +68,14 @@ const toSessionScopedPermissionMode = (value: unknown): SessionScopedPermissionM
   return 'default';
 };
 
+const toAntigravityPermissionMode = (value: unknown): AntigravityPermissionMode => {
+  if (value === 'auto' || value === 'acceptEdits' || value === 'plan' || value === 'bypassPermissions') {
+    return value;
+  }
+
+  return 'default';
+};
+
 const toResponseJson = async <T>(response: Response): Promise<T> => response.json() as Promise<T>;
 
 const createEmptyClaudePermissions = (): ClaudePermissionsState => ({
@@ -202,7 +210,7 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
       setCodexPermissionMode(toCodexPermissionMode(storedCodexSettings.permissionMode));
 
       const storedAntigravitySettings = readProviderToolsSettings('antigravity');
-      setAntigravityPermissionMode(toSessionScopedPermissionMode(storedAntigravitySettings.permissionMode));
+      setAntigravityPermissionMode(toAntigravityPermissionMode(storedAntigravitySettings.permissionMode));
 
       const storedZcodeSettings = readProviderToolsSettings('zcode');
       setZcodePermissionMode(toSessionScopedPermissionMode(storedZcodeSettings.permissionMode));

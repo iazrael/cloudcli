@@ -364,6 +364,20 @@ const acpRoutedClients = new Map<string, AntigravityAcpClient>();
 const acpLiveRunPumps = new Set<string>();
 const acpRoutedTranslators = new Map<string, AntigravityAcpTranslator>();
 const acpActiveTurns = new Map<string, AbortController>();
+/** Sessions already told once that ACP does not offer `auto` here and fell back to `default`. */
+const acpAutoUnavailableNotified = new Set<string>();
+const MAX_AUTO_UNAVAILABLE_NOTIFIED = 500;
+const ANTIGRAVITY_AUTO_UNAVAILABLE_NOTICE_KEY = 'taskNotices.antigravityAutoUnavailable';
+const ANTIGRAVITY_AUTO_UNAVAILABLE_MESSAGE = 'Auto is not available here because the Antigravity CLI does not offer it. This chat asks for approval instead.';
+
+function markAutoUnavailableNotified(key: string): void {
+  if (acpAutoUnavailableNotified.has(key)) return;
+  if (acpAutoUnavailableNotified.size >= MAX_AUTO_UNAVAILABLE_NOTIFIED) {
+    const oldest = acpAutoUnavailableNotified.values().next().value;
+    if (oldest !== undefined) acpAutoUnavailableNotified.delete(oldest);
+  }
+  acpAutoUnavailableNotified.add(key);
+}
 /**
  * The last settled turn bill per session (`session/prompt` response usage).
  * `usage_update` frames carry no input/output split, so every translator a
@@ -424,6 +438,7 @@ export async function closeAntigravityAcpSessions(): Promise<void> {
   try {
     await manager?.destroyAll();
   } finally {
+    acpAutoUnavailableNotified.clear();
     if (acpManagerInstance === manager) acpManagerInstance = null;
   }
 }
@@ -727,19 +742,44 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       };
       // Only launch flags can enable bypass mode. A mode change must be
       // acknowledged before the engine can receive the prompt.
-      const targetMode = permissionMode === 'acceptEdits' ? 'accept-edits'
+      const requestedMode = permissionMode === 'auto' ? 'auto'
+        : permissionMode === 'acceptEdits' ? 'accept-edits'
         : permissionMode === 'plan' ? 'plan'
         : permissionMode === 'default' ? 'default'
         : null;
-      if (!targetMode && permissionMode !== 'bypassPermissions') {
+      if (!requestedMode && permissionMode !== 'bypassPermissions') {
         throw new Error(`Antigravity does not support permission mode ${permissionMode}`);
       }
-      if (targetMode) {
-        if (!handle.availableModeIds.includes(targetMode)) {
-          throw new Error(`Antigravity ACP did not offer permission mode ${targetMode}`);
+      let effectiveMode = requestedMode;
+      let autoFellBackToDefault = false;
+      if (effectiveMode) {
+        if (!handle.availableModeIds.includes(effectiveMode)) {
+          // `auto` depends on the CLI version, account, and sandbox support.
+          // Fall back to interactive `default` rather than failing the turn so
+          // the chat can still prompt for approval.
+          if (effectiveMode === 'auto' && handle.availableModeIds.includes('default')) {
+            effectiveMode = 'default';
+            autoFellBackToDefault = true;
+          } else {
+            throw new Error(`Antigravity ACP did not offer permission mode ${effectiveMode}`);
+          }
+        } else if (effectiveMode === 'auto' && sessionId) {
+          acpAutoUnavailableNotified.delete(sessionId);
         }
         // A slash command or a previous turn can change the engine's mode.
-        await handle.client.request('session/set_mode', { sessionId: handle.sessionId, modeId: targetMode });
+        await handle.client.request('session/set_mode', { sessionId: handle.sessionId, modeId: effectiveMode });
+        if (autoFellBackToDefault && !options.unattended && !suppressNotifications && (!sessionId || !acpAutoUnavailableNotified.has(sessionId))) {
+          if (sessionId) markAutoUnavailableNotified(sessionId);
+          writer.send(createNormalizedMessage({
+            id: `${PROVIDER}-auto-unavailable-${handle.sessionId}`,
+            kind: 'task_notification',
+            status: 'info',
+            summary: ANTIGRAVITY_AUTO_UNAVAILABLE_MESSAGE,
+            summaryKey: ANTIGRAVITY_AUTO_UNAVAILABLE_NOTICE_KEY,
+            sessionId: handle.sessionId,
+            provider: PROVIDER,
+          }));
+        }
       }
       cancellation.signal.throwIfAborted();
 

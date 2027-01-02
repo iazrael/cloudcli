@@ -38,7 +38,7 @@ export const PROVIDER_FALLBACK_CATALOG = {
   },
   antigravity: {
     defaultModel: 'default',
-    permissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
+    permissionModes: ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'],
   },
 };
 

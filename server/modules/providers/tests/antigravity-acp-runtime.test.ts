@@ -71,6 +71,7 @@ function handle(frame) {
     return;
   }
   if (frame.method === 'session/set_mode') {
+    fs.appendFileSync(promptsLog, JSON.stringify({ setMode: frame.params?.modeId }) + '\\n');
     if (mode === 'acp-mode-error') {
       send({ jsonrpc: '2.0', id: frame.id, error: { code: -32000, message: 'mode refused' } });
     } else {
@@ -79,7 +80,11 @@ function handle(frame) {
     return;
   }
   if (frame.method === 'session/new' || frame.method === 'session/load') {
-    send({ jsonrpc: '2.0', id: frame.id, result: { sessionId: 'acp-conv-1', modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'accept-edits' }] }, models: { currentModelId: 'gemini-4-neon-high' } } });
+    const availableModes = (process.env.AGY_ACP_AVAILABLE_MODES || 'default,accept-edits')
+      .split(',')
+      .filter(Boolean)
+      .map((id) => ({ id }));
+    send({ jsonrpc: '2.0', id: frame.id, result: { sessionId: 'acp-conv-1', modes: { currentModeId: 'default', availableModes }, models: { currentModelId: 'gemini-4-neon-high' } } });
     return;
   }
   if (frame.method === 'session/prompt') {
@@ -1214,4 +1219,79 @@ test('onUserInputPersisted reports false when aborted before session/prompt and 
     context,
   );
   assert.equal(normalPersisted, true);
+});
+
+test('auto permission mode uses ACP auto when advertised, falls back to default once when absent, and still rejects other missing modes', async () => {
+  await closeAntigravityAcpSessions();
+  process.env.AGY_ACP_PROMPTS_LOG = promptsLog;
+  fs.writeFileSync(promptsLog, '');
+
+  try {
+    // 1. CLI offers `auto`: selects `auto` directly with no fallback notice.
+    process.env.AGY_ACP_AVAILABLE_MODES = 'default,accept-edits,auto,plan';
+    const nativeWriter = createWriter();
+    await runtime.run('use native auto', {
+      sessionId: 'sess-acp-auto-native',
+      cwd: workspaceDir,
+      permissionMode: 'auto',
+      residentBetweenTurns: false,
+    }, nativeWriter.writer, context);
+    assert.equal(
+      nativeWriter.messages.some((message) => message.kind === 'task_notification'),
+      false,
+      'no fallback notice when ACP offers auto',
+    );
+    const nativeModes = fs.readFileSync(promptsLog, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { setMode?: string })
+      .map((entry) => entry.setMode)
+      .filter(Boolean);
+    assert.deepEqual(nativeModes, ['auto']);
+
+    // 2. CLI omits `auto` but offers `default`: falls back to `default` and
+    // notifies the chat once across multiple turns.
+    fs.writeFileSync(promptsLog, '');
+    process.env.AGY_ACP_AVAILABLE_MODES = 'default,accept-edits';
+    const sessionId = 'sess-acp-auto-fallback';
+    const turn1 = createWriter();
+    await runtime.run('first auto fallback', {
+      sessionId,
+      cwd: workspaceDir,
+      permissionMode: 'auto',
+    }, turn1.writer, context);
+    const turn1Notices = turn1.messages.filter((message) => message.kind === 'task_notification');
+    assert.equal(turn1Notices.length, 1);
+    assert.equal(turn1Notices[0].status, 'info');
+    assert.equal(turn1Notices[0].summaryKey, 'taskNotices.antigravityAutoUnavailable');
+
+    const turn2 = createWriter();
+    await runtime.run('second auto fallback', {
+      sessionId,
+      cwd: workspaceDir,
+      permissionMode: 'auto',
+    }, turn2.writer, context);
+    assert.equal(
+      turn2.messages.some((message) => message.kind === 'task_notification'),
+      false,
+      'fallback notice is emitted at most once per session',
+    );
+    const fallbackModes = fs.readFileSync(promptsLog, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { setMode?: string })
+      .map((entry) => entry.setMode)
+      .filter(Boolean);
+    assert.deepEqual(fallbackModes, ['default', 'default']);
+
+    // 3. Other missing modes (such as `plan`) still fail instead of silently downgrading.
+    await assert.rejects(runtime.run('missing plan mode', {
+      sessionId,
+      cwd: workspaceDir,
+      permissionMode: 'plan',
+    }, createWriter().writer, context), /did not offer permission mode plan/);
+  } finally {
+    delete process.env.AGY_ACP_AVAILABLE_MODES;
+    await closeAntigravityAcpSessions();
+  }
 });

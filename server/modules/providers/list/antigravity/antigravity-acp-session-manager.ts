@@ -28,7 +28,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import type { SessionDynamicMcpServer } from '@/shared/types.js';
-import { readObjectRecord, readOptionalString, sanitizeLeafDirectoryName } from '@/shared/utils.js';
+import { AppError, readObjectRecord, readOptionalString, sanitizeLeafDirectoryName } from '@/shared/utils.js';
 
 import { getAntigravityAcpDataRoot, getAntigravityCliDataDirArgs, getAntigravityDataRoot } from './antigravity-data-root.js';
 import { AntigravityAcpModelConfig } from './antigravity-acp-model-config.js';
@@ -47,9 +47,38 @@ const TRUSTED_WORKSPACES_LIMIT = 40;
  * Consumed by `antigravity-fork.provider.ts` and tests.
  */
 export const SIDE_QUESTION_CLI_DIR_NAME = 'cloudcli-side-question';
+const SIDE_QUESTION_DENIED_PERMISSIONS = [
+  'write_file(*)',
+  'command(*)',
+  'unsandboxed(*)',
+  'mcp(*)',
+  'read_url(*)',
+  'execute_url(*)',
+] as const;
 
 let settingsWrite = Promise.resolve();
 let sideQuestionSettingsWrite = Promise.resolve();
+const liveSessionManagers = new Set<AntigravityAcpSessionManager>();
+
+/**
+ * Verifies no live manager has active turns, background commands, or pending
+ * cards for `appSessionId`, then closes any idle resident ACP process and waits
+ * for it to exit before callers fork or detach the underlying native store.
+ * Avoids importing `antigravity-runtime.provider.ts` (which would close the
+ * runtime -> session-title -> sessions init cycle).
+ * Consumers: `AntigravitySessionsProvider.rewindSession`.
+ */
+export async function releaseActiveAntigravityResidentSession(appSessionId: string): Promise<void> {
+  for (const manager of liveSessionManagers) {
+    if (manager.hasSessionWork(appSessionId)) {
+      throw new AppError('Wait for the session to finish, or answer any pending card, before editing a message.', {
+        code: 'SESSION_BUSY',
+        statusCode: 409,
+      });
+    }
+  }
+  await Promise.all([...liveSessionManagers].map((manager) => manager.releaseAndWaitSession(appSessionId)));
+}
 
 /** Updates the native settings pin before spawn. Also used by the settings tests. */
 export function ensureAcpPermissionsPinned(cwd: string): Promise<void> {
@@ -83,6 +112,15 @@ async function updateSideQuestionSettings(dir: string, cwd: string): Promise<voi
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
   settings.toolPermission = 'strict';
+  // Defense in depth alongside `strict` + ACP permission-callback allowlist:
+  // engine-level deny rules block writes, shell commands, MCP, and network URL
+  // tools before `session/request_permission` is even emitted, without tying
+  // side questions to version-specific `--agent` tool-registry names.
+  settings.permissions = {
+    allow: [],
+    ask: [],
+    deny: [...SIDE_QUESTION_DENIED_PERMISSIONS],
+  };
   const trusted = Array.isArray(settings.trustedWorkspaces)
     ? settings.trustedWorkspaces.filter((entry): entry is string => typeof entry === 'string')
     : [];
@@ -313,7 +351,9 @@ export class AntigravityAcpSessionManager {
   constructor(
     private readonly events: AcpManagerEvents,
     private readonly enginePath: string,
-  ) {}
+  ) {
+    liveSessionManagers.add(this);
+  }
 
   /** Reserves one turn before any asynchronous startup or replacement. */
   async acquire(appSessionId: string, options: AcpAcquireOptions): Promise<AcpSessionHandle> {
@@ -335,9 +375,12 @@ export class AntigravityAcpSessionManager {
     const botSystemPromptFingerprint = botSystemPrompt
       ? createHash('sha256').update(botSystemPrompt).digest('hex')
       : '';
-    const resumeId = existing?.handle?.sessionId ?? options.resumeProviderSessionId;
+    const requestedResumeId = options.resumeProviderSessionId || undefined;
+    const resumeId = requestedResumeId ?? existing?.handle?.sessionId;
     if (existing && !existing.client.isClosed()) {
-      const matching = existing.cwd === options.cwd
+      const sameConversation = !requestedResumeId || existing.handle?.sessionId === requestedResumeId;
+      const matching = sameConversation
+        && existing.cwd === options.cwd
         && existing.skipPermissions === skipPermissions
         && existing.disableMcp === disableMcp
         && existing.dynamicMcpFingerprint === dynamicMcpFingerprint
@@ -501,6 +544,23 @@ export class AntigravityAcpSessionManager {
     this.destroy(appSessionId);
   }
 
+  /**
+   * Releases an idle resident process and waits for it to exit so a subsequent
+   * native fork does not race the dying process on the same conversation DB.
+   */
+  async releaseAndWaitSession(appSessionId: string): Promise<void> {
+    if (this.hasSessionWork(appSessionId)) {
+      throw new AppError('Wait for the session to finish, or answer any pending card, before editing a message.', {
+        code: 'SESSION_BUSY',
+        statusCode: 409,
+      });
+    }
+    const session = this.sessions.get(appSessionId);
+    if (!session) return;
+    delete session.handle;
+    await this.stopAndWait(session);
+  }
+
   private evictIdleSessionsIfOverLimit(exceptAppSessionId: string): void {
     if (this.sessions.size < this.maxResident) return;
     const idleCandidates = [...this.sessions.entries()]
@@ -547,6 +607,7 @@ export class AntigravityAcpSessionManager {
   /** Cancels acquisitions and closes every process during server shutdown. */
   async destroyAll(): Promise<void> {
     this.closed = true;
+    liveSessionManagers.delete(this);
     for (const opening of this.opening.values()) opening.abort();
     await Promise.all([...this.sessions.values()].map((session) => this.stopAndWait(session)));
   }

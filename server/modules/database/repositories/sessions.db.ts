@@ -751,6 +751,36 @@ export const sessionsDb = {
   },
 
   /**
+   * All native provider sessions one app session has superseded (through
+   * message edits or context clears), so permanent deletion can clean up every
+   * engine-managed store before clearing the superseded rows.
+   */
+  getSupersededProviderSessions(sessionId: string): Array<{
+    providerSessionId: string;
+    provider: string;
+    jsonlPath: string | null;
+  }> {
+    const db = getConnection();
+    const rows = db
+      .prepare(
+        `SELECT provider_session_id, provider, jsonl_path
+         FROM superseded_provider_sessions
+         WHERE session_id = ?`
+      )
+      .all(sessionId) as Array<{
+        provider_session_id: string;
+        provider: string;
+        jsonl_path: string | null;
+      }>;
+
+    return rows.map((row) => ({
+      providerSessionId: row.provider_session_id,
+      provider: row.provider,
+      jsonlPath: row.jsonl_path,
+    }));
+  },
+
+  /**
    * Transcripts one session has left behind, for the caller that deletes a
    * conversation from disk.
    *

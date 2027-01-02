@@ -4,9 +4,10 @@ import { useTranslation } from 'react-i18next';
 
 import ClaudeSettingsFileRules from '@/modules/settings/tabs/agents-settings/sections/content/ClaudeSettingsFileRules';
 import { Button, Input, PermissionModePicker } from '@/shared/ui';
-import type { CodexPermissionMode, PermissionMode, SessionScopedPermissionMode } from '@/shared/types';
+import type { AntigravityPermissionMode, CodexPermissionMode, PermissionMode, SessionScopedPermissionMode } from '@/shared/types';
 
 const CLAUDE_PERMISSION_MODES: readonly PermissionMode[] = ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'];
+const ANTIGRAVITY_PERMISSION_MODES: readonly AntigravityPermissionMode[] = ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'];
 const CODEX_PERMISSION_MODES: readonly CodexPermissionMode[] = ['default', 'acceptEdits', 'bypassPermissions'];
 const STANDARD_FOUR_MODES: readonly SessionScopedPermissionMode[] = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
 
@@ -268,23 +269,24 @@ function ClaudePermissions({
   );
 }
 
-type ModePermissionsProps<Agent extends string, Mode extends SessionScopedPermissionMode> = {
+type ModePermissionsProps<Agent extends string, Mode extends PermissionMode> = {
   agent: Agent;
   permissionMode: Mode;
   onPermissionModeChange: (value: Mode) => void;
 };
 
-type StandardAgent = 'antigravity' | 'zcode' | 'opencode';
+type StandardAgent = 'zcode' | 'opencode';
 type PermissionsContentProps =
   | ClaudePermissionsProps
+  | ModePermissionsProps<'antigravity', AntigravityPermissionMode>
   | ModePermissionsProps<'codex', CodexPermissionMode>
   | ModePermissionsProps<StandardAgent, SessionScopedPermissionMode>;
 
 // These providers configure a mode, not Claude-style per-tool lists.
 // Both the picker and the explanatory rows follow the provider's actual modes.
-function ModePermissions<Mode extends SessionScopedPermissionMode>({
+function ModePermissions<Mode extends PermissionMode>({
   agent, permissionMode, onPermissionModeChange, modes,
-}: ModePermissionsProps<StandardAgent | 'codex', Mode> & { modes: readonly Mode[] }) {
+}: ModePermissionsProps<StandardAgent | 'codex' | 'antigravity', Mode> & { modes: readonly Mode[] }) {
   const { t } = useTranslation('settings');
   const prefix = `permissions.${agent}`;
   const heading = t(`${prefix}.permissionMode`);
@@ -331,6 +333,9 @@ function ModePermissions<Mode extends SessionScopedPermissionMode>({
 export default function PermissionsContent(props: PermissionsContentProps) {
   if (props.agent === 'claude') return <ClaudePermissions {...props} />;
   // Switching providers must also close any open mode picker or technical details.
+  if (props.agent === 'antigravity') {
+    return <ModePermissions key={props.agent} {...props} modes={ANTIGRAVITY_PERMISSION_MODES} />;
+  }
   if (props.agent === 'codex') {
     return <ModePermissions key={props.agent} {...props} modes={CODEX_PERMISSION_MODES} />;
   }

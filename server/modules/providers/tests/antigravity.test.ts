@@ -79,7 +79,7 @@ test('providerCapabilitiesService reports correct antigravity capabilities', () 
   assert.equal(caps.supportsAbort, true);
   assert.equal(caps.supportsTokenUsage, true);
   assert.equal(caps.supportsEffort, true);
-  assert.deepEqual(caps.permissionModes, ['default', 'acceptEdits', 'bypassPermissions', 'plan']);
+  assert.deepEqual(caps.permissionModes, ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan']);
 });
 
 test('AntigravityProviderAuth reports valid status object without throwing', async () => {

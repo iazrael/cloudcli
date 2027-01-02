@@ -24,7 +24,7 @@ vi.mock('@/shared/hooks/useProviderCapabilities', () => ({
       codex: { permissionModes: ['default', 'acceptEdits', 'bypassPermissions'], defaultPermissionMode: 'default' },
       opencode: { permissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'], defaultPermissionMode: 'default' },
       zcode: { permissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'], defaultPermissionMode: 'default' },
-      antigravity: { permissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'], defaultPermissionMode: 'default' },
+      antigravity: { permissionModes: ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'], defaultPermissionMode: 'default' },
     },
   }),
 }));

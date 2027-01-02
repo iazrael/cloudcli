@@ -16,7 +16,7 @@ import Database from 'better-sqlite3';
 
 import { stripBotContextEnvelope, stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
 import { parseFilesInputTag, parseImagesInputTag } from '@/shared/image-attachments.js';
-import { hasConnection, sessionTurnFailuresDb } from '@/modules/database/index.js';
+import { hasConnection, sessionsDb, sessionTurnFailuresDb } from '@/modules/database/index.js';
 import type { IProviderSessions } from '@/shared/interfaces.js';
 import type {
   AnyRecord,
@@ -71,8 +71,49 @@ import {
   readInvokedAgentSpecs,
   SPAWN_RECEIPT_PATTERN,
 } from './antigravity-subagent.js';
+import { releaseActiveAntigravityResidentSession } from './antigravity-acp-session-manager.js';
+import { antigravityFork } from './antigravity-fork.provider.js';
 import { toAskUserQuestionCard } from './antigravity-question.js';
 import { forkHistoryPath, readCanonicalAntigravityTranscript } from './antigravity-transcript.provider.js';
+
+const ANTIGRAVITY_STEP_ANCHOR_PATTERN = /^step-(0|[1-9]\d*)$/;
+
+/**
+ * Parses a transcript USER_INPUT / USER_EXPLICIT entry into the visible user
+ * prompt shape rendered by `fetchHistory` and addressed by `resolveEditAnchor`.
+ * Returns `null` for internal or empty rows that never render a user bubble.
+ */
+function parseVisibleAntigravityUserPrompt(
+  rawContent: string,
+  contentCompleteness: 'complete' | 'truncated',
+) {
+  let cleanText = rawContent
+    .replace(/<USER_REQUEST>\s*/g, '')
+    .replace(/<\/USER_REQUEST>\s*/g, '')
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, '')
+    .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/g, '');
+
+  cleanText = stripSystemMessageBlocks(cleanText).trim();
+
+  const envelope = stripBotContextEnvelope(cleanText);
+  // A compact transcript can end inside the instructions before any user text.
+  const prompt = envelope?.strippedText ?? (contentCompleteness === 'truncated'
+    ? stripBotContextEnvelopeText(cleanText)
+    : cleanText);
+  const parsedImages = parseImagesInputTag(prompt);
+  const parsedFiles = parseFilesInputTag(parsedImages.text);
+
+  if (!parsedFiles.text.trim() && parsedImages.attachments.length === 0) {
+    return null;
+  }
+
+  return {
+    text: parsedFiles.text,
+    badge: envelope?.badge,
+    images: parsedImages.attachments,
+    files: parsedFiles.attachments,
+  };
+}
 
 const PROVIDER = 'antigravity';
 
@@ -952,24 +993,8 @@ export class AntigravitySessionsProvider implements IProviderSessions {
 
           // User prompt
           if (type === 'USER_INPUT' || source === 'USER_EXPLICIT') {
-            // Clean prompt wrapper tags like <USER_REQUEST>...</USER_REQUEST> and internal <SYSTEM_MESSAGE> blocks
-            let cleanText = rawContent
-              .replace(/<USER_REQUEST>\s*/g, '')
-              .replace(/<\/USER_REQUEST>\s*/g, '')
-              .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, '')
-              .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/g, '');
-
-            cleanText = stripSystemMessageBlocks(cleanText).trim();
-
-            const envelope = stripBotContextEnvelope(cleanText);
-            // A compact transcript can end inside the instructions before any user text.
-            const prompt = envelope?.strippedText ?? (contentCompleteness === 'truncated'
-              ? stripBotContextEnvelopeText(cleanText)
-              : cleanText);
-            const parsedImages = parseImagesInputTag(prompt);
-            const parsedFiles = parseFilesInputTag(parsedImages.text);
-
-            if (parsedFiles.text.trim() || parsedImages.attachments.length > 0) {
+            const visiblePrompt = parseVisibleAntigravityUserPrompt(rawContent, contentCompleteness);
+            if (visiblePrompt) {
               normalizedMessages.push(createNormalizedMessage({
                 id: baseId,
                 sessionId,
@@ -977,11 +1002,11 @@ export class AntigravitySessionsProvider implements IProviderSessions {
                 provider: PROVIDER,
                 kind: 'text',
                 role: 'user',
-                content: parsedFiles.text,
+                content: visiblePrompt.text,
                 transcriptAnchorId: Number.isSafeInteger(nativeStepIndex) && stepIndex >= 0 ? `step-${stepIndex}` : undefined,
-                botContextBadge: envelope?.badge,
-                images: parsedImages.attachments.length > 0 ? parsedImages.attachments : undefined,
-                files: parsedFiles.attachments.length > 0 ? parsedFiles.attachments : undefined,
+                botContextBadge: visiblePrompt.badge,
+                images: visiblePrompt.images.length > 0 ? visiblePrompt.images : undefined,
+                files: visiblePrompt.files.length > 0 ? visiblePrompt.files : undefined,
                 sequence: stepIndex,
               }));
             }
@@ -1454,6 +1479,115 @@ export class AntigravitySessionsProvider implements IProviderSessions {
     }
 
     return removed;
+  }
+
+  /**
+   * Resolves the last user turn anchor to keep when the prompt named by
+   * `anchorId` (`step-N`) is edited.
+   *
+   * Antigravity's native ACP `session/fork` (`_meta.jetbrains.air.fork.messageId`)
+   * keeps the entire turn started by the given user step (including its tool
+   * calls and final reply), so keeping through the previous visible user turn
+   * drops the edited turn and everything after it. Editing the first prompt
+   * returns `resumeThroughId: null` so the session starts over.
+   */
+  async resolveEditAnchor(
+    sessionId: string,
+    anchorId: string,
+  ): Promise<{ found: boolean; resumeThroughId: string | null }> {
+    const session = sessionsDb.getSessionById(sessionId);
+    if (!session?.provider_session_id || !ANTIGRAVITY_STEP_ANCHOR_PATTERN.test(anchorId)) {
+      return { found: false, resumeThroughId: null };
+    }
+
+    const canonicalRows = await readCanonicalAntigravityTranscript(session.provider_session_id);
+    const userAnchors: string[] = [];
+    for (const { entry, contentCompleteness } of canonicalRows) {
+      const type = readOptionalString(entry.type);
+      const source = readOptionalString(entry.source);
+      if (type !== 'USER_INPUT' && source !== 'USER_EXPLICIT') continue;
+      const nativeStepIndex = typeof entry.step_index === 'number' ? entry.step_index : undefined;
+      if (!Number.isSafeInteger(nativeStepIndex) || nativeStepIndex! < 0) continue;
+      const rawContent = readOptionalString(entry.content) ?? '';
+      if (!parseVisibleAntigravityUserPrompt(rawContent, contentCompleteness)) continue;
+      userAnchors.push(`step-${nativeStepIndex}`);
+    }
+
+    const anchorIndex = userAnchors.indexOf(anchorId);
+    if (anchorIndex < 0) {
+      return { found: false, resumeThroughId: null };
+    }
+
+    return {
+      found: true,
+      resumeThroughId: anchorIndex === 0 ? null : userAnchors[anchorIndex - 1],
+    };
+  }
+
+  /**
+   * Rewinds an Antigravity session before an edited prompt is sent by branching
+   * through native ACP `session/fork` (or detaching when editing the first
+   * prompt) and retiring the superseded native conversation id.
+   */
+  async rewindSession(sessionId: string, keepThroughId: string | null): Promise<void> {
+    const session = sessionsDb.getSessionById(sessionId);
+    const supersededConversationId = session?.provider_session_id;
+    if (!session || !supersededConversationId) {
+      throw new AppError('This session has not produced a transcript yet.', {
+        code: 'EDIT_SOURCE_NOT_READY',
+        statusCode: 409,
+      });
+    }
+
+    // Reject if a background command or pending card is still active, and wait
+    // for any idle resident ACP process to exit before forking or detaching.
+    await releaseActiveAntigravityResidentSession(sessionId);
+
+    if (keepThroughId === null) {
+      sessionsDb.markProviderSessionSuperseded({
+        providerSessionId: supersededConversationId,
+        provider: PROVIDER,
+        sessionId,
+        jsonlPath: session.jsonl_path ?? null,
+      });
+      sessionsDb.detachProviderSession(sessionId);
+      return;
+    }
+
+    const fork = await antigravityFork.forkSession({
+      providerSessionId: supersededConversationId,
+      jsonlPath: session.jsonl_path ?? '',
+      projectPath: session.project_path ?? '',
+      upToAnchorId: keepThroughId,
+    });
+
+    try {
+      // The native ACP fork takes a round trip; if the app session was deleted
+      // or already moved elsewhere in the meantime, roll back the orphan fork.
+      const current = sessionsDb.getSessionById(sessionId);
+      if (!current || current.provider_session_id !== supersededConversationId) {
+        throw new AppError('Session was not found.', {
+          code: 'SESSION_NOT_FOUND',
+          statusCode: 404,
+        });
+      }
+
+      sessionsDb.markProviderSessionSuperseded({
+        providerSessionId: supersededConversationId,
+        provider: PROVIDER,
+        sessionId,
+        jsonlPath: session.jsonl_path ?? null,
+      });
+      sessionsDb.repointSessionToProviderSession(sessionId, {
+        providerSessionId: fork.providerSessionId,
+        jsonlPath: fork.jsonlPath || null,
+      });
+    } catch (error) {
+      await this.cleanupSession(fork.providerSessionId).catch((cleanupError: unknown) => {
+        console.error('[AntigravitySessions] Could not remove uncommitted edit fork:', cleanupError);
+      });
+      throw error;
+    }
   }
 
   /**

@@ -2173,7 +2173,7 @@ export type ProviderSkillCreateEntryPayload = {
 export type SessionScopedPermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypassPermissions';
 
 /** How much Google Antigravity may do without asking; the settings dialog stores it under `antigravityPermissions`. */
-export type AntigravityPermissionMode = SessionScopedPermissionMode;
+export type AntigravityPermissionMode = PermissionMode;
 
 /** How much OpenCode may do without asking; the settings dialog stores it under `opencodePermissions` and the OpenCode runtime maps it onto the plan agent and per-action ask rules. */
 export type OpencodePermissionMode = SessionScopedPermissionMode;

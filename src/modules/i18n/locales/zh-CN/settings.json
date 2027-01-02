@@ -889,6 +889,10 @@
           "title": "默认模式",
           "description": "标准交互式权限模式。在执行写入工具或修改系统状态前会进行确认。"
         },
+        "auto": {
+          "title": "自动模式",
+          "description": "自动批准文件修改与安全命令，不可逆操作前再请求确认（对应 ACP auto 模式）。"
+        },
         "acceptEdits": {
           "title": "接受编辑",
           "description": "自动接受并应用建议的文件修改（对应 --mode accept-edits）。"
@@ -905,6 +909,7 @@
       "technicalDetails": "技术详情",
       "technicalInfo": {
         "default": "交互确认模式：对文件写入和敏感操作进行交互确认。",
+        "auto": "映射到 ACP auto 模式，自动批准编辑与安全命令，不可逆操作前询问；若当前 CLI 不支持则回落为默认模式。",
         "acceptEdits": "映射到 agy --mode accept-edits，自动接受工作区内的文件修改。",
         "plan": "映射到 agy --mode plan，只读分析并输出计划。",
         "bypassPermissions": "映射到 agy --dangerously-skip-permissions，完全跳过权限提示。"

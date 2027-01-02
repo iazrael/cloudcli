@@ -863,6 +863,10 @@
           "title": "Default",
           "description": "Standard interactive permission mode. Prompts before executing write tools or mutating system state."
         },
+        "auto": {
+          "title": "Auto",
+          "description": "Automatically approves edits and safe commands; asks before irreversible actions (ACP auto mode)."
+        },
         "acceptEdits": {
           "title": "Accept Edits",
           "description": "Automatically accepts and applies proposed file edits (--mode accept-edits)."
@@ -879,6 +883,7 @@
       "technicalDetails": "Technical details",
       "technicalInfo": {
         "default": "Interactive mode: prompts for sensitive actions and file modifications.",
+        "auto": "Maps to ACP auto mode. Auto-approves edits and safe commands, asking before irreversible actions; falls back to Default if the CLI does not offer Auto.",
         "acceptEdits": "Maps to agy --mode accept-edits. Auto-accepts file edits within workspace.",
         "plan": "Maps to agy --mode plan. Read-only planning without modifications.",
         "bypassPermissions": "Maps to agy --dangerously-skip-permissions. Full bypass of approval prompts."
