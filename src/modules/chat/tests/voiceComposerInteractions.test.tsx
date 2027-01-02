@@ -944,6 +944,7 @@ describe('Voice locale coverage for common error codes and hints', () => {
     'mic_not_ready',
     'interrupted',
     'denied',
+    'denied_ios_pwa',
     'microphone_unavailable',
     'microphone_not_found',
     'microphone',
@@ -1029,6 +1030,41 @@ describe('ChatComposer voice denied recovery actions', () => {
         configurable: true,
         value: originalLocation,
       });
+    }
+  });
+
+  test('uses iOS PWA reopen guidance and hides ineffective page reload in iOS standalone mode', () => {
+    const originalUserAgent = navigator.userAgent;
+    const hadStandalone = Object.prototype.hasOwnProperty.call(navigator, 'standalone');
+    const originalStandalone = Object.getOwnPropertyDescriptor(navigator, 'standalone');
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+    });
+    Object.defineProperty(navigator, 'standalone', {
+      configurable: true,
+      value: true,
+    });
+
+    try {
+      voiceFixture.state = 'idle';
+      voiceFixture.error = 'denied';
+      renderComposer();
+
+      expect(screen.getByRole('alert').textContent).toBe('voice.errors.denied_ios_pwa');
+      expect(screen.getByRole('button', { name: 'voice.retryPermission' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'voice.reloadPage' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'voice.dismiss' })).toBeTruthy();
+    } finally {
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        value: originalUserAgent,
+      });
+      if (hadStandalone && originalStandalone) {
+        Object.defineProperty(navigator, 'standalone', originalStandalone);
+      } else {
+        Reflect.deleteProperty(navigator, 'standalone');
+      }
     }
   });
 });

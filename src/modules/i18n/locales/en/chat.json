@@ -176,7 +176,8 @@
     "errors": {
       "mic_not_ready": "Microphone is still initializing. Wait a moment and try again.",
       "interrupted": "Recording was interrupted by an audio or app switch. Tap voice to record again.",
-      "denied": "Microphone permission was denied. Allow microphone access in browser or system settings, then try again. If access is already allowed (for example after returning from the background), tap Retry or Refresh page.",
+      "denied": "Microphone permission was denied. Allow microphone access in browser or system settings, then try again. If access is already allowed, tap Retry or Refresh page.",
+      "denied_ios_pwa": "Could not access the microphone. If microphone access is already allowed (for example after returning from the background), refreshing the page will not recover it—swipe up to close the app from the app switcher and reopen it.",
       "microphone_unavailable": "Microphone is unavailable here. Open CloudCLI over HTTPS in a supported browser.",
       "microphone_not_found": "No microphone device was found. Connect a microphone and try again.",
       "microphone": "Microphone capture stopped unexpectedly. Check your microphone and try again.",

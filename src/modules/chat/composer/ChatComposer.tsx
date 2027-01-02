@@ -19,7 +19,7 @@ import { createFakeSubmitEvent } from '@/modules/chat/hooks/useChatComposerState
 import { readTokenUsageTotals } from '@/modules/chat/composer/tokenUsage';
 import type { LLMProvider, SessionActivity, ScheduledMessage,AsyncQuestion,BackgroundSendChoice,BackgroundSendPrompt,PendingPermissionRequest,PendingSteer,PermissionMode,ComposerAttachmentBlock,ComposerAttachmentItem,ComposerAttachmentQueue,ProviderModelOption,ActiveBackgroundTask, VoiceButtonMode, VoiceTurnTarget } from '@/shared/types';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
-import { cn, resizeComposerTextarea } from '@/shared/utils';
+import { cn, getIsPWA, resizeComposerTextarea } from '@/shared/utils';
 import { recordViewportSample } from '@/shared/diagnostics/viewportDiagnostics';
 import { PromptInput, PromptInputHeader, PromptInputBody, PromptInputTextarea, PromptInputFooter, PromptInputTools, PromptInputButton, PromptInputSubmit } from '@/modules/chat/composer/PromptInputFork';
 import CommandMenu from '@/modules/chat/composer/CommandMenu';
@@ -217,6 +217,12 @@ type ChatComposerProps = {
 const NO_PENDING_STEERS: PendingSteer[] = [];
 // Same, for the composer's pending-question bar.
 const NO_OPEN_ASYNC_QUESTIONS: OpenAsyncQuestion[] = [];
+
+function isIosStandalonePwa(): boolean {
+  if (typeof navigator === 'undefined' || !getIsPWA()) return false;
+  if (/iPad|iPhone|iPod/i.test(navigator.userAgent || '')) return true;
+  return navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1;
+}
 
 function ChatComposer({
   pendingPermissionRequests,
@@ -617,10 +623,14 @@ function ChatComposer({
     return () => window.clearTimeout(timer);
   }, [input, voiceBusy, voiceExitGhost]);
 
+  const isIosPwa = isIosStandalonePwa();
   const voiceErrorText = useMemo(() => {
     if (!voice.error || isSoftEmptyVoiceError) return null;
     if (voice.error === 'capture_stalled') {
       return t('voice.captureStalled', { code: voice.error });
+    }
+    if (voice.error === 'denied' && isIosPwa) {
+      return t('voice.errors.denied_ios_pwa');
     }
     const normalized = voice.error.replace(/-/g, '_');
     if (/^[a-z0-9_]{1,64}$/i.test(normalized)) {
@@ -631,7 +641,7 @@ function ChatComposer({
     }
     const safeCode = /^[a-z0-9_-]{1,64}$/i.test(voice.error) ? voice.error : 'failed';
     return t('voice.error', { code: safeCode });
-  }, [i18n, t, voice.error]);
+  }, [i18n, isIosPwa, t, voice.error]);
 
   const voicePlaceholder = voice.state === 'connecting'
     ? ''
@@ -1165,13 +1175,15 @@ function ChatComposer({
                     >
                       {t('voice.retryPermission')}
                     </button>
-                    <button
-                      type="button"
-                      className="underline"
-                      onClick={() => window.location.reload()}
-                    >
-                      {t('voice.reloadPage')}
-                    </button>
+                    {!isIosPwa && (
+                      <button
+                        type="button"
+                        className="underline"
+                        onClick={() => window.location.reload()}
+                      >
+                        {t('voice.reloadPage')}
+                      </button>
+                    )}
                   </>
                 )}
                 <button type="button" className="underline" onClick={voice.dismiss}>{t('voice.dismiss')}</button>
