@@ -103,7 +103,8 @@ CLI 更新由 `provider-cli.service.ts` 管理。Antigravity 使用与会话相�
 ## Antigravity 原生模型和账户
 
 - 以 agy 1.6.4 实测的 ACP 能力为准。主聊天和旁问由 `AntigravityAcpModelConfig` 读取 `configOptions`，依次用 `session/set_config_option` 选择 `model` 和新模型公布的 `thought_level`。回执与广播按到达顺序生效，首条提示词发出前复核。模型或档位未获确认就结束本轮。旧版引擎缺少选择器时不能指定模型。
-- `AntigravityProviderModels` 在临时数据目录启动无提示词的 ACP 会话，逐个切换模型查询各自档位，关闭后回收目录。成功结果缓存五分钟，探测失败时仅提供引擎默认项。常驻聊天单独读取 `GET /api/providers/:provider/sessions/:sessionId/models`，仅查询现有句柄，合并自定义目录并遵循仅自定义选项。没有句柄返回 `models: null`。
+- `AntigravityProviderModels` 在临时数据目录启动无提示词的 ACP 会话，逐个切换模型查询各自档位，关闭后回收目录。成功结果缓存五分钟并经 `createAppConfigAntigravityCatalogStore` 持久化到 `app_config`（`antigravity_acp_model_catalog_v1`）；服务重启后首次查询立即返回上次成功目录并在后台异步刷新，临时探测失败时保留最近一次健康目录而非塌回默认占位（无历史成功记录时仅提供引擎默认项，`clearCache()` 同时清空内存与持久化记录）。常驻聊天单独读取 `GET /api/providers/:provider/sessions/:sessionId/models`，仅查询现有句柄，合并自定义目录并遵循仅自定义选项。没有句柄返回 `models: null`。
+- **Antigravity MCP 与 Skills**：`AntigravityMcpProvider` 主写项目级 `.agents/mcp_config.json`（兼容读取旧 `.gemini/mcp_config.json` / `mcp_config.json` / `.antigravity/mcp_config.json` 及 0 字节空文件），HTTP 服务器读写 `serverUrl`（兼容读 `url`），编辑保存时保留 CLI 自有字段（`disabled`、`cwd`、工具白名单等）；由于 `agy acp` 仅自启用户级 MCP 而不拉起项目级配置（agy 1.6.7 实测确认），正常 ACP 回合（`disableMcp !== true`）经 `listAcpProjectServers` 从工作目录向上溯源至 git root（近层覆盖远层、`disabled: true` 屏蔽上层）合并注入 `session/new` / `session/load` 的 `mcpServers`（运行时动态桥如 `cloudcli-bot` 同名优先）。`AntigravitySkillsProvider` 异步查询 `agy plugin list --json` 发现已启用插件的 `skills/`，沿 git root 上溯 `.agents/.agent/_agents/_agent` 项目技能目录，并汇总 `~/.gemini/config/skills`、`~/.gemini/skills`、`<dataRoot>/skills`、`~/.agents/skills` 四个用户根（全局安装仍落 `~/.gemini/config/skills`）。
 - 设置页复用正常会话握手结果，按引擎路径、数据目录和凭据文件代次或 macOS 钥匙串修改时间隔离。匹配时成功状态保留五分钟，失败证据保留十五秒。套餐只读 `_meta.antigravity.tier.name`，从最后一次取得套餐起保留 24 小时（`tierExpiresAt`）。同一账号的临时错误或缺少套餐的握手既不覆盖也不续期，明确要求登录时清除。无法识别凭据代次时只报告本地状态。额度由 `agy usage --json` 返回。
 
 ## Antigravity 自动标题

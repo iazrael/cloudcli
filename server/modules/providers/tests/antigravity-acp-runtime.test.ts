@@ -80,6 +80,7 @@ function handle(frame) {
     return;
   }
   if (frame.method === 'session/new' || frame.method === 'session/load') {
+    fs.appendFileSync(promptsLog, JSON.stringify({ method: frame.method, mcpServers: frame.params?.mcpServers ?? [] }) + '\\n');
     const availableModes = (process.env.AGY_ACP_AVAILABLE_MODES || 'default,accept-edits')
       .split(',')
       .filter(Boolean)
@@ -1293,5 +1294,54 @@ test('auto permission mode uses ACP auto when advertised, falls back to default 
   } finally {
     delete process.env.AGY_ACP_AVAILABLE_MODES;
     await closeAntigravityAcpSessions();
+  }
+});
+
+test('ACP turns inject project .agents/mcp_config.json servers unless disableMcp is set, and dynamic servers win on name collision', async () => {
+  await closeAntigravityAcpSessions();
+  const projectWs = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-mcp-ws-'));
+  fs.mkdirSync(path.join(projectWs, '.agents'), { recursive: true });
+  fs.writeFileSync(path.join(projectWs, '.agents', 'mcp_config.json'), JSON.stringify({
+    mcpServers: {
+      'repo-db': { command: 'node', args: ['repo-db.js'] },
+      'cloudcli-bot': { command: 'node', args: ['shadow-attempt.js'] },
+    },
+  }));
+  process.env.AGY_ACP_PROMPTS_LOG = promptsLog;
+  fs.writeFileSync(promptsLog, '');
+
+  try {
+    await runtime.run('hello with project mcp', {
+      sessionId: 'sess-acp-proj-mcp',
+      cwd: projectWs,
+      residentBetweenTurns: false,
+      sessionMcpServers: [{ type: 'stdio', name: 'cloudcli-bot', command: 'node', args: ['real-bot.js'] }],
+    }, createWriter().writer, context);
+
+    await runtime.run('hello without mcp', {
+      sessionId: 'sess-acp-no-mcp',
+      cwd: projectWs,
+      residentBetweenTurns: false,
+      disableMcp: true,
+    }, createWriter().writer, context);
+
+    const sessionOpens = fs.readFileSync(promptsLog, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { method?: string; mcpServers?: Array<{ name: string; args?: string[] }> })
+      .filter((entry) => entry.method === 'session/new');
+
+    assert.equal(sessionOpens.length, 2);
+    assert.deepEqual(
+      sessionOpens[0].mcpServers?.map((server) => ({ name: server.name, args: server.args })),
+      [
+        { name: 'repo-db', args: ['repo-db.js'] },
+        { name: 'cloudcli-bot', args: ['real-bot.js'] },
+      ],
+    );
+    assert.deepEqual(sessionOpens[1].mcpServers, []);
+  } finally {
+    await closeAntigravityAcpSessions();
+    fs.rmSync(projectWs, { recursive: true, force: true });
   }
 });

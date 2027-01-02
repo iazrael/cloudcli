@@ -60,6 +60,7 @@ import { readAntigravityConversationContextWindow } from './antigravity-context-
 import { askAntigravitySideQuestion } from './antigravity-fork.provider.js';
 import { tryResolveEnginePath } from './antigravity-engine-path.js';
 import { createAgentTranscriptTail } from './antigravity-agent-tail.js';
+import { AntigravityMcpProvider } from './antigravity-mcp.provider.js';
 import { AntigravitySessionsProvider } from './antigravity-sessions.provider.js';
 import { readCanonicalAntigravityTranscript } from './antigravity-transcript.provider.js';
 import {
@@ -94,6 +95,26 @@ function createAgentReportResult(sessionId: string | null, toolId: string, repor
 }
 
 const PROVIDER = 'antigravity';
+const antigravityProjectMcp = new AntigravityMcpProvider();
+
+/**
+ * Merges project-level Antigravity MCP servers with runtime-injected dynamic
+ * servers (e.g. `cloudcli-bot`), letting explicit dynamic servers win on name
+ * collisions so repo configs cannot shadow CloudCLI-managed bridges.
+ */
+function mergeAntigravityAcpMcpServers(
+  projectServers: readonly SessionDynamicMcpServer[],
+  dynamicServers: readonly SessionDynamicMcpServer[] | undefined,
+): SessionDynamicMcpServer[] {
+  const merged = new Map<string, SessionDynamicMcpServer>();
+  for (const server of projectServers) {
+    merged.set(server.name, server);
+  }
+  for (const server of dynamicServers ?? []) {
+    merged.set(server.name, server);
+  }
+  return [...merged.values()];
+}
 
 /**
  * Serializes each session's snapshot writes: the step and result persists can
@@ -672,15 +693,23 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
 
     try {
       // Managed execution still uses the engine's global config + process env;
-      // per-session dynamic servers (e.g. `cloudcli-bot`) travel via ACP `mcpServers`
-      // without touching `~/.gemini/config/mcp_config.json`.
+      // project-level `.agents/mcp_config.json` servers (which `agy acp` does
+      // not auto-start) and per-session dynamic servers (e.g. `cloudcli-bot`)
+      // travel via ACP `mcpServers` without touching `~/.gemini/config/mcp_config.json`.
       const disableMcp = options.disableMcp === true;
+      const effectiveMcpServers = disableMcp
+        ? []
+        : mergeAntigravityAcpMcpServers(
+          await antigravityProjectMcp.listAcpProjectServers(cwd),
+          sessionMcpServers,
+        );
+      cancellation.signal.throwIfAborted();
       const handle = await manager.acquire(sessionKey, {
         cwd,
         resumeProviderSessionId: providerSessionId,
         skipPermissions: permissionMode === 'bypassPermissions',
         ...(disableMcp ? { disableMcp: true } : {}),
-        ...(!disableMcp && sessionMcpServers && sessionMcpServers.length > 0 ? { sessionMcpServers } : {}),
+        ...(effectiveMcpServers.length > 0 ? { sessionMcpServers: effectiveMcpServers } : {}),
         ...(botSystemPrompt ? { botSystemPrompt } : {}),
       });
       release = () => manager.release(sessionKey, handle, { residentBetweenTurns });

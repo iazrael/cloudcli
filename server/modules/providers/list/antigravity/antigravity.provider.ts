@@ -25,7 +25,7 @@ import type {
 } from '@/shared/interfaces.js';
 
 import { AntigravityProviderAuth } from './antigravity-auth.provider.js';
-import { AntigravityProviderModels } from './antigravity-models.provider.js';
+import { AntigravityProviderModels, createAppConfigAntigravityCatalogStore } from './antigravity-models.provider.js';
 import { AntigravityMcpProvider } from './antigravity-mcp.provider.js';
 import { AntigravitySkillsProvider } from './antigravity-skills.provider.js';
 import { AntigravitySessionsProvider } from './antigravity-sessions.provider.js';
@@ -36,7 +36,12 @@ import { antigravityRuntime, readAntigravitySessionCatalog } from './antigravity
 export class AntigravityProvider extends AbstractProvider {
   readonly fork = antigravityFork;
   readonly runtime: IProviderRuntime = antigravityRuntime;
-  readonly models: IProviderModels = new AntigravityProviderModels(undefined, undefined, readAntigravitySessionCatalog);
+  readonly models: IProviderModels = new AntigravityProviderModels(
+    undefined,
+    undefined,
+    readAntigravitySessionCatalog,
+    createAppConfigAntigravityCatalogStore(),
+  );
   readonly auth: IProviderAuth = new AntigravityProviderAuth();
   readonly mcp: IProviderMcp = new AntigravityMcpProvider();
   readonly skills: IProviderSkills = new AntigravitySkillsProvider();

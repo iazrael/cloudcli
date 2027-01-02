@@ -1977,6 +1977,35 @@ export async function findTopmostGitRoot(startPath: string): Promise<string | nu
 }
 
 /**
+ * Lists directories from `startPath` upward to the nearest git worktree root
+ * (inclusive), ordered nearest-first.
+ *
+ * Used by Antigravity MCP and skills adapters when a CLI resolves workspace
+ * customizations from the current folder up to the enclosing repository root.
+ * If no `.git` marker is found before the filesystem root, only the resolved
+ * `startPath` itself is returned so unrelated parent folders outside a repo
+ * are never scanned.
+ */
+export async function listFoldersUpToGitRoot(startPath: string): Promise<string[]> {
+  const folders: string[] = [];
+  let currentPath = path.resolve(startPath);
+
+  while (true) {
+    folders.push(currentPath);
+    if (await hasGitMarker(currentPath)) {
+      return folders;
+    }
+
+    const parentPath = path.dirname(currentPath);
+    if (parentPath === currentPath) {
+      return folders.slice(0, 1);
+    }
+
+    currentPath = parentPath;
+  }
+}
+
+/**
  * Adds one provider skill source after normalizing and de-duplicating its root.
  *
  * Provider skill lookup rules often point at overlapping folders (for example a

@@ -296,7 +296,7 @@ test('providerMcpService global adder writes to all providers and rejects unsupp
     const zcodeProject = await readJson(path.join(workspacePath, 'zcode.json'));
     assert.ok(((zcodeProject.mcp as Record<string, unknown>).servers as Record<string, unknown>)['global-http']);
 
-    const antigravityProject = await readJson(path.join(workspacePath, '.gemini', 'mcp_config.json'));
+    const antigravityProject = await readJson(path.join(workspacePath, '.agents', 'mcp_config.json'));
     assert.ok((antigravityProject.mcpServers as Record<string, unknown>)['global-http']);
 
     await assert.rejects(
@@ -416,6 +416,45 @@ test('ZCode and Antigravity keep distinct JSON envelopes, precedence, and transp
     await providerMcpService.upsertProviderMcpServer('antigravity', { name: 'new', scope: 'user', transport: 'stdio', command: 'node' });
     assert.deepEqual((await listUser()).map(s => s.name), ['legacy', 'new']);
     assert.deepEqual(await readJson(legacy), { mcp_servers: { legacy: server } });
+
+    // Antigravity HTTP servers use `serverUrl` (with `url` read compatibility)
+    // and edits preserve unknown CLI-owned fields such as `disabled`, `cwd`, and tool lists.
+    const userConfigPath = path.join(dir, '.gemini', 'config', 'mcp_config.json');
+    await fs.writeFile(userConfigPath, JSON.stringify({
+      mcpServers: {
+        'cli-http': { serverUrl: 'https://api.example.test/mcp', headers: { 'X-Key': '1' }, disabled: true },
+        'cli-stdio': { command: 'node', args: ['old.js'], cwd: '/custom/dir', allowedTools: ['read'] },
+      },
+    }), 'utf8');
+    const loaded = await listUser();
+    assert.deepEqual(loaded.find((item) => item.name === 'cli-http'), {
+      provider: 'antigravity',
+      name: 'cli-http',
+      scope: 'user',
+      transport: 'http',
+      url: 'https://api.example.test/mcp',
+      headers: { 'X-Key': '1' },
+    });
+    await providerMcpService.upsertProviderMcpServer('antigravity', {
+      name: 'cli-http',
+      scope: 'user',
+      transport: 'http',
+      url: 'https://api.example.test/v2',
+      headers: { 'X-Key': '2' },
+    });
+    await providerMcpService.upsertProviderMcpServer('antigravity', {
+      name: 'cli-stdio',
+      scope: 'user',
+      transport: 'stdio',
+      command: 'node',
+      args: ['new.js'],
+    });
+    const saved = await readJson(userConfigPath);
+    const savedServers = saved.mcpServers as Record<string, Record<string, unknown>>;
+    assert.equal(savedServers['cli-http'].serverUrl, 'https://api.example.test/v2');
+    assert.equal(savedServers['cli-http'].disabled, true);
+    assert.equal(savedServers['cli-stdio'].cwd, '/custom/dir');
+    assert.deepEqual(savedServers['cli-stdio'].allowedTools, ['read']);
   } finally {
     restoreHome();
     await fs.rm(dir, { recursive: true, force: true });

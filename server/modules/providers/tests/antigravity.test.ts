@@ -12,9 +12,9 @@ import test, { mock } from 'node:test';
 
 import Database from 'better-sqlite3';
 
-import { closeConnection, initializeDatabase, sessionTurnFailuresDb, sessionsDb } from '@/modules/database/index.js';
+import { appConfigDb, closeConnection, initializeDatabase, sessionTurnFailuresDb, sessionsDb } from '@/modules/database/index.js';
 import { normalizeMcpToolResult } from '@/shared/index.js';
-import type { ProviderModelOption } from '@/shared/types.js';
+import type { ProviderModelOption, ProviderModelsDefinition } from '@/shared/types.js';
 
 import { AntigravityProviderAuth } from '../list/antigravity/antigravity-auth.provider.js';
 import {
@@ -27,6 +27,7 @@ import { getAntigravitySummariesDbPath } from '../list/antigravity/antigravity-d
 import { clearEnginePathCache, getEngineVersion } from '../list/antigravity/antigravity-engine-path.js';
 import {
   AntigravityProviderModels,
+  createAppConfigAntigravityCatalogStore,
 } from '../list/antigravity/antigravity-models.provider.js';
 import { AntigravityMcpProvider } from '../list/antigravity/antigravity-mcp.provider.js';
 import { AntigravitySessionSynchronizer } from '../list/antigravity/antigravity-session-synchronizer.provider.js';
@@ -404,6 +405,77 @@ test('AntigravityProviderModels keeps caching a healthy CLI catalog', async () =
   assert.equal(reads, 1);
 });
 
+test('AntigravityProviderModels persists healthy ACP catalogs in app_config, serves them immediately across restarts, and retains them on transient failures', async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-models-persist-'));
+  const previousDbPath = process.env.DATABASE_PATH;
+  closeConnection();
+  process.env.DATABASE_PATH = path.join(tempRoot, 'auth.db');
+  await initializeDatabase();
+
+  try {
+    const v1 = {
+      DEFAULT: 'gemini-neon',
+      OPTIONS: [
+        {
+          value: 'gemini-neon',
+          label: 'Gemini Neon',
+          effort: { values: [{ value: 'low' }, { value: 'high' }], default: 'high' },
+        },
+      ],
+    };
+    const v2 = {
+      DEFAULT: 'gemini-helium',
+      OPTIONS: [{ value: 'gemini-helium', label: 'Gemini Helium' }],
+    };
+
+    // 1. First instance probes v1 and persists it to app_config.
+    const store = createAppConfigAntigravityCatalogStore();
+    const firstInstance = new AntigravityProviderModels(0, async () => v1, undefined, store);
+    assert.deepEqual(await firstInstance.getSupportedModels(), v1);
+    assert.deepEqual(store.read(), v1);
+
+    // 2. Restarted instance serves persisted v1 immediately without waiting on a slow ACP probe,
+    // then swaps to v2 once the background refresh completes.
+    const probeGate: { release: (() => void) | null } = { release: null };
+    const secondInstance = new AntigravityProviderModels(
+      0,
+      () => new Promise((resolve) => { probeGate.release = () => resolve(v2); }),
+      undefined,
+      store,
+    );
+    const startedAt = Date.now();
+    const instant = await secondInstance.getSupportedModels();
+    assert.ok(Date.now() - startedAt < 500, 'persisted catalog must return immediately on cold start');
+    assert.deepEqual(instant, v1);
+
+    probeGate.release?.();
+    let updated: ProviderModelsDefinition = instant;
+    for (let i = 0; i < 100 && updated.DEFAULT !== 'gemini-helium'; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      updated = await secondInstance.getSupportedModels();
+    }
+    assert.deepEqual(updated, v2);
+    assert.deepEqual(store.read(), v2);
+
+    // 3. A transient probe failure after restart retains persisted v2 instead of collapsing to builtin default.
+    const offlineInstance = new AntigravityProviderModels(0, async () => null, undefined, store);
+    assert.deepEqual(await offlineInstance.getSupportedModels(), v2);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(await offlineInstance.getSupportedModels(), v2);
+
+    // 4. clearCache wipes both memory and app_config; corrupt stored JSON degrades cleanly.
+    offlineInstance.clearCache();
+    assert.equal(store.read(), null);
+    appConfigDb.set('antigravity_acp_model_catalog_v1', '{broken-json');
+    assert.equal(store.read(), null);
+  } finally {
+    closeConnection();
+    if (previousDbPath === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = previousDbPath;
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
 test('AntigravitySkillsProvider returns correct skill roots', async () => {
   const skills = new AntigravitySkillsProvider();
   const list = await skills.listSkills({ workspacePath: '/mock/workspace' });
@@ -462,6 +534,68 @@ test('AntigravitySkillsProvider lists a symlink-shared skill once across user ro
   } finally {
     restoreHomedir.mock.restore();
     await fs.rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('AntigravitySkillsProvider discovers enabled plugin skills, project ancestors up to git root, and all user roots', async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-skills-full-'));
+  const homeDir = path.join(tempRoot, 'home');
+  const dataDir = path.join(tempRoot, 'data');
+  const repoRoot = path.join(tempRoot, 'repo');
+  const subDir = path.join(repoRoot, 'apps', 'web');
+  const enabledPluginDir = path.join(tempRoot, 'plugins', 'enabled-plugin');
+  const disabledPluginDir = path.join(tempRoot, 'plugins', 'disabled-plugin');
+  const restoreHomedir = mock.method(os, 'homedir', () => homeDir);
+  const restoreDataDir = withEnvValue('CLOUDCLI_ANTIGRAVITY_DATA_DIR', dataDir);
+
+  const writeSkill = async (dir: string, name: string) => {
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: ${name} desc\n---\n\nBody\n`, 'utf8');
+  };
+
+  try {
+    await fs.mkdir(path.join(repoRoot, '.git'), { recursive: true });
+    await fs.mkdir(subDir, { recursive: true });
+    // Above git root: must NOT be discovered.
+    await writeSkill(path.join(tempRoot, '.agents', 'skills', 'outside-skill'), 'outside-skill');
+    // Project ancestors & alternate customization folder names.
+    await writeSkill(path.join(repoRoot, '_agent', 'skills', 'root-skill'), 'root-skill');
+    await writeSkill(path.join(subDir, '.agent', 'skills', 'sub-skill'), 'sub-skill');
+    // Additional user roots (~/.gemini/skills and <dataRoot>/skills).
+    await writeSkill(path.join(homeDir, '.gemini', 'skills', 'gemini-user-skill'), 'gemini-user-skill');
+    await writeSkill(path.join(dataDir, 'skills', 'data-root-skill'), 'data-root-skill');
+    // Enabled vs disabled plugin skills (nested directory for recursive scan).
+    await writeSkill(path.join(enabledPluginDir, 'skills', 'nested', 'plugin-skill'), 'plugin-skill');
+    await writeSkill(path.join(disabledPluginDir, 'skills', 'disabled-skill'), 'disabled-skill');
+
+    const skills = new AntigravitySkillsProvider(async () => JSON.stringify([
+      { name: 'my-plugin', enabled: true, path: enabledPluginDir },
+      { name: 'off-plugin', enabled: false, path: disabledPluginDir },
+    ]));
+    const list = await skills.listSkills({ workspacePath: subDir });
+    const names = new Set(list.map((skill) => skill.name));
+
+    assert.equal(names.has('outside-skill'), false);
+    assert.equal(names.has('disabled-skill'), false);
+    assert.equal(names.has('root-skill'), true);
+    assert.equal(names.has('sub-skill'), true);
+    assert.equal(names.has('gemini-user-skill'), true);
+    assert.equal(names.has('data-root-skill'), true);
+
+    const pluginSkill = list.find((skill) => skill.name === 'plugin-skill');
+    assert.ok(pluginSkill);
+    assert.equal(pluginSkill.scope, 'plugin');
+    assert.equal(pluginSkill.pluginName, 'my-plugin');
+    assert.equal(pluginSkill.pluginId, 'my-plugin');
+
+    // Malformed plugin output degrades cleanly and still returns filesystem skills.
+    const resilientSkills = new AntigravitySkillsProvider(async () => 'not-json');
+    const resilientList = await resilientSkills.listSkills({ workspacePath: subDir });
+    assert.ok(resilientList.some((skill) => skill.name === 'root-skill'));
+  } finally {
+    restoreDataDir();
+    restoreHomedir.mock.restore();
+    await fs.rm(tempRoot, { recursive: true, force: true });
   }
 });
 
@@ -545,6 +679,52 @@ test('AntigravityMcpProvider falls back to legacy user config when current one i
   } finally {
     restoreHomedir.mock.restore();
     await fs.rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('AntigravityMcpProvider.listAcpProjectServers walks up to git root, respects nearest precedence, and masks disabled entries', async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-mcp-walk-'));
+  const outsideFile = path.join(tempRoot, '.agents', 'mcp_config.json');
+  const repoRoot = path.join(tempRoot, 'repo');
+  const subDir = path.join(repoRoot, 'packages', 'app');
+
+  try {
+    await fs.mkdir(path.join(repoRoot, '.git'), { recursive: true });
+    await fs.mkdir(path.join(repoRoot, '.agents'), { recursive: true });
+    await fs.mkdir(path.join(subDir, '.agents'), { recursive: true });
+    await fs.mkdir(path.dirname(outsideFile), { recursive: true });
+
+    // Above git root: must NOT be included.
+    await fs.writeFile(outsideFile, JSON.stringify({
+      mcpServers: { outside: { command: 'node', args: ['outside.js'] } },
+    }), 'utf8');
+    // Repo root: defines shared, overridden, and disabled-in-child servers.
+    await fs.writeFile(path.join(repoRoot, '.agents', 'mcp_config.json'), JSON.stringify({
+      mcpServers: {
+        shared: { serverUrl: 'https://shared.example.test/mcp', headers: { Authorization: 'Bearer x' } },
+        overridden: { command: 'node', args: ['root.js'] },
+        masked: { command: 'node', args: ['masked.js'] },
+      },
+    }), 'utf8');
+    // Nearest workspace folder: overrides `overridden` and disables `masked`.
+    await fs.writeFile(path.join(subDir, '.agents', 'mcp_config.json'), JSON.stringify({
+      mcpServers: {
+        overridden: { command: 'node', args: ['child.js'], cwd: '/work' },
+        masked: { disabled: true },
+      },
+    }), 'utf8');
+
+    const mcp = new AntigravityMcpProvider();
+    const acpServers = await mcp.listAcpProjectServers(subDir);
+    assert.deepEqual(
+      acpServers.sort((a, b) => a.name.localeCompare(b.name)),
+      [
+        { type: 'stdio', name: 'overridden', command: 'node', args: ['child.js'], cwd: '/work' },
+        { type: 'http', name: 'shared', url: 'https://shared.example.test/mcp', headers: { Authorization: 'Bearer x' } },
+      ],
+    );
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
   }
 });
 
