@@ -150,14 +150,17 @@ export function downloadBlob(blob: Blob, fileName: string): void {
 /** localStorage key holding the user's completion-sound preference. Private to the sound helpers. */
 const NOTIFICATION_SOUND_ENABLED_STORAGE_KEY = 'notificationSoundEnabled';
 
-/** The browser's AudioContext constructor, including the webkit-prefixed fallback; undefined outside a browser. */
-const AudioContextConstructor =
-  typeof window !== 'undefined'
-    ? window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-    : undefined;
+/** Idle delay after scheduling the 290ms two-tone chime before closing the AudioContext so iOS PWAs never suspend with a live audio session. */
+const NOTIFICATION_AUDIO_IDLE_CLOSE_MS = 600;
 
-/** Lazily created and reused, because browsers cap how many AudioContexts a page may open. */
+/** Lazily created and reused within a short burst, then closed once idle. */
 let audioContext: AudioContext | null = null;
+
+/** Pending idle-close timer for the shared notification AudioContext. */
+let audioContextCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Guards one-time registration of page-background teardown listeners for notification audio. */
+let notificationAudioLifecycleBound = false;
 
 /** Tracks active microphone capture so notification audio never steals the OS/WebKit audio session mid-dictation. */
 let voiceCaptureActive = false;
@@ -170,15 +173,48 @@ export const setVoiceCaptureActive = (active: boolean): void => {
 /** Reports whether live microphone capture currently owns the page's audio session. */
 export const isVoiceCaptureActive = (): boolean => voiceCaptureActive;
 
-/** Closes and releases the shared notification AudioContext before iOS switches `AVAudioSession` to `PlayAndRecord`. */
+const clearNotificationAudioCloseTimer = (): void => {
+  if (audioContextCloseTimer !== null) {
+    clearTimeout(audioContextCloseTimer);
+    audioContextCloseTimer = null;
+  }
+};
+
+/** Closes and releases the shared notification AudioContext before background suspension or iOS `PlayAndRecord` capture. */
 export const closeNotificationAudioContext = (): void => {
+  clearNotificationAudioCloseTimer();
   const ctx = audioContext;
   audioContext = null;
-  if (ctx && ctx.state !== 'closed') {
-    void ctx.close().catch(() => {
+  if (ctx && ctx.state !== 'closed' && typeof ctx.close === 'function') {
+    void Promise.resolve(ctx.close()).catch(() => {
       console.warn('Unable to close notification audio context');
     });
   }
+};
+
+const scheduleNotificationAudioClose = (context: AudioContext): void => {
+  clearNotificationAudioCloseTimer();
+  audioContextCloseTimer = setTimeout(() => {
+    audioContextCloseTimer = null;
+    if (audioContext === context) {
+      closeNotificationAudioContext();
+    }
+  }, NOTIFICATION_AUDIO_IDLE_CLOSE_MS);
+};
+
+const ensureNotificationAudioLifecycleListeners = (): void => {
+  if (notificationAudioLifecycleBound || typeof window === 'undefined') {
+    return;
+  }
+  notificationAudioLifecycleBound = true;
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') {
+        closeNotificationAudioContext();
+      }
+    });
+  }
+  window.addEventListener('pagehide', closeNotificationAudioContext);
 };
 
 /** Reports whether the user has left completion sounds on; defaults to on when unset. */
@@ -201,12 +237,17 @@ export const setNotificationSoundEnabled = (enabled: boolean): void => {
 
 /** Returns the shared AudioContext, creating it on first use. Private to the sound helpers. */
 const getAudioContext = (): AudioContext | null => {
-  if (!AudioContextConstructor) {
+  const Ctor =
+    typeof window !== 'undefined'
+      ? window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+      : undefined;
+  if (!Ctor) {
     return null;
   }
 
+  ensureNotificationAudioLifecycleListeners();
   if (!audioContext || audioContext.state === 'closed') {
-    audioContext = new AudioContextConstructor();
+    audioContext = new Ctor();
   }
 
   return audioContext;
@@ -254,17 +295,25 @@ export const playNotificationSound = async ({ force = false } = {}): Promise<voi
     return;
   }
 
+  clearNotificationAudioCloseTimer();
   try {
     if (context.state === 'suspended') {
       await context.resume();
+    }
+    if (audioContext !== context || (context.state as string) === 'closed' || voiceCaptureActive) {
+      return;
     }
 
     const now = context.currentTime;
     playTone(context, 740, now, 0.12, 0.075);
     playTone(context, 988, now + 0.11, 0.16, 0.06);
+    scheduleNotificationAudioClose(context);
   } catch (error) {
     // Browsers may block audio until the page receives a user gesture.
     console.warn('Unable to play notification sound:', error);
+    if (audioContext === context) {
+      closeNotificationAudioContext();
+    }
   }
 };
 

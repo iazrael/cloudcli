@@ -646,11 +646,13 @@ export function useVoiceInput(
       if (document.visibilityState !== 'visible') {
         interrupt();
         closeSharedContext();
+        closeNotificationAudioContext();
       }
     };
     const pageHide = () => {
       interrupt();
       closeSharedContext();
+      closeNotificationAudioContext();
     };
     const generation = getChatDraftSessionGeneration();
     const unsubscribe = subscribeToChatDrafts(() => {
