@@ -3579,7 +3579,7 @@ export function resolveCodexExecutionPolicy(permissionMode: string): {
     networkAccess: boolean;
   };
 } {
-  if (permissionMode === 'readOnly') {
+  if (permissionMode === 'readOnly' || permissionMode === 'plan') {
     return {
       sandbox: 'read-only',
       approvalPolicy: 'on-request',

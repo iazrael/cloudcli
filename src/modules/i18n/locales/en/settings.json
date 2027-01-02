@@ -842,6 +842,10 @@
           "title": "Accept Edits",
           "description": "All commands run automatically within the workspace. Full auto mode with sandboxed execution."
         },
+        "plan": {
+          "title": "Plan Mode",
+          "description": "Read-only planning: Codex explores and proposes a plan before making changes."
+        },
         "bypassPermissions": {
           "title": "Bypass Permissions",
           "description": "Full system access with no restrictions. All commands run automatically with full disk and network access. Use with caution."

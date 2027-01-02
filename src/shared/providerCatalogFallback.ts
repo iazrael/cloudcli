@@ -26,7 +26,7 @@ export const PROVIDER_FALLBACK_CATALOG = {
   },
   codex: {
     defaultModel: 'gpt-6.1-sol',
-    permissionModes: ['default', 'acceptEdits', 'bypassPermissions'],
+    permissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
   },
   opencode: {
     defaultModel: 'opencode/gpt-5.6-terra',

@@ -8,7 +8,7 @@ import type { AntigravityPermissionMode, CodexPermissionMode, PermissionMode, Se
 
 const CLAUDE_PERMISSION_MODES: readonly PermissionMode[] = ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'];
 const ANTIGRAVITY_PERMISSION_MODES: readonly AntigravityPermissionMode[] = ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'];
-const CODEX_PERMISSION_MODES: readonly CodexPermissionMode[] = ['default', 'acceptEdits', 'bypassPermissions'];
+const CODEX_PERMISSION_MODES: readonly CodexPermissionMode[] = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
 const STANDARD_FOUR_MODES: readonly SessionScopedPermissionMode[] = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
 
 const COMMON_CLAUDE_TOOLS = [

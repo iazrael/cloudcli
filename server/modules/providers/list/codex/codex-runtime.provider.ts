@@ -353,7 +353,74 @@ const CODEX_APPROVAL_METHODS = new Set([
   'item/fileChange/requestApproval',
   'item/permissions/requestApproval',
 ]);
+const CODEX_USER_INPUT_METHOD = 'item/tool/requestUserInput';
 const TASK_MCP_ELICITATION_METHOD = 'mcpServer/elicitation/request';
+
+/** Shapes Codex's `item/tool/requestUserInput` params into AskUserQuestion card input. */
+function buildCodexUserInputQuestionPayload(params: AnyRecord): { questions: AnyRecord[] } {
+  const rawQuestions = Array.isArray(params.questions) ? params.questions : [];
+  const questions: AnyRecord[] = [];
+  for (const rawQuestion of rawQuestions) {
+    const q = readObjectRecord(rawQuestion);
+    if (!q) continue;
+    const question = readNonEmptyString(q.question);
+    if (!question) continue;
+    const id = readNonEmptyString(q.id);
+    const header = readNonEmptyString(q.header);
+    const options = Array.isArray(q.options)
+      ? q.options
+        .map((rawOption) => readObjectRecord(rawOption))
+        .filter((opt): opt is AnyRecord => Boolean(opt && readNonEmptyString(opt.label)))
+        .map((opt) => ({
+          label: String(opt.label),
+          ...(typeof opt.description === 'string' ? { description: opt.description } : {}),
+        }))
+      : undefined;
+    questions.push({
+      ...(id ? { id } : {}),
+      ...(header ? { header } : {}),
+      question,
+      ...(options && options.length > 0 ? { options } : {}),
+      multiSelect: false,
+    });
+  }
+  return { questions };
+}
+
+/** Maps AskUserQuestion card answers back to Codex's `ToolRequestUserInputResponse` shape. */
+function toCodexUserInputResponse(
+  params: AnyRecord,
+  decision: ProviderPermissionDecision | null,
+): { answers: Record<string, { answers: string[] }> } {
+  if (!decision?.allow) {
+    return { answers: {} };
+  }
+  const updated = readObjectRecord(decision.updatedInput);
+  const rawAnswers = readObjectRecord(updated?.answers);
+  if (!rawAnswers) {
+    return { answers: {} };
+  }
+  const rawQuestions = Array.isArray(params.questions) ? params.questions : [];
+  const answers: Record<string, { answers: string[] }> = {};
+  for (const rawQuestion of rawQuestions) {
+    const q = readObjectRecord(rawQuestion);
+    const id = q ? readNonEmptyString(q.id) : undefined;
+    const questionText = q ? readNonEmptyString(q.question) : undefined;
+    if (!id) continue;
+    const candidate = rawAnswers[id] ?? (questionText ? rawAnswers[questionText] : undefined);
+    if (typeof candidate === 'string' && candidate.trim()) {
+      answers[id] = { answers: [candidate.trim()] };
+    } else if (Array.isArray(candidate)) {
+      const normalized = candidate
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim());
+      if (normalized.length > 0) {
+        answers[id] = { answers: normalized };
+      }
+    }
+  }
+  return { answers };
+}
 
 /**
  * Builds the reply one approval request expects.
@@ -981,7 +1048,8 @@ function handleCodexSessionEvent(
       return;
     }
 
-    case 'item/agentMessage/delta': {
+    case 'item/agentMessage/delta':
+    case 'item/plan/delta': {
       if (typeof params.delta === 'string' && params.delta) {
         target.deliver(createNormalizedMessage({
           kind: 'stream_delta',
@@ -1140,6 +1208,7 @@ async function queryCodex(
     : taskSandboxPolicyType === 'dangerFullAccess'
       ? 'bypassPermissions'
       : taskApprovalPolicy === 'never' ? 'acceptEdits' : permissionMode;
+  const collaborationMode: 'plan' | 'default' = targetPermissionMode === 'plan' ? 'plan' : 'default';
   const { sandbox, approvalPolicy, sandboxPolicy } = resolveCodexExecutionPolicy(targetPermissionMode);
   const toolOutputParam = options.toolOutput ?? (options.taskContinuation ? {
       name: 'cloudcli_task_result',
@@ -1421,9 +1490,11 @@ async function queryCodex(
     // the command itself; everything else is asked about an item the user has
     // already seen announced, so the card is rebuilt from that row.
     const command = readNonEmptyString(params.command);
-    const subject = command
-      ? { toolName: 'Bash', input: JSON.stringify({ command: readCodexCommandLine(command) }) }
-      : subjects.get(itemId);
+    const subject = method === CODEX_USER_INPUT_METHOD
+      ? { toolName: 'AskUserQuestion', input: buildCodexUserInputQuestionPayload(params) }
+      : command
+        ? { toolName: 'Bash', input: JSON.stringify({ command: readCodexCommandLine(command) }) }
+        : subjects.get(itemId);
     const reason = readNonEmptyString(params.reason);
     // An approval for a running agent's thread names the agent's card.
     const askingThread = readNonEmptyString(params.threadId);
@@ -1564,6 +1635,10 @@ async function queryCodex(
       // CloudCLI's current permission card cannot collect form answers or complete URL handshakes.
       return { action: 'decline', content: null };
     }
+    if (method === CODEX_USER_INPUT_METHOD) {
+      const decision = await requestApproval(method, params);
+      return toCodexUserInputResponse(params, decision);
+    }
     if (!CODEX_APPROVAL_METHODS.has(method)) {
       return undefined;
     }
@@ -1665,7 +1740,8 @@ async function queryCodex(
         emitItem(params.item, new Date().toISOString(), 'completed');
         return;
 
-      case 'item/agentMessage/delta': {
+      case 'item/agentMessage/delta':
+      case 'item/plan/delta': {
         // Streamed prose has its own protocol frame: the client grows one
         // placeholder from the fragments and the completed item's row
         // then takes its place. Re-sending the whole text as a `text` row
@@ -1962,7 +2038,7 @@ async function queryCodex(
         }, method, params),
         onSessionExit: handleProcessExit,
         onSessionRequest: async (method, params) => {
-          if (!CODEX_APPROVAL_METHODS.has(method)) return undefined;
+          if (method !== CODEX_USER_INPUT_METHOD && !CODEX_APPROVAL_METHODS.has(method)) return undefined;
           let ids = sessionApprovalIds.get(residentKey);
           if (!ids) {
             ids = new Set<string>();
@@ -1970,7 +2046,9 @@ async function queryCodex(
           }
           const decision = await requestApproval(method, params, publishSessionMessage,
             readSessionApprovalSubjects(residentKey), ids);
-          return toCodexApprovalResponse(method, params, decision);
+          return method === CODEX_USER_INPUT_METHOD
+            ? toCodexUserInputResponse(params, decision)
+            : toCodexApprovalResponse(method, params, decision);
         },
         onRoundEnded: (reason, cause) => {
           // The round cannot wait for an event that will never come: the
@@ -2013,17 +2091,24 @@ async function queryCodex(
       }
     }
 
+    let discoveredThreadModel: string | null = null;
     if (resident) {
       connection = resident.connection;
       residentGeneration = resident.generation;
       knownNativeName = resident.nativeName;
       adoptNativeThread(resident.threadId);
     } else {
+      const openOptions = effectiveShortMcpEnv || collaborationMode === 'plan'
+        ? {
+          ...(effectiveShortMcpEnv ? { env: effectiveShortMcpEnv } : {}),
+          ...(collaborationMode === 'plan' ? { experimentalApi: true } : {}),
+        }
+        : undefined;
       connection = await codexAppServerTransport.open({
         onExit: handleProcessExit,
         onRequest: handleRoundRequest,
         onNotification: handleRoundEvent,
-      }, effectiveShortMcpEnv ? { env: effectiveShortMcpEnv } : undefined);
+      }, openOptions);
 
       const needsShortShellExcludes = Boolean(
         taskMcpOptions
@@ -2065,6 +2150,7 @@ async function queryCodex(
 
       const threadRecord = readObjectRecord(thread?.thread);
       const discoveredSessionId = typeof threadRecord?.id === 'string' ? threadRecord.id : null;
+      discoveredThreadModel = typeof thread?.model === 'string' && thread.model.trim() ? thread.model.trim() : null;
       if (discoveredSessionId) {
         adoptNativeThread(discoveredSessionId);
       }
@@ -2118,6 +2204,7 @@ async function queryCodex(
         approvalPolicy,
         sandbox,
         sandboxPolicy,
+        collaborationMode,
         onEvent: handleRoundEvent,
         onRequest: handleRoundRequest,
       });
@@ -2130,12 +2217,23 @@ async function queryCodex(
       await connection.call('thread/compact/start', { threadId: capturedSessionId });
       await turnSettled;
     } else {
+      const effectiveTurnModel = resolvedModel || discoveredThreadModel;
       const startResult = readObjectRecord(await connection.call('turn/start', {
         threadId: capturedSessionId,
         input: toolOutputParam ? [] : toAppServerInput(inputItems as AnyRecord[]),
         ...(toolOutputParam ? { toolOutput: toolOutputParam } : {}),
         summary: 'auto',
         ...(resolvedEffort ? { effort: resolvedEffort } : {}),
+        ...(collaborationMode === 'plan' && effectiveTurnModel ? {
+          collaborationMode: {
+            mode: 'plan',
+            settings: {
+              model: effectiveTurnModel,
+              reasoning_effort: resolvedEffort ?? null,
+              developer_instructions: null,
+            },
+          },
+        } : {}),
       }));
       const startedTurn = readObjectRecord(startResult?.turn);
       recordStartedTurn(typeof startedTurn?.id === 'string' ? startedTurn.id : null);

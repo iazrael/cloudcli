@@ -98,7 +98,7 @@ export const PROVIDER_CATALOG = {
     ],
   },
   codex: {
-    permissionModes: ['default', 'acceptEdits', 'bypassPermissions'],
+    permissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
     defaultPermissionMode: 'default',
     defaultModel: 'gpt-6.1-sol',
     supportsImages: true,

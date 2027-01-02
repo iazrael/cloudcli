@@ -77,7 +77,7 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     },
   },
   codex: {
-    permissionModes: ['default', 'acceptEdits', 'bypassPermissions'],
+    permissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
     defaultPermissionMode: 'default',
     supportsImages: true,
     supportsFiles: true,

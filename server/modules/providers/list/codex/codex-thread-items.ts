@@ -75,6 +75,7 @@ export type CodexThreadItem =
   }
   /** `questions` is set when Codex delivered the message without ending the turn (`request_user_input_async`). */
   | { kind: 'agent_message'; id: string; text: string; questions?: AsyncQuestion[] }
+  | { kind: 'plan'; id: string; text: string }
   | { kind: 'reasoning'; id: string; text: string }
   | {
     kind: 'command_execution';
@@ -721,6 +722,9 @@ export function readCodexAppServerItem(raw: unknown): CodexThreadItem | null {
     case 'agentMessage':
       return readAgentMessageItem(id, typeof item.text === 'string' ? item.text : '', item.delivery, item.questions);
 
+    case 'plan':
+      return { kind: 'plan', id, text: typeof item.text === 'string' ? item.text : '' };
+
     case 'reasoning': {
       const summary = Array.isArray(item.summary) ? item.summary : [];
       const content = Array.isArray(item.content) ? item.content : [];
@@ -943,6 +947,23 @@ export function codexThreadItemToRows(item: CodexThreadItem, timestamp: string):
         message: { role: 'assistant', content: cited.text },
         memoryCitations: cited.memoryCitations,
         ...(item.questions ? { asyncQuestions: item.questions } : {}),
+      }];
+    }
+
+    case 'plan': {
+      const cited = liftMemoryCitations('codex', item.text);
+      const plan = readCodexProposedPlan(cited.text) ?? cited.text.trim();
+      if (!plan) {
+        return [];
+      }
+      return [{
+        uuid: item.id,
+        type: 'tool_use',
+        timestamp,
+        toolName: 'ExitPlanMode',
+        toolInput: { plan },
+        toolCallId: item.id,
+        memoryCitations: cited.memoryCitations,
       }];
     }
 

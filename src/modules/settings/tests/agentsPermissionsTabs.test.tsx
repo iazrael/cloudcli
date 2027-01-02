@@ -121,11 +121,9 @@ test('each mode picker exposes only its provider modes, in order, and writes bac
     const changes: string[][] = [];
     const { pane, unmount } = renderPermissionsTab(provider, [], 'Permissions', (agent, mode) => changes.push([agent, mode]));
     const text = (key: string) => i18n.t(`permissions.${provider}.${key}`, { ns: 'settings' });
-    const modes = provider === 'codex'
-      ? ['default', 'acceptEdits', 'bypassPermissions']
-      : provider === 'antigravity'
-        ? ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan']
-        : ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
+    const modes = provider === 'antigravity'
+      ? ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan']
+      : ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
     const details = pane.querySelector('details');
     assert.ok(details);
     assert.deepEqual(Array.from(details.querySelectorAll('strong'), (node) => node.textContent), modes.map(mode => text(`modes.${mode}.title`) + ':'));

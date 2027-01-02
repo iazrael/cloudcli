@@ -53,7 +53,7 @@ const normalizeMainTab = (tab: string): SettingsMainTab => {
 };
 
 const toCodexPermissionMode = (value: unknown): CodexPermissionMode => {
-  if (value === 'acceptEdits' || value === 'bypassPermissions') {
+  if (value === 'acceptEdits' || value === 'plan' || value === 'bypassPermissions') {
     return value;
   }
 

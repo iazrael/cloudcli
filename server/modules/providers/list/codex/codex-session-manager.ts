@@ -170,6 +170,12 @@ type ResidentSession = {
   dynamicMcpFingerprint: string;
   /** Fixed L0 developer instructions bound when this resident thread started/resumed. */
   developerInstructions: string | null;
+  /** Latest model reported by the engine or applied via `thread/settings/update`. */
+  activeModel: string | null;
+  /** Latest reasoning effort reported by the engine or applied via `thread/settings/update`. */
+  activeEffort: string | null;
+  /** Current collaboration mode applied to this thread (`plan` vs `default`). */
+  activeCollaborationMode: 'plan' | 'default';
   auxiliaryOwner: string | null;
   auxiliaryTargetThreadId: string | null;
   /** The round in flight, if any. */
@@ -367,6 +373,8 @@ export type CodexResidentRoundOptions = {
   sandbox?: 'read-only' | 'workspace-write' | 'danger-full-access';
   /** The sandbox policy the round runs with. */
   sandboxPolicy?: { type: 'readOnly' | 'workspaceWrite' | 'dangerFullAccess'; networkAccess: boolean };
+  /** Collaboration mode for the round (`plan` enters Plan Mode; `default` leaves it). */
+  collaborationMode?: 'plan' | 'default';
   /** Events of this round's own turn. */
   onEvent: (method: string, params: AnyRecord) => void;
   /** Server-to-client requests this round has to answer, such as approvals. */
@@ -1061,6 +1069,9 @@ export async function acquireCodexResidentSession(
     nativeName: null,
     dynamicMcpFingerprint: options.dynamicMcpFingerprint ?? '',
     developerInstructions: options.developerInstructions?.trim() || null,
+    activeModel: null,
+    activeEffort: null,
+    activeCollaborationMode: 'default',
     auxiliaryOwner: options.auxiliaryWorker?.ownerAppSessionId ?? null,
     auxiliaryTargetThreadId: options.auxiliaryWorker?.nativeThreadId ?? null,
     round: null,
@@ -1118,7 +1129,12 @@ export async function acquireCodexResidentSession(
           : {}),
         ...(options.auxiliaryWorker ? { ephemeral: true, threadSource: 'cloudcli_title_worker', dynamicTools: [], environments: [], runtimeWorkspaceRoots: [], selectedCapabilityRoots: [] } : {}),
       },
-    ) as { thread?: { id?: unknown; name?: unknown } } | undefined;
+    ) as {
+      thread?: { id?: unknown; name?: unknown };
+      model?: unknown;
+      reasoningEffort?: unknown;
+      collaborationMode?: { mode?: unknown };
+    } | undefined;
     if (session.disposed) {
       throw new Error('The Codex conversation was closed during initialization.');
     }
@@ -1128,6 +1144,11 @@ export async function acquireCodexResidentSession(
     }
     session.threadId = threadId;
     session.nativeName = typeof thread?.thread?.name === 'string' && thread.thread.name.trim() ? thread.thread.name.trim() : null;
+    session.activeModel = typeof thread?.model === 'string' && thread.model.trim() ? thread.model.trim() : null;
+    session.activeEffort = typeof thread?.reasoningEffort === 'string' && thread.reasoningEffort.trim()
+      ? thread.reasoningEffort.trim()
+      : null;
+    session.activeCollaborationMode = thread?.collaborationMode?.mode === 'plan' ? 'plan' : 'default';
     session.initializing = null;
     residentSessions.set(options.appSessionId, session);
     return session;
@@ -1217,7 +1238,37 @@ export async function submitCodexResidentRound(
   session.lastUsedAt = Date.now();
 
   try {
-    if (options.model || options.effort || options.workingDirectory || options.approvalPolicy || options.sandboxPolicy) {
+    const effectiveModel = options.model || session.activeModel || null;
+    const effectiveEffort = options.effort ?? session.activeEffort ?? null;
+    const requestedCollaborationMode = options.collaborationMode;
+    const shouldSendCollaborationMode = Boolean(
+      effectiveModel
+      && (
+        requestedCollaborationMode === 'plan'
+        || (requestedCollaborationMode === 'default' && session.activeCollaborationMode === 'plan')
+      ),
+    );
+    const collaborationModePayload = shouldSendCollaborationMode && requestedCollaborationMode && effectiveModel
+      ? {
+        mode: requestedCollaborationMode,
+        settings: {
+          model: effectiveModel,
+          reasoning_effort: effectiveEffort,
+          developer_instructions: requestedCollaborationMode === 'plan'
+            ? null
+            : (session.developerInstructions ?? null),
+        },
+      }
+      : undefined;
+
+    if (
+      options.model
+      || options.effort
+      || options.workingDirectory
+      || options.approvalPolicy
+      || options.sandboxPolicy
+      || collaborationModePayload
+    ) {
       await session.connection.call('thread/settings/update', {
         threadId: session.threadId,
         ...(options.model ? { model: options.model } : {}),
@@ -1226,7 +1277,11 @@ export async function submitCodexResidentRound(
         ...(options.workingDirectory ? { cwd: options.workingDirectory } : {}),
         ...(options.approvalPolicy ? { approvalPolicy: options.approvalPolicy } : {}),
         ...(options.sandboxPolicy ? { sandboxPolicy: options.sandboxPolicy } : {}),
+        ...(collaborationModePayload ? { collaborationMode: collaborationModePayload } : {}),
       });
+      if (options.model) session.activeModel = options.model;
+      if (options.effort) session.activeEffort = options.effort;
+      if (collaborationModePayload) session.activeCollaborationMode = collaborationModePayload.mode;
     }
 
     if (options.compact) {

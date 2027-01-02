@@ -526,9 +526,10 @@ antigravity 已移除 `-p` print 运行时，统一经常驻 `agy acp` 会话透
 
 - **会话标题**：各家同步器把自己推导出的名字写进 `custom_name`，会话行一律以 `summary` 下发。
   前端一度为 Cursor 单独读一个 `name` 字段——后端从未下发过它，于是 Cursor 会话长期显示占位名。
-- **Codex 的 `<proposed_plan>` 信封**：由 `readCodexProposedPlan` 拆成与 Claude 相同的
+- **Codex 的 `<proposed_plan>` 信封与 `plan` 计划项**：由 `readCodexProposedPlan`（以及 `readCodexAppServerItem` 的 `case 'plan'`）拆成与 Claude 相同的
   `ExitPlanMode` 计划卡。实时、会话读取、持久化三条归一化路径**都要做**；
   此前持久化那条漏了，共用的消息渲染组件便长出一段只给 codex 用的剥标签逻辑。
+- **Codex 计划模式（`permissionMode === 'plan'`）**：`resolveCodexExecutionPolicy('plan')` 将沙箱与审批策略收窄为 `read-only` / `on-request`（`sandboxPolicy: { type: 'readOnly', networkAccess: false }`）；`codex-session-manager.ts` 在 `thread/settings/update`（非驻留路径在 `turn/start`）下发 `collaborationMode: { mode: 'plan', settings: { model, reasoning_effort, developer_instructions: null } }` 进入计划模式，切回其他模式时显式下发 `mode: 'default'` 退出计划模式并恢复会话级 `developerInstructions`。实时流同时处理 `item/plan/delta` 与 `item/tool/requestUserInput`（桥接至共用 `AskUserQuestion` 交互卡片并按 `question.id` 回写 `ToolRequestUserInputResponse`）。
 
 - **正文里的记忆标记**：引擎会给「用到了存储记忆」的回复打上机器可读标记——codex 在末尾追加
   `<oai-mem-citation>` 块，claude 用 `<cc-memory filenames="…">` 把引用到的那句话包起来。

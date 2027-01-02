@@ -74,11 +74,11 @@ function installFakeAppServer(
           // A thread takes the sandbox mode as a string; the policy object
           // belongs to a turn, and the engine ignores it here.
           assert.ok(
-            params.sandbox === 'workspace-write' || params.sandbox === 'danger-full-access',
+            params.sandbox === 'read-only' || params.sandbox === 'workspace-write' || params.sandbox === 'danger-full-access',
             `thread/${method} needs a sandbox mode, got ${JSON.stringify(params.sandbox)}`,
           );
           assert.equal(params.sandboxPolicy, undefined);
-          return { thread: { id: THREAD_ID } };
+          return { thread: { id: THREAD_ID }, model: 'test-model' };
         }
         if (method === 'thread/settings/update') {
           // A turn's settings take the policy object, which is tagged by its
@@ -212,7 +212,7 @@ function runtimeContext(resumed: boolean): ProviderRuntimeContext {
 }
 
 for (const resumed of [false, true]) {
-  for (const permissionMode of [undefined, 'default', 'unknown', 'acceptEdits', 'bypassPermissions']) {
+  for (const permissionMode of [undefined, 'default', 'unknown', 'acceptEdits', 'bypassPermissions', 'plan']) {
     test(`Codex ${resumed ? 'resumes' : 'starts'} with supported permissions (${permissionMode ?? 'omitted'})`, async (t) => {
       const server = installFakeAppServer(t);
       const messages: any[] = [];
@@ -226,7 +226,14 @@ for (const resumed of [false, true]) {
       const opener = server.calls.find((call) => call.method === 'thread/start' || call.method === 'thread/resume');
       assert.ok(opener);
       assert.equal(opener.method, resumed ? 'thread/resume' : 'thread/start');
-      assert.equal(opener.params.sandbox, permissionMode === 'bypassPermissions' ? 'danger-full-access' : 'workspace-write');
+      assert.equal(
+        opener.params.sandbox,
+        permissionMode === 'bypassPermissions'
+          ? 'danger-full-access'
+          : permissionMode === 'plan'
+            ? 'read-only'
+            : 'workspace-write',
+      );
       assert.equal(
         opener.params.approvalPolicy,
         permissionMode === 'acceptEdits' || permissionMode === 'bypassPermissions' ? 'never' : 'on-request',
@@ -236,6 +243,14 @@ for (const resumed of [false, true]) {
       assert.ok(turn);
       assert.equal(turn.params.summary, 'auto');
       assert.deepEqual(turn.params.input, [{ type: 'text', text: 'hey there', text_elements: [] }]);
+      if (permissionMode === 'plan') {
+        assert.deepEqual(turn.params.collaborationMode, {
+          mode: 'plan',
+          settings: { model: 'test-model', reasoning_effort: null, developer_instructions: null },
+        });
+      } else {
+        assert.equal(turn.params.collaborationMode, undefined);
+      }
 
       assert.ok(messages.some((message) => message.kind === 'complete' && message.exitCode === 0));
       assert.ok(!messages.some((message) => message.kind === 'error'));
@@ -2444,4 +2459,112 @@ test('onUserInputPersisted skips turn/start when aborted during thread setup and
     runtimeContext(true),
   );
   assert.equal(startedPersisted, true);
+});
+
+test('resident Codex session enters Plan Mode, streams plan items, bridges requestUserInput, and exits cleanly back to default', async (t) => {
+  process.env.CLOUDCLI_CODEX_RESIDENT = '1';
+  t.after(() => {
+    closeCodexResidentSessions();
+    process.env.CLOUDCLI_CODEX_RESIDENT = '0';
+  });
+  let roundNumber = 0;
+  let capturedUserInputReply: unknown;
+  const server = installFakeAppServer(t, (fake) => {
+    roundNumber += 1;
+    const notify = (method: string, params: unknown) => fake.handlers.onNotification?.(method, params as any);
+    if (roundNumber === 1) {
+      notify('turn/started', { threadId: THREAD_ID, turn: { id: 'turn-plan-1', status: 'inProgress' } });
+      void Promise.resolve(fake.handlers.onRequest?.('item/tool/requestUserInput', {
+        threadId: THREAD_ID,
+        turnId: 'turn-plan-1',
+        itemId: 'ask-1',
+        isBlocking: true,
+        questions: [{
+          id: 'scope',
+          header: 'Scope',
+          question: 'Which rollout scope?',
+          isOther: true,
+          isSecret: false,
+          options: [
+            { label: 'Minimal', description: 'Core adapter only' },
+            { label: 'Full', description: 'Adapter + UI' },
+          ],
+        }],
+      })).then((reply) => {
+        capturedUserInputReply = reply;
+        notify('item/plan/delta', { threadId: THREAD_ID, turnId: 'turn-plan-1', itemId: 'plan-1', delta: '# Plan\n' });
+        notify('item/completed', {
+          threadId: THREAD_ID,
+          turnId: 'turn-plan-1',
+          item: { type: 'plan', id: 'plan-1', text: '# Plan\n1. Adapter\n2. UI' },
+        });
+        notify('turn/completed', { threadId: THREAD_ID, turn: { id: 'turn-plan-1', status: 'completed', error: null } });
+      });
+      return;
+    }
+    notify('turn/started', { threadId: THREAD_ID, turn: { id: 'turn-exec-2', status: 'inProgress' } });
+    notify('item/completed', {
+      threadId: THREAD_ID,
+      turnId: 'turn-exec-2',
+      item: { type: 'agentMessage', id: 'msg-exec-2', text: 'implemented' },
+    });
+    notify('turn/completed', { threadId: THREAD_ID, turn: { id: 'turn-exec-2', status: 'completed', error: null } });
+  });
+
+  const planContext: ProviderRuntimeContext = {
+    ...runtimeContext(false),
+    getProviderModels: async () => ({
+      OPTIONS: [{ value: 'test-model', label: 'Test Model', effort: { values: [{ value: 'low', label: 'Low' }, { value: 'high', label: 'High' }] } }],
+      DEFAULT: 'test-model',
+    }),
+  };
+
+  const round1Messages: any[] = [];
+  const round1 = codexRuntime.run(
+    'plan the feature',
+    { sessionId: 'resident-plan-session', permissionMode: 'plan', effort: 'high', cwd: process.cwd() },
+    { isWebSocketWriter: true, send: (m) => round1Messages.push(m) },
+    planContext,
+  );
+
+  const askCard = await waitFor(() =>
+    round1Messages.find((m) => m.kind === 'permission_request' && m.toolName === 'AskUserQuestion'));
+  assert.equal(askCard.input.questions[0].question, 'Which rollout scope?');
+  codexRuntime.permissions.resolve(askCard.requestId, {
+    allow: true,
+    updatedInput: { answers: { 'Which rollout scope?': 'Full' } },
+  });
+
+  await round1;
+
+  assert.deepEqual(capturedUserInputReply, { answers: { scope: { answers: ['Full'] } } });
+  assert.ok(round1Messages.some((m) => m.kind === 'stream_delta' && m.content === '# Plan\n'));
+  const planCard = round1Messages.find((m) => m.toolName === 'ExitPlanMode');
+  assert.ok(planCard);
+  assert.deepEqual(planCard.toolInput, { plan: '# Plan\n1. Adapter\n2. UI' });
+
+  const settingsUpdates = server.calls.filter((c) => c.method === 'thread/settings/update');
+  assert.equal(settingsUpdates.length, 1);
+  assert.deepEqual(settingsUpdates[0].params.sandboxPolicy, { type: 'readOnly', networkAccess: false });
+  assert.deepEqual(settingsUpdates[0].params.collaborationMode, {
+    mode: 'plan',
+    settings: { model: 'test-model', reasoning_effort: 'high', developer_instructions: null },
+  });
+
+  // Switching back to default exits Plan Mode on the reused resident thread.
+  const round2Messages: any[] = [];
+  await codexRuntime.run(
+    'execute the plan',
+    { sessionId: 'resident-plan-session', permissionMode: 'default', cwd: process.cwd() },
+    { isWebSocketWriter: true, send: (m) => round2Messages.push(m) },
+    runtimeContext(true),
+  );
+
+  const allUpdates = server.calls.filter((c) => c.method === 'thread/settings/update');
+  assert.equal(allUpdates.length, 2);
+  assert.deepEqual(allUpdates[1].params.sandboxPolicy, { type: 'workspaceWrite', networkAccess: false });
+  assert.deepEqual(allUpdates[1].params.collaborationMode, {
+    mode: 'default',
+    settings: { model: 'test-model', reasoning_effort: 'high', developer_instructions: null },
+  });
 });

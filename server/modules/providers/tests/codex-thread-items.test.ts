@@ -614,3 +614,27 @@ test('Codex rollout & app-server mcp_tool_call items unwrap proposals and nested
   assert.equal(rolloutErrItem.isError, true);
   assert.deepEqual(rolloutErrItem.toolUseResult, { error: 'too large', code: 'BOT_WORKING_STATE_TOO_LARGE' });
 });
+
+test('app-server plan items normalize to ExitPlanMode cards with or without an outer proposed_plan envelope', () => {
+  const plain = readCodexAppServerItem({
+    id: 'plan-item-1',
+    type: 'plan',
+    text: '# Rollout\n\n1. Verify schema\n2. Ship',
+  });
+  assert.ok(plain);
+  const plainRows = codexThreadItemToRows(plain, '2026-12-22T05:00:00.000Z');
+  assert.equal(plainRows.length, 1);
+  assert.equal(plainRows[0].toolName, 'ExitPlanMode');
+  assert.deepEqual(plainRows[0].toolInput, { plan: '# Rollout\n\n1. Verify schema\n2. Ship' });
+
+  const wrapped = readCodexAppServerItem({
+    id: 'plan-item-2',
+    type: 'plan',
+    text: '<proposed_plan>\n# Wrapped Plan\n</proposed_plan>',
+  });
+  assert.ok(wrapped);
+  const wrappedRows = codexThreadItemToRows(wrapped, '2026-12-22T05:00:01.000Z');
+  assert.equal(wrappedRows.length, 1);
+  assert.equal(wrappedRows[0].toolName, 'ExitPlanMode');
+  assert.deepEqual(wrappedRows[0].toolInput, { plan: '# Wrapped Plan' });
+});
